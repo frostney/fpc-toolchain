@@ -76,18 +76,21 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   if ($lk -eq 'ok' -and $t -in $nestinl) {
     Copy-Item (Join-Path $PSScriptRoot 'smoke-nestinl.pas') (Join-Path $o 'nestinl.pas')
     Push-Location $o
-    & $Fpc @opts 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
+    & $Fpc @opts -Cn 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
     $nc = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
-    Pop-Location
     $nl = '-'; $nr = '-'; $nd = ''
     if ($nc -eq 'ok') {
-      $nl = 'ok'
+      & $Fpc @opts 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
+      $nl = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
+    }
+    Pop-Location
+    if ($nl -eq 'ok') {
       if ($r -eq 'ok') {
         $nexe = Join-Path $o 'nestinl.exe'
         $nd = (& $nexe) -join ' '; $nr = if ($nd -match 'nestinl ok') { 'ok' } else { 'FAIL' }
       } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
     } else { $nd = (Select-String -Path (Join-Path $o 'nestinl.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
-    if ($nc -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
+    if ($nc -eq 'FAIL' -or $nl -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
     $rows += "${t}:nestinl`t$nc`t$nl`t$nr`t$nd"
     Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", $nc, $nl, $nr, $nd)
   }

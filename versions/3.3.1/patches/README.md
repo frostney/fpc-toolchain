@@ -113,9 +113,9 @@ mipsel from the saved fp and ra. A variable of the current routine now takes its
 code does (`tests/test/tinlnest1.pp`, one and two levels deep). arm, i386, x86_64, m68k, powerpc, powerpc64,
 riscv32, riscv64, sparc, sparc64 and loongarch64 address such a parameter from their frame pointer or copy it into
 the frame, so the inlined code read the right slot there; the x86_64 RTL assembles to the same code. In the aarch64
-RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main have the same code, and 3.2.4 compiles the reproducer
-the same wrong way on aarch64 (with `{$inline on}`). The smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the
-case on aarch64 and mips.
+RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main
+have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`). The
+smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

@@ -118,7 +118,11 @@ for td in "$units"/*/; do
   if [ "$l" = ok ] && case ",$nestinl," in *",$t,"*) true ;; *) false ;; esac; then
     nr=-; nd=
     cp "$here/smoke-nestinl.pas" "$d/nestinl.pas"
-    if (cd "$d" && $fpc "${opts[@]}" nestinl.pas > nestinl.log 2>&1); then nc=ok; nl=ok
+    if ! (cd "$d" && $fpc "${opts[@]}" -Cn nestinl.pas > nestinl.log 2>&1); then
+      nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
+    elif ! (cd "$d" && $fpc "${opts[@]}" nestinl.pas > nestinl.log 2>&1); then
+      nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
+    else nc=ok; nl=ok
       if [ "$r" = ok ]; then
         nexe=$(ls "$d"/nestinl "$d"/nestinl.exe 2>/dev/null | head -n 1)
         to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
@@ -126,8 +130,6 @@ for td in "$units"/*/; do
         else nr=FAIL; fi
         nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
       elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
-    else
-      nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >> "$out/smoke.tsv"
     printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >&2
