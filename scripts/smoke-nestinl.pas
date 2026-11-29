@@ -49,7 +49,8 @@ var
 
 begin
   Local := A1;
-  Result := Mid(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Dest);
+  { other values and another buffer than Outer2's, so that reading one frame's parameter from the other frame shows }
+  Result := Mid(A1 + 10, A2 + 10, A3 + 10, A4 + 10, A5 + 10, A6 + 10, A7 + 10, A8 + 10, A9 + 10, A10 + 900, Dest + 4);
 end;
 
 var
@@ -69,9 +70,11 @@ begin
     halt(2);
   end;
   R := Outer2(1, 2, 3, 4, 5, 6, 7, 8, 9, 100, @Buf[0], Count);
-  if (R <> 145) or (Count <> 4) or (Buf[2] <> 245) or (Buf[3] <> 246) then
+  { Mid's Put writes MidDest[2] = Buf[6] and Dest[3] = Buf[3] }
+  if (R <> 1135) or (Count <> 4) or (Buf[2] <> 0) or (Buf[3] <> 1236) or (Buf[6] <> 2135) then
   begin
-    writeln('nestinl FAIL: Outer2 ', R, ', count ', Count, ', ', Buf[2], ', ', Buf[3], '; expected 145, 4, 245, 246');
+    writeln('nestinl FAIL: Outer2 ', R, ', count ', Count, ', ', Buf[2], ', ', Buf[3], ', ', Buf[6],
+      '; expected 1135, 4, 0, 1236, 2135');
     halt(3);
   end;
   writeln('nestinl ok');

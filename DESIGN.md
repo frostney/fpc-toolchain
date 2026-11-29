@@ -155,6 +155,8 @@ Notes:
   `SMOKE_REQUIRE_RUN` targets must run (3.3.1: `wasm32-wasip1` under wasmtime). The targets in `SMOKE_NESTINL`
   (3.3.1: aarch64 and mips) also build and run `scripts/smoke-nestinl.pas` where their hello world links and runs
   (row `<target>:nestinl`): a nested inline routine reading its parent's stack-passed parameters (patch 0144).
+  That row fails on any compile, link or run failure, whatever the target's class, and on the host's own target
+  when it did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   weekly and on demand.
 

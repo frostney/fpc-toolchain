@@ -10,7 +10,8 @@
   Links every internal and binutils target (with the binutils shipped in cross\bin).
   For each target in the build's SMOKE_NESTINL (toolchain.conf), the row <target>:nestinl builds
   smoke-nestinl.pas (a nested inline routine reading its parent's stack-passed parameters) where the hello world
-  links, and runs it where the hello world runs.
+  links, and runs it where the hello world runs. The row fails on any compile, link or run failure, whatever the
+  target's class, and on the host's own target it fails when it did not run.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -58,7 +59,7 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   }
   Pop-Location
   if ($lk -eq 'ok') {
-    $exe = Get-ChildItem $o -File | Where-Object { $_.Extension -in '.exe', '.wasm' } | Select-Object -First 1
+    $exe = Get-ChildItem $o -File | Where-Object { $_.Name -in 'hello.exe', 'hello.wasm' } | Select-Object -First 1
     $runs = ($t -eq $HostId) -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64') -or ($t -eq 'x86_64-win64' -and $HostId -eq 'aarch64-win64')
     # wasmtime 49 dropped wasi-threads, so wasip1threads binaries are linked, not run
     if ($exe -and $exe.Extension -eq '.wasm' -and $os -eq 'wasip1' -and (Get-Command wasmtime -ErrorAction SilentlyContinue)) {
@@ -72,7 +73,12 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   if ($c -eq 'FAIL' -or $r -eq 'FAIL' -or ($lk -eq 'FAIL' -and $cls[$t] -in @('internal', 'binutils')) -or ($t -in $req -and $r -ne 'ok')) { $bad = $true }
   $rows += "$t`t$c`t$lk`t$r`t$detail"
   Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f $t, $c, $lk, $r, $detail)
-  # the nested inline check: built where hello links, run where it ran
+  # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
+  if ($t -in $nestinl -and $lk -ne 'ok' -and $t -eq $HostId) {
+    $bad = $true
+    $rows += "${t}:nestinl`t-`t-`tFAIL`tnot run: the host's hello world did not link"
+    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", '-', '-', 'FAIL', "not run: the host's hello world did not link")
+  }
   if ($lk -eq 'ok' -and $t -in $nestinl) {
     Copy-Item (Join-Path $PSScriptRoot 'smoke-nestinl.pas') (Join-Path $o 'nestinl.pas')
     Push-Location $o
@@ -87,8 +93,10 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     if ($nl -eq 'ok') {
       if ($r -eq 'ok') {
         $nexe = Join-Path $o 'nestinl.exe'
-        $nd = (& $nexe) -join ' '; $nr = if ($nd -match 'nestinl ok') { 'ok' } else { 'FAIL' }
+        $nd = (& $nexe) -join ' '
+        $nr = if ($LASTEXITCODE -eq 0 -and $nd -match 'nestinl ok') { 'ok' } else { 'FAIL' }
       } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
+      if ($t -eq $HostId -and $nr -ne 'ok' -and $nr -ne 'FAIL') { $nr = 'FAIL'; $nd = "not run: the host's hello world did not run" }
     } else { $nd = (Select-String -Path (Join-Path $o 'nestinl.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
     if ($nc -eq 'FAIL' -or $nl -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
     $rows += "${t}:nestinl`t$nc`t$nl`t$nr`t$nd"

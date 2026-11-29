@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 29 Nov 2026 20:28:09 +0000
+Date: Sun, 29 Nov 2026 20:55:43 +0000
 Subject: [PATCH 144/144] compiler: an inlined nested routine reads its
  parent's variables where the parent does
 
@@ -19,9 +19,9 @@ routine's own code does.
 tests/test/tinlnest1.pp reads stack-passed parameters from an inlined
 nested routine, one and two levels deep.
 ---
- compiler/ncgld.pas      | 15 +++++++-
- tests/test/tinlnest1.pp | 83 +++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 96 insertions(+), 2 deletions(-)
+ compiler/ncgld.pas      | 15 ++++++-
+ tests/test/tinlnest1.pp | 88 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 101 insertions(+), 2 deletions(-)
  create mode 100644 tests/test/tinlnest1.pp
 
 diff --git a/compiler/ncgld.pas b/compiler/ncgld.pas
@@ -55,10 +55,10 @@ index edcfa257..e4730021 100644
  
 diff --git a/tests/test/tinlnest1.pp b/tests/test/tinlnest1.pp
 new file mode 100644
-index 00000000..d7adbaea
+index 00000000..30b6f4e5
 --- /dev/null
 +++ b/tests/test/tinlnest1.pp
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,88 @@
 +{ A nested inline routine inlined into the routine that declares it reads
 +  that routine's parameters where that routine itself reads them. On aarch64
 +  and mips the frame pointer the inlined code loaded was sp, while the
@@ -117,7 +117,10 @@ index 00000000..d7adbaea
 +
 +begin
 +  Local := A1;
-+  Result := Mid(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Dest);
++  { other values and another buffer than Outer2's, so that reading one frame's
++    parameter from the other frame shows }
++  Result := Mid(A1 + 10, A2 + 10, A3 + 10, A4 + 10, A5 + 10, A6 + 10, A7 + 10,
++    A8 + 10, A9 + 10, A10 + 900, Dest + 4);
 +end;
 +
 +var
@@ -134,10 +137,12 @@ index 00000000..d7adbaea
 +    halt(2);
 +  end;
 +  R := Outer2(1, 2, 3, 4, 5, 6, 7, 8, 9, 100, @Buf[0], Count);
-+  if (R <> 145) or (Count <> 4) or (Buf[2] <> 245) or (Buf[3] <> 246) then
++  { Mid's Put writes MidDest[2] = Buf[6] and Dest[3] = Buf[3] }
++  if (R <> 1135) or (Count <> 4) or (Buf[2] <> 0) or (Buf[3] <> 1236) or
++    (Buf[6] <> 2135) then
 +  begin
-+    writeln('Outer2: ', R, ', count ', Count, ', ', Buf[2], ', ', Buf[3],
-+      '; expected 145, 4, 245, 246');
++    writeln('Outer2: ', R, ', count ', Count, ', ', Buf[2], ', ', Buf[3], ', ',
++      Buf[6], '; expected 1135, 4, 0, 1236, 2135');
 +    halt(3);
 +  end;
 +  writeln('ok');

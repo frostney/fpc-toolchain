@@ -14,7 +14,9 @@
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
 # For each target in the build's SMOKE_NESTINL (its toolchain.conf), the row <target>:nestinl builds
 # smoke-nestinl.pas, a nested inline routine reading its parent's stack-passed parameters, wherever the hello world
-# links, and runs it wherever the hello world runs.
+# links, and runs it wherever the hello world runs. check-smoke.sh fails the row on any compile, link or run
+# failure, whatever the target's class; with --emulators, on the host's own target the row fails when it did not
+# run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -114,8 +116,13 @@ for td in "$units"/*/; do
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
-  # the nested inline check: built where hello links, run where it ran
-  if [ "$l" = ok ] && case ",$nestinl," in *",$t,"*) true ;; *) false ;; esac; then
+  # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
+  innest=0; case ",$nestinl," in *",$t,"*) innest=1 ;; esac
+  if [ $innest = 1 ] && [ $emu = 1 ] && [ "$l" != ok ] && [ "$t" = "$hostcpu-$hostos" ]; then
+    printf '%s\t-\t-\tFAIL\t%s\n' "$t:nestinl" "not run: the host's hello world did not link" >> "$out/smoke.tsv"
+    printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" - - FAIL "not run: the host's hello world did not link" >&2
+  fi
+  if [ $innest = 1 ] && [ "$l" = ok ]; then
     nr=-; nd=
     cp "$here/smoke-nestinl.pas" "$d/nestinl.pas"
     if ! (cd "$d" && $fpc "${opts[@]}" -Cn nestinl.pas > nestinl.log 2>&1); then
@@ -130,6 +137,8 @@ for td in "$units"/*/; do
         else nr=FAIL; fi
         nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
       elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
+      if [ $emu = 1 ] && [ "$t" = "$hostcpu-$hostos" ] && [ "$nr" != ok ] && [ "$nr" != FAIL ]; then
+        nr=FAIL; nd="not run: the host's hello world did not run"; fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >> "$out/smoke.tsv"
     printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >&2
