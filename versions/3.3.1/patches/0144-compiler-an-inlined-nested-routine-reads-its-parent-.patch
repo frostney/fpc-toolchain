@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 29 Nov 2026 20:28:09 +0000
+Subject: [PATCH 144/144] compiler: an inlined nested routine reads its
+ parent's variables where the parent does
+
+A nested routine that reads a local or parameter of its parent loads the
+parent's frame pointer (a loadparentfp node) and adds the variable's
+offset to it (tcgloadnode.generate_nested_access). Inlined into that
+parent, the node loads the current routine's frame pointer, and the
+offset is applied to it whatever register the variable's location is
+based on. On aarch64 and mips the frame pointer is sp, while parameters
+passed on the stack are addressed from x29 or fp, so the inlined code
+read other slots of the frame: on aarch64 the parameters at x29+16 and
+x29+24 were read from sp+16 and sp+24, on mipsel from the saved fp and
+ra. A variable of the current routine now takes its own location, as the
+routine's own code does.
+
+tests/test/tinlnest1.pp reads stack-passed parameters from an inlined
+nested routine, one and two levels deep.
+---
+ compiler/ncgld.pas      | 15 +++++++-
+ tests/test/tinlnest1.pp | 83 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 96 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tinlnest1.pp
+
+diff --git a/compiler/ncgld.pas b/compiler/ncgld.pas
+index edcfa257..e4730021 100644
+--- a/compiler/ncgld.pas
++++ b/compiler/ncgld.pas
+@@ -245,11 +245,22 @@ implementation
+         { parameter declared as tsym to reduce interface unit dependencies }
+         lvs: tabstractnormalvarsym absolute vs;
+       begin
++        if lvs.localloc.loc<>LOC_REFERENCE then
++          internalerror(200409241);
++        { A nested routine inlined into the routine that declares the variable:
++          the variable is a local or parameter of the current routine, so it is
++          accessed where the current routine accesses it. That is not always
++          relative to the frame pointer the parentfp node loads: on aarch64 and
++          mips that is sp, while the parameters passed on the stack are
++          addressed from x29 or fp. }
++        if symtable.symtablelevel=current_procinfo.procdef.parast.symtablelevel then
++          begin
++            location.reference:=lvs.localloc.reference;
++            exit;
++          end;
+         secondpass(left);
+         if not(left.location.loc in [LOC_REGISTER,LOC_CREGISTER]) then
+           internalerror(200309286);
+-        if lvs.localloc.loc<>LOC_REFERENCE then
+-          internalerror(200409241);
+         hlcg.reference_reset_base(location.reference,left.resultdef,left.location.register,lvs.localloc.reference.offset,ctempposinvalid,lvs.localloc.reference.alignment,lvs.localloc.reference.volatility);
+       end;
+ 
+diff --git a/tests/test/tinlnest1.pp b/tests/test/tinlnest1.pp
+new file mode 100644
+index 00000000..d7adbaea
+--- /dev/null
++++ b/tests/test/tinlnest1.pp
+@@ -0,0 +1,83 @@
++{ A nested inline routine inlined into the routine that declares it reads
++  that routine's parameters where that routine itself reads them. On aarch64
++  and mips the frame pointer the inlined code loaded was sp, while the
++  parameters passed on the stack are addressed from x29 or fp, so the inlined
++  code read other slots of the frame (tcgloadnode.generate_nested_access).
++  Ten Int64 parameters fill the integer argument registers of aarch64 and
++  mips, so the ones after them are passed on the stack. }
++{$mode objfpc}
++{$inline on}
++{$pointermath on}
++
++program tinlnest1;
++
++function Outer(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10: Int64; Dest: PInt64;
++  var Count: Int64): Boolean;
++var
++  Local: Int64;
++
++  procedure Put(W: Int64); inline;
++  begin
++    Dest[Count] := W;
++    Inc(Count);
++  end;
++
++begin
++  Local := A1 + A2 + A3 + A4 + A5 + A6 + A7 + A8 + A9 + A10;
++  Put(Local);
++  Put(A10);
++  Result := True;
++end;
++
++{ two levels: a routine nested in a nested routine, inlined into it, reads
++  the stack-passed parameters of both }
++function Outer2(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10: Int64; Dest: PInt64;
++  var Count: Int64): Int64;
++var
++  Local: Int64;
++
++  function Mid(B1, B2, B3, B4, B5, B6, B7, B8, B9, B10: Int64;
++    MidDest: PInt64): Int64;
++  var
++    MidLocal: Int64;
++
++    procedure Put(W: Int64); inline;
++    begin
++      MidDest[Count] := W + B10;
++      Dest[Count + 1] := A10 + Local + MidLocal;
++      Inc(Count, 2);
++    end;
++
++  begin
++    MidLocal := B1 + B2 + B3 + B4 + B5 + B6 + B7 + B8 + B9 + B10;
++    Put(MidLocal);
++    Result := MidLocal;
++  end;
++
++begin
++  Local := A1;
++  Result := Mid(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, Dest);
++end;
++
++var
++  Buf: array[0..7] of Int64;
++  Count, R: Int64;
++begin
++  FillChar(Buf, SizeOf(Buf), 0);
++  Count := 0;
++  if not Outer(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, @Buf[0], Count) then
++    halt(1);
++  if (Count <> 2) or (Buf[0] <> 55) or (Buf[1] <> 10) then
++  begin
++    writeln('Outer: count ', Count, ', ', Buf[0], ', ', Buf[1], '; expected 2, 55, 10');
++    halt(2);
++  end;
++  R := Outer2(1, 2, 3, 4, 5, 6, 7, 8, 9, 100, @Buf[0], Count);
++  if (R <> 145) or (Count <> 4) or (Buf[2] <> 245) or (Buf[3] <> 246) then
++  begin
++    writeln('Outer2: ', R, ', count ', Count, ', ', Buf[2], ', ', Buf[3],
++      '; expected 145, 4, 245, 246');
++    halt(3);
++  end;
++  writeln('ok');
++end.

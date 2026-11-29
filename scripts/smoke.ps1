@@ -8,6 +8,9 @@
   Compile-only (-Cn) for embedded/freertos targets and for targets whose class is sdk or that need an Apple SDK.
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
+  For each target in the build's SMOKE_NESTINL (toolchain.conf), the row <target>:nestinl builds
+  smoke-nestinl.pas (a nested inline routine reading its parent's stack-passed parameters) where the hello world
+  links, and runs it where the hello world runs.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -23,6 +26,7 @@ foreach ($l in Get-Content (Join-Path $Tree 'share\fpc-toolchain\targets.tsv')) 
 }
 $conf = Get-Content (Join-Path $Tree 'share\fpc-toolchain\toolchain.conf')
 $req = (($conf | Select-String '^SMOKE_REQUIRE_RUN=(.*)$').Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
+$nestinl = (($conf | Select-String '^SMOKE_NESTINL=(.*)$').Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
 $hello = "program hello; begin writeln('hello from ', {`$I %FPCTARGETCPU%}, '-', {`$I %FPCTARGETOS%}); end."
 $unit = "unit hellounit; interface function Greeting: string; implementation function Greeting: string; begin Greeting := 'hello'; end; end."
 $unitdir = @{}
@@ -68,6 +72,25 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   if ($c -eq 'FAIL' -or $r -eq 'FAIL' -or ($lk -eq 'FAIL' -and $cls[$t] -in @('internal', 'binutils')) -or ($t -in $req -and $r -ne 'ok')) { $bad = $true }
   $rows += "$t`t$c`t$lk`t$r`t$detail"
   Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f $t, $c, $lk, $r, $detail)
+  # the nested inline check: built where hello links, run where it ran
+  if ($lk -eq 'ok' -and $t -in $nestinl) {
+    Copy-Item (Join-Path $PSScriptRoot 'smoke-nestinl.pas') (Join-Path $o 'nestinl.pas')
+    Push-Location $o
+    & $Fpc @opts 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
+    $nc = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
+    Pop-Location
+    $nl = '-'; $nr = '-'; $nd = ''
+    if ($nc -eq 'ok') {
+      $nl = 'ok'
+      if ($r -eq 'ok') {
+        $nexe = Join-Path $o 'nestinl.exe'
+        $nd = (& $nexe) -join ' '; $nr = if ($nd -match 'nestinl ok') { 'ok' } else { 'FAIL' }
+      } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
+    } else { $nd = (Select-String -Path (Join-Path $o 'nestinl.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
+    if ($nc -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
+    $rows += "${t}:nestinl`t$nc`t$nl`t$nr`t$nd"
+    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", $nc, $nl, $nr, $nd)
+  }
 }
 $rows | Set-Content (Join-Path $Out 'smoke.tsv')
 if ($bad) { Write-Error 'smoke failed'; exit 1 }

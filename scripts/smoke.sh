@@ -12,7 +12,11 @@
 # On a Linux host, the row <host>:threads (selectable with --targets) builds a program with threadvars and a
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
+# For each target in the build's SMOKE_NESTINL (its toolchain.conf), the row <target>:nestinl builds
+# smoke-nestinl.pas, a nested inline routine reading its parent's stack-passed parameters, wherever the hello world
+# links, and runs it wherever the hello world runs.
 set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 
 fpc='' out='' only='' emu=0
 while [ $# -gt 0 ]; do
@@ -35,6 +39,7 @@ units=$tree/lib/fpc/$ver/units
 [ -d "$units" ] || units=$tree/units
 tsv=$tree/share/fpc-toolchain/targets.tsv
 field() { awk -F'\t' -v t="$1" -v c="$2" '$0 !~ /^#/ && $1==t {print $c; exit}' "$tsv"; }
+nestinl=$(sed -n 's/^SMOKE_NESTINL=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 
 hostcpu=$($fpc -iSP); hostos=$($fpc -iSO)
 cat > "$out/hellounit.pas" <<'EOF'
@@ -84,9 +89,9 @@ for td in "$units"/*/; do
   elif [ $c = FAIL ]; then
     detail=$(grep -m1 -iE 'error|fatal' "$d/compile.log" | cut -c1-120)
   fi
+  runner=
   if [ $emu = 1 ] && [ "$l" = ok ]; then
     exe=$(ls "$d"/hello "$d"/hello.exe "$d"/hello.wasm 2>/dev/null | head -n 1)
-    runner=
     if [ "$cpu" = "$hostcpu" ] && [ "$os" = "$hostos" ]; then runner=
     else
       case $os in
@@ -109,6 +114,24 @@ for td in "$units"/*/; do
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+  # the nested inline check: built where hello links, run where it ran
+  if [ "$l" = ok ] && case ",$nestinl," in *",$t,"*) true ;; *) false ;; esac; then
+    nr=-; nd=
+    cp "$here/smoke-nestinl.pas" "$d/nestinl.pas"
+    if (cd "$d" && $fpc "${opts[@]}" nestinl.pas > nestinl.log 2>&1); then nc=ok; nl=ok
+      if [ "$r" = ok ]; then
+        nexe=$(ls "$d"/nestinl "$d"/nestinl.exe 2>/dev/null | head -n 1)
+        to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
+        if ntxt=$(cd "$d" && WINEDEBUG=-all $to $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "nestinl ok"; then nr=ok
+        else nr=FAIL; fi
+        nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
+      elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
+    else
+      nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >> "$out/smoke.tsv"
+    printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >&2
+  fi
 done
 
 # threadvars in a program and in a library it loads, on the host itself (Linux; threads need libc); --targets
