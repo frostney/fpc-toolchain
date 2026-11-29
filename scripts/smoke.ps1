@@ -11,7 +11,7 @@
   For each target in the build's SMOKE_NESTINL (toolchain.conf), the row <target>:nestinl builds
   smoke-nestinl.pas (a nested inline routine reading its parent's stack-passed parameters) where the hello world
   links, and runs it where the hello world runs. The row fails on any compile, link or run failure, whatever the
-  target's class, and on the host's own target it fails when it did not run.
+  target's class, and the host's own target fails when its row is missing or did not run.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -74,11 +74,6 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   $rows += "$t`t$c`t$lk`t$r`t$detail"
   Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f $t, $c, $lk, $r, $detail)
   # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
-  if ($t -in $nestinl -and $lk -ne 'ok' -and $t -eq $HostId) {
-    $bad = $true
-    $rows += "${t}:nestinl`t-`t-`tFAIL`tnot run: the host's hello world did not link"
-    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", '-', '-', 'FAIL', "not run: the host's hello world did not link")
-  }
   if ($lk -eq 'ok' -and $t -in $nestinl) {
     Copy-Item (Join-Path $PSScriptRoot 'smoke-nestinl.pas') (Join-Path $o 'nestinl.pas')
     Push-Location $o
@@ -102,6 +97,12 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $rows += "${t}:nestinl`t$nc`t$nl`t$nr`t$nd"
     Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", $nc, $nl, $nr, $nd)
   }
+}
+# the host's own target in SMOKE_NESTINL must have its row, even when its units or its hello world were missing
+if ($HostId -in $nestinl -and -not ($rows | Where-Object { $_ -like "${HostId}:nestinl`t*" })) {
+  $bad = $true
+  $rows += "${HostId}:nestinl`t-`t-`tFAIL`tnot run: no hello world of the host's own target linked"
+  Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${HostId}:nestinl", '-', '-', 'FAIL', "not run: no hello world of the host's own target linked")
 }
 $rows | Set-Content (Join-Path $Out 'smoke.tsv')
 if ($bad) { Write-Error 'smoke failed'; exit 1 }

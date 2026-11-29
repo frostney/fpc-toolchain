@@ -15,8 +15,8 @@
 # For each target in the build's SMOKE_NESTINL (its toolchain.conf), the row <target>:nestinl builds
 # smoke-nestinl.pas, a nested inline routine reading its parent's stack-passed parameters, wherever the hello world
 # links, and runs it wherever the hello world runs. check-smoke.sh fails the row on any compile, link or run
-# failure, whatever the target's class; with --emulators, on the host's own target the row fails when it did not
-# run.
+# failure, whatever the target's class; with --emulators, the host's own target fails when its row is missing or
+# did not run.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -118,10 +118,6 @@ for td in "$units"/*/; do
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
   # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
   innest=0; case ",$nestinl," in *",$t,"*) innest=1 ;; esac
-  if [ $innest = 1 ] && [ $emu = 1 ] && [ "$l" != ok ] && [ "$t" = "$hostcpu-$hostos" ]; then
-    printf '%s\t-\t-\tFAIL\t%s\n' "$t:nestinl" "not run: the host's hello world did not link" >> "$out/smoke.tsv"
-    printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" - - FAIL "not run: the host's hello world did not link" >&2
-  fi
   if [ $innest = 1 ] && [ "$l" = ok ]; then
     nr=-; nd=
     cp "$here/smoke-nestinl.pas" "$d/nestinl.pas"
@@ -144,6 +140,16 @@ for td in "$units"/*/; do
     printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >&2
   fi
 done
+
+# with --emulators, the host's own target in SMOKE_NESTINL must have its row, even when its units or its hello world
+# were missing
+ht="$hostcpu-$hostos"
+if [ $emu = 1 ] && case ",$nestinl," in *",$ht,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$ht,"*) true ;; *) false ;; esac; } &&
+   ! grep -q "^$ht:nestinl	" "$out/smoke.tsv"; then
+  printf '%s\t-\t-\tFAIL\t%s\n' "$ht:nestinl" "not run: no hello world of the host's own target linked" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$ht:nestinl" - - FAIL "not run: no hello world of the host's own target linked" >&2
+fi
 
 # threadvars in a program and in a library it loads, on the host itself (Linux; threads need libc); --targets
 # selects it by its row name, <host>:threads
