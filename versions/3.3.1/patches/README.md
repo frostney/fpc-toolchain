@@ -127,19 +127,21 @@ it; other masks never became `test $-1`. The test now stays unless both instruct
 (`tests/test/opt/ttestsize1.pp` at `-O1`, `ttestsize2.pp` at `-O4`). Upstream main has the same rule; FPC 3.2.4
 compiles these cases correctly. The smoke row `<target>:testsize` (`SMOKE_TESTSIZE`) runs the case on x86_64
 and i386.
-0146 fixes how the body of an inlined routine treats an exit statement of the routine it is inlined into
-(`tcgblocknode.pass_generate_code`, `compiler/ncgbas.pas`). That body is a block with an exit label of its own, and
-the block removed `fc_exit` from the flow control flags, since its own exit statements are not exits of the parent.
-That also hid the exit statements of the parent before the block. `maybe_change_load_node_reg` (`hlcgobj.pas`) moves
-the parent's function result to another register only while `fc_exit` is clear, because an exit taken earlier
-returns the result from where it was. Inside the block it moved it: given the result as a value parameter, an
-inlined routine moved it to a new register, and an exit before the call returned what that register held, the
-caller's value in a callee-saved register on x86_64 and i386, a stack slot never written on x86_64-darwin (`-O2` and
-above, or the register variable switch on its own). The block now keeps `fc_exit` as it finds it; its own exit
-statements still set it and leave it there only until the block ends (`tests/test/tinlexit1.pp`, and
-`tinlexit2.pp`, the program of FPC issue #41558, which is this defect). Upstream main and FPC 3.2.4 have the same
-code, and 3.2.4 compiles `tinlexit1.pp` (without `noinline`, which it rejects there) the same wrong way. The smoke
-row `<target>:inlexit` (`SMOKE_INLEXIT`) runs both cases on x86_64 and i386.
+0146 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg`
+(`hlcgobj.pas`) moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp`
+(`ncgld.pas`) moves one to another temp. For the function result they did so only while `fc_exit` was clear in the
+flow control flags, since an exit taken earlier returns the result from where it was. But the body of an inlined
+routine (a block with an exit label of its own, `tcgblocknode`) and a finally block (`tcgtryfinallynode`) start
+with flags without the `fc_exit` of the exit statements before them. So given the result as a value parameter, an
+inlined routine moved it to a new register, in the open or in a finally block, and an exit before it returned what
+that register held: the caller's value in a callee-saved register on x86_64 and i386, a stack slot never written
+on x86_64-darwin (`-O2` and above, or the register variable switch on its own). `tprocinfo.exitgenerated` now
+records that an exit statement of the procedure, or of a routine inlined into it, was generated, and stays set;
+those two moves test it for the function result and for an inlined function's result temp, instead of `fc_exit`
+(`tests/test/tinlexit1.pp`, and `tinlexit2.pp`, the program of FPC issue #41558, which is this defect). Compiling
+the compiler's own 251 units changes 4 to 8 of them, by 4 or 5 instructions in all. Upstream main and FPC 3.2.4
+have the same code, and 3.2.4 compiles `tinlexit1.pp`'s first case (without `noinline`, which it rejects there)
+the same wrong way. The smoke row `<target>:inlexit` (`SMOKE_INLEXIT`) runs the cases on x86_64 and i386.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
