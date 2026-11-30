@@ -9,14 +9,14 @@ program testsize;
 
 type
   TRec = record
-    Pad, Count: Integer;
+    Pad, Count: LongInt;
   end;
 
 var
-  Hits, Failures: Integer;
-  GI: Integer;
+  Hits, Failures: LongInt;
+  GI: LongInt;
 
-procedure Check(const What: string; Expected: Integer);
+procedure Check(const What: string; Expected: LongInt);
 begin
   if Hits <> Expected then
   begin
@@ -26,9 +26,9 @@ begin
   Hits := 0;
 end;
 
-procedure LocalByte(N: Integer);
+procedure LocalByte(N: LongInt);
 var
-  I: Integer;
+  I: LongInt;
 begin
   I := 0;
   while I < N do
@@ -39,9 +39,9 @@ begin
   end;
 end;
 
-procedure LocalWord(N: Integer);
+procedure LocalWord(N: LongInt);
 var
-  I: Integer;
+  I: LongInt;
 begin
   I := 0;
   while I < N do
@@ -52,7 +52,7 @@ begin
   end;
 end;
 
-procedure LocalDec(N: Integer);
+procedure LocalDec(N: LongInt);
 var
   I: Int64;
 begin
@@ -65,7 +65,7 @@ begin
   end;
 end;
 
-procedure RecordField(N: Integer);
+procedure RecordField(N: LongInt);
 var
   R: TRec;
 begin
@@ -79,7 +79,7 @@ begin
   end;
 end;
 
-procedure Global(N: Integer);
+procedure Global(N: LongInt);
 begin
   GI := 0;
   while GI < N do
