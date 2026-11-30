@@ -9,10 +9,11 @@
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
   Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE): it is built with the options of its
-  `{ %OPT=... }` first line, if it has one, where the hello world links, and run where the hello world runs, and
-  must print "<name> ok". The row fails on any compile, link or run failure, whatever the target's class, and the
-  host's own target fails when its row is missing or did not run. A build without the key gets no row.
+  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT): it is built with the
+  options of its `{ %OPT=... }` first line, if it has one, where the hello world links, and run where the hello
+  world runs, and must print "<name> ok". The row fails on any compile, link or run failure, whatever the target's
+  class, and the host's own target fails when its row is missing or did not run. A build without the key gets no
+  row.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -27,13 +28,17 @@ foreach ($l in Get-Content (Join-Path $Tree 'share\fpc-toolchain\targets.tsv')) 
   $f = $l -split "`t"; if ($f.Count -ge 5) { $cls[$f[0]] = $f[1]; $margs[$f[0]] = $f[4] }
 }
 $conf = Get-Content (Join-Path $Tree 'share\fpc-toolchain\toolchain.conf')
-$req = (($conf | Select-String '^SMOKE_REQUIRE_RUN=(.*)$').Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
+# the comma list of a toolchain.conf key, empty when the build does not set it: Select-String emits no match then,
+# while piping its (null) .Matches would run ForEach-Object once with $null
+function ConfList([string]$Key) {
+  @($conf | Select-String "^$Key=(.*)$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -split ',' | Where-Object { $_ }
+}
+$req = ConfList 'SMOKE_REQUIRE_RUN'
 # the check programs and their targets
 $checks = [ordered]@{}
 foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {
   $n = $f.BaseName.Substring(6)
-  $key = 'SMOKE_' + $n.ToUpperInvariant()
-  $tl = (($conf | Select-String "^$key=(.*)$").Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
+  $tl = ConfList ('SMOKE_' + $n.ToUpperInvariant())
   if ($tl) { $checks[$n] = @($tl) }
 }
 $hello = "program hello; begin writeln('hello from ', {`$I %FPCTARGETCPU%}, '-', {`$I %FPCTARGETOS%}); end."

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 25 Nov 2026 19:59:25 +0000
-Subject: [PATCH 143/146] tinlsse1: run only on an i386 CPU with SSE2
+Subject: [PATCH 143/147] tinlsse1: run only on an i386 CPU with SSE2
 
 The test compiles its floating-point code for SSE2 on i386. On a CPU
 without SSE2 it now exits 0 before the first such instruction, as

@@ -150,7 +150,7 @@ Notes:
 
 - Bootstrap: official FPC 3.2.2 binaries, sha256-pinned in `bootstrap.sh`.
   On aarch64 they pass or return a set of 9 to 15 bytes in one register and drop the rest, so the 3.3.1
-  compiler sources neither pass such a set by value or by const nor return one (patch 0146).
+  compiler sources neither pass such a set by value or by const nor return one (patch 0147).
   The native step fails unless the compiler cycle reports ppc2 and ppc3 equal: when ppc1, which the bootstrap
   builds, compiles the compiler differently from ppc2, `make cycle` only adds a stage, and such a miscompiled ppc1
   had shown only as an intermittent internal error.
@@ -160,11 +160,12 @@ Notes:
   `SMOKE_REQUIRE_RUN` targets must run (3.3.1: `wasm32-wasip1` under wasmtime). Each check program
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
-  runs (row `<target>:<name>`, which must print `<name> ok`). 3.3.1 has two: `nestinl` (aarch64 and mips), a
-  nested inline routine reading its parent's stack-passed parameters (patch 0144), and `testsize` (x86_64 and
-  i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145). Such a row fails on any
-  compile, link or run failure, whatever the target's class, and the host's own target fails when its row is
-  missing or did not run.
+  runs (row `<target>:<name>`, which must print `<name> ok`). 3.3.1 has three: `nestinl` (aarch64 and mips), a
+  nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64 and i386, at
+  `-O1`), a test of a counter's low byte right after its increment (patch 0145); and `inlexit` (x86_64 and i386, at
+  `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function result (patch
+  0146). Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own
+  target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   weekly and on demand.
 

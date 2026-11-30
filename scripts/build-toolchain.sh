@@ -168,7 +168,7 @@ step_native() {
   local t0; t0=$(date +%s)
   (cd "$tree" && run_make "$lf" all FPC="$bootstrap" -j"$jobs" FPMAKEOPT="-T $jobs")
   # ppc1, which the bootstrap builds, must compile ppc2 as ppc2 compiles ppc3. When they differ, `make cycle` only
-  # adds a stage, and a miscompiled ppc1 goes unnoticed until it crashes (3.2.2 on aarch64, patch 0146 of 3.3.1).
+  # adds a stage, and a miscompiled ppc1 goes unnoticed until it crashes (3.2.2 on aarch64, patch 0147 of 3.3.1).
   grep -Eq '/ppc2 and [^ ]*/ppc3 are equal$' "$lf" \
     || { echo "native: ppc2 and ppc3 differ: the bootstrap built a ppc1 that compiles the compiler differently (see $lf)" >&2; exit 1; }
   rm -rf "$stage"

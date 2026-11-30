@@ -13,9 +13,9 @@
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE): it is built with the options
-# of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
-# world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure,
+# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT): it is built with
+# the options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the
+# hello world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure,
 # whatever the target's class; with --emulators, the host's own target fails when its row is missing or did not
 # run. A build without the key, such as 3.2.4, gets no row.
 set -uo pipefail

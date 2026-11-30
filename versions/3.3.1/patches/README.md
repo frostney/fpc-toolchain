@@ -127,7 +127,23 @@ it; other masks never became `test $-1`. The test now stays unless both instruct
 (`tests/test/opt/ttestsize1.pp` at `-O1`, `ttestsize2.pp` at `-O4`). Upstream main has the same rule; FPC 3.2.4
 compiles these cases correctly. The smoke row `<target>:testsize` (`SMOKE_TESTSIZE`) runs the case on x86_64
 and i386.
-0146 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
+0146 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg`
+(`hlcgobj.pas`) moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp`
+(`ncgld.pas`) moves one to another temp. For the function result they did so only while `fc_exit` was clear in the
+flow control flags, since an exit taken earlier returns the result from where it was. But the body of an inlined
+routine (a block with an exit label of its own, `tcgblocknode`) and a finally block (`tcgtryfinallynode`) start
+with flags without the `fc_exit` of the exit statements before them. So given the result as a value parameter, an
+inlined routine moved it to a new register, in the open or in a finally block, and an exit before it returned what
+that register held: the caller's value in a callee-saved register on x86_64 and i386, a stack slot never written
+on x86_64-darwin (`-O2` and above, or the register variable switch on its own). `tprocinfo.exitgenerated` now
+records that an exit statement of the procedure, or of a routine inlined into it, was generated, and stays set;
+those two moves test it for the function result and for an inlined function's result temp, instead of `fc_exit`;
+`maybechangetemp` did not test an inlined function's result temp in memory at all, and now leaves it in place too
+(`tests/test/tinlexit1.pp`, and `tinlexit2.pp`, the program of FPC issue #41558, which is this defect). Compiling
+the compiler's own 251 units changes 4 to 8 of them, by 4 or 5 instructions in all. Upstream main and FPC 3.2.4
+have the same code, and 3.2.4 compiles `tinlexit1.pp`'s first case (without `noinline`, which it rejects there)
+the same wrong way. The smoke row `<target>:inlexit` (`SMOKE_INLEXIT`) runs the cases on x86_64 and i386.
+0147 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
 reference (`constref`). With `{$PACKSET 1}` that set of 77 node types has 10 bytes, and FPC 3.2.2 for aarch64 passes
 a set of 9 to 15 bytes by value or by const in one register, so caller and callee kept only its first 8 bytes. ppc1,
 which the 3.2.2 bootstrap builds, then read the bits of the node types 64 and up (`tempcreaten`, `temprefn`,
