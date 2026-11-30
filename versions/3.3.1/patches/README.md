@@ -116,7 +116,18 @@ the frame, so the inlined code read the right slot there; the x86_64 RTL assembl
 RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main
 have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`). The
 smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
-0145 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
+0145 fixes trunk's x86 peephole rule OpTest/Or2Op (`PostPeepholeOptTestOr`, `compiler/x86/aoptx86.pas`), which
+removes `test %y,%y` or `test $-1,%y` after an instruction that wrote `%y` and already set the zero flag for it. It
+compared the two operands with `OpsEqual`, which takes a register's size from the register but compares a reference
+without its size, so after `addl $1,-12(%rbp)` it also removed `testb $-1,-12(%rbp)`, and the branch tested the
+32-bit sum instead of its low byte. MovAndTest2Test (`OptPass1Mov`) makes that `testb` from `mov`, `and $255` and
+`test`, and `OptPass1Test` turns `$255` into `$-1`, so `Inc(I); if (I and 255) = 0` held only when `I` wrapped to 0:
+at `-O1` for a local, at every level for a global or a field, on x86_64 and i386. The masks `$FF` and `$FFFF` did
+it; other masks never became `test $-1`. The test now stays unless both instructions have the same size
+(`tests/test/opt/ttestsize1.pp` at `-O1`, `ttestsize2.pp` at `-O4`). Upstream main has the same rule; FPC 3.2.4
+compiles these cases correctly. The smoke row `<target>:testsize` (`SMOKE_TESTSIZE`) runs the case on x86_64
+and i386.
+0146 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
 reference (`constref`). With `{$PACKSET 1}` that set of 77 node types has 10 bytes, and FPC 3.2.2 for aarch64 passes
 a set of 9 to 15 bytes by value or by const in one register, so caller and callee kept only its first 8 bytes. ppc1,
 which the 3.2.2 bootstrap builds, then read the bits of the node types 64 and up (`tempcreaten`, `temprefn`,

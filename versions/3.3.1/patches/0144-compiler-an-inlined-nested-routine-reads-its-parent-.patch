@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Sun, 29 Nov 2026 20:55:43 +0000
-Subject: [PATCH 144/145] compiler: an inlined nested routine reads its
+Subject: [PATCH 144/146] compiler: an inlined nested routine reads its
  parent's variables where the parent does
 
 A nested routine that reads a local or parameter of its parent loads the

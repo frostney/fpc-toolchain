@@ -12,11 +12,12 @@
 # On a Linux host, the row <host>:threads (selectable with --targets) builds a program with threadvars and a
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
-# For each target in the build's SMOKE_NESTINL (its toolchain.conf), the row <target>:nestinl builds
-# smoke-nestinl.pas, a nested inline routine reading its parent's stack-passed parameters, wherever the hello world
-# links, and runs it wherever the hello world runs. check-smoke.sh fails the row on any compile, link or run
-# failure, whatever the target's class; with --emulators, the host's own target fails when its row is missing or
-# did not run.
+# Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
+# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE): it is built with the options
+# of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
+# world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure,
+# whatever the target's class; with --emulators, the host's own target fails when its row is missing or did not
+# run. A build without the key, such as 3.2.4, gets no row.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -41,7 +42,42 @@ units=$tree/lib/fpc/$ver/units
 [ -d "$units" ] || units=$tree/units
 tsv=$tree/share/fpc-toolchain/targets.tsv
 field() { awk -F'\t' -v t="$1" -v c="$2" '$0 !~ /^#/ && $1==t {print $c; exit}' "$tsv"; }
-nestinl=$(sed -n 's/^SMOKE_NESTINL=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+# the check programs and their targets, as name=target,target,...
+checks=()
+for f in "$here"/smoke-*.pas; do
+  [ -e "$f" ] || continue
+  n=$(basename "$f" .pas); n=${n#smoke-}
+  key=SMOKE_$(echo "$n" | tr '[:lower:]' '[:upper:]')
+  tl=$(sed -n "s/^$key=//p" "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+  [ -n "$tl" ] && checks+=("$n=$tl")
+done
+
+# check_row NAME: the row <target>:NAME of the target in the loop below ($t, $d, $opts, $r, $runner): built where
+# its hello world linked, run where it ran; on the host's own target it must run
+check_row() {
+  local n=$1 f="$here/smoke-$1.pas" nc nl nr=- nd='' nexe ntxt to xo
+  xo=$(sed -n '1s/^{ %OPT=\(.*\) }$/\1/p' "$f")
+  cp "$f" "$d/$n.pas"
+  # $xo is a list of options: split it on purpose
+  # shellcheck disable=SC2086
+  if ! (cd "$d" && $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then
+    nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
+  elif ! (cd "$d" && $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then
+    nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
+  else nc=ok; nl=ok
+    if [ "$r" = ok ]; then
+      nexe=$(ls "$d/$n" "$d/$n.exe" 2>/dev/null | head -n 1)
+      to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
+      if ntxt=$(cd "$d" && WINEDEBUG=-all $to $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "$n ok"; then nr=ok
+      else nr=FAIL; fi
+      nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
+    elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
+    if [ $emu = 1 ] && [ "$t" = "$hostcpu-$hostos" ] && [ "$nr" != ok ] && [ "$nr" != FAIL ]; then
+      nr=FAIL; nd="not run: the host's hello world did not run"; fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t:$n" "$nc" "$nl" "$nr" "$nd" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:$n" "$nc" "$nl" "$nr" "$nd" >&2
+}
 
 hostcpu=$($fpc -iSP); hostos=$($fpc -iSO)
 cat > "$out/hellounit.pas" <<'EOF'
@@ -116,40 +152,24 @@ for td in "$units"/*/; do
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
-  # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
-  innest=0; case ",$nestinl," in *",$t,"*) innest=1 ;; esac
-  if [ $innest = 1 ] && [ "$l" = ok ]; then
-    nr=-; nd=
-    cp "$here/smoke-nestinl.pas" "$d/nestinl.pas"
-    if ! (cd "$d" && $fpc "${opts[@]}" -Cn nestinl.pas > nestinl.log 2>&1); then
-      nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
-    elif ! (cd "$d" && $fpc "${opts[@]}" nestinl.pas > nestinl.log 2>&1); then
-      nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/nestinl.log" | cut -c1-120)
-    else nc=ok; nl=ok
-      if [ "$r" = ok ]; then
-        nexe=$(ls "$d"/nestinl "$d"/nestinl.exe 2>/dev/null | head -n 1)
-        to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
-        if ntxt=$(cd "$d" && WINEDEBUG=-all $to $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "nestinl ok"; then nr=ok
-        else nr=FAIL; fi
-        nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
-      elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
-      if [ $emu = 1 ] && [ "$t" = "$hostcpu-$hostos" ] && [ "$nr" != ok ] && [ "$nr" != FAIL ]; then
-        nr=FAIL; nd="not run: the host's hello world did not run"; fi
-    fi
-    printf '%s\t%s\t%s\t%s\t%s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >> "$out/smoke.tsv"
-    printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t:nestinl" "$nc" "$nl" "$nr" "$nd" >&2
-  fi
+  # the check programs for this target
+  for ck in ${checks[@]+"${checks[@]}"}; do
+    case ",${ck#*=}," in *",$t,"*) [ "$l" = ok ] && check_row "${ck%%=*}" ;; esac
+  done
 done
 
-# with --emulators, the host's own target in SMOKE_NESTINL must have its row, even when its units or its hello world
-# were missing
+# with --emulators, the host's own target in a check's SMOKE_<NAME> must have its row, even when its units or its
+# hello world were missing
 ht="$hostcpu-$hostos"
-if [ $emu = 1 ] && case ",$nestinl," in *",$ht,"*) true ;; *) false ;; esac &&
-   { [ -z "$only" ] || case ",$only," in *",$ht,"*) true ;; *) false ;; esac; } &&
-   ! grep -q "^$ht:nestinl	" "$out/smoke.tsv"; then
-  printf '%s\t-\t-\tFAIL\t%s\n' "$ht:nestinl" "not run: no hello world of the host's own target linked" >> "$out/smoke.tsv"
-  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$ht:nestinl" - - FAIL "not run: no hello world of the host's own target linked" >&2
-fi
+for ck in ${checks[@]+"${checks[@]}"}; do
+  n=${ck%%=*}
+  if [ $emu = 1 ] && case ",${ck#*=}," in *",$ht,"*) true ;; *) false ;; esac &&
+     { [ -z "$only" ] || case ",$only," in *",$ht,"*) true ;; *) false ;; esac; } &&
+     ! grep -q "^$ht:$n	" "$out/smoke.tsv"; then
+    printf '%s\t-\t-\tFAIL\t%s\n' "$ht:$n" "not run: no hello world of the host's own target linked" >> "$out/smoke.tsv"
+    printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$ht:$n" - - FAIL "not run: no hello world of the host's own target linked" >&2
+  fi
+done
 
 # threadvars in a program and in a library it loads, on the host itself (Linux; threads need libc); --targets
 # selects it by its row name, <host>:threads
