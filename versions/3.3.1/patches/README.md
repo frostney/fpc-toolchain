@@ -143,6 +143,18 @@ those two moves test it for the function result and for an inlined function's re
 the compiler's own 251 units changes 4 to 8 of them, by 4 or 5 instructions in all. Upstream main and FPC 3.2.4
 have the same code, and 3.2.4 compiles `tinlexit1.pp`'s first case (without `noinline`, which it rejects there)
 the same wrong way. The smoke row `<target>:inlexit` (`SMOKE_INLEXIT`) runs the cases on x86_64 and i386.
+0147 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
+reference (`constref`). With `{$PACKSET 1}` that set of 77 node types has 10 bytes, and FPC 3.2.2 for aarch64 passes
+a set of 9 to 15 bytes by value or by const in one register, so caller and callee kept only its first 8 bytes. ppc1,
+which the 3.2.2 bootstrap builds, then read the bits of the node types 64 and up (`tempcreaten`, `temprefn`,
+`tempdeleten` and later) from whatever the stack held. The dead code removal of `tblocknode.simplify` asks whether a
+statement after an `exit`, `raise`, `break`, `continue` or `goto` creates or deletes a temp; answered no, it removed a
+temp's creation and kept its uses, and ppc1 stopped with Internal error 200108231 (`optexcregvar.pas(399,7)`) on some
+runs of the aarch64-linux cycle. The 3.2.2 bootstrap for aarch64-darwin passes these sets the same way, and both
+return a set of 9 to 15 bytes in one register too. No other parameter or function result of an aarch64 compiler is a
+set of 9 to 15 bytes (the other sets of that size are constants), and the compilers that 3.3.1 builds pass all ten
+bytes. Building 3.2.4 is not affected: its compiler is built without `{$PACKSET 1}`, so the set has 32 bytes and goes
+by reference.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

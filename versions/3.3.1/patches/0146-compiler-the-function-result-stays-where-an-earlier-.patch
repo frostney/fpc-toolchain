@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Mon, 30 Nov 2026 02:57:35 +0000
-Subject: [PATCH 146/146] compiler: the function result stays where an earlier
+Subject: [PATCH 146/147] compiler: the function result stays where an earlier
  exit returns it, also in inlined routines and finally blocks
 
 maybe_change_load_node_reg (hlcgobj.pas) moves a variable to another

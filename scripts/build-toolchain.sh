@@ -5,7 +5,8 @@
 #
 # Steps (run in order given; each is restartable):
 #   native        stamp the build identity, `make all` with the bootstrap compiler, `make install` into
-#                 WORK/stage (Unix layout: bin/, lib/fpc/<ver>/, share/)
+#                 WORK/stage (Unix layout: bin/, lib/fpc/<ver>/, share/); fails unless the compiler
+#                 cycle reports ppc2 and ppc3 equal
 #   cross         for every cross target selected (--targets): `make crossall` + `make crossinstall`
 #                 with the staged native compiler; per-target logs and WORK/cross-status.tsv
 #   compilers     cross COMPILERS only (no units) for every CPU of the selected targets, built in the
@@ -166,6 +167,10 @@ step_native() {
   log "native: make all ($host, bootstrap $("$bootstrap" -iV), -j$jobs)"
   local t0; t0=$(date +%s)
   (cd "$tree" && run_make "$lf" all FPC="$bootstrap" -j"$jobs" FPMAKEOPT="-T $jobs")
+  # ppc1, which the bootstrap builds, must compile ppc2 as ppc2 compiles ppc3. When they differ, `make cycle` only
+  # adds a stage, and a miscompiled ppc1 goes unnoticed until it crashes (3.2.2 on aarch64, patch 0147 of 3.3.1).
+  grep -Eq '/ppc2 and [^ ]*/ppc3 are equal$' "$lf" \
+    || { echo "native: ppc2 and ppc3 differ: the bootstrap built a ppc1 that compiles the compiler differently (see $lf)" >&2; exit 1; }
   rm -rf "$stage"
   (cd "$tree" && run_make "$lf" install FPC="$tree/compiler/$ppcname" INSTALL_PREFIX="$stage")
   echo "native	$host	ok	$(( $(date +%s) - t0 ))s" > "$work/native-status.tsv"
