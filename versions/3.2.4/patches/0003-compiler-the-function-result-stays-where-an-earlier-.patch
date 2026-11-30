@@ -1,0 +1,438 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 30 Nov 2026 19:37:30 +0000
+Subject: [PATCH 3/3] compiler: the function result stays where an earlier exit
+ returns it, also in inlined routines, finally blocks and constructor bodies
+
+maybe_change_load_node_reg (hlcgobj.pas) moves a variable to another
+register when it is loaded, and tcgassignmentnode.maybechangetemp
+(ncgld.pas) moves one to another temp. For the function result they did
+so only while fc_exit was clear in the flow control flags, because an
+exit taken earlier returns the result from where it was. But the body of
+an inlined routine and the body of a constructor (tcgblocknode,
+nf_block_with_exit) and a finally block (tcgtryfinallynode) start with
+flags that do not have the fc_exit of the exit statements before them.
+So given the result as a value parameter, an inlined routine moved it to
+a new register, and an exit before it returned what that register held:
+the caller's value in a callee-saved register on x86_64-linux, another
+value on i386. A class constructor compiled without implicit exceptions
+likewise moved Self for its inherited call after its own
+"if self=nil then exit", so it returned a parameter instead of nil when
+NewInstance returned nil.
+
+tprocinfo.exitgenerated records that the code generator has generated an
+exit statement of the procedure, or of a routine inlined into it, and stays
+set; the two moves test it instead of fc_exit, for the function result and
+for an inlined function's result temp. maybechangetemp now also leaves such
+a temp in place once an exit was generated, as maybe_change_load_node_reg
+already did for one in a register. FPC issue #41558 (an inline method
+called on the result after an exit returned a stale value instead of nil)
+is the same defect.
+
+This is the 3.2.4 port of fpc-toolchain's 3.3.1 patch 0146.
+
+tests/test/tinlexit1.pp, tinlexit2.pp and tinlexit3.pp.
+---
+ compiler/hlcgobj.pas    |   4 +-
+ compiler/ncgflw.pas     |   1 +
+ compiler/ncgld.pas      |   4 +-
+ compiler/procinfo.pas   |   9 +++
+ tests/test/tinlexit1.pp | 162 ++++++++++++++++++++++++++++++++++++++++
+ tests/test/tinlexit2.pp |  73 ++++++++++++++++++
+ tests/test/tinlexit3.pp |  62 +++++++++++++++
+ 7 files changed, 312 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test/tinlexit1.pp
+ create mode 100644 tests/test/tinlexit2.pp
+ create mode 100644 tests/test/tinlexit3.pp
+
+diff --git a/compiler/hlcgobj.pas b/compiler/hlcgobj.pas
+index 939ed34f..2e4d3ede 100644
+--- a/compiler/hlcgobj.pas
++++ b/compiler/hlcgobj.pas
+@@ -4453,7 +4453,7 @@ implementation
+       rr: preplaceregrec absolute para;
+     begin
+       result := fen_false;
+-      if (nf_is_funcret in n.flags) and (fc_exit in flowcontrol) then
++      if (nf_is_funcret in n.flags) and current_procinfo.exitgenerated then
+         exit;
+       case n.nodetype of
+         loadn:
+@@ -4462,7 +4462,7 @@ implementation
+                (tabstractvarsym(tloadnode(n).symtableentry).varoptions * [vo_is_dll_var, vo_is_thread_var] = []) and
+                not assigned(tloadnode(n).left) and
+                ((tloadnode(n).symtableentry <> rr^.ressym) or
+-                not(fc_exit in flowcontrol)
++                not current_procinfo.exitgenerated
+                ) and
+                (tabstractnormalvarsym(tloadnode(n).symtableentry).localloc.loc in [LOC_CREGISTER,LOC_CFPUREGISTER,LOC_CMMXREGISTER,LOC_CMMREGISTER]) and
+                (tabstractnormalvarsym(tloadnode(n).symtableentry).localloc.register = rr^.old) then
+diff --git a/compiler/ncgflw.pas b/compiler/ncgflw.pas
+index 66a65e50..fcad34f4 100644
+--- a/compiler/ncgflw.pas
++++ b/compiler/ncgflw.pas
+@@ -416,6 +416,7 @@ implementation
+          if fc_no_direct_exit in flowcontrol then
+            include(flowcontrol,fc_gotolabel);
+          include(flowcontrol,fc_exit);
++         current_procinfo.exitgenerated:=true;
+          if assigned(left) then
+            secondpass(left);
+ 
+diff --git a/compiler/ncgld.pas b/compiler/ncgld.pas
+index a1ca28fb..4d8da746 100644
+--- a/compiler/ncgld.pas
++++ b/compiler/ncgld.pas
+@@ -106,7 +106,7 @@ implementation
+                  { not function result, or no exit in function }
+                  (((tloadnode(n).symtableentry <> rr^.ressym) and
+                    not(vo_is_funcret in tabstractvarsym(tloadnode(n).symtableentry).varoptions)) or
+-                  not(fc_exit in flowcontrol)) and
++                  not current_procinfo.exitgenerated) and
+                  { stored in memory... }
+                  (tabstractnormalvarsym(tloadnode(n).symtableentry).localloc.loc in [LOC_REFERENCE]) and
+                  { ... at the place we are looking for }
+@@ -124,6 +124,8 @@ implementation
+           temprefn:
+             begin
+               if (ti_valid in ttemprefnode(n).tempflags) and
++                 { not an inlined function's result, or no exit before }
++                 not((nf_is_funcret in n.flags) and current_procinfo.exitgenerated) and
+                  { memory temp... }
+                  (ttemprefnode(n).tempinfo^.location.loc in [LOC_REFERENCE]) and
+                  { ... at the place we are looking for }
+diff --git a/compiler/procinfo.pas b/compiler/procinfo.pas
+index a6c9a00d..4873817b 100644
+--- a/compiler/procinfo.pas
++++ b/compiler/procinfo.pas
+@@ -138,6 +138,15 @@ unit procinfo;
+             need to be checked explicitly like on RISC-V or certain ARM architectures }
+           FPUExceptionCheckNeeded : Boolean;
+ 
++          { the code generator has generated an exit statement of this
++            procedure, or of a routine inlined into it, earlier in the code.
++            Unlike fc_exit in flowcontrol, which a block such as an inlined
++            routine's body or a finally block starts without, it stays set:
++            the function result must then stay where such an exit returns it
++            from (thlcgobj.maybe_change_load_node_reg,
++            tcgassignmentnode.maybechangetemp) }
++          exitgenerated : boolean;
++
+           constructor create(aparent:tprocinfo);virtual;
+           destructor destroy;override;
+ 
+diff --git a/tests/test/tinlexit1.pp b/tests/test/tinlexit1.pp
+new file mode 100644
+index 00000000..ea014ffd
+--- /dev/null
++++ b/tests/test/tinlexit1.pp
+@@ -0,0 +1,162 @@
++{ %OPT=-O2 }
++{ An exit statement of a function, taken while its result is in one register,
++  returns that register, also when code after the exit gives the result to an
++  inlined routine as a value parameter, in the open (T1) or in a finally block
++  (T2). maybe_change_load_node_reg (hlcgobj.pas) moves the result to a new
++  register only while no exit was generated before, and it read that from
++  fc_exit in the flow control flags, which the body of an inlined routine and
++  a finally block start without. So it moved the result inside them, ahead of
++  the loop; the exit before it jumped to the epilogue with the result still in
++  the old register, and the function returned what the new one held: on
++  x86_64-linux Check's own value in that callee-saved register. Whether the
++  new register differs from the old one is up to the register allocator; it
++  does for this program (frostney/fpc-toolchain#24). In 3.2 a procedure with
++  try..finally keeps its variables in memory, so T2 tests the move of a result
++  in memory there. tinlexit2.pp has a shape without a loop, tinlexit3.pp a
++  constructor. FPC 3.2 has no noinline directive, and it inlines only the
++  routines marked inline. }
++program tinlexit1;
++
++{$mode objfpc}
++
++type
++  PObj = ^TObj;
++  TObj = record
++    Len: Integer;
++    Data: array[0..15] of QWord;
++  end;
++
++threadvar
++  TempRoots: array of QWord;
++  TempTop: Integer;
++  Rejected: QWord;
++  Gen: Integer;
++
++function SameEngine(G: Integer): Boolean;
++begin
++  Result := G = 7;
++end;
++
++function NewArray(A, B: Integer): PObj;
++begin
++  New(Result);
++  Result^.Len := 0;
++end;
++
++procedure ArrayPush(O: PObj; V: QWord);
++begin
++  O^.Data[O^.Len] := V;
++  Inc(O^.Len);
++end;
++
++function MkPtr(P: PObj): QWord; inline;
++begin
++  Result := PtrUInt(P) or $FFFB000000000000;
++end;
++
++function ObjOf(V: QWord): PObj; inline;
++begin
++  Result := PObj(PtrUInt(V and $FFFFFFFFFFFF));
++end;
++
++function IsObject(V: QWord): Boolean; inline;
++begin
++  Result := (V shr 48) = $FFFB;
++end;
++
++procedure PushRoot(V: QWord); inline;
++begin
++  TempRoots[TempTop] := V;
++  Inc(TempTop);
++end;
++
++function RootAt(I: Integer): QWord; inline;
++begin
++  Result := TempRoots[I];
++end;
++
++procedure PopRoots(N: Integer); inline;
++begin
++  Dec(TempTop, N);
++  if TempTop < 0 then
++    Halt(2);
++end;
++
++function T1(From: Integer): QWord;
++var
++  I, N: Integer;
++  A: PObj;
++begin
++  A := NewArray(0, 4);
++  Result := MkPtr(A);
++  if not SameEngine(Gen) or not IsObject(Rejected) then
++    Exit;
++  N := ObjOf(Rejected)^.Len;
++  if From < 0 then
++    From := 0;
++  PushRoot(Result);
++  for I := From to N - 1 do
++    ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Data[I]);
++  if From < N then
++    ObjOf(Rejected)^.Len := From;
++  Result := RootAt(TempTop - 1);
++  PopRoots(1);
++end;
++
++{ the same with the inlined call in a finally block }
++function T2(From: Integer): QWord;
++var
++  I, N: Integer;
++  A: PObj;
++begin
++  A := NewArray(0, 4);
++  Result := MkPtr(A);
++  if not SameEngine(Gen) or not IsObject(Rejected) then
++    Exit;
++  N := ObjOf(Rejected)^.Len;
++  if From < 0 then
++    From := 0;
++  try
++    if From = 99 then
++      WriteLn;
++  finally
++    PushRoot(Result);
++  end;
++  for I := From to N - 1 do
++    ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Data[I]);
++  if From < N then
++    ObjOf(Rejected)^.Len := From;
++  Result := RootAt(TempTop - 1);
++  PopRoots(1);
++end;
++
++{ keeps values of its own in the callee-saved registers across the call }
++function Check: Boolean;
++var
++  A, B, C, D, E: QWord;
++  R: QWord;
++begin
++  A := $AAAA; B := $BBBB; C := $CCCC; D := $DDDD; E := $EEEE;
++  R := T1(0);
++  Result := IsObject(R) and (ObjOf(R) <> ObjOf(Rejected));
++  if not Result then
++    WriteLn('T1 returned ', HexStr(R, 16), ', not the array it made');
++  R := T2(0);
++  if not (IsObject(R) and (ObjOf(R) <> ObjOf(Rejected))) then
++  begin
++    WriteLn('T2 returned ', HexStr(R, 16), ', not the array it made');
++    Result := False;
++  end;
++  if A + B + C + D + E = 0 then
++    WriteLn;
++end;
++
++begin
++  SetLength(TempRoots, 16);
++  { Gen is not 7, so SameEngine fails and T1 and T2 take their exit }
++  Gen := 0;
++  Rejected := MkPtr(NewArray(0, 4));
++  if not Check then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tinlexit2.pp b/tests/test/tinlexit2.pp
+new file mode 100644
+index 00000000..a3d03393
+--- /dev/null
++++ b/tests/test/tinlexit2.pp
+@@ -0,0 +1,73 @@
++{ An exit statement of a function, taken while its result is in one register,
++  returns that register, also when the code after the exit calls an inline
++  method on the result (FPC issue #41558): the inlined method's body moved the
++  result to a new register (see tinlexit1.pp), and Item returned what that
++  register held instead of nil. }
++program tinlexit2;
++
++{$mode objfpc}
++{$optimization off}
++{$optimization regvar}
++{$objectchecks on}
++{$modeswitch advancedrecords}
++
++type
++  TBound = record
++    Physical, Logical, Offset: Integer;
++    procedure Init; inline;
++  end;
++
++  TAttribute = class
++    FStartX: TBound;
++    procedure SetStartX(AValue: TBound); virtual;
++    procedure SetBounds; inline;
++  end;
++
++  THolder = class
++    function Ready: Boolean; virtual;
++    function Item: TAttribute;
++  end;
++
++procedure TBound.Init;
++begin
++end;
++
++procedure TAttribute.SetStartX(AValue: TBound);
++begin
++end;
++
++procedure TAttribute.SetBounds;
++var
++  B: TBound;
++begin
++  B.Init;
++  SetStartX(B);
++end;
++
++function THolder.Ready: Boolean;
++begin
++  Result := False;
++end;
++
++function THolder.Item: TAttribute;
++begin
++  Result := nil;
++  if not Ready then
++    Exit;
++  Result.SetBounds;
++end;
++
++var
++  H: THolder;
++  R: TObject;
++begin
++  H := THolder.Create;
++  R := H.Item;
++  H.Free;
++  if R <> nil then
++  begin
++    WriteLn('Item returned ', HexStr(R), ', not nil');
++    Halt(1);
++  end;
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tinlexit3.pp b/tests/test/tinlexit3.pp
+new file mode 100644
+index 00000000..c50f7c40
+--- /dev/null
++++ b/tests/test/tinlexit3.pp
+@@ -0,0 +1,62 @@
++{ %OPT=-O2 }
++{ A class constructor whose NewInstance returns nil returns nil. Its
++  generated code exits through "if self=nil then exit" before the body, and
++  the body moved Self to another register for the inherited call
++  (maybe_change_load_node_reg, hlcgobj.pas): the body is a block with an exit
++  label of its own, which starts without fc_exit in the flow control flags.
++  The exit then returned what that register held: AList on x86_64-linux,
++  another pointer on i386-linux. It takes
++  implicit exceptions off to show, as without them the constructor keeps
++  Self in memory. }
++program tinlexit3;
++
++{$mode objfpc}
++{$implicitexceptions off}
++
++type
++  TBase = class
++    FList: TObject;
++    FName: string;
++    constructor Create(AList: TObject; const AName: string);
++  end;
++
++  TSym = class(TBase)
++    FBind, FTyp: Byte;
++    FRefs: Integer;
++    class function NewInstance: TObject; override;
++    constructor Create(AList: TObject; const AName: string; ABind, ATyp: Byte);
++  end;
++
++constructor TBase.Create(AList: TObject; const AName: string);
++begin
++  FList := AList;
++  FName := AName;
++end;
++
++class function TSym.NewInstance: TObject;
++begin
++  Result := nil;
++end;
++
++constructor TSym.Create(AList: TObject; const AName: string; ABind, ATyp: Byte);
++begin
++  inherited Create(AList, AName);
++  FBind := ABind;
++  FTyp := ATyp;
++  FRefs := 0;
++end;
++
++var
++  L: TObject;
++  R: TSym;
++begin
++  L := TObject.Create;
++  R := TSym.Create(L, 'x', 1, 2);
++  L.Free;
++  if R <> nil then
++  begin
++    WriteLn('TSym.Create returned ', HexStr(R), ', not nil');
++    Halt(1);
++  end;
++  WriteLn('ok');
++end.

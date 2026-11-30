@@ -142,7 +142,8 @@ those two moves test it for the function result and for an inlined function's re
 (`tests/test/tinlexit1.pp`, and `tinlexit2.pp`, the program of FPC issue #41558, which is this defect). Compiling
 the compiler's own 251 units changes 4 to 8 of them, by 4 or 5 instructions in all. Upstream main and FPC 3.2.4
 have the same code, and 3.2.4 compiles `tinlexit1.pp`'s first case (without `noinline`, which it rejects there)
-the same wrong way. The smoke row `<target>:inlexit` (`SMOKE_INLEXIT`) runs the cases on x86_64 and i386.
+the same wrong way; 3.2.4 carries this change as its patch 0003. The smoke row `<target>:inlexit` (`SMOKE_INLEXIT`)
+runs the cases on x86_64 and i386.
 0147 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
 reference (`constref`). With `{$PACKSET 1}` that set of 77 node types has 10 bytes, and FPC 3.2.2 for aarch64 passes
 a set of 9 to 15 bytes by value or by const in one register, so caller and callee kept only its first 8 bytes. ppc1,
