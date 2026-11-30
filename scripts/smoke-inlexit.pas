@@ -1,9 +1,9 @@
 { %OPT=-O2 }
 { smoke-inlexit.pas: the smoke row <target>:inlexit (SMOKE_INLEXIT in toolchain.conf), compiled with the options of
   its first line. A function takes an exit while its result is in one register, and the code after the exit gives
-  the result to an inlined routine. Until patch 0146 of 3.3.1 the inlined routine moved the result to a new
-  register, and the exit returned what that register held (fpc-toolchain issue 24, FPC issue 41558). Prints
-  "inlexit ok". }
+  the result to an inlined routine, also in a finally block. Until patch 0146 of 3.3.1 the inlined routine moved
+  the result to a new register, and the exit returned what that register held (fpc-toolchain issue 24, FPC issue
+  41558). Prints "inlexit ok". }
 {$mode objfpc}
 {$modeswitch advancedrecords}
 program inlexit;
@@ -71,7 +71,7 @@ begin
     Halt(2);
 end;
 
-{ the result is given to the inlined PushRoot, ahead of a loop }
+{ the result is given to the inlined PushRoot, ahead of a loop: in the open (T1) and in a finally block (T2) }
 function T1(From: Integer): QWord;
 var
   I, N: Integer;
@@ -93,6 +93,33 @@ begin
   PopRoots(1);
 end;
 
+{ the same with the inlined call in a finally block }
+function T2(From: Integer): QWord;
+var
+  I, N: Integer;
+  A: PObj;
+begin
+  A := NewArray(0, 4);
+  Result := MkPtr(A);
+  if not SameEngine(Gen) or not IsObject(Rejected) then
+    Exit;
+  N := ObjOf(Rejected)^.Len;
+  if From < 0 then
+    From := 0;
+  try
+    if From = 99 then
+      WriteLn;
+  finally
+    PushRoot(Result);
+  end;
+  for I := From to N - 1 do
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Data[I]);
+  if From < N then
+    ObjOf(Rejected)^.Len := From;
+  Result := RootAt(TempTop - 1);
+  PopRoots(1);
+end;
+
 { keeps values of its own in the callee-saved registers across the call }
 function CheckT1: Boolean;
 var
@@ -104,6 +131,12 @@ begin
   Result := IsObject(R) and (ObjOf(R) <> ObjOf(Rejected));
   if not Result then
     WriteLn('inlexit FAIL: T1 returned ', HexStr(R, 16), ', not the array it made');
+  R := T2(0);
+  if not (IsObject(R) and (ObjOf(R) <> ObjOf(Rejected))) then
+  begin
+    WriteLn('inlexit FAIL: T2 returned ', HexStr(R, 16), ', not the array it made');
+    Result := False;
+  end;
   if A + B + C + D + E = 0 then
     WriteLn;
 end;
@@ -177,7 +210,7 @@ var
   Ok: Boolean;
 begin
   SetLength(TempRoots, 16);
-  { Gen is not 7, so SameEngine fails and T1 takes its exit }
+  { Gen is not 7, so SameEngine fails and T1 and T2 take their exit }
   Gen := 0;
   Rejected := MkPtr(NewArray(0, 4));
   Ok := CheckT1;
