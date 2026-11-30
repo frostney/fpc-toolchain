@@ -27,13 +27,17 @@ foreach ($l in Get-Content (Join-Path $Tree 'share\fpc-toolchain\targets.tsv')) 
   $f = $l -split "`t"; if ($f.Count -ge 5) { $cls[$f[0]] = $f[1]; $margs[$f[0]] = $f[4] }
 }
 $conf = Get-Content (Join-Path $Tree 'share\fpc-toolchain\toolchain.conf')
-$req = (($conf | Select-String '^SMOKE_REQUIRE_RUN=(.*)$').Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
+# the comma list of a toolchain.conf key, empty when the build does not set it: Select-String emits no match then,
+# while piping its (null) .Matches would run ForEach-Object once with $null
+function ConfList([string]$Key) {
+  @($conf | Select-String "^$Key=(.*)$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -split ',' | Where-Object { $_ }
+}
+$req = ConfList 'SMOKE_REQUIRE_RUN'
 # the check programs and their targets
 $checks = [ordered]@{}
 foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {
   $n = $f.BaseName.Substring(6)
-  $key = 'SMOKE_' + $n.ToUpperInvariant()
-  $tl = (($conf | Select-String "^$key=(.*)$").Matches | ForEach-Object { $_.Groups[1].Value }) -split ',' | Where-Object { $_ }
+  $tl = ConfList ('SMOKE_' + $n.ToUpperInvariant())
   if ($tl) { $checks[$n] = @($tl) }
 }
 $hello = "program hello; begin writeln('hello from ', {`$I %FPCTARGETCPU%}, '-', {`$I %FPCTARGETOS%}); end."
