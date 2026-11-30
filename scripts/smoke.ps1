@@ -8,10 +8,11 @@
   Compile-only (-Cn) for embedded/freertos targets and for targets whose class is sdk or that need an Apple SDK.
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
-  For each target in the build's SMOKE_NESTINL (toolchain.conf), the row <target>:nestinl builds
-  smoke-nestinl.pas (a nested inline routine reading its parent's stack-passed parameters) where the hello world
-  links, and runs it where the hello world runs. The row fails on any compile, link or run failure, whatever the
-  target's class, and the host's own target fails when its row is missing or did not run.
+  Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
+  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE): it is built with the options of its
+  `{ %OPT=... }` first line, if it has one, where the hello world links, and run where the hello world runs, and
+  must print "<name> ok". The row fails on any compile, link or run failure, whatever the target's class, and the
+  host's own target fails when its row is missing or did not run. A build without the key gets no row.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -32,7 +33,13 @@ function ConfList([string]$Key) {
   @($conf | Select-String "^$Key=(.*)$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -split ',' | Where-Object { $_ }
 }
 $req = ConfList 'SMOKE_REQUIRE_RUN'
-$nestinl = ConfList 'SMOKE_NESTINL'
+# the check programs and their targets
+$checks = [ordered]@{}
+foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {
+  $n = $f.BaseName.Substring(6)
+  $tl = ConfList ('SMOKE_' + $n.ToUpperInvariant())
+  if ($tl) { $checks[$n] = @($tl) }
+}
 $hello = "program hello; begin writeln('hello from ', {`$I %FPCTARGETCPU%}, '-', {`$I %FPCTARGETOS%}); end."
 $unit = "unit hellounit; interface function Greeting: string; implementation function Greeting: string; begin Greeting := 'hello'; end; end."
 $unitdir = @{}
@@ -78,36 +85,43 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
   if ($c -eq 'FAIL' -or $r -eq 'FAIL' -or ($lk -eq 'FAIL' -and $cls[$t] -in @('internal', 'binutils')) -or ($t -in $req -and $r -ne 'ok')) { $bad = $true }
   $rows += "$t`t$c`t$lk`t$r`t$detail"
   Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f $t, $c, $lk, $r, $detail)
-  # the nested inline check: built where hello links, run where it ran; on the host's own target it must run
-  if ($lk -eq 'ok' -and $t -in $nestinl) {
-    Copy-Item (Join-Path $PSScriptRoot 'smoke-nestinl.pas') (Join-Path $o 'nestinl.pas')
+  # the check programs for this target: built where hello links, run where it ran; on the host's own target it must run
+  foreach ($n in $checks.Keys) {
+    if ($lk -ne 'ok' -or $t -notin $checks[$n]) { continue }
+    $f = Join-Path $PSScriptRoot "smoke-$n.pas"
+    $xo = @()
+    $first = Get-Content $f -TotalCount 1
+    if ($first -match '^\{ %OPT=(.*) \}$') { $xo = @($Matches[1] -split ' ' | Where-Object { $_ }) }
+    Copy-Item $f (Join-Path $o "$n.pas")
     Push-Location $o
-    & $Fpc @opts -Cn 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
+    & $Fpc @opts @xo -Cn "$n.pas" *> (Join-Path $o "$n.log")
     $nc = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
     $nl = '-'; $nr = '-'; $nd = ''
     if ($nc -eq 'ok') {
-      & $Fpc @opts 'nestinl.pas' *> (Join-Path $o 'nestinl.log')
+      & $Fpc @opts @xo "$n.pas" *> (Join-Path $o "$n.log")
       $nl = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
     }
     Pop-Location
     if ($nl -eq 'ok') {
       if ($r -eq 'ok') {
-        $nexe = Join-Path $o 'nestinl.exe'
+        $nexe = Join-Path $o "$n.exe"
         $nd = (& $nexe) -join ' '
-        $nr = if ($LASTEXITCODE -eq 0 -and $nd -match 'nestinl ok') { 'ok' } else { 'FAIL' }
+        $nr = if ($LASTEXITCODE -eq 0 -and $nd -match "$n ok") { 'ok' } else { 'FAIL' }
       } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
       if ($t -eq $HostId -and $nr -ne 'ok' -and $nr -ne 'FAIL') { $nr = 'FAIL'; $nd = "not run: the host's hello world did not run" }
-    } else { $nd = (Select-String -Path (Join-Path $o 'nestinl.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
+    } else { $nd = (Select-String -Path (Join-Path $o "$n.log") -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
     if ($nc -eq 'FAIL' -or $nl -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
-    $rows += "${t}:nestinl`t$nc`t$nl`t$nr`t$nd"
-    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:nestinl", $nc, $nl, $nr, $nd)
+    $rows += "${t}:$n`t$nc`t$nl`t$nr`t$nd"
+    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:$n", $nc, $nl, $nr, $nd)
   }
 }
-# the host's own target in SMOKE_NESTINL must have its row, even when its units or its hello world were missing
-if ($HostId -in $nestinl -and -not ($rows | Where-Object { $_ -like "${HostId}:nestinl`t*" })) {
-  $bad = $true
-  $rows += "${HostId}:nestinl`t-`t-`tFAIL`tnot run: no hello world of the host's own target linked"
-  Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${HostId}:nestinl", '-', '-', 'FAIL', "not run: no hello world of the host's own target linked")
+# the host's own target in a check's SMOKE_<NAME> must have its row, even when its units or its hello world were missing
+foreach ($n in $checks.Keys) {
+  if ($HostId -in $checks[$n] -and -not ($rows | Where-Object { $_ -like "${HostId}:$n`t*" })) {
+    $bad = $true
+    $rows += "${HostId}:$n`t-`t-`tFAIL`tnot run: no hello world of the host's own target linked"
+    Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${HostId}:$n", '-', '-', 'FAIL', "not run: no hello world of the host's own target linked")
+  }
 }
 $rows | Set-Content (Join-Path $Out 'smoke.tsv')
 if ($bad) { Write-Error 'smoke failed'; exit 1 }
