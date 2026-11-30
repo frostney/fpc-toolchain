@@ -58,7 +58,7 @@ index 63c1db8f..2fdc9b7b 100644
            case taicpu(hp1).opcode Of
 diff --git a/tests/test/opt/ttestsize.inc b/tests/test/opt/ttestsize.inc
 new file mode 100644
-index 00000000..80af71c0
+index 00000000..a6b90691
 --- /dev/null
 +++ b/tests/test/opt/ttestsize.inc
 @@ -0,0 +1,264 @@
@@ -76,21 +76,21 @@ index 00000000..80af71c0
 +
 +type
 +  TRec = record
-+    Pad: Integer;
-+    Count: Integer;
++    Pad: LongInt;
++    Count: LongInt;
 +  end;
 +
 +  TObj = class
-+    Count, Hits: Integer;
-+    procedure Step(N: Integer);
++    Count, Hits: LongInt;
++    procedure Step(N: LongInt);
 +  end;
 +
 +var
-+  Hits, Failures: Integer;
-+  GI: Integer;
++  Hits, Failures: LongInt;
++  GI: LongInt;
 +  GW: Word;
 +
-+procedure Check(const What: string; Got, Expected: Integer);
++procedure Check(const What: string; Got, Expected: LongInt);
 +begin
 +  if Got <> Expected then
 +  begin
@@ -99,9 +99,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalInc(N: Integer);
++procedure LocalInc(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -112,9 +112,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalNotZero(N: Integer);
++procedure LocalNotZero(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -125,9 +125,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalWordMask(N: Integer);
++procedure LocalWordMask(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -138,9 +138,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalAdd(N: Integer);
++procedure LocalAdd(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -151,9 +151,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalIncBy2(N: Integer);
++procedure LocalIncBy2(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -164,9 +164,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalDec(N: Integer);
++procedure LocalDec(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := N;
 +  while I > 0 do
@@ -177,7 +177,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalInt64(N: Integer);
++procedure LocalInt64(N: LongInt);
 +var
 +  I: Int64;
 +begin
@@ -190,7 +190,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalCardinal(N: Integer);
++procedure LocalCardinal(N: LongInt);
 +var
 +  I: Cardinal;
 +begin
@@ -203,7 +203,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalWord(N: Integer);
++procedure LocalWord(N: LongInt);
 +var
 +  I: Word;
 +begin
@@ -216,7 +216,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalRecord(N: Integer);
++procedure LocalRecord(N: LongInt);
 +var
 +  R: TRec;
 +begin
@@ -230,7 +230,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure GlobalInc(N: Integer);
++procedure GlobalInc(N: LongInt);
 +begin
 +  GI := 0;
 +  while GI < N do
@@ -241,7 +241,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure GlobalWord(N: Integer);
++procedure GlobalWord(N: LongInt);
 +begin
 +  GW := 0;
 +  while GW < N do
@@ -252,7 +252,7 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure TObj.Step(N: Integer);
++procedure TObj.Step(N: LongInt);
 +begin
 +  Count := 0;
 +  while Count < N do
@@ -263,9 +263,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalMask127(N: Integer);
++procedure LocalMask127(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -276,9 +276,9 @@ index 00000000..80af71c0
 +  end;
 +end;
 +
-+procedure LocalMask1023(N: Integer);
++procedure LocalMask1023(N: LongInt);
 +var
-+  I: Integer;
++  I: LongInt;
 +begin
 +  I := 0;
 +  while I < N do
@@ -290,9 +290,9 @@ index 00000000..80af71c0
 +end;
 +
 +type
-+  TStep = procedure(N: Integer);
++  TStep = procedure(N: LongInt);
 +
-+procedure Run(const What: string; Step: TStep; N, Expected: Integer);
++procedure Run(const What: string; Step: TStep; N, Expected: LongInt);
 +begin
 +  Hits := 0;
 +  Step(N);
