@@ -1,0 +1,109 @@
+{ %OPT=-O1 }
+{ smoke-testsize.pas: the smoke row <target>:testsize (SMOKE_TESTSIZE in toolchain.conf), compiled with the
+  options of its first line. A counter in memory tested in its low byte or word right after its increment. Until
+  patch 0145 of 3.3.1 the x86 peephole optimizer removed that test after the add (OpTest/Or2Op), so the branch read
+  the add's flags and held only when the whole counter wrapped to 0 (fpc-toolchain issue 23). Prints
+  "testsize ok". }
+{$mode objfpc}
+program testsize;
+
+type
+  TRec = record
+    Pad, Count: Integer;
+  end;
+
+var
+  Hits, Failures: Integer;
+  GI: Integer;
+
+procedure Check(const What: string; Expected: Integer);
+begin
+  if Hits <> Expected then
+  begin
+    WriteLn('testsize FAIL: ', What, ': ', Hits, ', expected ', Expected);
+    Inc(Failures);
+  end;
+  Hits := 0;
+end;
+
+procedure LocalByte(N: Integer);
+var
+  I: Integer;
+begin
+  I := 0;
+  while I < N do
+  begin
+    Inc(I);
+    if (I and 255) = 0 then
+      Inc(Hits);
+  end;
+end;
+
+procedure LocalWord(N: Integer);
+var
+  I: Integer;
+begin
+  I := 0;
+  while I < N do
+  begin
+    Inc(I);
+    if (I and $FFFF) <> 0 then
+      Inc(Hits);
+  end;
+end;
+
+procedure LocalDec(N: Integer);
+var
+  I: Int64;
+begin
+  I := N;
+  while I > 0 do
+  begin
+    Dec(I);
+    if (I and 255) = 0 then
+      Inc(Hits);
+  end;
+end;
+
+procedure RecordField(N: Integer);
+var
+  R: TRec;
+begin
+  R.Pad := 0;
+  R.Count := 0;
+  while R.Count < N do
+  begin
+    R.Count := R.Count + 1;
+    if (R.Count and 255) = 0 then
+      Inc(Hits);
+  end;
+end;
+
+procedure Global(N: Integer);
+begin
+  GI := 0;
+  while GI < N do
+  begin
+    Inc(GI, 2);
+    if (GI and 255) = 0 then
+      Inc(Hits);
+  end;
+end;
+
+begin
+  Hits := 0;
+  Failures := 0;
+  LocalByte(1024);
+  Check('Inc(I); (I and 255) = 0', 4);
+  LocalWord(3 * 65536);
+  Check('Inc(I); (I and $FFFF) <> 0', 3 * 65536 - 3);
+  LocalDec(1024);
+  Check('Dec(I) of an Int64', 4);
+  RecordField(1024);
+  Check('a record field', 4);
+  Global(1024);
+  Check('Inc(I, 2) of a global', 4);
+  if Failures <> 0 then
+    Halt(1);
+  WriteLn('testsize ok');
+end.
