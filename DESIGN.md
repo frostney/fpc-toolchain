@@ -149,8 +149,11 @@ both versions' source trees on every push.
 Notes:
 
 - Bootstrap: official FPC 3.2.2 binaries, sha256-pinned in `bootstrap.sh`.
-  On aarch64 they pass a set of 9 to 15 bytes in one register and drop the rest, so the 3.3.1 compiler
-  sources pass no such set by value or by const (patch 0145).
+  On aarch64 they pass or return a set of 9 to 15 bytes in one register and drop the rest, so the 3.3.1
+  compiler sources neither pass such a set by value or by const nor return one (patch 0145).
+  The native step fails unless the compiler cycle reports ppc2 and ppc3 equal: when ppc1, which the bootstrap
+  builds, compiles the compiler differently from ppc2, `make cycle` only adds a stage, and such a miscompiled ppc1
+  had shown only as an intermittent internal error.
 - Windows hosts are built on Linux (`make all OS_TARGET=win64 BUILDFULLNATIVE=1`, `make install UNIXHier=`).
   It's the only way to get an aarch64-win64 compiler, and it needs no Windows bootstrap.
 - Smoke gates (`check-smoke.sh`): no compile or run failure, internal and binutils targets must link, and

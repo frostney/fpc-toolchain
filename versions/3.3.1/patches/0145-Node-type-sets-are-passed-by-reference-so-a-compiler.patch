@@ -19,15 +19,17 @@ optexcregvar.pas(399,7), on some runs of the aarch64-linux cycle.
 checktreenodetypes in opttail could raise Internal error 200610141 the
 same way.
 
-Both take the set by constref now, so 3.2.2 passes its address. No other
-set type of an aarch64 compiler has 9 to 15 bytes. The compilers that
-3.3.1 builds passed the whole set in two registers already.
+Both take the set by constref now, so 3.2.2 passes its address. 3.2.2
+returns such a set in one register too. No other parameter or function
+result of an aarch64 compiler is a set of 9 to 15 bytes; the other sets
+of that size are constants. The compilers that 3.3.1 builds passed the
+whole set in two registers already.
 ---
  compiler/nutils.pas | 13 +++++++++----
  1 file changed, 9 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/nutils.pas b/compiler/nutils.pas
-index 5551c786..759c667c 100644
+index 5551c786..c60923f1 100644
 --- a/compiler/nutils.pas
 +++ b/compiler/nutils.pas
 @@ -75,7 +75,7 @@ interface
@@ -43,11 +45,11 @@ index 5551c786..759c667c 100644
      }
      procedure node_reset_pass1_write(n: tnode);
  
-+    { The node type sets are passed by reference (constref): a set of 9 to 15 bytes
-+      passed by value, such as tnodetypeset (10 bytes), loses its bytes from the
-+      ninth on in code that FPC 3.2.2 compiles for aarch64. A compiler that 3.2.2
-+      builds there then reads the bits of node types 64 and up (tempcreaten and
-+      later) from whatever the stack holds. }
++    { The node type sets are passed by reference (constref): a set of 9 to 15
++      bytes passed by value or by const, such as tnodetypeset (10 bytes), loses
++      its bytes from the ninth on in code that FPC 3.2.2 compiles for aarch64. A
++      compiler that 3.2.2 builds there then reads the bits of node types 64 and
++      up (tempcreaten and later) from whatever the stack holds. }
      { Returns True if n one of its children has a type that appears in TypeList }
 -    function has_node_of_type(n: TNode; TypeList: TNodeTypeSet): Boolean; {$IFDEF USEINLINE}inline;{$ENDIF USEINLINE}
 +    function has_node_of_type(n: TNode; constref TypeList: TNodeTypeSet): Boolean; {$IFDEF USEINLINE}inline;{$ENDIF USEINLINE}
