@@ -116,6 +116,16 @@ the frame, so the inlined code read the right slot there; the x86_64 RTL assembl
 RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main
 have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`). The
 smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
+0145 makes `has_node_of_type` and `checktreenodetypes` (`compiler/nutils.pas`) take their `tnodetypeset` by
+reference (`constref`). With `{$PACKSET 1}` that set of 77 node types has 10 bytes, and FPC 3.2.2 for aarch64 passes
+a set of 9 to 15 bytes by value or by const in one register, so caller and callee kept only its first 8 bytes. ppc1,
+which the 3.2.2 bootstrap builds, then read the bits of the node types 64 and up (`tempcreaten`, `temprefn`,
+`tempdeleten` and later) from whatever the stack held. The dead code removal of `tblocknode.simplify` asks whether a
+statement after an `exit`, `raise`, `break`, `continue` or `goto` creates or deletes a temp; answered no, it removed a
+temp's creation and kept its uses, and ppc1 stopped with Internal error 200108231 (`optexcregvar.pas(399,7)`) on some
+runs of the aarch64-linux cycle. The 3.2.2 bootstrap for aarch64-darwin passes these sets the same way. No other
+set type of an aarch64 compiler has 9 to 15 bytes, and the compilers that 3.3.1 builds pass all ten bytes. 3.2.4 is
+not affected: its compiler is built without `{$PACKSET 1}`, so the set has 32 bytes and goes by reference.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

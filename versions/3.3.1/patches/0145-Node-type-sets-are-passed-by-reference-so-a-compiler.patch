@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 30 Nov 2026 02:26:21 +0000
+Subject: [PATCH 145/145] Node type sets are passed by reference, so a compiler
+ built by 3.2.2 on aarch64 reads all of them
+
+tnodetypeset has 77 elements, 10 bytes with {$PACKSET 1}. FPC 3.2.2 for
+aarch64 passes a set of 9 to 15 bytes by value, or by const, in one
+register: caller and callee keep only its first 8 bytes, and the callee's
+copy holds whatever its stack slot held from the ninth byte on. ppc1, the
+compiler that the 3.2.2 bootstrap builds, therefore saw the node types 64
+and up (tempcreaten, temprefn, tempdeleten and later) in the set of
+has_node_of_type and checktreenodetypes at random. When the dead code
+removal of tblocknode.simplify (after a raise, exit, break, continue or
+goto) asked has_node_of_type(statement, NodeStripTerminators) about the
+statement that creates a temp and got false, it removed that statement and
+kept the ones that use the temp: Internal error 200108231 in
+optexcregvar.pas(399,7), on some runs of the aarch64-linux cycle.
+checktreenodetypes in opttail could raise Internal error 200610141 the
+same way.
+
+Both take the set by constref now, so 3.2.2 passes its address. No other
+set type of an aarch64 compiler has 9 to 15 bytes. The compilers that
+3.3.1 builds passed the whole set in two registers already.
+---
+ compiler/nutils.pas | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 5551c786..759c667c 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -75,7 +75,7 @@ interface
+     { checks if the given node tree contains only nodes of the given type,
+       if this isn't the case, an ie is thrown
+     }
+-    procedure checktreenodetypes(n : tnode;typeset : tnodetypeset);
++    procedure checktreenodetypes(n : tnode;constref typeset : tnodetypeset);
+ 
+     procedure load_procvar_from_calln(var p1:tnode);
+     function get_local_or_para_sym(const aname: string): tabstractvarsym;
+@@ -214,8 +214,13 @@ interface
+     }
+     procedure node_reset_pass1_write(n: tnode);
+ 
++    { The node type sets are passed by reference (constref): a set of 9 to 15 bytes
++      passed by value, such as tnodetypeset (10 bytes), loses its bytes from the
++      ninth on in code that FPC 3.2.2 compiles for aarch64. A compiler that 3.2.2
++      builds there then reads the bits of node types 64 and up (tempcreaten and
++      later) from whatever the stack holds. }
+     { Returns True if n one of its children has a type that appears in TypeList }
+-    function has_node_of_type(n: TNode; TypeList: TNodeTypeSet): Boolean; {$IFDEF USEINLINE}inline;{$ENDIF USEINLINE}
++    function has_node_of_type(n: TNode; constref TypeList: TNodeTypeSet): Boolean; {$IFDEF USEINLINE}inline;{$ENDIF USEINLINE}
+ 
+     { returns true if n is guranteed not to return an ordinal zero }
+     function node_not_zero(n : tnode) : Boolean;
+@@ -392,7 +397,7 @@ implementation
+       end;
+ 
+ 
+-    procedure checktreenodetypes(n : tnode;typeset : tnodetypeset);
++    procedure checktreenodetypes(n : tnode;constref typeset : tnodetypeset);
+       begin
+         foreachnodestatic(n,@do_check,@typeset);
+       end;
+@@ -1744,7 +1749,7 @@ implementation
+        end;
+ 
+ 
+-     function has_node_of_type(n: TNode; TypeList: TNodeTypeSet): Boolean;
++     function has_node_of_type(n: TNode; constref TypeList: TNodeTypeSet): Boolean;
+        begin
+          Result := foreachnodestatic(n, @node_in_list, @TypeList);
+        end;
