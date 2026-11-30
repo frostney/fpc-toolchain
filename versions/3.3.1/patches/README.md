@@ -137,7 +137,8 @@ inlined routine moved it to a new register, in the open or in a finally block, a
 that register held: the caller's value in a callee-saved register on x86_64 and i386, a stack slot never written
 on x86_64-darwin (`-O2` and above, or the register variable switch on its own). `tprocinfo.exitgenerated` now
 records that an exit statement of the procedure, or of a routine inlined into it, was generated, and stays set;
-those two moves test it for the function result and for an inlined function's result temp, instead of `fc_exit`
+those two moves test it for the function result and for an inlined function's result temp, instead of `fc_exit`;
+`maybechangetemp` did not test an inlined function's result temp in memory at all, and now leaves it in place too
 (`tests/test/tinlexit1.pp`, and `tinlexit2.pp`, the program of FPC issue #41558, which is this defect). Compiling
 the compiler's own 251 units changes 4 to 8 of them, by 4 or 5 instructions in all. Upstream main and FPC 3.2.4
 have the same code, and 3.2.4 compiles `tinlexit1.pp`'s first case (without `noinline`, which it rejects there)

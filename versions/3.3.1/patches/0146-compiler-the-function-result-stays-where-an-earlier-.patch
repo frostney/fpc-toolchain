@@ -19,20 +19,22 @@ written on x86_64-darwin.
 
 tprocinfo.exitgenerated records that the code generator has generated an
 exit statement of the procedure, or of a routine inlined into it, and stays
-set; the two moves of the function result, and of an inlined function's
-result temp, test it instead of fc_exit. FPC issue #41558 (an inline
-method called on the result after an exit returned a stale value instead
-of nil) is the same defect.
+set; the two moves test it instead of fc_exit, for the function result and
+for an inlined function's result temp. maybechangetemp now also leaves such
+a temp in place once an exit was generated, as maybe_change_load_node_reg
+already did for one in a register. FPC issue #41558 (an inline method
+called on the result after an exit returned a stale value instead of nil)
+is the same defect.
 
 tests/test/tinlexit1.pp and tinlexit2.pp.
 ---
  compiler/hlcgobj.pas    |   4 +-
  compiler/ncgflw.pas     |   1 +
- compiler/ncgld.pas      |   2 +-
+ compiler/ncgld.pas      |   4 +-
  compiler/procinfo.pas   |   8 ++
  tests/test/tinlexit1.pp | 159 ++++++++++++++++++++++++++++++++++++++++
  tests/test/tinlexit2.pp |  73 ++++++++++++++++++
- 6 files changed, 244 insertions(+), 3 deletions(-)
+ 6 files changed, 246 insertions(+), 3 deletions(-)
  create mode 100644 tests/test/tinlexit1.pp
  create mode 100644 tests/test/tinlexit2.pp
 
@@ -71,7 +73,7 @@ index 1d72e3aa..a6a1b137 100644
             secondpass(left);
  
 diff --git a/compiler/ncgld.pas b/compiler/ncgld.pas
-index e4730021..5a48d1c1 100644
+index e4730021..46027edf 100644
 --- a/compiler/ncgld.pas
 +++ b/compiler/ncgld.pas
 @@ -107,7 +107,7 @@ implementation
@@ -82,6 +84,15 @@ index e4730021..5a48d1c1 100644
 +                  not current_procinfo.exitgenerated) and
                   { stored in memory... }
                   (tabstractnormalvarsym(tloadnode(n).symtableentry).localloc.loc in [LOC_REFERENCE]) and
+                  { ... at the place we are looking for }
+@@ -125,6 +125,8 @@ implementation
+           temprefn:
+             begin
+               if (ti_valid in ttemprefnode(n).tempflags) and
++                 { not an inlined function's result, or no exit before }
++                 not((nf_is_funcret in n.flags) and current_procinfo.exitgenerated) and
+                  { memory temp... }
+                  (ttemprefnode(n).tempinfo^.location.loc in [LOC_REFERENCE]) and
                   { ... at the place we are looking for }
 diff --git a/compiler/procinfo.pas b/compiler/procinfo.pas
 index 0be5480f..ac864027 100644
