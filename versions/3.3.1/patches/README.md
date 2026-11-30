@@ -103,6 +103,19 @@ in another kind of register than the one the compiler keeps its type in: in ST(0
 FloorD(T / 10)`, returned 0 or a stale value (`tests/test/tinlsse1.pp`, on i386 at `-O-` to `-O4`). x86_64 returns
 Single and Double in xmm0 and aarch64 in d0 or s0, so neither reaches that copy. Upstream main still has it. 0143
 makes that test exit 0 on an i386 CPU without SSE2, as `tw7161.pp` does.
+0144 fixes how a nested routine inlined into its parent reads the parent's locals and parameters
+(`tcgloadnode.generate_nested_access`, `compiler/ncgld.pas`). The nested routine reaches them through the parent's
+frame pointer (a loadparentfp node) plus each variable's offset. Inlined into the parent, that node loaded the
+current routine's frame pointer, and the offset was added to it whatever register the variable's location was based
+on. On aarch64 and mips the frame pointer is sp, while the parameters passed on the stack are addressed from x29 or
+fp, so the inlined code read other slots of the frame: on aarch64 a parameter at x29+16 was read from sp+16, on
+mipsel from the saved fp and ra. A variable of the current routine now takes its own location, as the routine's own
+code does (`tests/test/tinlnest1.pp`, one and two levels deep). arm, i386, x86_64, m68k, powerpc, powerpc64,
+riscv32, riscv64, sparc, sparc64 and loongarch64 address such a parameter from their frame pointer or copy it into
+the frame, so the inlined code read the right slot there; the x86_64 RTL assembles to the same code. In the aarch64
+RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main
+have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`). The
+smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
