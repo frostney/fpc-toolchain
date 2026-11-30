@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 30 Nov 2026 02:57:21 +0000
+Subject: [PATCH 145/145] x86 peephole OpTest/Or2Op: only when the test has the
+ size of the instruction before it
+
+PostPeepholeOptTestOr removes "test/or %y,%y" and "test $-1,%y" after an
+add, sub, or, xor, and, popcnt, lzcnt, shift, inc, dec, neg, andn, bzhi or
+bextr that wrote %y, since that instruction already set the zero flag for
+%y. It compared the two operands with OpsEqual, which takes a register's
+size from the register but compares a reference without its size. So in
+
+    addl $1,-12(%rbp)
+    testb $-1,-12(%rbp)
+    jne .L
+
+the testb went too, and the jne tested the 32-bit sum instead of its low
+byte. MovAndTest2Test (OptPass1Mov) makes that testb from
+"mov mem,%reg; and $255,%reg; test %reg,%reg", and OptPass1Test turns
+$255 into $-1, so "Inc(I); if (I and 255) = 0" held only when I wrapped
+to 0: at -O1 for a local, at every level for a global or a field. The
+masks $FF and $FFFF did it; others never became "test $-1". The test
+now stays unless both instructions have the same size.
+
+tests/test/opt/ttestsize1.pp (-O1) and ttestsize2.pp (-O4).
+---
+ compiler/x86/aoptx86.pas     |   7 +-
+ tests/test/opt/ttestsize.inc | 264 +++++++++++++++++++++++++++++++++++
+ tests/test/opt/ttestsize1.pp |   7 +
+ tests/test/opt/ttestsize2.pp |   6 +
+ 4 files changed, 283 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/ttestsize.inc
+ create mode 100644 tests/test/opt/ttestsize1.pp
+ create mode 100644 tests/test/opt/ttestsize2.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 63c1db8f..2fdc9b7b 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -18692,12 +18692,17 @@ unit aoptx86;
+           test/or %y, %y  | test $-1, %y    (x)
+           j(n)z _Label
+              as the first instruction already adjusts the ZF
+-             %y operand may also be a reference }
++             %y operand may also be a reference.
++          Both instructions must have the same size: the flags of
++          "addl $1,(ref)" say nothing about the low byte that
++          "testb $-1,(ref)" tests. A register operand carries its size,
++          but a reference does not, so OpsEqual alone matches them }
+         IsTestConstX:=(taicpu(p).opcode=A_TEST) and
+           MatchOperand(taicpu(p).oper[0]^,-1);
+         if (OpsEqual(taicpu(p).oper[0]^,taicpu(p).oper[1]^) or IsTestConstX) and
+            GetLastInstruction(p, hp1) and
+            (tai(hp1).typ = ait_instruction) and
++           (taicpu(hp1).opsize = taicpu(p).opsize) and
+            GetNextInstruction(p,hp2) and
+            MatchInstruction(hp2,A_SETcc,A_Jcc,A_CMOVcc,[]) then
+           case taicpu(hp1).opcode Of
+diff --git a/tests/test/opt/ttestsize.inc b/tests/test/opt/ttestsize.inc
+new file mode 100644
+index 00000000..a6b90691
+--- /dev/null
++++ b/tests/test/opt/ttestsize.inc
+@@ -0,0 +1,264 @@
++{ Shared by ttestsize1.pp (-O1) and ttestsize2.pp (-O4). Each routine steps a
++  counter kept in memory and tests some of its low bits right after the step.
++  The peephole optimizer turns "mov mem,%reg; and $255,%reg; test %reg,%reg"
++  into "testb $-1,mem" (MovAndTest2Test, then OptPass1Test), and
++  PostPeepholeOptTestOr then removed that test after the "addl $1,mem" before
++  it, as if the add's flags described the byte it tests: the branch then held
++  only when the whole counter was 0. A local is in memory at -O1, a global or
++  a field at every level. Masks that are not all ones in their byte or word
++  (127, 1023) never became "test $-1" and are checked as a control. }
++
++{$mode objfpc}
++
++type
++  TRec = record
++    Pad: LongInt;
++    Count: LongInt;
++  end;
++
++  TObj = class
++    Count, Hits: LongInt;
++    procedure Step(N: LongInt);
++  end;
++
++var
++  Hits, Failures: LongInt;
++  GI: LongInt;
++  GW: Word;
++
++procedure Check(const What: string; Got, Expected: LongInt);
++begin
++  if Got <> Expected then
++  begin
++    WriteLn('FAIL ', What, ': ', Got, ', expected ', Expected);
++    Inc(Failures);
++  end;
++end;
++
++procedure LocalInc(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalNotZero(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 255) <> 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalWordMask(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and $FFFF) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalAdd(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    I := I + 1;
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalIncBy2(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I, 2);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalDec(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := N;
++  while I > 0 do
++  begin
++    Dec(I);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalInt64(N: LongInt);
++var
++  I: Int64;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalCardinal(N: LongInt);
++var
++  I: Cardinal;
++begin
++  I := 0;
++  while I < Cardinal(N) do
++  begin
++    Inc(I);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalWord(N: LongInt);
++var
++  I: Word;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalRecord(N: LongInt);
++var
++  R: TRec;
++begin
++  R.Pad := 0;
++  R.Count := 0;
++  while R.Count < N do
++  begin
++    Inc(R.Count);
++    if (R.Count and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure GlobalInc(N: LongInt);
++begin
++  GI := 0;
++  while GI < N do
++  begin
++    Inc(GI);
++    if (GI and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure GlobalWord(N: LongInt);
++begin
++  GW := 0;
++  while GW < N do
++  begin
++    Inc(GW);
++    if (GW and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure TObj.Step(N: LongInt);
++begin
++  Count := 0;
++  while Count < N do
++  begin
++    Inc(Count);
++    if (Count and 255) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalMask127(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 127) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++procedure LocalMask1023(N: LongInt);
++var
++  I: LongInt;
++begin
++  I := 0;
++  while I < N do
++  begin
++    Inc(I);
++    if (I and 1023) = 0 then
++      Inc(Hits);
++  end;
++end;
++
++type
++  TStep = procedure(N: LongInt);
++
++procedure Run(const What: string; Step: TStep; N, Expected: LongInt);
++begin
++  Hits := 0;
++  Step(N);
++  Check(What, Hits, Expected);
++end;
++
++var
++  O: TObj;
++begin
++  Failures := 0;
++  Run('Inc(I); (I and 255) = 0', @LocalInc, 1024, 4);
++  Run('Inc(I); (I and 255) <> 0', @LocalNotZero, 1024, 1020);
++  Run('Inc(I); (I and $FFFF) = 0', @LocalWordMask, 3 * 65536, 3);
++  Run('I := I + 1', @LocalAdd, 1024, 4);
++  Run('Inc(I, 2)', @LocalIncBy2, 1024, 4);
++  Run('Dec(I)', @LocalDec, 1024, 4);
++  Run('Int64 counter', @LocalInt64, 1024, 4);
++  Run('Cardinal counter', @LocalCardinal, 1024, 4);
++  Run('Word counter', @LocalWord, 1024, 4);
++  Run('record field', @LocalRecord, 1024, 4);
++  Run('global', @GlobalInc, 1024, 4);
++  Run('global Word', @GlobalWord, 1024, 4);
++  Run('mask 127', @LocalMask127, 1024, 8);
++  Run('mask 1023', @LocalMask1023, 4096, 4);
++  O := TObj.Create;
++  O.Hits := 0;
++  O.Step(1024);
++  Check('object field', O.Hits, 4);
++  O.Free;
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/opt/ttestsize1.pp b/tests/test/opt/ttestsize1.pp
+new file mode 100644
+index 00000000..dd016e11
+--- /dev/null
++++ b/tests/test/opt/ttestsize1.pp
+@@ -0,0 +1,7 @@
++{ %OPT=-O1 }
++{ x86 peephole optimizer (PostPeepholeOptTestOr): a "test" of the low byte or word of
++  a reference is not redundant after an "add" or "sub" of the whole value at that
++  reference. See ttestsize.inc. }
++program ttestsize1;
++
++{$i ttestsize.inc}
+diff --git a/tests/test/opt/ttestsize2.pp b/tests/test/opt/ttestsize2.pp
+new file mode 100644
+index 00000000..4f35c8f1
+--- /dev/null
++++ b/tests/test/opt/ttestsize2.pp
+@@ -0,0 +1,6 @@
++{ %OPT=-O4 }
++{ x86 peephole optimizer (PostPeepholeOptTestOr): as ttestsize1.pp, at -O4, where the
++  globals and the fields stay in memory. See ttestsize.inc. }
++program ttestsize2;
++
++{$i ttestsize.inc}
