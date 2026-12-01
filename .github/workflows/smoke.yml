@@ -1,10 +1,15 @@
 # Install a published release with the installers on every host platform, side by side with the other
 # version's newest release, and smoke-test it: build identity, version selection, hello world for every target.
+# build.yml calls it after publishing a release; a release event from its GITHUB_TOKEN would start no workflow.
 name: smoke
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      identity:
+        description: 'release to test (tag or build)'
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       identity:
@@ -33,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          id='${{ inputs.identity || github.event.release.tag_name }}'
+          id='${{ inputs.identity }}'
           [ -n "$id" ] || id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false)][0].tag_name // empty')
           [ -n "$id" ] || { echo "::error::no published release to smoke-test"; exit 1; }
           v=${id%%[-+]*}

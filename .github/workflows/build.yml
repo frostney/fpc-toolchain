@@ -450,3 +450,14 @@ jobs:
       - name: The action's v1 branch
         # GITHUB_TOKEN cannot push commits that change workflows; the maintainer fast-forwards v1 after this job.
         run: echo "action test passed on every runner at $(git rev-parse --short HEAD); fast-forward v1 to it" >> "$GITHUB_STEP_SUMMARY"
+
+  # The published release, installed from its public URLs on every host. A release that the publish job publishes
+  # with GITHUB_TOKEN starts no workflow, so smoke.yml runs here, and its result is this run's.
+  smoke:
+    if: github.ref_type == 'tag'
+    needs: [publish]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/smoke.yml
+    with:
+      identity: ${{ github.ref_name }}

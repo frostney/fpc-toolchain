@@ -137,6 +137,7 @@ Windows, under `%LOCALAPPDATA%\fpc-toolchains`, uses FPC's Windows layout per bu
 | release | ubuntu-24.04 | `check-release.sh`: every host archive, every units archive, sources, sums; on a tag, a draft release |
 | action-test | all six | the action from the checkout: install, run, cross-compile, the other version next to it, cache hit |
 | publish | ubuntu-24.04 | on a tag: publish the draft |
+| smoke | the version's hosts | on a tag: `smoke.yml` on the published release |
 
 Artifacts are split by who needs them: `host-<host>`, `units-tar`, `units-zip` and `src-*`. A verify job downloads
 its host archive and the units in its format, and a dry run's action test only `act-<host>` (host archive, one
@@ -168,7 +169,7 @@ Notes:
   returns nil. Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own
   target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
-  weekly and on demand.
+  after each release (`build.yml` runs it), weekly and on demand.
 
 ## The GitHub Action
 
