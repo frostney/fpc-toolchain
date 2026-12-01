@@ -1,10 +1,15 @@
 # Install a published release with the installers on every host platform, side by side with the other
 # version's newest release, and smoke-test it: build identity, version selection, hello world for every target.
-# build.yml's publish job dispatches it for each release it publishes; a release event from its GITHUB_TOKEN
-# would start no workflow.
+# build.yml calls it after publishing a release; a release event from its GITHUB_TOKEN would start no workflow.
 name: smoke
 
 on:
+  workflow_call:
+    inputs:
+      identity:
+        description: 'release to test (tag or build)'
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       identity:
