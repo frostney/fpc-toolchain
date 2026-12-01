@@ -440,6 +440,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -447,6 +448,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
+      - name: Smoke-test the published release
+        # A release published with GITHUB_TOKEN starts no workflow, so smoke.yml is dispatched, which that token can.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run smoke.yml --ref "$GITHUB_REF_NAME" -f identity="$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
       - name: The action's v1 branch
         # GITHUB_TOKEN cannot push commits that change workflows; the maintainer fast-forwards v1 after this job.
         run: echo "action test passed on every runner at $(git rev-parse --short HEAD); fast-forward v1 to it" >> "$GITHUB_STEP_SUMMARY"
