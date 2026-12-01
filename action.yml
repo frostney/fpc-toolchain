@@ -60,7 +60,7 @@ outputs:
     description: 'Release tag that was installed.'
     value: ${{ steps.resolve.outputs.tag }}
   cache-hit:
-    description: 'true when the installed toolchain came from the cache (actions/cache or the runner tool cache) instead of a download.'
+    description: 'true when install used a toolchain already in place (restored by actions/cache or left in the runner tool cache) instead of installing it.'
     value: ${{ steps.install.outputs.tool-cache-hit }}
   sysroot-dir:
     description: 'Directory with one sysroot per requested target; <dir>/<target>/fpc-options holds its FPC options.'

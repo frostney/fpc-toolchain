@@ -94,7 +94,17 @@ jobs:
           targets: ${{ steps.plan.outputs.cross }}
           archives: ${{ (inputs.artifacts || inputs.run != '') && format('{0}/dist', runner.temp) || '' }}
       - if: steps.plan.outputs.ship == 'true'
-        run: test '${{ steps.again.outputs.cache-hit }}' = true
+        run: |
+          test '${{ steps.again.outputs.cache-hit }}' = true
+          printf '%s' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/workspace"
+      # the cache key names the workspace the entry is saved from: the cached job hits only from the same one
+      - if: steps.plan.outputs.ship == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: 'action-test-workspace-${{ steps.plan.outputs.host }}'
+          path: '${{ runner.temp }}/workspace'
+          retention-days: 1
+          overwrite: true
       - name: 'Other version, side by side'
         id: other
         if: steps.plan2.outputs.ship == 'true'
@@ -141,10 +151,23 @@ jobs:
           version: ${{ inputs.version }}
           targets: ${{ steps.plan.outputs.cross }}
           archives: ${{ (inputs.artifacts || inputs.run != '') && format('{0}/dist', runner.temp) || '' }}
-      - name: Restored from actions/cache, identity checked
+      - if: steps.plan.outputs.ship == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: 'action-test-workspace-${{ steps.plan.outputs.host }}'
+          path: '${{ runner.temp }}/install-workspace'
+      # A runner label can mix workspace layouts (windows-11-arm moved its workspace from C: to D:); an entry saved
+      # from another workspace has another key, so this job must not get a hit from it.
+      - name: Restored from actions/cache when the install job had this workspace, identity checked
         if: steps.plan.outputs.ship == 'true'
         run: |
-          test '${{ steps.fpc.outputs.cache-hit }}' = true
+          saved=$(cat "$RUNNER_TEMP/install-workspace/workspace")
+          if [ "$saved" = "$GITHUB_WORKSPACE" ]; then
+            test '${{ steps.fpc.outputs.cache-hit }}' = true
+          else
+            echo "::notice::the install job saved its entry from workspace $saved, this job's is $GITHUB_WORKSPACE: no hit expected"
+            test '${{ steps.fpc.outputs.cache-hit }}' = false
+          fi
           scripts/action-test-check.sh '${{ steps.fpc.outputs.version }}' '${{ steps.fpc.outputs.identity }}' '${{ steps.plan.outputs.cross }}'
 
   # A cache entry saved by a runner whose workspace is on another drive than this one's (#33). windows-latest has
