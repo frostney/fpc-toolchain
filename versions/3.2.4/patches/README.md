@@ -52,8 +52,8 @@ OS/2 only.
 
 ## Candidates
 
-Compiler bugs from the GocciaScript bug hunt that also affect 3.2.4. None of our projects hits them, so none is
-carried. If one does, start from the trunk fix in `versions/3.3.1/patches/`.
+Compiler bugs from the GocciaScript bug hunt that also affect 3.2.4. The ones in the table below are not carried,
+since none of our projects hits them. If one does, start from the trunk fix in `versions/3.3.1/patches/`.
 
 [#24](https://github.com/frostney/fpc-toolchain/issues/24) (0003) is carried by the owner's decision of
 2026-11-30. GocciaScript hit it with 3.3.1 (frostney/GocciaScript#2232), and 3.2.4 compiles the same program the
@@ -63,7 +63,8 @@ the code it needs (an early `Exit`, an inlined call given the result) is common 
 [#25](https://github.com/frostney/fpc-toolchain/issues/25) (0004) is carried by the owner's decision of
 2026-12-01. GocciaScript hit it with 3.3.1 (frostney/GocciaScript#2353), and 3.2.4 compiles the same program the
 same wrong way on aarch64 and mips. The wrong slot is read without a diagnostic, and the code it needs (a nested
-`inline` routine that reads a parameter its parent got on the stack) compiles correctly on x86_64.
+`inline` routine that reads a parameter its parent got on the stack) compiles correctly on x86_64, so tests there
+do not show it.
 
 | bug | effect | switches | trunk fix |
 |---|---|---|---|

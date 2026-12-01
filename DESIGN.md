@@ -168,9 +168,9 @@ Notes:
   nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64 and i386, at
   `-O1`), a test of a counter's low byte right after its increment (patch 0145); and `inlexit` (x86_64 and i386, at
   `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function result (patch
-  0146). 3.2.4 has `nestinl` (patch 0004) and `inlexit` (patch 0003), which also checks that a constructor whose
-  `NewInstance` returns nil returns nil. Such a row fails on any compile, link or run failure, whatever the target's
-  class, and the host's own target fails when its row is missing or did not run.
+  0146). 3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil
+  returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
+  target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 
