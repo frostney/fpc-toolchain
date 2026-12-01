@@ -35,7 +35,7 @@ inputs:
     required: false
     default: ''
   archives:
-    description: 'Directory with already downloaded release assets (offline use and tests). Default: download from the release.'
+    description: 'Directory with already downloaded release assets and their SHA256SUMS (offline use and tests). Default: download from the release.'
     required: false
     default: ''
   token:
@@ -60,8 +60,8 @@ outputs:
     description: 'Release tag that was installed.'
     value: ${{ steps.resolve.outputs.tag }}
   cache-hit:
-    description: 'true when the toolchain came from the cache (actions/cache or the runner tool cache).'
-    value: ${{ steps.cache.outputs.cache-hit == 'true' || steps.install.outputs.tool-cache-hit == 'true' }}
+    description: 'true when install used a toolchain already in place (restored by actions/cache or left in the runner tool cache) instead of installing it.'
+    value: ${{ steps.install.outputs.tool-cache-hit }}
   sysroot-dir:
     description: 'Directory with one sysroot per requested target; <dir>/<target>/fpc-options holds its FPC options.'
     value: ${{ steps.sysroots.outputs.sysroot-dir }}
@@ -78,6 +78,7 @@ runs:
         INPUT_TARGETS: ${{ inputs.targets }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_ARCHIVES: ${{ inputs.archives }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         GH_TOKEN: ${{ inputs.token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/action.sh" resolve
