@@ -7,8 +7,9 @@
 #   assets         the build's assets for this host in $RUNNER_TEMP/dist (a dry run's artifact has them already),
 #                  downloaded from the release otherwise; write tag= to $GITHUB_OUTPUT
 #   seed           as a runner with its workspace on the tool cache's drive: resolve the action's key and
-#                  directory, write workspace=, key= and dir= to $GITHUB_OUTPUT (for actions/cache save-only)
-#   saved KEY DIR  the seeded entry exists; remove DIR, so only actions/cache can bring the toolchain back
+#                  directory, make the directory a small complete-looking entry (its .complete marker; a whole
+#                  toolchain would only fill the cache), write workspace=, key= and dir= to $GITHUB_OUTPUT
+#   saved KEY DIR  the seeded entry exists; remove DIR, so only actions/cache can bring the entry back
 #   check DIR HIT  after the action ran on this runner: nothing was restored onto the workspace's drive, and the
 #                  action reports a cache hit only if it used the restored toolchain (here it cannot)
 # assets and seed read INPUT_VERSION, INPUT_TARGETS, INPUT_REPOSITORY and INPUT_ARCHIVES, as action.yml passes them.
@@ -40,6 +41,7 @@ case ${1:-} in
     o=$(mktemp)
     GITHUB_WORKSPACE=$other GITHUB_OUTPUT=$o bash "$here/scripts/action.sh" resolve
     key=$(sed -n 's/^key=//p' "$o"); dir=$(sed -n 's/^dir=//p' "$o"); rm -f "$o"
+    mkdir -p "$(cygpath -u "$dir")"; echo "seed entry of $GITHUB_REPOSITORY run $GITHUB_RUN_ID" > "$(cygpath -u "$dir")/.complete"
     echo "seed as workspace $other: key $key, directory $dir"
     { echo "workspace=$other"; echo "key=$key"; echo "dir=$dir"; } >> "$GITHUB_OUTPUT" ;;
   saved)

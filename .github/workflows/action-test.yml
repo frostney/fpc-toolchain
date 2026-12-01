@@ -1,5 +1,6 @@
 # Test the action (uses: ./) on every host: install, compile and run hello world natively, cross-compile,
-# install the other FPC version next to it, then a second job that must come back from the cache.
+# install the other FPC version next to it, then a second job that must come back from the cache when its workspace
+# is the first one's, and a job that restores an entry saved from another workspace (on another drive).
 # Called by build.yml before a release is published; can also be run by hand against any release.
 name: action-test
 
@@ -171,8 +172,8 @@ jobs:
           scripts/action-test-check.sh '${{ steps.fpc.outputs.version }}' '${{ steps.fpc.outputs.identity }}' '${{ steps.plan.outputs.cross }}'
 
   # A cache entry saved by a runner whose workspace is on another drive than this one's (#33). windows-latest has
-  # its workspace on D: and the tool cache on C:. The job saves the entry as a runner with its workspace on C:
-  # saves it, then runs the action here. Its key is salted with this run, so no other run or job shares it.
+  # its workspace on D: and the tool cache on C:. The job saves an entry the way a runner with its workspace on C:
+  # would, then runs the action here. Its key is salted with this run, so no other run or job shares it.
   layout:
     runs-on: windows-latest
     defaults:
@@ -200,14 +201,6 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_TARGETS: ${{ steps.plan.outputs.cross }}
         run: scripts/action-test-layout.sh assets
-      - id: fpc
-        if: steps.plan.outputs.ship == 'true'
-        uses: ./
-        with:
-          version: ${{ steps.assets.outputs.tag }}
-          targets: ${{ steps.plan.outputs.cross }}
-          cache: 'false'
-          archives: ${{ runner.temp }}/dist
       - name: Key and directory of a runner with its workspace on the tool cache's drive
         id: seed
         if: steps.plan.outputs.ship == 'true'
@@ -219,7 +212,7 @@ jobs:
         run: |
           scripts/action-test-layout.sh seed
           git clone -q --depth 1 --branch v4 https://github.com/actions/cache "$RUNNER_TEMP/actions-cache"
-      - name: Save the toolchain as that runner's actions/cache does
+      - name: Save the entry as that runner's actions/cache does
         if: steps.plan.outputs.ship == 'true'
         uses: actions/github-script@v7
         env:
