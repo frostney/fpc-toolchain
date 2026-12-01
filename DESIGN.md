@@ -22,6 +22,9 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
+The patches are carried here only. None is reported or sent to FPC upstream, so a fix stays a patch in
+`versions/<version>/patches/` for as long as the base needs it.
+
 For 3.2.4 final: point `FPC_SOURCE_COMMIT` at the `release_3_2_4` tag, drop the patches the final contains, set
 `FPC_UPSTREAM_MINORPATCH=` and tag `3.2.4-b1`.
 
