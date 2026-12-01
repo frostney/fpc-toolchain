@@ -27,7 +27,7 @@ such as a division or a statement with overflow or range checks). 0119 lets the 
 are computed in copies, never in a node's own set, so a variable that an `if` condition defines and an exception
 handler reads no longer changes on every pass (a function result passed as an `out` parameter in a `try..finally`
 hung the compiler at `-O2 -OoDFA`, `-O3` and `-O4`), and a set that grows is always seen as a change. 0120-0121 fix two x86 peephole bugs
-of trunk itself, not reported upstream yet: 0120 (`CMovMov2CMov` at `-O3`: a CMOV wrote its source register while
+of trunk itself: 0120 (`CMovMov2CMov` at `-O3`: a CMOV wrote its source register while
 instructions before the MOV it replaced still used it; 0089 made it reachable in procedures with exception
 handling) and 0121 (`LeaOp2Op` at `-O1` dropped the `@tpoff` relocation of a threadvar, which only the section
 threadvars of this build reach). 0122 fixes 0107: a register that a branch placed out of line used first (the
