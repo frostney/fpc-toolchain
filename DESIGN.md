@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our function result fix (3.3.1's 0146) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146) and of an inlined nested routine (3.3.1's 0144) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -169,8 +169,8 @@ Notes:
   `-O1`), a test of a counter's low byte right after its increment (patch 0145); and `inlexit` (x86_64 and i386, at
   `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function result (patch
   0146). 3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil
-  returns nil. Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own
-  target fails when its row is missing or did not run.
+  returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
+  target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 
