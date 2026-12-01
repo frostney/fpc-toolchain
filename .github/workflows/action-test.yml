@@ -156,8 +156,9 @@ jobs:
         with:
           name: 'action-test-workspace-${{ steps.plan.outputs.host }}'
           path: '${{ runner.temp }}/install-workspace'
-      # A runner label can mix workspace layouts (windows-11-arm moved its workspace from C: to D:); an entry saved
-      # from another workspace has another key, so this job must not get a hit from it.
+      # A runner label can mix workspace layouts (windows-11-arm moved its workspace from C: to D:). The install
+      # job's entry has its workspace in the key, so only a job with the same workspace must restore it; another
+      # may still hit an entry an earlier run saved from its own workspace. The layout job tests the mismatch.
       - name: Restored from actions/cache when the install job had this workspace, identity checked
         if: steps.plan.outputs.ship == 'true'
         run: |
@@ -165,8 +166,7 @@ jobs:
           if [ "$saved" = "$GITHUB_WORKSPACE" ]; then
             test '${{ steps.fpc.outputs.cache-hit }}' = true
           else
-            echo "::notice::the install job saved its entry from workspace $saved, this job's is $GITHUB_WORKSPACE: no hit expected"
-            test '${{ steps.fpc.outputs.cache-hit }}' = false
+            echo "::notice::the install job saved its entry from workspace $saved, this job's is $GITHUB_WORKSPACE (cache-hit: ${{ steps.fpc.outputs.cache-hit }})"
           fi
           scripts/action-test-check.sh '${{ steps.fpc.outputs.version }}' '${{ steps.fpc.outputs.identity }}' '${{ steps.plan.outputs.cross }}'
 
