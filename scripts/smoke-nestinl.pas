@@ -1,8 +1,8 @@
 { smoke-nestinl.pas: the smoke row <target>:nestinl (SMOKE_NESTINL in toolchain.conf). A nested inline routine,
   inlined into its parent, reads the parent's parameters passed on the stack where the parent reads them. Until
-  patch 0144 of 3.3.1 the inlined code addressed them from sp on aarch64 and mips, which keep them at x29 or fp,
-  and read other slots of the frame (fpc-toolchain issue 25). Ten Int64 parameters fill the integer argument
-  registers of both, so the ones after them are passed on the stack. Prints "nestinl ok". }
+  patch 0144 of 3.3.1 and patch 0004 of 3.2.4 the inlined code addressed them from sp on aarch64 and mips, which
+  keep them at x29 or fp, and read other slots of the frame (fpc-toolchain issue 25). Ten Int64 parameters fill the
+  integer argument registers of both, so the ones after them are passed on the stack. Prints "nestinl ok". }
 {$mode objfpc}
 {$inline on}
 {$pointermath on}

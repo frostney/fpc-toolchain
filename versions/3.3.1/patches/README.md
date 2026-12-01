@@ -114,8 +114,9 @@ code does (`tests/test/tinlnest1.pp`, one and two levels deep). arm, i386, x86_6
 riscv32, riscv64, sparc, sparc64 and loongarch64 address such a parameter from their frame pointer or copy it into
 the frame, so the inlined code read the right slot there; the x86_64 RTL assembles to the same code. In the aarch64
 RTL only reads of locals change, which now use sp directly instead of a copy of it. FPC 3.2.4 and upstream main
-have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`). The
-smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
+have the same code, and 3.2.4 compiles the reproducer the same wrong way on aarch64 (with `{$inline on}`); 3.2.4
+carries this change as its patch 0004. The smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64
+and mips.
 0145 fixes trunk's x86 peephole rule OpTest/Or2Op (`PostPeepholeOptTestOr`, `compiler/x86/aoptx86.pas`), which
 removes `test %y,%y` or `test $-1,%y` after an instruction that wrote `%y` and already set the zero flag for it. It
 compared the two operands with `OpsEqual`, which takes a register's size from the register but compares a reference
