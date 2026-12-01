@@ -138,3 +138,85 @@ jobs:
         run: |
           test '${{ steps.fpc.outputs.cache-hit }}' = true
           scripts/action-test-check.sh '${{ steps.fpc.outputs.version }}' '${{ steps.fpc.outputs.identity }}' '${{ steps.plan.outputs.cross }}'
+
+  # A cache entry saved by a runner whose workspace is on another drive than this one's (#33). windows-latest has
+  # its workspace on D: and the tool cache on C:. The job saves the entry as a runner with its workspace on C:
+  # saves it, then runs the action here. Its key is salted with this run, so no other run or job shares it.
+  layout:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SALT: action-test-layout-${{ github.run_id }}-${{ github.run_attempt }}/fpc-toolchain
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: scripts/action-test-plan.sh '${{ inputs.version }}'
+      - if: steps.plan.outputs.ship == 'true' && (inputs.artifacts || inputs.run != '')
+        uses: actions/download-artifact@v4
+        with:
+          name: 'act-${{ steps.plan.outputs.host }}'
+          path: '${{ runner.temp }}/dist'
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+      # every action run below installs from these: none downloads from the salted repository
+      - name: Release assets
+        id: assets
+        if: steps.plan.outputs.ship == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TARGETS: ${{ steps.plan.outputs.cross }}
+        run: scripts/action-test-layout.sh assets
+      - id: fpc
+        if: steps.plan.outputs.ship == 'true'
+        uses: ./
+        with:
+          version: ${{ steps.assets.outputs.tag }}
+          targets: ${{ steps.plan.outputs.cross }}
+          cache: 'false'
+          archives: ${{ runner.temp }}/dist
+      - name: Key and directory of a runner with its workspace on the tool cache's drive
+        id: seed
+        if: steps.plan.outputs.ship == 'true'
+        env:
+          INPUT_VERSION: ${{ steps.assets.outputs.tag }}
+          INPUT_TARGETS: ${{ steps.plan.outputs.cross }}
+          INPUT_REPOSITORY: ${{ env.SALT }}
+          INPUT_ARCHIVES: ${{ runner.temp }}/dist
+        run: |
+          scripts/action-test-layout.sh seed
+          git clone -q --depth 1 --branch v4 https://github.com/actions/cache "$RUNNER_TEMP/actions-cache"
+      - name: Save the toolchain as that runner's actions/cache does
+        if: steps.plan.outputs.ship == 'true'
+        uses: actions/github-script@v7
+        env:
+          SEED_WORKSPACE: ${{ steps.seed.outputs.workspace }}
+          SEED_KEY: ${{ steps.seed.outputs.key }}
+          SEED_DIR: ${{ steps.seed.outputs.dir }}
+        with:
+          script: |
+            const { execFileSync } = require('child_process')
+            const e = process.env
+            execFileSync(process.execPath, [`${e.RUNNER_TEMP}/actions-cache/dist/save-only/index.js`], {
+              cwd: e.SEED_WORKSPACE, stdio: 'inherit',
+              env: { ...e, GITHUB_WORKSPACE: e.SEED_WORKSPACE, INPUT_PATH: e.SEED_DIR, INPUT_KEY: e.SEED_KEY }
+            })
+      - if: steps.plan.outputs.ship == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/action-test-layout.sh saved '${{ steps.seed.outputs.key }}' '${{ steps.seed.outputs.dir }}'
+      - id: again
+        if: steps.plan.outputs.ship == 'true'
+        uses: ./
+        with:
+          version: ${{ steps.assets.outputs.tag }}
+          targets: ${{ steps.plan.outputs.cross }}
+          repository: ${{ env.SALT }}
+          archives: ${{ runner.temp }}/dist
+      - name: No hit, nothing restored onto the workspace's drive, identity checked
+        if: steps.plan.outputs.ship == 'true'
+        run: |
+          scripts/action-test-layout.sh check '${{ steps.seed.outputs.dir }}' '${{ steps.again.outputs.cache-hit }}'
+          scripts/action-test-check.sh '${{ steps.again.outputs.version }}' '${{ steps.again.outputs.identity }}' '${{ steps.plan.outputs.cross }}'
