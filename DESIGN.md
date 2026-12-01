@@ -179,11 +179,19 @@ uses `actions/cache` as a step.
 
 1. **resolve**: take `version` (else `toolchain.lock`), map the runner to a host, check every requested target
    against that version's `targets.tsv`, pick the release (a pinned build, else the newest of that version),
-   compute the cache key (repository, tag, host, sorted targets).
+   compute the cache key (repository, tag, host, sorted targets, the `SHA256SUMS` of `archives` when given, and
+   the workspace). A dry run's build is tagged `<version>-b0` like every other dry run of that version, so its
+   `SHA256SUMS` tell the builds apart.
 2. **cache**: `actions/cache` on the install directory, which sits in the runner tool cache
-   (`$RUNNER_TOOL_CACHE/fpc-toolchain/<tag>/<host>-<targets hash>`). Self-hosted runners keep it across jobs.
+   (`$RUNNER_TOOL_CACHE/fpc-toolchain/<tag>/<host>-<hash of the targets and SHA256SUMS>`). Self-hosted runners
+   keep it across jobs. `actions/cache` stores that directory relative to the workspace (absolute only when it is
+   on another drive) and restores it relative to the restoring job's workspace, so an entry lands in the install
+   directory only for the workspace that saved it. A Windows runner with its workspace on `D:` restored an entry
+   saved from a `C:` workspace to `D:\hostedtoolcache`; with the workspace in the key, it no longer finds that entry.
 3. **install**: unless the directory is complete, download the assets with `gh release download` and install
    them with `install.sh` or `install.ps1`, which check `SHA256SUMS`. Then check `fpc -iW` and set PATH.
+   `cache-hit` is true when the directory was already complete, whether `actions/cache` or the runner tool cache
+   filled it, so it is true only when this step used the cached toolchain.
 4. **sysroots** (optional): `fpc-sysroot.sh`, cached the same way.
 
 The action is versioned apart from the toolchains: `@v1` is a branch, fast-forwarded only to commits whose action

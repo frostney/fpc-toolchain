@@ -90,7 +90,7 @@ Action inputs:
 | `sysroots` | none | Linux targets that need a libc sysroot, for example `aarch64-linux` |
 | `sysroot-packages` | none | extra Ubuntu packages for the sysroots, for example `libicu74` |
 | `repository` | `frostney/fpc-toolchain` | where the releases come from |
-| `archives` | none | a directory of already downloaded release assets |
+| `archives` | none | a directory of already downloaded release assets and their `SHA256SUMS` |
 
 Outputs: `path` (the installed build), `root`, `version`, `identity`, `tag`, `cache-hit`, `sysroot-dir`, `sysroot-options`. Runners: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-latest`, `windows-11-arm` (3.3.1 only). Another host, or a target the host doesn't ship, stops the action with an error. The action checks the archives against `SHA256SUMS`, caches them with actions/cache in the runner tool cache, and uses a cached toolchain only if `fpc -iW` still matches.
 

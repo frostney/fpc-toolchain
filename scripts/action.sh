@@ -10,6 +10,11 @@ winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else ec
 unixpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else echo "$1"; fi; }
 toolcache=$(unixpath "${RUNNER_TOOL_CACHE:?}")
 field() { awk -F'\t' -v t="$1" -v c="$2" '$0 !~ /^#/ && $1==t {print $c; exit}' "$tsv"; }
+sha12() { (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-12; }
+# actions/cache stores a path outside the workspace relative to the workspace (absolute only when it is on another
+# drive) and restores it relative to the restoring job's workspace. An entry lands in the directory it was saved
+# from only for the workspace it was saved from, so each cache key names the workspace.
+workspace_id() { printf '%s' "${GITHUB_WORKSPACE:?}" | sha12; }
 
 host_id() {
   case "${RUNNER_OS}-${RUNNER_ARCH}" in
@@ -21,7 +26,7 @@ host_id() {
 }
 
 resolve() {
-  local host repo tag targets t cls hosts dir hash spec
+  local host repo tag targets t cls hosts dir hash spec sums archives
   # version: 3.2.4 (newest build), a tag 3.2.4-rc2-b1 or build 3.2.4-rc2+1 (that build), else toolchain.lock
   spec=${INPUT_VERSION:-}
   if [ -z "$spec" ] && [ -f "${GITHUB_WORKSPACE:-.}/toolchain.lock" ]; then
@@ -49,12 +54,19 @@ resolve() {
          || err "cannot list releases of $repo"
        [ -n "$tag" ] && [ "$tag" != null ] || err "$repo has no published FPC $FPC_VERSION release" ;;
   esac
-  hash=$(printf '%s' "$targets" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-12)
+  # a build from archives is the one their SHA256SUMS lists: every dry run of a version has the same -b0 tag
+  sums=""
+  if [ -n "${INPUT_ARCHIVES:-}" ]; then
+    archives=$(unixpath "$INPUT_ARCHIVES")
+    ls "$archives"/SHA256SUMS* >/dev/null 2>&1 || err "no SHA256SUMS in archives $INPUT_ARCHIVES"
+    sums=$(cat "$archives"/SHA256SUMS* | tr -d '\r')
+  fi
+  if [ -n "$sums" ]; then hash=$(printf '%s\n%s' "$targets" "$sums" | sha12); else hash=$(printf '%s' "$targets" | sha12); fi
   dir="$toolcache/fpc-toolchain/$tag/$host-$hash"
   out vdir "$vdir"
   out host "$host"; out repo "$repo"; out tag "$tag"; out targets "$targets"
   out identity "$(echo "$tag" | sed 's/-b\([0-9][0-9]*\)$/+\1/')"; out version "$FPC_VERSION"
-  out dir "$(winpath "$dir")"; out key "fpc-toolchain-$repo-$tag-$host-$hash"
+  out dir "$(winpath "$dir")"; out key "fpc-toolchain-$repo-$tag-$host-$hash-$(workspace_id)"
 }
 
 install() {
@@ -137,7 +149,7 @@ sysroots() {
 sysroot_key() {
   local list
   list=$(echo "${INPUT_SYSROOTS:-}" | tr ', ' '\n\n' | grep . | sort -u | tr '\n' ',' | sed 's/,$//') || true
-  out sysroot-key "fpc-sysroot-${RUNNER_OS}-${RUNNER_ARCH}-${list}-$(printf '%s' "${INPUT_SYSROOT_PACKAGES:-}" | tr ' ' ',')"
+  out sysroot-key "fpc-sysroot-${RUNNER_OS}-${RUNNER_ARCH}-${list}-$(printf '%s' "${INPUT_SYSROOT_PACKAGES:-}" | tr ' ' ',')-$(workspace_id)"
   echo "sysroot-paths<<EOF" >> "$GITHUB_OUTPUT"; echo "$list" | tr ',' '\n' | grep . | sed "s|^|$toolcache/fpc-sysroot/|" >> "$GITHUB_OUTPUT"; echo "EOF" >> "$GITHUB_OUTPUT"
 }
 
