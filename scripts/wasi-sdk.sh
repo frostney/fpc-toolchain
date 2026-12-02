@@ -73,8 +73,7 @@ if [ "$mode" = ld ]; then
       cp "$work/$top/bin/wasm-ld.exe" "$out/bin/wasm-ld.exe" ;;
     *)
       # lld picks its flavour from the name it runs under; it loads libLLVM, and libLLVM libedit where wasi-sdk
-      # built it, from ../lib (rpath $ORIGIN/../lib, @loader_path/../lib)
-      # libLLVM loads libedit where wasi-sdk built it, which is everywhere but x86_64 macOS
+      # built it (everywhere but x86_64 macOS), from ../lib (rpath $ORIGIN/../lib, @loader_path/../lib)
       if [ "$host" = x86_64-darwin ]; then
         tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*"
       else

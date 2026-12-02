@@ -173,12 +173,16 @@ begin
     end;
   P := realloc(Q, 100);
   Check((P = Q) and (P[99] = 99), 'realloc shrinks in place');
-  free(P);
+  { as wasi-libc's dlmalloc: a live block, not nil, which C code may take for a failure }
+  Q := realloc(P, 0);
+  Check(Q = P, 'realloc to 0 keeps the block');
+  free(Q);
   Check(posix_memalign(@P, 64, 100) = 0, 'posix_memalign');
   Check(PtrUInt(P) mod 64 = 0, 'posix_memalign alignment');
   free(P);
   errno := 0;
-  Check(calloc(High(size_t) div 2, 4) = nil, 'calloc overflow');
+  { 16 * $10000001 wraps to 16 bytes }
+  Check(calloc($10000001, 16) = nil, 'calloc overflow');
   Check(errno = ENOMEM, 'calloc overflow errno');
   errno := 0;
   { more than the 32 MiB of linear memory that the $M maximum allows: nil, not runtime error 203 }

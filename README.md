@@ -125,6 +125,6 @@ end.
 fpc-3.3.1 -Pwasm32 -Twasip1 -Xe usec.pas && wasmtime run usec.wasm
 ```
 
-Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Windows, wasm-ld needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do; on Windows on Arm it is wasi-sdk's x64 build, which Windows 11 runs under emulation.
+Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Linux, wasm-ld needs the system's `libstdc++` and `libtinfo.so.6`, and on Windows the Microsoft Visual C++ runtime, as wasi-sdk's own tools do; on Windows on Arm it is wasi-sdk's x64 build, which Windows 11 runs under emulation.
 
 How it is built and why: [DESIGN.md](DESIGN.md).

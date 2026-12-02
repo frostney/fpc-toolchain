@@ -228,7 +228,7 @@ later, the RTL and packages are LGPL with the static-linking exception (`rtl/COP
 licence of the files they change. GNU binutils is GPL 3.0 or later; releases carry its source next to FPC's complete
 corresponding source. wasm-ld and the wasm32-wasip1 sysroot are wasi-sdk's builds: LLVM (lld, libc++, libc++abi,
 libunwind, compiler-rt) is Apache 2.0 with LLVM exceptions, wasi-libc is Apache 2.0 with LLVM exceptions, Apache 2.0
-or MIT with parts under MIT (musl) and BSD licences (cloudlibc, musl-fts), and libedit, which wasm-ld loads where
-wasi-sdk built it (all Unix hosts but x86_64 macOS), is BSD 3-clause; the texts, from `licenses/wasi-sdk/`, go with
-them (`cross/share/wasi-sdk/licenses`, `wasi-sysroot/licenses`). No emulator, and no other SDK or sysroot, is
+or MIT with parts under MIT (musl) and BSD licences (cloudlibc, musl-fts), and libedit, which wasm-ld's libLLVM loads
+where wasi-sdk built it (all Unix hosts but x86_64 macOS), is BSD 3-clause; the texts, from `licenses/wasi-sdk/`, go
+with them (`cross/share/wasi-sdk/licenses`, `wasi-sysroot/licenses`). No emulator, and no other SDK or sysroot, is
 redistributed.

@@ -26,18 +26,18 @@ keeps wasm-ld from wrapping every export, _start included, in a function
 that runs the constructors before the RTL has started. FPC's internal
 linker links no libraries, so the unit needs -Xe.
 ---
- rtl/wasicommon/wasilibc.pp | 215 +++++++++++++++++++++++++++++++++++++
+ rtl/wasicommon/wasilibc.pp | 212 +++++++++++++++++++++++++++++++++++++
  rtl/wasip1/Makefile        |   4 +-
  rtl/wasip1/Makefile.fpc    |   9 +-
- 3 files changed, 226 insertions(+), 2 deletions(-)
+ 3 files changed, 223 insertions(+), 2 deletions(-)
  create mode 100644 rtl/wasicommon/wasilibc.pp
 
 diff --git a/rtl/wasicommon/wasilibc.pp b/rtl/wasicommon/wasilibc.pp
 new file mode 100644
-index 00000000..9bc74afd
+index 00000000..151f02c6
 --- /dev/null
 +++ b/rtl/wasicommon/wasilibc.pp
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,212 @@
 +{
 +    This file is part of the Free Pascal run time library.
 +    Copyright (c) 2026 by Free Pascal development team
@@ -167,13 +167,10 @@ index 00000000..9bc74afd
 +begin
 +  if P = nil then
 +    Exit(AllocAligned(Size, MallocAlign));
-+  if Size = 0 then
-+  begin
-+    c_free(P);
-+    Exit(nil);
-+  end;
 +  { in place while the FPC block has room: a shrink never fails, and a buffer
-+    that grows step by step is not copied each time }
++    that grows step by step is not copied each time. realloc(P, 0) keeps P, of
++    size 0, as wasi-libc's dlmalloc does: the C code linked with it may take a
++    nil result for a failure that left P allocated. }
 +  Offset := PtrUInt(P) - PtrUInt(PBlockHeader(P)[-1].Raw);
 +  Usable := MemSize(PBlockHeader(P)[-1].Raw);
 +  if (Usable >= Offset) and (Size <= Usable - Offset) then
