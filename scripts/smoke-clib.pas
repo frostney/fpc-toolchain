@@ -155,7 +155,9 @@ begin
       Check(False, 'realloc keeps the contents');
       Break;
     end;
-  free(Q);
+  P := realloc(Q, 100);
+  Check((P = Q) and (P[99] = 99), 'realloc shrinks in place');
+  free(P);
   Check(posix_memalign(@P, 64, 100) = 0, 'posix_memalign');
   Check(PtrUInt(P) mod 64 = 0, 'posix_memalign alignment');
   free(P);

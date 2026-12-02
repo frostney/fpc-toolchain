@@ -86,10 +86,13 @@ wasm32-wasip1 programs link C libraries (ICU4C, for example) only through wasm-l
 emits. For a version whose `toolchain.conf` sets `WASI_SDK_TARGETS` (3.3.1: `wasm32-wasip1`), `scripts/wasi-sdk.sh`
 takes wasm-ld and a sysroot from wasi-sdk 34's prebuilt release, sha256-pinned, which has a build for each of the six
 hosts. wasm-ld goes into `cross/bin`, with the LLVM libraries it loads in `cross/lib` (Linux, macOS; on Windows it
-needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do). The sysroot, the same for every host, goes into
-the target's units archive as `units/wasm32-wasip1/wasi-sysroot`: wasi-libc and its emulation libraries, libc++,
-libc++abi, libunwind and compiler-rt's builtins, without headers, LTO bitcode or shared libraries, since FPC links
-these archives and compiles no C. The installers add its `lib/wasm32-wasip1` to `fpc.cfg` (`-Fl`). Patches
+needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do, and wasi-sdk's arm64-windows build is x64, which
+Windows 11 on Arm runs under emulation). The sysroot, the same for every host, goes into the target's units archive
+as `units/wasm32-wasip1/wasi-sysroot`: wasi-libc and its emulation libraries and compiler-rt's builtins in
+`lib/wasm32-wasip1`, and libc++, libc++abi and libunwind in its `noeh/` and `eh/` (built without and with wasm
+exceptions), without headers, LTO bitcode or shared libraries, since FPC links these archives and compiles no C. The
+installers add `lib/wasm32-wasip1` and its `noeh/`, wasi-sdk's default, to `fpc.cfg` (`-Fl`), for wasip1 but not
+wasip1threads, which defines `WASIP1` too. Patches
 0148-0151 make the rest work: the RTL starts the heap at `__heap_base` (the internal linker now defines it too), the
 external linker passes `$linklib` and `-Fl` to wasm-ld, and the RTL unit `wasilibc`, used first, links libc and the
 builtins, puts the malloc family on the FPC heap (wasi-libc's dlmalloc would take the same memory) and runs the C

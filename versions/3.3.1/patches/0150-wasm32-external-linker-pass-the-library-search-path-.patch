@@ -1,23 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 2 Dec 2026 15:51:42 +0000
+Date: Wed, 2 Dec 2026 16:22:54 +0000
 Subject: [PATCH 150/151] wasm32 external linker: pass the library search path
  and the linked libraries to wasm-ld
 
 The WASI external linker (-Xe) passed wasm-ld only object files, so
 $linklib and -Fl never reached it, and a program had to name every C
 library and its directory with -k. The library search path now goes to
-wasm-ld as -L, and every $linklib as -l<name>, which wasm-ld looks up as
-lib<name>.a in those directories, or, for an archive or object file (.a,
-.o), as its path, found in the library search path. WASI has no shared
-libraries to link, and its target info names no C library extension but
-.wasm, so the scanner puts every $linklib in SharedLibFiles.
+wasm-ld as -L, and the linked libraries follow the objects. WASI's target
+info gives C libraries no prefix and the extension .wasm, so a $linklib
+lands in SharedLibFiles unless it says ", static" or ends in .wasm. From
+there, an archive or object file (.a, .o) is passed by its path, found in
+the library search path, and any other name as -l<name>, which wasm-ld
+looks up as lib<name>.a in the -L directories; a leading "lib" is dropped,
+as for C libraries on Unix targets. StaticLibFiles holds the path the
+linker made of the name and is passed as it is.
 ---
- compiler/systems/t_wasi.pas | 54 +++++++++++++++++++++++++++++++++++--
- 1 file changed, 52 insertions(+), 2 deletions(-)
+ compiler/systems/t_wasi.pas | 61 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 59 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/systems/t_wasi.pas b/compiler/systems/t_wasi.pas
-index 34daacd5..74190d17 100644
+index 34daacd5..185790ae 100644
 --- a/compiler/systems/t_wasi.pas
 +++ b/compiler/systems/t_wasi.pas
 @@ -62,6 +62,8 @@ type
@@ -29,16 +32,19 @@ index 34daacd5..74190d17 100644
    public
      constructor Create;override;
      procedure SetDefaultInfo;override;
-@@ -126,6 +128,54 @@ begin
+@@ -126,6 +128,61 @@ begin
      sysinitunit:='si_prc';
  end;
  
 +{ The library search path (-Fl) as wasm-ld's -L, and the libraries the units
-+  and the program link ($linklib). WASI has no shared libraries to link, and
-+  its target info names none, so the scanner puts every $linklib in
-+  SharedLibFiles. An archive or object file (.a, .o) is passed by its path,
-+  found in the library search path; any other name is a -l library, which
-+  wasm-ld looks up as lib<name>.a in the -L directories. }
++  and the program link ($linklib). WASI's target info gives C libraries no
++  prefix and the extension .wasm, so the scanner puts a $linklib in
++  SharedLibFiles unless it says ", static" or ends in .wasm. There, an archive
++  or object file (.a, .o) is passed by its path, found in the library search
++  path, and any other name is a -l library, which wasm-ld looks up as
++  lib<name>.a in the -L directories ("libfoo" is foo, as for C libraries on
++  Unix targets). StaticLibFiles holds the path TLinker.AddStaticCLibrary made
++  of the name, and is passed as it is. }
 +function tlinkerwasi.LibraryOptions: TCmdStr;
 +var
 +  HPath: TCmdStrListItem;
@@ -77,14 +83,18 @@ index 34daacd5..74190d17 100644
 +          Result:=Result+' '+maybequoted(s);
 +        end
 +      else
-+        Result:=Result+' -l'+maybequoted(s);
++        begin
++          if Copy(s,1,3)='lib' then
++            Delete(s,1,3);
++          Result:=Result+' -l'+maybequoted(s);
++        end;
 +    end;
 +end;
 +
  function tlinkerwasi.MakeExecutable:boolean;
  const
    PageSize = 65536;
-@@ -170,7 +220,7 @@ begin
+@@ -170,7 +227,7 @@ begin
  //  if HasExports then
  //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
  
@@ -93,7 +103,7 @@ index 34daacd5..74190d17 100644
  
    initialmem:=align(heapsize,PageSize);
    maxmem:=align(maxheapsize,PageSize);
-@@ -246,7 +296,7 @@ begin
+@@ -246,7 +303,7 @@ begin
  //  if HasExports then
  //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
  

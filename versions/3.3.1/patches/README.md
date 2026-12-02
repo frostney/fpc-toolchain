@@ -165,13 +165,14 @@ started below the data and overwrote it (hello world stopped with runtime error 
 `StackLength` below the initial stack pointer. 0148 makes the internal linker define `__heap_base`, at the initial
 stack pointer, as the only symbol of a section `.wasm_heap` after `.bss`; it holds no data, so `MarkEmptySections`
 disables it and `AfterUnusedSectionRemoval` enables it again. 0150 makes the external linker pass the library search
-path (`-Fl`) to wasm-ld as `-L` and every `$linklib` as `-l<name>`, or as its path for a `.a` or `.o` file: it passed
-only object files, so a program had to name every library with `-k`. 0151 adds the RTL unit `wasilibc` (wasip1
+path (`-Fl`) to wasm-ld as `-L` and a `$linklib` as `-l<name>` (a leading `lib` dropped), or as its path for a `.a` or
+`.o` file: it passed only object files, so a program had to name every library with `-k`. 0151 adds the RTL unit `wasilibc` (wasip1
 only). Used first in a program that links C, it links libc and compiler-rt's builtins, defines every global symbol of
 wasi-libc's `dlmalloc.o` (the malloc family and its `__libc_` entry points) on the FPC heap, runs the C constructors
 in its initialization and wasi-libc's exit handlers (`atexit`, the flush of C's stdio) in its finalization. dlmalloc
 starts at `__heap_base` too and grows linear memory as the FPC heap does, so with both in one module each overwrote
-the other's blocks. Blocks are aligned to 16 bytes, or more for `posix_memalign` and `aligned_alloc`; as in musl, a
+the other's blocks. Blocks are aligned to 16 bytes, or more for `posix_memalign` and `aligned_alloc`, and `realloc` stays in place
+while the FPC block has room; as in musl, a
 request above `PTRDIFF_MAX` fails, `calloc` fails when count times size overflows, and an allocation the heap cannot
 satisfy returns nil with `errno` `ENOMEM` instead of stopping the program with runtime error 203. Calling
 `__wasm_call_ctors` also keeps wasm-ld from wrapping every export in a function that runs the constructors before the

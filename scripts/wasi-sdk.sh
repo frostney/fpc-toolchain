@@ -7,9 +7,10 @@
 #                                       x86_64-darwin, x86_64-win64, aarch64-win64) in OUT/bin, the LLVM libraries
 #                                       it loads in OUT/lib (Linux, macOS), licences in OUT/share/wasi-sdk
 #   scripts/wasi-sdk.sh sysroot OUT     OUT/wasi-sysroot: lib/wasm32-wasip1 with wasi-libc (and its emulation
-#                                       libraries), libc++, libc++abi, libunwind and compiler-rt's builtins
-#                                       (libclang_rt.builtins.a), and licences; no headers, no LTO or shared
-#                                       variants: FPC links these archives, it does not compile C
+#                                       libraries) and compiler-rt's builtins (libclang_rt.builtins.a), libc++,
+#                                       libc++abi and libunwind in noeh/ and eh/ (without and with wasm
+#                                       exceptions), and licences; no headers, no LTO or shared variants: FPC
+#                                       links these archives, it does not compile C
 #
 # The downloads go to WASI_SDK_CACHE (default OUT/.download) and are checked against the pins below. The
 # build's archives carry OUT/bin and OUT/lib as cross/bin and cross/lib, and the sysroot in the
@@ -58,6 +59,7 @@ if [ "$mode" = ld ]; then
   case $host in
     x86_64-linux) sdk=x86_64-linux ;; aarch64-linux) sdk=arm64-linux ;;
     aarch64-darwin) sdk=arm64-macos ;; x86_64-darwin) sdk=x86_64-macos ;;
+    # wasi-sdk 34's arm64-windows tools are x64 builds: Windows 11 on Arm runs them under emulation
     x86_64-win64) sdk=x86_64-windows ;; aarch64-win64) sdk=arm64-windows ;;
     *) echo "wasi-sdk.sh: no wasi-sdk build for host $host" >&2; exit 1 ;;
   esac
@@ -72,10 +74,9 @@ if [ "$mode" = ld ]; then
     *)
       # lld picks its flavour from the name it runs under; it loads libLLVM, and libLLVM libedit where wasi-sdk
       # built it, from ../lib (rpath $ORIGIN/../lib, @loader_path/../lib)
-      # (tar fails on the libedit pattern where wasi-sdk built no libedit; the checks below find what is missing)
-      tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*" "$top/lib/libedit*" \
-        2>/dev/null || true
-      [ -f "$work/$top/bin/lld" ] || { echo "wasi-sdk.sh: $a has no bin/lld" >&2; exit 1; }
+      tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*"
+      # libedit, where wasi-sdk built it (not for x86_64 macOS); tar fails on the pattern where it did not
+      tar -xzf "$cache/$a" -C "$work" $wild "$top/lib/libedit*" 2>/dev/null || true
       mkdir -p "$out/lib"
       cp "$work/$top/bin/lld" "$out/bin/wasm-ld"
       case $host in

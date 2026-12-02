@@ -110,7 +110,7 @@ Linking libc (C libraries, `cthreads`) for another Linux needs that target's lib
 
 ### C libraries in WebAssembly
 
-FPC 3.3.1 links wasm32-wasip1 programs with its own linker, which cannot read most objects that clang makes (COMDAT groups, constructors). With `-Xe`, it links them with wasm-ld instead, which every host archive ships in `cross/bin`, built by wasi-sdk 34. The wasm32-wasip1 units carry wasi-sdk's sysroot (wasi-libc, libc++, libc++abi, libunwind and compiler-rt's builtins), and the installed `fpc.cfg` puts it in the library path. Use the RTL unit `wasilibc` first in such a program: it links libc and the builtins, gives C's `malloc` the FPC heap (two allocators would overwrite each other), runs the C and C++ constructors and flushes C's stdio at exit. Link other C libraries, built for wasm32-wasip1 with wasi-sdk, with `{$linklib name}` and `-Fl`:
+FPC 3.3.1 links wasm32-wasip1 programs with its own linker, which cannot read most objects that clang makes (COMDAT groups, constructors). With `-Xe`, it links them with wasm-ld instead, which every host archive ships in `cross/bin`, built by wasi-sdk 34. The wasm32-wasip1 units carry wasi-sdk's sysroot (wasi-libc, libc++, libc++abi, libunwind and compiler-rt's builtins), and the installed `fpc.cfg` puts it in the library path, with the C++ libraries built without exceptions, wasi-sdk's default (add `-Fl<sysroot>/lib/wasm32-wasip1/eh` for code built with `-fwasm-exceptions`). Use the RTL unit `wasilibc` first in such a program: it links libc and the builtins, gives C's `malloc` the FPC heap (two allocators would overwrite each other), runs the C and C++ constructors and flushes C's stdio at exit. Link other C libraries, built for wasm32-wasip1 with wasi-sdk, with `{$linklib name}` and `-Fl`:
 
 ```pascal
 program usec;
@@ -125,6 +125,6 @@ end.
 fpc-3.3.1 -Pwasm32 -Twasip1 -Xe usec.pas && wasmtime run usec.wasm
 ```
 
-Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Windows, wasm-ld needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do.
+Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Windows, wasm-ld needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do; on Windows on Arm it is wasi-sdk's x64 build, which Windows 11 runs under emulation.
 
 How it is built and why: [DESIGN.md](DESIGN.md).

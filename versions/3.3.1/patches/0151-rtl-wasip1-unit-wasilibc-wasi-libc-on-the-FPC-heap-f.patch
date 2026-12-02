@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 2 Dec 2026 15:51:42 +0000
+Date: Wed, 2 Dec 2026 16:22:54 +0000
 Subject: [PATCH 151/151] rtl/wasip1: unit wasilibc, wasi-libc on the FPC heap
  for programs that link C through wasm-ld
 
@@ -11,10 +11,11 @@ Used first in such a program, wasilibc defines every global symbol of
 dlmalloc.o (the malloc family and the __libc_ entry points) on the FPC
 heap, so wasm-ld never links dlmalloc and the module has one allocator.
 Blocks are aligned to 16 bytes (max_align_t), or more for
-posix_memalign and aligned_alloc. As in musl, a request above PTRDIFF_MAX
-fails, calloc fails when count times size overflows, and an allocation
-the heap cannot satisfy returns nil with errno ENOMEM instead of stopping
-the program with runtime error 203.
+posix_memalign and aligned_alloc, and realloc stays in place while the
+FPC block has room. As in musl, a request above PTRDIFF_MAX fails, calloc
+fails when count times size overflows, and an allocation the heap cannot
+satisfy returns nil with errno ENOMEM instead of stopping the program
+with runtime error 203.
 
 It links libc and compiler-rt's builtins ($linklib), runs the C and C++
 constructors (__wasm_call_ctors) in its initialization, once the FPC heap
@@ -23,18 +24,18 @@ flush of C's stdio) in its finalization. Calling __wasm_call_ctors also
 keeps wasm-ld from wrapping every export, _start included, in a function
 that runs the constructors before the RTL has started.
 ---
- rtl/wasicommon/wasilibc.pp | 202 +++++++++++++++++++++++++++++++++++++
+ rtl/wasicommon/wasilibc.pp | 210 +++++++++++++++++++++++++++++++++++++
  rtl/wasip1/Makefile        |   4 +-
  rtl/wasip1/Makefile.fpc    |   9 +-
- 3 files changed, 213 insertions(+), 2 deletions(-)
+ 3 files changed, 221 insertions(+), 2 deletions(-)
  create mode 100644 rtl/wasicommon/wasilibc.pp
 
 diff --git a/rtl/wasicommon/wasilibc.pp b/rtl/wasicommon/wasilibc.pp
 new file mode 100644
-index 00000000..e4010083
+index 00000000..ddad903d
 --- /dev/null
 +++ b/rtl/wasicommon/wasilibc.pp
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,210 @@
 +{
 +    This file is part of the Free Pascal run time library.
 +    Copyright (c) 2026 by Free Pascal development team
@@ -156,7 +157,7 @@ index 00000000..e4010083
 +
 +function c_realloc(P: Pointer; Size: size_t): Pointer; cdecl; public name 'realloc';
 +var
-+  Old: size_t;
++  Old, Room: size_t;
 +begin
 +  if P = nil then
 +    Exit(AllocAligned(Size, MallocAlign));
@@ -164,6 +165,14 @@ index 00000000..e4010083
 +  begin
 +    c_free(P);
 +    Exit(nil);
++  end;
++  { in place while the FPC block has room: a shrink never fails, and a buffer
++    that grows step by step is not copied each time }
++  Room := MemSize(PBlockHeader(P)[-1].Raw) - (PtrUInt(P) - PtrUInt(PBlockHeader(P)[-1].Raw));
++  if Size <= Room then
++  begin
++    PBlockHeader(P)[-1].Size := Size;
++    Exit(P);
 +  end;
 +  { the old block stays as it is when the new one cannot be had }
 +  Result := AllocAligned(Size, MallocAlign);
