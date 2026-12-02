@@ -33,13 +33,17 @@
 #   --keep-going       record failing cross targets and continue (default: stop at first failure)
 #   --memcap SIZE      wrap each make in `systemd-run --user --scope -p MemoryMax=SIZE` (Linux only)
 #   --unit-archives    package: also write one units archive per cross target (canonical build only)
-#   --binutils H=DIR   finish: ship the cross binutils in DIR/bin as cross/bin of host H's archive (repeatable)
+#   --binutils H=DIR   finish: ship the cross tools in DIR/bin as cross/bin of host H's archive, with DIR/lib and
+#                      DIR/share (wasm-ld's libraries and licences, scripts/wasi-sdk.sh) as cross/lib, cross/share
+#                      (repeatable)
+#   --wasi-sysroot DIR finish: the wasi-sdk sysroot (scripts/wasi-sdk.sh sysroot) as units/<target>/wasi-sysroot of
+#                      each target in WASI_SDK_TARGETS (toolchain.conf), so its units archive carries it
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 . "$here/scripts/lib.sh"
 
-binutils_dirs=() version='' src='' work='' bootstrap='' build='' targets_spec=host canadian='' jobs='' lanes=1 toolpath='' keepgoing=0 memcap='' unitarchives=0
+binutils_dirs=() version='' src='' work='' bootstrap='' build='' targets_spec=host canadian='' jobs='' lanes=1 toolpath='' keepgoing=0 memcap='' unitarchives=0 wasisysroot=''
 steps=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -57,6 +61,7 @@ while [ $# -gt 0 ]; do
     --memcap) memcap=$2; shift 2 ;;
     --unit-archives) unitarchives=1; shift ;;
     --binutils) binutils_dirs+=("$2"); shift 2 ;;
+    --wasi-sysroot) wasisysroot=$2; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) steps+=("$1"); shift ;;
@@ -390,15 +395,27 @@ step_finish() {
     if [ -L "$f" ]; then case $(readlink "$f") in /*) ln -sfn "../lib/fpc/$FPC_VERSION/$(basename "$(readlink "$f")")" "$f" ;; esac; fi
   done
   mkdir -p "$stage/share/fpc-toolchain" "$stage/etc"
-  # cross binutils built from source (scripts/build-binutils.sh): <tree>/cross/bin, found through fpc.cfg -FD
-  local spec bh bd dst
+  # cross binutils built from source (scripts/build-binutils.sh) and wasm-ld (scripts/wasi-sdk.sh): <tree>/cross/bin,
+  # found through fpc.cfg -FD; wasm-ld loads its LLVM libraries from cross/lib
+  local spec bh bd dst sub t
   for spec in ${binutils_dirs[@]+"${binutils_dirs[@]}"}; do
     bh=${spec%%=*}; bd=${spec#*=}
     if [ "$bh" = "$host" ]; then dst=$stage; else dst=$work/stage-$bh; fi
     [ -d "$dst" ] && [ -d "$bd/bin" ] || continue
-    mkdir -p "$dst/cross/bin"; cp -R "$bd/bin/." "$dst/cross/bin/"
-    log "finish: $(find "$bd/bin" -name '*-as*' | wc -l | tr -d ' ') cross binutils for $bh"
+    for sub in bin lib share; do
+      if [ -d "$bd/$sub" ]; then mkdir -p "$dst/cross/$sub"; cp -R "$bd/$sub/." "$dst/cross/$sub/"; fi
+    done
+    log "finish: $(find "$bd/bin" -name '*-as*' | wc -l | tr -d ' ') cross binutils for $bh$(ls "$bd/bin" | grep -q '^wasm-ld' && echo ', wasm-ld')"
   done
+  # the wasi-sdk sysroot in the units of the targets that link C through wasm-ld
+  if [ -n "$wasisysroot" ]; then
+    [ -d "$wasisysroot/lib" ] || { echo "--wasi-sysroot $wasisysroot: no lib/" >&2; exit 1; }
+    for t in ${WASI_SDK_TARGETS:-}; do
+      [ -d "$l/units/$t" ] || continue
+      rm -rf "$l/units/$t/wasi-sysroot"; cp -R "$wasisysroot" "$l/units/$t/wasi-sysroot"
+      log "finish: wasi-sdk sysroot in units/$t"
+    done
+  fi
   cp "$vdir/toolchain.conf" "$tsv" "$stage/share/fpc-toolchain/"
   for f in install.sh install.ps1 fpc-toolchain fpc-toolchain.ps1 fpc-sysroot.sh; do cp "$here/scripts/$f" "$stage/share/fpc-toolchain/"; done
   (cd "$vdir/patches" 2>/dev/null && ls -- *.patch 2>/dev/null) > "$stage/share/fpc-toolchain/patches.txt" || true

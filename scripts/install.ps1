@@ -186,6 +186,13 @@ try {
     foreach ($m in ($f[4] -split ';')) { if ($m -like 'CROSSOPT=*') { $lines += ($m.Substring(9) -split ' ' | Where-Object { $_ }) } }
     foreach ($d in $uos) { $lines += '#ENDIF' }; $lines += '#ENDIF'
   }
+  # the wasi-sdk sysroot that a units archive carries (wasm32-wasip1): C libraries for wasm-ld (-Xe), found as -Fl
+  foreach ($sr in Get-ChildItem (Join-Path $dest 'units') -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'wasi-sysroot') }) {
+    $cpu, $os = $sr.Name -split '-', 2
+    $lines += "#IFDEF CPU$($cpu.ToUpper())", "#IFDEF $($os.ToUpper())"
+    $lines += "-Fl$(Join-Path $sr.FullName "wasi-sysroot\lib\$($sr.Name)")"
+    $lines += '#ENDIF', '#ENDIF'
+  }
   $lines += '#ENDIF FPC_CROSSCOMPILING'
   Add-Content -Path $cfg -Value $lines
 

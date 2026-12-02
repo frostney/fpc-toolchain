@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 2 Dec 2026 15:51:42 +0000
+Subject: [PATCH 150/151] wasm32 external linker: pass the library search path
+ and the linked libraries to wasm-ld
+
+The WASI external linker (-Xe) passed wasm-ld only object files, so
+$linklib and -Fl never reached it, and a program had to name every C
+library and its directory with -k. The library search path now goes to
+wasm-ld as -L, and every $linklib as -l<name>, which wasm-ld looks up as
+lib<name>.a in those directories, or, for an archive or object file (.a,
+.o), as its path, found in the library search path. WASI has no shared
+libraries to link, and its target info names no C library extension but
+.wasm, so the scanner puts every $linklib in SharedLibFiles.
+---
+ compiler/systems/t_wasi.pas | 54 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/systems/t_wasi.pas b/compiler/systems/t_wasi.pas
+index 34daacd5..74190d17 100644
+--- a/compiler/systems/t_wasi.pas
++++ b/compiler/systems/t_wasi.pas
+@@ -62,6 +62,8 @@ type
+   { tlinkerwasi }
+ 
+   tlinkerwasi=class(texternallinker)
++  private
++    function LibraryOptions: TCmdStr;
+   public
+     constructor Create;override;
+     procedure SetDefaultInfo;override;
+@@ -126,6 +128,54 @@ begin
+     sysinitunit:='si_prc';
+ end;
+ 
++{ The library search path (-Fl) as wasm-ld's -L, and the libraries the units
++  and the program link ($linklib). WASI has no shared libraries to link, and
++  its target info names none, so the scanner puts every $linklib in
++  SharedLibFiles. An archive or object file (.a, .o) is passed by its path,
++  found in the library search path; any other name is a -l library, which
++  wasm-ld looks up as lib<name>.a in the -L directories. }
++function tlinkerwasi.LibraryOptions: TCmdStr;
++var
++  HPath: TCmdStrListItem;
++  s, found: TCmdStr;
++  ext: string;
++begin
++  Result:='';
++  HPath:=TCmdStrListItem(current_module.locallibrarysearchpath.First);
++  while assigned(HPath) do
++    begin
++      Result:=Result+' -L'+maybequoted(HPath.Str);
++      HPath:=TCmdStrListItem(HPath.Next);
++    end;
++  HPath:=TCmdStrListItem(LibrarySearchPath.First);
++  while assigned(HPath) do
++    begin
++      Result:=Result+' -L'+maybequoted(HPath.Str);
++      HPath:=TCmdStrListItem(HPath.Next);
++    end;
++  while not StaticLibFiles.Empty do
++    begin
++      s:=StaticLibFiles.GetFirst;
++      if s<>'' then
++        Result:=Result+' '+maybequoted(s);
++    end;
++  while not SharedLibFiles.Empty do
++    begin
++      s:=SharedLibFiles.GetFirst;
++      if s='' then
++        continue;
++      ext:=lower(ExtractFileExt(s));
++      if (ext='.a') or (ext='.o') then
++        begin
++          if FindLibraryFile(s,'','',found) then
++            s:=found;
++          Result:=Result+' '+maybequoted(s);
++        end
++      else
++        Result:=Result+' -l'+maybequoted(s);
++    end;
++end;
++
+ function tlinkerwasi.MakeExecutable:boolean;
+ const
+   PageSize = 65536;
+@@ -170,7 +220,7 @@ begin
+ //  if HasExports then
+ //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
+ 
+-  cmdstr := cmdstr + ' --no-entry';
++  cmdstr := cmdstr + ' --no-entry' + LibraryOptions;
+ 
+   initialmem:=align(heapsize,PageSize);
+   maxmem:=align(maxheapsize,PageSize);
+@@ -246,7 +296,7 @@ begin
+ //  if HasExports then
+ //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
+ 
+-  cmdstr := cmdstr + ' --no-entry';
++  cmdstr := cmdstr + ' --no-entry' + LibraryOptions;
+ 
+   if (cs_link_strip in current_settings.globalswitches) then
+    begin

@@ -235,6 +235,14 @@ mkdir -p "$dest.new/etc"
     while [ $n -gt 0 ]; do printf '#ENDIF\n'; n=$((n-1)); done
     printf '#ENDIF\n'
   done
+  # the wasi-sdk sysroot that a units archive carries (wasm32-wasip1): C libraries for wasm-ld (-Xe), found as -Fl
+  for s in "$dest.new/lib/fpc/$ver/units"/*/wasi-sysroot; do
+    [ -d "$s" ] || continue
+    t=$(basename "$(dirname "$s")"); cpu=${t%%-*}; os=${t#*-}
+    printf '#IFDEF CPU%s\n#IFDEF %s\n' "$(echo "$cpu" | tr 'a-z' 'A-Z')" "$(echo "$os" | tr 'a-z' 'A-Z')"
+    printf -- '-Fl%s\n' "$dest/lib/fpc/$ver/units/$t/wasi-sysroot/lib/$t"
+    printf '#ENDIF\n#ENDIF\n'
+  done
   echo "#ENDIF FPC_CROSSCOMPILING"
   # macOS: link Darwin targets against the active Xcode / Command Line Tools SDK
   if [ "$(uname -s)" = Darwin ] && sdk=$(xcrun --show-sdk-path 2>/dev/null); then
