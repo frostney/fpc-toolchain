@@ -13,7 +13,7 @@
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT; 3.2.4:
+# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
 # SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
 # wherever the hello world links, and run wherever the hello world runs, and must print "<name> ok". check-smoke.sh
 # fails the row on any compile, link or run failure, whatever the target's class; with --emulators, the host's own
@@ -67,7 +67,7 @@ check_row() {
     nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
   else nc=ok; nl=ok
     if [ "$r" = ok ]; then
-      nexe=$(ls "$d/$n" "$d/$n.exe" 2>/dev/null | head -n 1)
+      nexe=$(ls "$d/$n" "$d/$n.exe" "$d/$n.wasm" 2>/dev/null | head -n 1)
       to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
       if ntxt=$(cd "$d" && WINEDEBUG=-all $to $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "$n ok"; then nr=ok
       else nr=FAIL; fi

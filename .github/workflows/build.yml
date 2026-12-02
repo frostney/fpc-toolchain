@@ -97,7 +97,8 @@ jobs:
           include-hidden-files: true
 
   # GNU binutils for every binutils target a host ships, built from source (cached). Windows hosts are built on
-  # Linux with llvm-mingw, like their FPC toolchains.
+  # Linux with llvm-mingw, like their FPC toolchains. When the version has WASI_SDK_TARGETS, also wasm-ld for the
+  # host from wasi-sdk's prebuilt release (scripts/wasi-sdk.sh).
   binutils:
     needs: source
     strategy:
@@ -119,6 +120,7 @@ jobs:
           case " ${{ needs.source.outputs.hosts }} " in *" ${{ matrix.host }} "*) ship=true ;; *) ship=false ;; esac
           t=$(scripts/binutils-triples.sh ${{ needs.source.outputs.version }} ${{ matrix.host }} | tr '\n' ' ')
           echo "ship=$ship" >> "$GITHUB_OUTPUT"; echo "triples=$t" >> "$GITHUB_OUTPUT"
+          echo "wasi=$(. versions/${{ needs.source.outputs.version }}/toolchain.conf; echo "${WASI_SDK_TARGETS:-}")" >> "$GITHUB_OUTPUT"
           echo "key=binutils-2.42-${{ matrix.host }}-$(printf '%s' "$t" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-12)" >> "$GITHUB_OUTPUT"
           echo "${{ matrix.host }}: $t"
       - if: steps.plan.outputs.ship == 'true'
@@ -149,6 +151,18 @@ jobs:
           files=$(for t in ${{ steps.plan.outputs.triples }}; do (cd "$RUNNER_TEMP/xb" && ls -d bin/"$t"-*); done)
           # shellcheck disable=SC2086
           tar -C "$RUNNER_TEMP/xb" -cf "$RUNNER_TEMP/binutils-${{ matrix.host }}.tar" $files
+      - name: wasi-sdk downloads (cached; wasi-sdk.sh checks their sha256 again)
+        if: steps.plan.outputs.ship == 'true' && steps.plan.outputs.wasi != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-dl
+          key: wasi-sdk-ld-${{ matrix.host }}-${{ hashFiles('scripts/wasi-sdk.sh') }}
+      - name: wasm-ld
+        if: steps.plan.outputs.ship == 'true' && steps.plan.outputs.wasi != ''
+        run: |
+          WASI_SDK_CACHE="$RUNNER_TEMP/wasi-dl" scripts/wasi-sdk.sh ld ${{ matrix.host }} "$RUNNER_TEMP/wl"
+          (cd "$RUNNER_TEMP/wl" && find . -type f | sed 's|^\./||') > "$RUNNER_TEMP/wl.list"
+          tar -C "$RUNNER_TEMP/wl" -rf "$RUNNER_TEMP/binutils-${{ matrix.host }}.tar" -T "$RUNNER_TEMP/wl.list"
       - if: steps.plan.outputs.ship == 'true'
         uses: actions/upload-artifact@v4
         with: { name: 'binutils-${{ matrix.host }}', path: '${{ runner.temp }}/binutils-${{ matrix.host }}.tar' }
@@ -182,6 +196,16 @@ jobs:
         run: |
           boot=$(scripts/bootstrap.sh "$RUNNER_TEMP/boot")
           echo "BOOT=$boot" >> "$GITHUB_ENV"
+      - name: wasi-sdk sysroot downloads (cached; wasi-sdk.sh checks their sha256 again)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-dl
+          key: wasi-sdk-sysroot-${{ hashFiles('scripts/wasi-sdk.sh') }}
+      - name: wasi-sdk sysroot (for the units of WASI_SDK_TARGETS)
+        run: |
+          if [ -n "$(. versions/${{ needs.source.outputs.version }}/toolchain.conf; echo "${WASI_SDK_TARGETS:-}")" ]; then
+            WASI_SDK_CACHE="$RUNNER_TEMP/wasi-dl" scripts/wasi-sdk.sh sysroot "$RUNNER_TEMP/ws"
+          fi
       - name: Build
         run: |
           bu=()
@@ -190,9 +214,10 @@ jobs:
             [ -f "$f" ] || continue
             mkdir -p "$RUNNER_TEMP/bu/$h" && tar -xf "$f" -C "$RUNNER_TEMP/bu/$h" && bu+=(--binutils "$h=$RUNNER_TEMP/bu/$h")
           done
+          ws=(); if [ -d "$RUNNER_TEMP/ws/wasi-sysroot" ]; then ws=(--wasi-sysroot "$RUNNER_TEMP/ws/wasi-sysroot"); fi
           scripts/build-toolchain.sh --version ${{ needs.source.outputs.version }} --src "$RUNNER_TEMP/fpc-src" --work /mnt/w \
             --bootstrap "$BOOT" --build ${{ needs.source.outputs.build }} --lanes 2 --jobs 3 --keep-going \
-            --canadian "${{ needs.source.outputs.windows }}" --unit-archives "${bu[@]}" \
+            --canadian "${{ needs.source.outputs.windows }}" --unit-archives "${bu[@]}" ${ws[@]+"${ws[@]}"} \
             native cross canadian finish package
           cat /mnt/w/cross-status.tsv >> "$GITHUB_STEP_SUMMARY"
           scripts/check-status.sh versions/${{ needs.source.outputs.version }}/targets.tsv /mnt/w/cross-status.tsv

@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 2 Dec 2026 16:22:54 +0000
+Subject: [PATCH 150/151] wasm32 external linker: pass the library search path
+ and the linked libraries to wasm-ld
+
+The WASI external linker (-Xe) passed wasm-ld only object files, so
+$linklib and -Fl never reached it, and a program had to name every C
+library and its directory with -k. The library search path now goes to
+wasm-ld as -L, and the linked libraries follow the objects. WASI's target
+info gives C libraries no prefix and the extension .wasm, so a $linklib
+lands in SharedLibFiles unless it says ", static" or ends in .wasm. From
+there, an archive or object file (.a, .o) is passed by its path, found in
+the library search path, and any other name as -l<name>, which wasm-ld
+looks up as lib<name>.a in the -L directories; a leading "lib" is dropped,
+as for C libraries on Unix targets. StaticLibFiles holds the path the
+linker made of the name and is passed as it is.
+---
+ compiler/systems/t_wasi.pas | 61 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 59 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/systems/t_wasi.pas b/compiler/systems/t_wasi.pas
+index 34daacd5..185790ae 100644
+--- a/compiler/systems/t_wasi.pas
++++ b/compiler/systems/t_wasi.pas
+@@ -62,6 +62,8 @@ type
+   { tlinkerwasi }
+ 
+   tlinkerwasi=class(texternallinker)
++  private
++    function LibraryOptions: TCmdStr;
+   public
+     constructor Create;override;
+     procedure SetDefaultInfo;override;
+@@ -126,6 +128,61 @@ begin
+     sysinitunit:='si_prc';
+ end;
+ 
++{ The library search path (-Fl) as wasm-ld's -L, and the libraries the units
++  and the program link ($linklib). WASI's target info gives C libraries no
++  prefix and the extension .wasm, so the scanner puts a $linklib in
++  SharedLibFiles unless it says ", static" or ends in .wasm. There, an archive
++  or object file (.a, .o) is passed by its path, found in the library search
++  path, and any other name is a -l library, which wasm-ld looks up as
++  lib<name>.a in the -L directories ("libfoo" is foo, as for C libraries on
++  Unix targets). StaticLibFiles holds the path TLinker.AddStaticCLibrary made
++  of the name, and is passed as it is. }
++function tlinkerwasi.LibraryOptions: TCmdStr;
++var
++  HPath: TCmdStrListItem;
++  s, found: TCmdStr;
++  ext: string;
++begin
++  Result:='';
++  HPath:=TCmdStrListItem(current_module.locallibrarysearchpath.First);
++  while assigned(HPath) do
++    begin
++      Result:=Result+' -L'+maybequoted(HPath.Str);
++      HPath:=TCmdStrListItem(HPath.Next);
++    end;
++  HPath:=TCmdStrListItem(LibrarySearchPath.First);
++  while assigned(HPath) do
++    begin
++      Result:=Result+' -L'+maybequoted(HPath.Str);
++      HPath:=TCmdStrListItem(HPath.Next);
++    end;
++  while not StaticLibFiles.Empty do
++    begin
++      s:=StaticLibFiles.GetFirst;
++      if s<>'' then
++        Result:=Result+' '+maybequoted(s);
++    end;
++  while not SharedLibFiles.Empty do
++    begin
++      s:=SharedLibFiles.GetFirst;
++      if s='' then
++        continue;
++      ext:=lower(ExtractFileExt(s));
++      if (ext='.a') or (ext='.o') then
++        begin
++          if FindLibraryFile(s,'','',found) then
++            s:=found;
++          Result:=Result+' '+maybequoted(s);
++        end
++      else
++        begin
++          if Copy(s,1,3)='lib' then
++            Delete(s,1,3);
++          Result:=Result+' -l'+maybequoted(s);
++        end;
++    end;
++end;
++
+ function tlinkerwasi.MakeExecutable:boolean;
+ const
+   PageSize = 65536;
+@@ -170,7 +227,7 @@ begin
+ //  if HasExports then
+ //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
+ 
+-  cmdstr := cmdstr + ' --no-entry';
++  cmdstr := cmdstr + ' --no-entry' + LibraryOptions;
+ 
+   initialmem:=align(heapsize,PageSize);
+   maxmem:=align(maxheapsize,PageSize);
+@@ -246,7 +303,7 @@ begin
+ //  if HasExports then
+ //    cmdstr := cmdstr + ' --export-dynamic'; //' --export-dynamic';
+ 
+-  cmdstr := cmdstr + ' --no-entry';
++  cmdstr := cmdstr + ' --no-entry' + LibraryOptions;
+ 
+   if (cs_link_strip in current_settings.globalswitches) then
+    begin

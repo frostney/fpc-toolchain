@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 2 Dec 2026 15:51:42 +0000
+Subject: [PATCH 148/151] wasm32 internal linker: define __heap_base, the first
+ address after the data and the stack
+
+wasm-ld defines __heap_base as the first address after the static data and
+the stack, so a runtime can start its heap there whichever of the two comes
+first. FPC's internal linker for WASI did not define it. It now does, as
+the only symbol of a section .wasm_heap after .bss, at the initial stack
+pointer: the stack follows .bss, and the heap the stack. The section holds
+no data, so MarkEmptySections disables it, and AfterUnusedSectionRemoval
+enables it again for MemPos_ExeSection to place.
+---
+ compiler/ogwasm.pas         | 32 +++++++++++++++++++++++++++-----
+ compiler/systems/t_wasi.pas | 14 +++++++++-----
+ 2 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/compiler/ogwasm.pas b/compiler/ogwasm.pas
+index e09b0ef5..113d2037 100644
+--- a/compiler/ogwasm.pas
++++ b/compiler/ogwasm.pas
+@@ -321,6 +321,7 @@ interface
+         procedure PrepareFunctions;
+         procedure PrepareTags;
+         function AddOrGetIndirectFunctionTableIndex(FuncIdx: Integer): integer;
++        function InitialStackPtrAddr: QWord;
+         procedure SetStackPointer;
+         procedure SetTlsSizeAlignAndBase;
+         procedure SetThreadVarGlobalsInitValues;
+@@ -5627,7 +5628,15 @@ implementation
+       end;
+ 
+     procedure TWasmExeOutput.AfterUnusedSectionRemoval;
++      var
++        HeapSec: TExeSection;
+       begin
++        { MarkEmptySections disabled .wasm_heap, which holds no data, only the
++          address __heap_base: keep it, so MemPos_ExeSection places it }
++        HeapSec:=FindExeSection('.wasm_heap');
++        if assigned(HeapSec) then
++          HeapSec.Disabled:=false;
++
+         PrepareImports;
+         PrepareFunctions;
+         PrepareTags;
+@@ -5707,6 +5716,13 @@ implementation
+             CurrMemPos:=0;
+             inherited;
+           end
++        else if aname='.wasm_heap' then
++          begin
++            { the stack follows .bss, and the heap the stack: __heap_base, the
++              only symbol of this section, is the initial stack pointer }
++            CurrMemPos:=InitialStackPtrAddr;
++            inherited;
++          end
+         else
+           inherited;
+       end;
+@@ -5962,17 +5978,23 @@ implementation
+         FIndirectFunctionTable[Result].FuncIdx:=FuncIdx;
+       end;
+ 
+-    procedure TWasmExeOutput.SetStackPointer;
++    function TWasmExeOutput.InitialStackPtrAddr: QWord;
+       var
+         BssSec: TExeSection;
+-        StackStart, InitialStackPtrAddr: QWord;
+       begin
+         BssSec:=FindExeSection('.bss');
+-        InitialStackPtrAddr := (BssSec.MemPos+BssSec.Size+stacksize+15) and (not 15);
++        Result:=(BssSec.MemPos+BssSec.Size+stacksize+15) and (not 15);
++      end;
++
++    procedure TWasmExeOutput.SetStackPointer;
++      var
++        StackPtrAddr: QWord;
++      begin
++        StackPtrAddr:=InitialStackPtrAddr;
+         FMinMemoryPages := Max(
+-          QWord(Align(QWord(InitialStackPtrAddr),QWord(WasmPageSize)) div WasmPageSize),
++          QWord(Align(QWord(StackPtrAddr),QWord(WasmPageSize)) div WasmPageSize),
+           QWord(Align(QWord(heapsize),QWord(WasmPageSize)) div WasmPageSize));
+-        FStackPointerSym.LinkingData.GlobalInitializer.init_i32:=Int32(InitialStackPtrAddr);
++        FStackPointerSym.LinkingData.GlobalInitializer.init_i32:=Int32(StackPtrAddr);
+       end;
+ 
+     procedure TWasmExeOutput.SetTlsSizeAlignAndBase;
+diff --git a/compiler/systems/t_wasi.pas b/compiler/systems/t_wasi.pas
+index e36faec5..34daacd5 100644
+--- a/compiler/systems/t_wasi.pas
++++ b/compiler/systems/t_wasi.pas
+@@ -358,11 +358,15 @@ begin
+     ScriptAddGenericSections('.text');
+   if ts_wasm_threads in current_settings.targetswitches then
+     ScriptAddGenericSections('.tbss');
+-  ScriptAddGenericSections(
+-    { data (initialized data first, uninitialized data later) }
+-    '.rodata,.data,fpc.resources,fpc.reshandles,.bss,'+
+-    { debug info }
+-    '.debug_frame,.debug_info,.debug_line,.debug_abbrev,.debug_aranges,.debug_ranges,.debug_str');
++  { data (initialized data first, uninitialized data later) }
++  ScriptAddGenericSections('.rodata,.data,fpc.resources,fpc.reshandles,.bss');
++  { __heap_base, the first address after the data and the stack, as wasm-ld
++    defines it: the stack follows .bss (TWasmExeOutput.MemPos_ExeSection) }
++  LinkScript.Concat('EXESECTION .wasm_heap');
++  LinkScript.Concat('  SYMBOL __heap_base');
++  LinkScript.Concat('ENDEXESECTION');
++  { debug info }
++  ScriptAddGenericSections('.debug_frame,.debug_info,.debug_line,.debug_abbrev,.debug_aranges,.debug_ranges,.debug_str');
+ end;
+ 
+ function TInternalLinkerWasi.GetDataSize(aExeOutput: TExeOutput): QWord;

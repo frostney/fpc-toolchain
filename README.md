@@ -8,7 +8,8 @@ Free Pascal 3.2.4 and 3.3.1 for Linux, macOS and Windows, with every cross compi
 - **3.3.1**: trunk, with our compiler and wasm32 fixes. On Linux x86_64, i386 and arm, threadvars live in ELF TLS
   sections instead of being looked up through `pthread_getspecific`. On x86_64, the optimiser has more loop
   optimisations and an SLP vectoriser at `-O4`, and outside Windows register variables in procedures with exception
-  handling.
+  handling. wasm32-wasip1 programs link C libraries through wasm-ld, which ships with every host, against
+  wasi-libc, libc++ and compiler-rt from wasi-sdk (see [C libraries in WebAssembly](#c-libraries-in-webassembly)).
 
 ## GitHub Actions
 
@@ -64,7 +65,7 @@ Run it again with another build to add it. Each build has its own directory.
 | Windows x64 (`x86_64-win64`) | 39 | 68 |
 | Windows arm64 (`aarch64-win64`) | - | 68 |
 
-Counts include the host itself. Every host ships the GNU binutils its targets need, built from source (binutils 2.42; the source is in each release). On Apple Silicon, 3.2.4's x86 targets run the x86_64 macOS compilers under Rosetta 2; the installer and the action set that up when you ask for one.
+Counts include the host itself. Every host ships the GNU binutils its targets need, built from source (binutils 2.42; the source is in each release), and for 3.3.1 wasm-ld. On Apple Silicon, 3.2.4's x86 targets run the x86_64 macOS compilers under Rosetta 2; the installer and the action set that up when you ask for one.
 
 [versions/3.2.4/MATRIX.md](versions/3.2.4/MATRIX.md) and [versions/3.3.1/MATRIX.md](versions/3.3.1/MATRIX.md) list each target per host, and why the others aren't shipped.
 
@@ -76,7 +77,7 @@ The action has its own version: `@v1` is a branch that moves forward only after 
 
 ## Licences
 
-The scripts and docs here are yours under the Unlicense ([LICENSE](LICENSE)) or MIT ([LICENSE-MIT](LICENSE-MIT)), whichever you prefer. FPC keeps its own licences: the compiler is GPL 2.0 or later, the RTL and packages are LGPL with a static-linking exception (`rtl/COPYING.FPC`). GNU binutils is GPL 3.0 or later. Each release ships the complete source, and each patch in `versions/*/patches/` keeps the licence of the file it changes.
+The scripts and docs here are yours under the Unlicense ([LICENSE](LICENSE)) or MIT ([LICENSE-MIT](LICENSE-MIT)), whichever you prefer. FPC keeps its own licences: the compiler is GPL 2.0 or later, the RTL and packages are LGPL with a static-linking exception (`rtl/COPYING.FPC`). GNU binutils is GPL 3.0 or later. wasm-ld and the wasm32-wasip1 sysroot keep wasi-sdk's licences ([licenses/wasi-sdk](licenses/wasi-sdk)), which ship next to them. Each release ships the complete source, and each patch in `versions/*/patches/` keeps the licence of the file it changes.
 
 ## Reference
 
@@ -106,5 +107,24 @@ Limits:
 - aarch64-win64 and the Darwin targets assemble with clang. GitHub's runners have it; elsewhere install LLVM.
 
 Linking libc (C libraries, `cthreads`) for another Linux needs that target's libc: `fpc-sysroot aarch64-linux <dir>` fetches it from Ubuntu packages and prints the FPC options.
+
+### C libraries in WebAssembly
+
+FPC 3.3.1 links wasm32-wasip1 programs with its own linker, which cannot read the COMDAT groups, constructors and some relocations in objects that clang makes. With `-Xe`, it links them with wasm-ld instead, which every host archive ships in `cross/bin`, built by wasi-sdk 34. The wasm32-wasip1 units carry wasi-sdk's sysroot (wasi-libc, libc++, libc++abi, libunwind and compiler-rt's builtins), and the installed `fpc.cfg` puts it in the library path, with the C++ libraries built without exceptions, wasi-sdk's default (add `-Fl<sysroot>/lib/wasm32-wasip1/eh` for code built with `-fwasm-exceptions`). Use the RTL unit `wasilibc` first in such a program: it links libc and the builtins, gives C's `malloc` the FPC heap (two allocators would overwrite each other), runs the C and C++ constructors and flushes C's stdio at exit. Link other C libraries, built for wasm32-wasip1 with wasi-sdk, with `{$linklib name}` and `-Fl`:
+
+```pascal
+program usec;
+uses wasilibc;
+function strlen(s: PChar): PtrUInt; cdecl; external name 'strlen';
+begin
+  writeln(strlen('hello'));
+end.
+```
+
+```sh
+fpc-3.3.1 -Pwasm32 -Twasip1 -Xe usec.pas && wasmtime run usec.wasm
+```
+
+Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Linux, wasm-ld needs the system's `libstdc++` and `libtinfo.so.6`, and on Windows the Microsoft Visual C++ runtime, as wasi-sdk's own tools do; on Windows on Arm it is wasi-sdk's x64 build, which Windows 11 runs under emulation.
 
 How it is built and why: [DESIGN.md](DESIGN.md).

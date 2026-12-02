@@ -1,0 +1,296 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 2 Dec 2026 16:22:54 +0000
+Subject: [PATCH 151/151] rtl/wasip1: unit wasilibc, wasi-libc on the FPC heap
+ for programs that link C through wasm-ld
+
+wasi-libc's malloc (dlmalloc) takes the memory from __heap_base on and
+grows linear memory, as the FPC heap does, so a program that links C code
+with wasm-ld (-Xe) had two allocators overwriting each other's blocks.
+Used first in such a program, wasilibc defines every global symbol of
+libc.a's member dlmalloc.c.obj (the malloc family and the __libc_ entry
+points) on the FPC heap, so wasm-ld never links dlmalloc and the module
+has one allocator. Blocks are aligned to 16 bytes (max_align_t), or more
+for posix_memalign and aligned_alloc, and realloc stays in place while
+the FPC block has room. As in musl, a request above PTRDIFF_MAX fails,
+calloc fails when count times size overflows, and an allocation the heap
+cannot satisfy returns nil with errno ENOMEM instead of stopping the
+program with runtime error 203; heaptrc (-gh) does not check for that
+failure, so under it the guarantee does not hold.
+
+It links libc and compiler-rt's builtins ($linklib), runs the C and C++
+constructors (__wasm_call_ctors) in its initialization, once the FPC heap
+exists, and wasi-libc's exit handlers (__wasm_call_dtors: atexit, and the
+flush of C's stdio) in its finalization. Calling __wasm_call_ctors also
+keeps wasm-ld from wrapping every export, _start included, in a function
+that runs the constructors before the RTL has started. FPC's internal
+linker links no libraries, so the unit needs -Xe.
+---
+ rtl/wasicommon/wasilibc.pp | 212 +++++++++++++++++++++++++++++++++++++
+ rtl/wasip1/Makefile        |   4 +-
+ rtl/wasip1/Makefile.fpc    |   9 +-
+ 3 files changed, 223 insertions(+), 2 deletions(-)
+ create mode 100644 rtl/wasicommon/wasilibc.pp
+
+diff --git a/rtl/wasicommon/wasilibc.pp b/rtl/wasicommon/wasilibc.pp
+new file mode 100644
+index 00000000..151f02c6
+--- /dev/null
++++ b/rtl/wasicommon/wasilibc.pp
+@@ -0,0 +1,212 @@
++{
++    This file is part of the Free Pascal run time library.
++    Copyright (c) 2026 by Free Pascal development team
++
++    wasi-libc in a WASI program, on the FPC heap.
++
++    See the file COPYING.FPC, included in this distribution,
++    for details about the copyright.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++
++ **********************************************************************}
++
++{ Use this unit, first in the uses clause, in a wasm32-wasip1 program that
++  links C code (wasi-libc, and C or C++ libraries built for it) through
++  wasm-ld (-Xe). FPC's internal linker links no libraries: without -Xe the
++  link stops at the undefined __wasm_call_ctors.
++
++  wasi-libc's malloc (dlmalloc) and the FPC heap both take the memory that
++  starts at __heap_base and both grow linear memory, so in one module they
++  overwrite each other's blocks. This unit defines the malloc family on the
++  FPC heap, so wasm-ld never links dlmalloc and the module has one allocator.
++  It also runs the C and C++ constructors once the FPC heap exists, and
++  wasi-libc's exit handlers (atexit, and the flush of C's stdio) when the
++  program ends through Halt or the end of the main program.
++
++  An allocation the FPC heap cannot satisfy returns nil, except under heaptrc
++  (-gh), whose GetMem does not check for a failed allocation. }
++
++unit wasilibc;
++
++{$mode objfpc}
++
++interface
++
++implementation
++
++{$linklib c}
++{ compiler-rt: wasi-libc calls its helpers, for long double among others }
++{$linklib clang_rt.builtins}
++
++type
++  size_t = PtrUInt;
++  PBlockHeader = ^TBlockHeader;
++  { in front of every block: the FPC block it lies in and the size asked for }
++  TBlockHeader = record
++    Raw: Pointer;
++    Size: size_t;
++  end;
++
++const
++  { max_align_t on wasm32 (long double) }
++  MallocAlign = 16;
++  { the C library's errno values (wasi-libc, __WASI_ERRNO_*) }
++  ENOMEM = 48;
++  EINVAL = 28;
++
++var
++  errno: LongInt; external name 'errno';
++
++procedure wasm_call_ctors; external name '__wasm_call_ctors';
++procedure wasm_call_dtors; external name '__wasm_call_dtors';
++
++{ Size bytes at an address aligned to Align (a power of two), with the header
++  in front of it, or nil and errno ENOMEM. Like musl, a request above
++  PTRDIFF_MAX fails, which also keeps the sums below from wrapping. The FPC
++  heap returns nil instead of stopping the program with runtime error 203. }
++function AllocAligned(Size, Align: size_t): Pointer;
++var
++  Raw: Pointer;
++  OldReturnNil: Boolean;
++begin
++  if Align < MallocAlign then
++    Align := MallocAlign;
++  if (Size > size_t(High(PtrInt))) or (Align > size_t(High(PtrInt)) - Size) then
++  begin
++    errno := ENOMEM;
++    Exit(nil);
++  end;
++  OldReturnNil := ReturnNilIfGrowHeapFails;
++  ReturnNilIfGrowHeapFails := True;
++  Raw := GetMem(Size + Align + SizeOf(TBlockHeader));
++  ReturnNilIfGrowHeapFails := OldReturnNil;
++  if Raw = nil then
++  begin
++    errno := ENOMEM;
++    Exit(nil);
++  end;
++  Result := Pointer((PtrUInt(Raw) + SizeOf(TBlockHeader) + Align - 1) and not (Align - 1));
++  PBlockHeader(Result)[-1].Raw := Raw;
++  PBlockHeader(Result)[-1].Size := Size;
++end;
++
++function IsPowerOfTwo(N: size_t): Boolean; inline;
++begin
++  Result := (N <> 0) and ((N and (N - 1)) = 0);
++end;
++
++function c_malloc(Size: size_t): Pointer; cdecl; public name 'malloc';
++begin
++  Result := AllocAligned(Size, MallocAlign);
++end;
++
++procedure c_free(P: Pointer); cdecl; public name 'free';
++begin
++  if P <> nil then
++    FreeMem(PBlockHeader(P)[-1].Raw);
++end;
++
++function c_calloc(N, Size: size_t): Pointer; cdecl; public name 'calloc';
++begin
++  if (N <> 0) and (Size > High(size_t) div N) then
++  begin
++    errno := ENOMEM;
++    Exit(nil);
++  end;
++  Result := AllocAligned(N * Size, MallocAlign);
++  if Result <> nil then
++    FillChar(Result^, N * Size, 0);
++end;
++
++function c_realloc(P: Pointer; Size: size_t): Pointer; cdecl; public name 'realloc';
++var
++  Old, Offset, Usable: size_t;
++begin
++  if P = nil then
++    Exit(AllocAligned(Size, MallocAlign));
++  { in place while the FPC block has room: a shrink never fails, and a buffer
++    that grows step by step is not copied each time. realloc(P, 0) keeps P, of
++    size 0, as wasi-libc's dlmalloc does: the C code linked with it may take a
++    nil result for a failure that left P allocated. }
++  Offset := PtrUInt(P) - PtrUInt(PBlockHeader(P)[-1].Raw);
++  Usable := MemSize(PBlockHeader(P)[-1].Raw);
++  if (Usable >= Offset) and (Size <= Usable - Offset) then
++  begin
++    PBlockHeader(P)[-1].Size := Size;
++    Exit(P);
++  end;
++  { the old block stays as it is when the new one cannot be had }
++  Result := AllocAligned(Size, MallocAlign);
++  if Result = nil then
++    Exit;
++  Old := PBlockHeader(P)[-1].Size;
++  if Old < Size then
++    Move(P^, Result^, Old)
++  else
++    Move(P^, Result^, Size);
++  c_free(P);
++end;
++
++function c_posix_memalign(MemPtr: PPointer; Align, Size: size_t): LongInt; cdecl; public name 'posix_memalign';
++var
++  P: Pointer;
++begin
++  if not IsPowerOfTwo(Align) or (Align mod SizeOf(Pointer) <> 0) then
++    Exit(EINVAL);
++  P := AllocAligned(Size, Align);
++  if P = nil then
++    Exit(ENOMEM);
++  MemPtr^ := P;
++  Result := 0;
++end;
++
++function c_aligned_alloc(Align, Size: size_t): Pointer; cdecl; public name 'aligned_alloc';
++begin
++  if not IsPowerOfTwo(Align) then
++  begin
++    errno := EINVAL;
++    Exit(nil);
++  end;
++  Result := AllocAligned(Size, Align);
++end;
++
++function c_malloc_usable_size(P: Pointer): size_t; cdecl; public name 'malloc_usable_size';
++begin
++  if P = nil then
++    Result := 0
++  else
++    Result := PBlockHeader(P)[-1].Size;
++end;
++
++{ With the functions above, every global symbol of wasi-libc's dlmalloc.c.obj:
++  when one were missing here, wasm-ld would link that member for it and stop at
++  the symbols both define. Other parts of wasi-libc call these entry points. }
++
++function c_libc_malloc(Size: size_t): Pointer; cdecl; public name '__libc_malloc';
++begin
++  Result := c_malloc(Size);
++end;
++
++procedure c_libc_free(P: Pointer); cdecl; public name '__libc_free';
++begin
++  c_free(P);
++end;
++
++function c_libc_calloc(N, Size: size_t): Pointer; cdecl; public name '__libc_calloc';
++begin
++  Result := c_calloc(N, Size);
++end;
++
++initialization
++  { The C and C++ constructors, now that the FPC heap they allocate from
++    exists. Calling __wasm_call_ctors also tells wasm-ld that the program
++    runs them itself: otherwise it would wrap every export, _start too, in a
++    function that runs them before the RTL has started. }
++  wasm_call_ctors;
++finalization
++  { atexit handlers, and the flush of C's stdout and stderr }
++  wasm_call_dtors;
++end.
+diff --git a/rtl/wasip1/Makefile b/rtl/wasip1/Makefile
+index b0309e43..1853a482 100644
+--- a/rtl/wasip1/Makefile
++++ b/rtl/wasip1/Makefile
+@@ -936,7 +936,7 @@ endif
+ override FPC_SYSTEM_OPT += -Fi$(WASICOMMONINC)/wasiinc
+ DOS_DEPS_OS=$(WASIAPIUNIT)$(PPUEXT) $(WASIUTILUNIT)$(PPUEXT)
+ ifeq ($(CPU_OS_TARGET),wasm32-wasip1)
+-override TARGET_UNITS+=$(SYSTEMUNIT) $(SYSINIT_UNITS) $(OBJPASUNIT) $(EXTPASUNIT) $(MACPASUNIT) $(ISO7185UNIT) $(UUCHARUNIT) $(WASIAPIUNIT) $(CTYPESUNIT) $(STRINGSUNIT) $(SYSCONSTUNIT)  $(SYSUTILSUNIT) $(SORTBASEUNIT) $(MATHUNIT) $(RTLCONSTSUNIT) $(TYPESUNIT)  $(TYPINFOUNIT)  $(FGLUNIT) $(GETOPTSUNIT) $(CHARSETUNIT)  $(CPALLUNIT) $(CHARACTERUNIT) $(FPWIDESTRINGUNIT) $(NOTHREADSUNIT) $(CLASSESUNIT) $(DOSUNIT) $(RESUNIT) $(HEAPTRCUNIT) $(WASIUTILUNIT)  $(WEBASSEMBLYUNIT) $(WASMSEMUNIT)
++override TARGET_UNITS+=$(SYSTEMUNIT) $(SYSINIT_UNITS) $(OBJPASUNIT) $(EXTPASUNIT) $(MACPASUNIT) $(ISO7185UNIT) $(UUCHARUNIT) $(WASIAPIUNIT) $(CTYPESUNIT) $(STRINGSUNIT) $(SYSCONSTUNIT)  $(SYSUTILSUNIT) $(SORTBASEUNIT) $(MATHUNIT) $(RTLCONSTSUNIT) $(TYPESUNIT)  $(TYPINFOUNIT)  $(FGLUNIT) $(GETOPTSUNIT) $(CHARSETUNIT)  $(CPALLUNIT) $(CHARACTERUNIT) $(FPWIDESTRINGUNIT) $(NOTHREADSUNIT) $(CLASSESUNIT) $(DOSUNIT) $(RESUNIT) $(HEAPTRCUNIT) $(WASIUTILUNIT)  $(WEBASSEMBLYUNIT) $(WASMSEMUNIT) wasilibc
+ endif
+ ifeq ($(CPU_OS_TARGET),wasm32-wasip1)
+ override TARGET_IMPLICITUNITS+=$(CP_UNITS) $(UNICODEDATAUNIT)
+@@ -3012,3 +3012,5 @@ wasiutil$(PPUEXT) : $(WASICOMMONINC)/wasiutil.pp $(WASIUTILDEPS)
+ 	$(COMPILER) $<
+ WASIApi.WASIUtil$(PPUEXT) :  $(NSOSDIR)/WASIApi.WASIUtil.pp $(WASIUTILDEPS)
+ 	$(COMPILER) $<
++wasilibc$(PPUEXT) : $(WASICOMMONINC)/wasilibc.pp $(SYSTEMUNIT)$(PPUEXT) $(OBJPASUNIT)$(PPUEXT)
++	$(COMPILER) $<
+diff --git a/rtl/wasip1/Makefile.fpc b/rtl/wasip1/Makefile.fpc
+index c1960a08..55415b47 100644
+--- a/rtl/wasip1/Makefile.fpc
++++ b/rtl/wasip1/Makefile.fpc
+@@ -10,7 +10,7 @@ units=$(SYSTEMUNIT) $(SYSINIT_UNITS) $(OBJPASUNIT) $(EXTPASUNIT) $(MACPASUNIT) $
+       $(SORTBASEUNIT) $(MATHUNIT) $(RTLCONSTSUNIT) $(TYPESUNIT)  $(TYPINFOUNIT)  $(FGLUNIT) $(GETOPTSUNIT) \
+       $(CHARSETUNIT)  $(CPALLUNIT) $(CHARACTERUNIT) $(FPWIDESTRINGUNIT) $(NOTHREADSUNIT) \
+       $(CLASSESUNIT) $(DOSUNIT) $(RESUNIT) $(HEAPTRCUNIT) $(WASIUTILUNIT)  $(WEBASSEMBLYUNIT) \
+-      $(WASMSEMUNIT)
++      $(WASMSEMUNIT) wasilibc
+ 
+ implicitunits= $(CP_UNITS) $(UNICODEDATAUNIT)
+ 
+@@ -130,4 +130,11 @@ wasiutil$(PPUEXT) : $(WASICOMMONINC)/wasiutil.pp $(WASIUTILDEPS)
+ WASIApi.WASIUtil$(PPUEXT) :  $(NSOSDIR)/WASIApi.WASIUtil.pp $(WASIUTILDEPS)
+ 	$(COMPILER) $<
+ 
++#
++# wasilibc: wasi-libc on the FPC heap, for programs that link C through wasm-ld
++#
++
++wasilibc$(PPUEXT) : $(WASICOMMONINC)/wasilibc.pp $(SYSTEMUNIT)$(PPUEXT) $(OBJPASUNIT)$(PPUEXT)
++        $(COMPILER) $<
++
+ 

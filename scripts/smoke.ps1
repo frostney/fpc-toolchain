@@ -9,8 +9,8 @@
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
   Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT; 3.2.4: SMOKE_NESTINL,
-  SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one, where the hello world
+  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
+  SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one, where the hello world
   links, and run where the hello world runs, and must print "<name> ok". The row fails on any compile, link or run
   failure, whatever the target's class, and the host's own target fails when its row is missing or did not run. A
   build without the key gets no row.
@@ -105,8 +105,9 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     Pop-Location
     if ($nl -eq 'ok') {
       if ($r -eq 'ok') {
-        $nexe = Join-Path $o "$n.exe"
-        $nd = (& $nexe) -join ' '
+        # run as the hello world ran: wasm32 under wasmtime
+        if ($os -eq 'wasip1') { $nd = (& wasmtime run (Join-Path $o "$n.wasm")) -join ' ' }
+        else { $nd = (& (Join-Path $o "$n.exe")) -join ' ' }
         $nr = if ($LASTEXITCODE -eq 0 -and $nd -match "$n ok") { 'ok' } else { 'FAIL' }
       } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
       if ($t -eq $HostId -and $nr -ne 'ok' -and $nr -ne 'FAIL') { $nr = 'FAIL'; $nd = "not run: the host's hello world did not run" }
