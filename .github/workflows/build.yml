@@ -151,6 +151,12 @@ jobs:
           files=$(for t in ${{ steps.plan.outputs.triples }}; do (cd "$RUNNER_TEMP/xb" && ls -d bin/"$t"-*); done)
           # shellcheck disable=SC2086
           tar -C "$RUNNER_TEMP/xb" -cf "$RUNNER_TEMP/binutils-${{ matrix.host }}.tar" $files
+      - name: wasi-sdk downloads (cached; wasi-sdk.sh checks their sha256 again)
+        if: steps.plan.outputs.ship == 'true' && steps.plan.outputs.wasi != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-dl
+          key: wasi-sdk-ld-${{ matrix.host }}-${{ hashFiles('scripts/wasi-sdk.sh') }}
       - name: wasm-ld
         if: steps.plan.outputs.ship == 'true' && steps.plan.outputs.wasi != ''
         run: |
@@ -190,6 +196,11 @@ jobs:
         run: |
           boot=$(scripts/bootstrap.sh "$RUNNER_TEMP/boot")
           echo "BOOT=$boot" >> "$GITHUB_ENV"
+      - name: wasi-sdk sysroot downloads (cached; wasi-sdk.sh checks their sha256 again)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wasi-dl
+          key: wasi-sdk-sysroot-${{ hashFiles('scripts/wasi-sdk.sh') }}
       - name: wasi-sdk sysroot (for the units of WASI_SDK_TARGETS)
         run: |
           if [ -n "$(. versions/${{ needs.source.outputs.version }}/toolchain.conf; echo "${WASI_SDK_TARGETS:-}")" ]; then

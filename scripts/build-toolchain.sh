@@ -62,7 +62,7 @@ while [ $# -gt 0 ]; do
     --unit-archives) unitarchives=1; shift ;;
     --binutils) binutils_dirs+=("$2"); shift 2 ;;
     --wasi-sysroot) wasisysroot=$2; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) steps+=("$1"); shift ;;
   esac
@@ -405,12 +405,15 @@ step_finish() {
     for sub in bin lib share; do
       if [ -d "$bd/$sub" ]; then mkdir -p "$dst/cross/$sub"; cp -R "$bd/$sub/." "$dst/cross/$sub/"; fi
     done
-    log "finish: $(find "$bd/bin" -name '*-as*' | wc -l | tr -d ' ') cross binutils for $bh$(ls "$bd/bin" | grep -q '^wasm-ld' && echo ', wasm-ld')"
+    sub=; if [ -e "$bd/bin/wasm-ld" ] || [ -e "$bd/bin/wasm-ld.exe" ]; then sub=', wasm-ld'; fi
+    log "finish: $(find "$bd/bin" -name '*-as*' | wc -l | tr -d ' ') cross binutils for $bh$sub"
   done
   # the wasi-sdk sysroot in the units of the targets that link C through wasm-ld
   if [ -n "$wasisysroot" ]; then
     [ -d "$wasisysroot/lib" ] || { echo "--wasi-sysroot $wasisysroot: no lib/" >&2; exit 1; }
     for t in ${WASI_SDK_TARGETS:-}; do
+      # wasi-sdk.sh makes the sysroot of wasm32-wasip1 only (lib/wasm32-wasip1)
+      [ "$t" = wasm32-wasip1 ] || { echo "WASI_SDK_TARGETS: no sysroot for $t, only for wasm32-wasip1" >&2; exit 1; }
       [ -d "$l/units/$t" ] || continue
       rm -rf "$l/units/$t/wasi-sysroot"; cp -R "$wasisysroot" "$l/units/$t/wasi-sysroot"
       log "finish: wasi-sdk sysroot in units/$t"

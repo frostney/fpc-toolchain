@@ -4,10 +4,11 @@
   builtins: the RTL unit wasilibc (patch 0151) names them with $linklib, the external linker passes them on (patch
   0150), and the fpc.cfg the installer writes finds them (-Fl). It calls C functions of the sysroot: string
   functions, qsort with a Pascal callback, vsnprintf with a double (compiler-rt's long double helpers), and the
-  malloc family, which wasilibc puts on the FPC heap. C and Pascal blocks allocated in turn must not overlap, and the heap must not start inside the stack or
-  the data, which wasm-ld puts in another order than FPC's internal linker (patch 0149). An allocation the heap
-  cannot satisfy returns nil with errno ENOMEM instead of stopping the program. The $M maximum caps linear memory
-  at 32 MiB (wasm-ld --max-memory) so that allocation fails for certain. The program ends with "clib ok", written
+  malloc family, which wasilibc puts on the FPC heap. Every block lies above __heap_base, the static data and the
+  stack, which wasm-ld puts in another order than FPC's internal linker (patches 0148 and 0149); C and Pascal
+  blocks allocated in turn do not overlap, and the static data stays as it was. An allocation the heap cannot
+  satisfy returns nil with errno ENOMEM instead of stopping the program; the $M maximum caps linear memory at 32
+  MiB (wasm-ld --max-memory) so that allocation fails for certain. The program ends with "clib ok", written
   without a newline to C's buffered stdout, which only wasilibc's flush at the end of the program writes out. }
 {$mode objfpc}
 {$M 1048576,0,33554432}
@@ -34,6 +35,7 @@ function fputs(S: PChar; F: Pointer): LongInt; cdecl; external name 'fputs';
 
 var
   errno: LongInt; external name 'errno';
+  HeapBase: Byte; external name '__heap_base';
   c_stdout: Pointer; external name 'stdout';
 
 const
@@ -96,6 +98,20 @@ begin
   Args.D := 2.5;
   Check((vsnprintf(@Buf[0], SizeOf(Buf), '%d %.3f', @Args) = 8) and (strcmp(@Buf[0], '42 2.500') = 0),
     'vsnprintf: ' + PChar(@Buf[0]));
+end;
+
+{ the heap starts above the static data and the stack, whichever comes first }
+procedure TestHeapPlace;
+var
+  P, Q: Pointer;
+begin
+  P := GetMem(16);
+  Q := malloc(16);
+  Check((PtrUInt(P) >= PtrUInt(@HeapBase)) and (PtrUInt(Q) >= PtrUInt(@HeapBase)), 'heap below __heap_base');
+  Check((PtrUInt(P) > PtrUInt(@Marker)) and (PtrUInt(Q) > PtrUInt(@Marker)), 'heap inside the static data');
+  Check((PtrUInt(P) >= PtrUInt(StackTop)) and (PtrUInt(Q) >= PtrUInt(StackTop)), 'heap inside the stack');
+  FreeMem(P);
+  free(Q);
 end;
 
 { C and Pascal blocks in turn, each filled with its own byte: no block may overwrite another }
@@ -177,6 +193,7 @@ begin
   TestStrings;
   TestQsort;
   TestFormat;
+  TestHeapPlace;
   TestHeapsShare;
   TestMallocFamily;
   if Failures <> 0 then

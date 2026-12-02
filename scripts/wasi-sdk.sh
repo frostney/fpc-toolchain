@@ -7,14 +7,14 @@
 #                                       x86_64-darwin, x86_64-win64, aarch64-win64) in OUT/bin, the LLVM libraries
 #                                       it loads in OUT/lib (Linux, macOS), licences in OUT/share/wasi-sdk
 #   scripts/wasi-sdk.sh sysroot OUT     OUT/wasi-sysroot: lib/wasm32-wasip1 with wasi-libc (and its emulation
-#                                       libraries) and compiler-rt's builtins (libclang_rt.builtins.a), libc++,
-#                                       libc++abi and libunwind in noeh/ and eh/ (without and with wasm
-#                                       exceptions), and licences; no headers, no LTO or shared variants: FPC
-#                                       links these archives, it does not compile C
+#                                       libraries) and compiler-rt's builtins (libclang_rt.builtins.a), libc++
+#                                       and libc++abi in noeh/ and eh/ (without and with wasm exceptions),
+#                                       libunwind in eh/, and licences; no headers, no LTO or shared variants:
+#                                       FPC links these archives, it does not compile C
 #
 # The downloads go to WASI_SDK_CACHE (default OUT/.download) and are checked against the pins below. The
-# build's archives carry OUT/bin and OUT/lib as cross/bin and cross/lib, and the sysroot in the
-# wasm32-wasip1 units archive (units/wasm32-wasip1/wasi-sysroot), where the installers' fpc.cfg finds it (-Fl).
+# build's archives carry OUT/bin, OUT/lib and OUT/share as cross/bin, cross/lib and cross/share, and the sysroot in
+# the wasm32-wasip1 units archive (units/wasm32-wasip1/wasi-sysroot), where the installers' fpc.cfg finds it (-Fl).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 WASI_SDK_VERSION=34.0
@@ -34,7 +34,7 @@ pin() {
     *) echo "wasi-sdk.sh: no pin for $1" >&2; return 1 ;;
   esac
 }
-usage() { sed -n '2,19p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18p' "$0" >&2; exit 2; }
 mode=${1:-}; [ "$mode" = ld ] || [ "$mode" = sysroot ] || usage
 if [ "$mode" = ld ]; then host=${2:-}; out=${3:-}; else host=; out=${2:-}; fi
 [ -n "$out" ] || usage
@@ -74,25 +74,29 @@ if [ "$mode" = ld ]; then
     *)
       # lld picks its flavour from the name it runs under; it loads libLLVM, and libLLVM libedit where wasi-sdk
       # built it, from ../lib (rpath $ORIGIN/../lib, @loader_path/../lib)
-      tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*"
-      # libedit, where wasi-sdk built it (not for x86_64 macOS); tar fails on the pattern where it did not
-      tar -xzf "$cache/$a" -C "$work" $wild "$top/lib/libedit*" 2>/dev/null || true
+      # libLLVM loads libedit where wasi-sdk built it, which is everywhere but x86_64 macOS
+      if [ "$host" = x86_64-darwin ]; then
+        tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*"
+      else
+        tar -xzf "$cache/$a" -C "$work" $wild "$top/bin/lld" "$top/VERSION" "$top/lib/libLLVM*" "$top/lib/libedit*"
+      fi
       mkdir -p "$out/lib"
       cp "$work/$top/bin/lld" "$out/bin/wasm-ld"
       case $host in
         *-linux) libs="libLLVM.so.23.1-wasi-sdk libedit.so.0" ;;
         *-darwin) libs="libLLVM.23.1-wasi-sdk.dylib libedit.0.dylib" ;;
       esac
+      [ "$host" = x86_64-darwin ] && libs=${libs% libedit*}
       for l in $libs; do
-        if [ -e "$work/$top/lib/$l" ]; then cp -L "$work/$top/lib/$l" "$out/lib/$l"
-        elif [ "${l#libedit}" = "$l" ]; then echo "wasi-sdk.sh: $a has no lib/$l" >&2; exit 1; fi
+        [ -e "$work/$top/lib/$l" ] || { echo "wasi-sdk.sh: $a has no lib/$l" >&2; exit 1; }
+        cp -L "$work/$top/lib/$l" "$out/lib/$l"
       done
       if [ -e "$out/lib/libedit.so.0" ] || [ -e "$out/lib/libedit.0.dylib" ]; then
         cp "$lic/libedit.txt" "$out/share/wasi-sdk/licenses/"
       fi ;;
   esac
   cp "$work/$top/VERSION" "$out/share/wasi-sdk/VERSION"
-  cp "$lic/llvm.txt" "$lic/lld.txt" "$out/share/wasi-sdk/licenses/"
+  cp "$lic/llvm.txt" "$lic/llvm-third-party.txt" "$lic/lld.txt" "$out/share/wasi-sdk/licenses/"
   # where the tool runs here, prove that it loads its libraries
   me=$(uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')-$(uname -s | tr '[:upper:]' '[:lower:]')
   if [ "$me" = "$host" ]; then "$out/bin/wasm-ld" --version; fi

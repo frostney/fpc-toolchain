@@ -58,7 +58,7 @@ compiler, build run), `targets.tsv`, `cross-status.tsv` and the installer script
 | `fpc-<tag>-<host>.tar.xz` (`.zip` on Windows) | compiler, tools, every cross compiler that host ships, its GNU binutils and wasm-ld (`cross/bin`, wasm-ld's libraries in `cross/lib`), the host's own units |
 | `fpc-<tag>-units-<target>.tar.xz` (and `.zip` when a Windows host ships it) | RTL and packages for one target, for every host; for a target in `WASI_SDK_TARGETS`, also the wasi-sdk sysroot (`wasi-sysroot/`) |
 | `fpc-<tag>-source.tar.xz`, `fpc-<tag>-source-patches.tar.xz` | the complete source as built, and the patches |
-| `binutils-2.42.tar.xz` | the GNU binutils source the shipped `cross/bin` tools are built from |
+| `binutils-2.42.tar.xz` | the source of the GNU binutils that `cross/bin` ships |
 | `SHA256SUMS` | every file above |
 
 Units don't depend on the host, so one units archive serves all hosts. A host archive with every target's units
@@ -82,21 +82,20 @@ build's `cross/bin`, and its `fpc.cfg` finds them with `-FD` and maps each targe
 (`-XPaarch64-linux-gnu-`; FPC's default `aarch64-linux-` matches no distribution).
 
 wasm32-wasip1 programs link C libraries (ICU4C, for example) only through wasm-ld, with FPC's external linker
-(`-Xe`): FPC's internal wasm linker reads no COMDAT groups, init functions or some of the relocations that clang
-emits. For a version whose `toolchain.conf` sets `WASI_SDK_TARGETS` (3.3.1: `wasm32-wasip1`), `scripts/wasi-sdk.sh`
-takes wasm-ld and a sysroot from wasi-sdk 34's prebuilt release, sha256-pinned, which has a build for each of the six
-hosts. wasm-ld goes into `cross/bin`, with the LLVM libraries it loads in `cross/lib` (Linux, macOS; on Windows it
-needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do, and wasi-sdk's arm64-windows build is x64, which
-Windows 11 on Arm runs under emulation). The sysroot, the same for every host, goes into the target's units archive
-as `units/wasm32-wasip1/wasi-sysroot`: wasi-libc and its emulation libraries and compiler-rt's builtins in
-`lib/wasm32-wasip1`, and libc++, libc++abi and libunwind in its `noeh/` and `eh/` (built without and with wasm
-exceptions), without headers, LTO bitcode or shared libraries, since FPC links these archives and compiles no C. The
-installers add `lib/wasm32-wasip1` and its `noeh/`, wasi-sdk's default, to `fpc.cfg` (`-Fl`), for wasip1 but not
-wasip1threads, which defines `WASIP1` too. Patches
-0148-0151 make the rest work: the RTL starts the heap at `__heap_base` (the internal linker now defines it too), the
-external linker passes `$linklib` and `-Fl` to wasm-ld, and the RTL unit `wasilibc`, used first, links libc and the
-builtins, puts the malloc family on the FPC heap (wasi-libc's dlmalloc would take the same memory) and runs the C
-constructors and exit handlers.
+(`-Xe`): FPC's internal wasm linker reads no COMDAT groups or init functions (constructors), nor some of the
+relocations that clang emits. For a version whose `toolchain.conf` sets `WASI_SDK_TARGETS` (3.3.1: `wasm32-wasip1`),
+`scripts/wasi-sdk.sh` takes wasm-ld and a sysroot from wasi-sdk 34's prebuilt release, sha256-pinned, which has a
+build for each of the six hosts. wasm-ld goes into `cross/bin`, with the LLVM libraries it loads in `cross/lib`
+(Linux, macOS; on Windows it needs the Microsoft Visual C++ runtime, as wasi-sdk's own tools do, and wasi-sdk's
+arm64-windows build is x64, which Windows 11 on Arm runs under emulation). The sysroot, the same for every host, goes
+into the target's units archive as `units/wasm32-wasip1/wasi-sysroot`: wasi-libc and its emulation libraries and
+compiler-rt's builtins in `lib/wasm32-wasip1`, libc++ and libc++abi in its `noeh/` and `eh/` (built without and with
+wasm exceptions) and libunwind in `eh/`, without headers, LTO bitcode or shared libraries, since FPC links these
+archives and compiles no C. The installers add `lib/wasm32-wasip1` and its `noeh/`, wasi-sdk's default, to `fpc.cfg`
+(`-Fl`), for wasip1 but not wasip1threads, which defines `WASIP1` too. Patches 0148-0151 make the rest work: the RTL
+starts the heap at `__heap_base` (the internal linker now defines it too), the external linker passes `$linklib` and
+`-Fl` to wasm-ld, and the RTL unit `wasilibc`, used first, links libc and the builtins, puts the malloc family on the
+FPC heap (wasi-libc's dlmalloc would take the same memory) and runs the C constructors and exit handlers.
 
 Limits:
 
@@ -183,12 +182,13 @@ Notes:
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`). 3.3.1 has four: `nestinl` (aarch64 and mips), a
   nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64 and i386, at
-  `-O1`), a test of a counter's low byte right after its increment (patch 0145); and `inlexit` (x86_64 and i386, at
+  `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64 and i386, at
   `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function result (patch
   0146); and `clib` (wasm32-wasip1, with `-Xe`), a program that the shipped wasm-ld links against the shipped
-  wasi-libc through `wasilibc` and that calls C functions, shares the FPC heap with C's malloc and ends with output
-  that only the flush of C's stdout writes (patches 0148-0151). 3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil
-  returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
+  wasi-libc through `wasilibc`, which calls C functions, starts its heap above the data and the stack, shares it
+  with C's malloc and ends with output that only the flush of C's stdout writes (patches 0148-0151). 3.2.4 has
+  `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil, and
+  `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
@@ -223,12 +223,12 @@ versions side by side, each in its own directory with its own cache entry.
 
 ## Licences
 
-The scripts and docs are Unlicense or MIT, the user's choice. FPC keeps its own licences: the compiler is GPL 2.0
-or later, the RTL and packages are LGPL with the static-linking exception (`rtl/COPYING.FPC`). The patches keep
-the licence of the files they change. GNU binutils is GPL 3.0 or later; releases carry its source next to FPC's
-complete corresponding source. wasm-ld and the wasm32-wasip1 sysroot are wasi-sdk's builds: LLVM (lld, libc++,
-libc++abi, libunwind, compiler-rt) is Apache 2.0 with LLVM exceptions, wasi-libc is Apache 2.0 with LLVM exceptions,
-Apache 2.0 or MIT with parts under MIT (musl) and BSD licences (cloudlibc, musl-fts), and libedit, which wasm-ld
-loads on Linux and macOS, is BSD 3-clause; the texts, from `licenses/wasi-sdk/`, go with them
-(`cross/share/wasi-sdk/licenses`, `wasi-sysroot/licenses`). No emulator, and no other SDK or sysroot, is
+The scripts and docs are Unlicense or MIT, the user's choice. FPC keeps its own licences: the compiler is GPL 2.0 or
+later, the RTL and packages are LGPL with the static-linking exception (`rtl/COPYING.FPC`). The patches keep the
+licence of the files they change. GNU binutils is GPL 3.0 or later; releases carry its source next to FPC's complete
+corresponding source. wasm-ld and the wasm32-wasip1 sysroot are wasi-sdk's builds: LLVM (lld, libc++, libc++abi,
+libunwind, compiler-rt) is Apache 2.0 with LLVM exceptions, wasi-libc is Apache 2.0 with LLVM exceptions, Apache 2.0
+or MIT with parts under MIT (musl) and BSD licences (cloudlibc, musl-fts), and libedit, which wasm-ld loads where
+wasi-sdk built it (all Unix hosts but x86_64 macOS), is BSD 3-clause; the texts, from `licenses/wasi-sdk/`, go with
+them (`cross/share/wasi-sdk/licenses`, `wasi-sysroot/licenses`). No emulator, and no other SDK or sysroot, is
 redistributed.
