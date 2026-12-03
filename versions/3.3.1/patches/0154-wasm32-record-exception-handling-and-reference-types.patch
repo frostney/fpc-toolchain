@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 3 Dec 2026 17:53:08 +0000
+Subject: [PATCH 154/154] wasm32: record exception-handling and reference-types
+ in target_features
+
+Object files built with -CTwasmexceptions emit try_table, exnref and throw
+instructions, and -CTlegacyexceptions emits legacy try/catch/throw, but
+TWasmObjOutput wrote only bulk-memory, mutable-globals and sign-ext (plus
+atomics for threads) in the target_features custom section. Record
++exception-handling for both native exception modes and +reference-types
+for exnref, matching clang/wasi-sdk, so wasm-ld carries them into linked
+modules for downstream tools such as wasm-opt.
+---
+ compiler/ogwasm.pas | 36 ++++++++++++++++++++++--------------
+ 1 file changed, 22 insertions(+), 14 deletions(-)
+
+diff --git a/compiler/ogwasm.pas b/compiler/ogwasm.pas
+index 113d2037..f8391cf1 100644
+--- a/compiler/ogwasm.pas
++++ b/compiler/ogwasm.pas
+@@ -1833,6 +1833,7 @@ implementation
+         functions_count: Integer = 0;
+         import_exception_tags_count: Integer = 0;
+         exception_tags_count: Integer = 0;
++        feature_count: LongInt;
+         objsym, ObjSymAlias: TWasmObjSymbol;
+         cust_sec: TWasmCustomSectionType;
+         SegmentFlags, SymbolFlags: UInt64;
+@@ -2098,28 +2099,35 @@ implementation
+         Writer.write(WasmModuleMagic,SizeOf(WasmModuleMagic));
+         Writer.write(WasmVersion,SizeOf(WasmVersion));
+ 
++        feature_count:=3;
++        if ts_wasm_threads in current_settings.targetswitches then
++          Inc(feature_count);
++        if [ts_wasm_native_exnref_exceptions,ts_wasm_native_legacy_exceptions]*current_settings.targetswitches<>[] then
++          Inc(feature_count);
++        if ts_wasm_native_exnref_exceptions in current_settings.targetswitches then
++          Inc(feature_count);
++        WriteUleb(FWasmCustomSections[wcstTargetFeatures],feature_count);
+         if ts_wasm_threads in current_settings.targetswitches then
+           begin
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],4);
+             WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+             WriteName(FWasmCustomSections[wcstTargetFeatures],'atomics');
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'bulk-memory');
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'mutable-globals');
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'sign-ext');
+-          end
+-        else
++          end;
++        WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
++        WriteName(FWasmCustomSections[wcstTargetFeatures],'bulk-memory');
++        if [ts_wasm_native_exnref_exceptions,ts_wasm_native_legacy_exceptions]*current_settings.targetswitches<>[] then
+           begin
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],3);
+-            WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'bulk-memory');
+             WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'mutable-globals');
++            WriteName(FWasmCustomSections[wcstTargetFeatures],'exception-handling');
++          end;
++        WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
++        WriteName(FWasmCustomSections[wcstTargetFeatures],'mutable-globals');
++        if ts_wasm_native_exnref_exceptions in current_settings.targetswitches then
++          begin
+             WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
+-            WriteName(FWasmCustomSections[wcstTargetFeatures],'sign-ext');
++            WriteName(FWasmCustomSections[wcstTargetFeatures],'reference-types');
+           end;
++        WriteUleb(FWasmCustomSections[wcstTargetFeatures],$2B);
++        WriteName(FWasmCustomSections[wcstTargetFeatures],'sign-ext');
+ 
+         { Write the producers section:
+           https://github.com/WebAssembly/tool-conventions/blob/main/ProducersSection.md }

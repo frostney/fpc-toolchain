@@ -30,7 +30,7 @@ Which host ships which target. `x` ships, `r` ships through the x86_64 macOS bui
 | x86_64-win64 | internal | x | x | x | x | x | x | ok | ok | ok | internal assembler + PE linker |
 | i386-win32 | internal | x | x | x | x | x | x | ok | ok | ok | internal assembler + PE linker |
 | aarch64-win64 | clang | x | x | x | x | x | x | ok | ok | no-emulator | clang assembles, internal PE linker; run on Windows ARM64 |
-| wasm32-wasip1 | internal | x | x | x | x | x | x | ok | ok | ok | internal assembler + wasm linker; C libraries link through the shipped wasm-ld (`-Xe`) and wasi-sdk sysroot (`uses wasilibc`) |
+| wasm32-wasip1 | internal | x | x | x | x | x | x | ok | ok | ok | internal assembler + wasm linker; native exnref exception units via `-CTwasmexceptions`; C libraries link through the shipped wasm-ld (`-Xe`) and wasi-sdk sysroot (`uses wasilibc`) |
 | wasm32-wasip1threads | internal | x | x | x | x | x | x | ok | ok | no-emulator |  |
 | wasm32-embedded | internal | x | x | x | x | x | x | ok | - | - | libraries link with the shipped wasm-ld; FPC makes no programs for it |
 | i386-go32v2 | internal | x | x | x | x | x | x | ok | ok | no-emulator | DOS (DJGPP): internal COFF assembler + linker; building the RTL needs the djgpp as (binutils-djgpp) |

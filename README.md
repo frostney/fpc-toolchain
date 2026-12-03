@@ -8,8 +8,9 @@ Free Pascal 3.2.4 and 3.3.1 for Linux, macOS and Windows, with every cross compi
 - **3.3.1**: trunk, with our compiler and wasm32 fixes. On Linux x86_64, i386 and arm, threadvars live in ELF TLS
   sections instead of being looked up through `pthread_getspecific`. On x86_64, the optimiser has more loop
   optimisations and an SLP vectoriser at `-O4`, and outside Windows register variables in procedures with exception
-  handling. wasm32-wasip1 programs link C libraries through wasm-ld, which ships with every host, against
-  wasi-libc, libc++ and compiler-rt from wasi-sdk (see [C libraries in WebAssembly](#c-libraries-in-webassembly)).
+  handling. wasm32-wasip1 ships both default branchful units and native WebAssembly exception (`exnref`) units
+  selected with `-CTwasmexceptions`, and links C libraries through wasm-ld, which ships with every host, against
+  wasi-libc, libc++ and compiler-rt from wasi-sdk (see [WebAssembly: native exceptions and C libraries](#webassembly-native-exceptions-and-c-libraries)).
 
 ## GitHub Actions
 
@@ -108,9 +109,17 @@ Limits:
 
 Linking libc (C libraries, `cthreads`) for another Linux needs that target's libc: `fpc-sysroot aarch64-linux <dir>` fetches it from Ubuntu packages and prints the FPC options.
 
-### C libraries in WebAssembly
+### WebAssembly: native exceptions and C libraries
 
-FPC 3.3.1 links wasm32-wasip1 programs with its own linker, which cannot read the COMDAT groups, constructors and some relocations in objects that clang makes. With `-Xe`, it links them with wasm-ld instead, which every host archive ships in `cross/bin`, built by wasi-sdk 34. The wasm32-wasip1 units carry wasi-sdk's sysroot (wasi-libc, libc++, libc++abi, libunwind and compiler-rt's builtins), and the installed `fpc.cfg` puts it in the library path, with the C++ libraries built without exceptions, wasi-sdk's default (add `-Fl<sysroot>/lib/wasm32-wasip1/eh` for code built with `-fwasm-exceptions`). Use the RTL unit `wasilibc` first in such a program: it links libc and the builtins, gives C's `malloc` the FPC heap (two allocators would overwrite each other), runs the C and C++ constructors and flushes C's stdio at exit. Link other C libraries, built for wasm32-wasip1 with wasi-sdk, with `{$linklib name}` and `-Fl`:
+By default, FPC compiles `wasm32-wasip1` with branchful exceptions (`-CTbfexceptions`), which check a flag after calls. The `wasm32-wasip1` units archive also ships a full RTL (including `wasilibc`) and packages build compiled with native WebAssembly exceptions (`-CTwasmexceptions`, the standardized `exnref` / `try_table` proposal) in `units/wasm32-wasip1/exnref`. Pass `-CTwasmexceptions` to select them through the installed `fpc.cfg` (both via `fpc-3.3.1` and via `eval "$(fpc-toolchain env 3.3.1)"`):
+
+```sh
+fpc-3.3.1 -Pwasm32 -Twasip1 -CTwasmexceptions hello.pas && wasmtime run hello.wasm
+```
+
+Running `exnref` modules needs a runtime with standardized WebAssembly exception handling enabled: Wasmtime 47.0.0 or newer (enabled by default), or Node.js 24.15.0+ / 25.0.0+ (earlier Node.js 22–24.14 require `--experimental-wasm-exnref`).
+
+FPC 3.3.1 links wasm32-wasip1 programs with its own linker, which cannot read the COMDAT groups, constructors and some relocations in objects that clang makes. With `-Xe`, it links them with wasm-ld instead, which every host archive ships in `cross/bin`, built by wasi-sdk 34. The wasm32-wasip1 units carry wasi-sdk's sysroot (wasi-libc, libc++, libc++abi, libunwind and compiler-rt's builtins), and the installed `fpc.cfg` puts it in the library path, with the C++ libraries built without exceptions (`noeh/`), wasi-sdk's default. That default also matches `-CTwasmexceptions` programs that link `-fno-exceptions` C++ libraries (such as ICU4C): `noeh/libc++.a` and `noeh/libc++abi.a` link cleanly without requiring `libunwind`. For C++ code compiled with `-fwasm-exceptions`, pass `-Fl<sysroot>/lib/wasm32-wasip1/eh` (and link `unwind`). Use the RTL unit `wasilibc` first in such a program: it links libc and the builtins, gives C's `malloc` the FPC heap (two allocators would overwrite each other), runs the C and C++ constructors and flushes C's stdio at exit. Link other C libraries, built for wasm32-wasip1 with wasi-sdk, with `{$linklib name}` and `-Fl`:
 
 ```pascal
 program usec;
@@ -122,7 +131,7 @@ end.
 ```
 
 ```sh
-fpc-3.3.1 -Pwasm32 -Twasip1 -Xe usec.pas && wasmtime run usec.wasm
+fpc-3.3.1 -Pwasm32 -Twasip1 -CTwasmexceptions -Xe usec.pas && wasmtime run usec.wasm
 ```
 
 Compiling C needs wasi-sdk itself (clang and headers), which the toolchain does not ship. On Linux, wasm-ld needs the system's `libstdc++` and `libtinfo.so.6`, and on Windows the Microsoft Visual C++ runtime, as wasi-sdk's own tools do; on Windows on Arm it is wasi-sdk's x64 build, which Windows 11 runs under emulation.

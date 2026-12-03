@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 2 Dec 2026 16:22:54 +0000
-Subject: [PATCH 151/151] rtl/wasip1: unit wasilibc, wasi-libc on the FPC heap
+Subject: [PATCH 151/154] rtl/wasip1: unit wasilibc, wasi-libc on the FPC heap
  for programs that link C through wasm-ld
 
 wasi-libc's malloc (dlmalloc) takes the memory from __heap_base on and

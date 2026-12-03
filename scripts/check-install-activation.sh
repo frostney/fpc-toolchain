@@ -164,5 +164,20 @@ if ! grep -q "bin/ppcx64 is not fpc-toolchain's" "$work/out.txt"; then
   echo "FAIL an install kept a bin/ppcx64 that is not its own without a warning"; fails=$((fails + 1))
 fi
 
+# native WebAssembly exception units (exnref): fpc.cfg adds -Fu under FPC_WASM_EXNREF_EXCEPTIONS only when
+# units/<target>/exnref exists
+exn=$(standin 3.3.1+8)
+mkdir -p "$exn/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/rtl"
+install --no-activate --from-dir "$exn"
+exncfg=$root/toolchains/3.3.1+8/etc/fpc.cfg
+if ! grep -qF '#IFDEF FPC_WASM_EXNREF_EXCEPTIONS' "$exncfg" \
+  || ! grep -qF -- "-Fu$root/toolchains/3.3.1+8/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/*" "$exncfg" \
+  || ! grep -qF -- "-Fu$root/toolchains/3.3.1+8/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/rtl" "$exncfg"; then
+  echo "FAIL install.sh did not add exnref -Fu entries to fpc.cfg"; cat "$exncfg"; fails=$((fails + 1))
+fi
+if grep -qF '#IFDEF FPC_WASM_EXNREF_EXCEPTIONS' "$root/toolchains/3.3.1+7/etc/fpc.cfg"; then
+  echo "FAIL install.sh added exnref -Fu entries to a build without units/wasm32-wasip1/exnref"; fails=$((fails + 1))
+fi
+
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
 echo "install.sh activation checks passed"

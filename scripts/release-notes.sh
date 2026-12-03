@@ -13,6 +13,10 @@ if [ -n "${WASI_SDK_TARGETS:-}" ]; then
 wasm-ld (in each host archive) and the C libraries in the units of $WASI_SDK_TARGETS are wasi-sdk \
 $(sed -n 's/^WASI_SDK_VERSION=//p' "$here/scripts/wasi-sdk.sh")'s prebuilt builds."
 fi
+if [ -n "${WASM_EXNREF_TARGETS:-}" ]; then
+  wasi="$wasi
+\`$WASM_EXNREF_TARGETS\` also ships native WebAssembly exception (\`exnref\`) units, selected with \`-CTwasmexceptions\`."
+fi
 cat <<NOTES
 FPC $id (\`fpc -iW\`) for Linux, macOS and Windows, with every cross compiler each host can build from free tools.
 Targets per host: [MATRIX.md](https://github.com/$TOOLCHAIN_REPO/blob/$tag/versions/$FPC_VERSION/MATRIX.md).
