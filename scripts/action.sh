@@ -26,7 +26,7 @@ host_id() {
 }
 
 resolve() {
-  local host repo tag targets t cls hosts dir hash spec sums archives
+  local host repo tag targets t cls hosts dir hash spec sums archives installers
   # version: 3.2.4 (newest build), a tag 3.2.4-rc2-b1 or build 3.2.4-rc2+1 (that build), else toolchain.lock
   spec=${INPUT_VERSION:-}
   if [ -z "$spec" ] && [ -f "${GITHUB_WORKSPACE:-.}/toolchain.lock" ]; then
@@ -61,7 +61,11 @@ resolve() {
     ls "$archives"/SHA256SUMS* >/dev/null 2>&1 || err "no SHA256SUMS in archives $INPUT_ARCHIVES"
     sums=$(cat "$archives"/SHA256SUMS* | tr -d '\r')
   fi
-  if [ -n "$sums" ]; then hash=$(printf '%s\n%s' "$targets" "$sums" | sha12); else hash=$(printf '%s' "$targets" | sha12); fi
+  # the installers that wrote the install: an install the action cached before they changed what they write (such as
+  # fpc.cfg's library paths) is another entry and directory, never one this revision restores and uses as it is
+  installers=$(cat "$here/scripts/install.sh" "$here/scripts/install.ps1" | sha12)
+  if [ -n "$sums" ]; then hash=$(printf '%s\n%s\n%s' "$targets" "$sums" "$installers" | sha12)
+  else hash=$(printf '%s\n%s' "$targets" "$installers" | sha12); fi
   dir="$toolcache/fpc-toolchain/$tag/$host-$hash"
   out vdir "$vdir"
   out host "$host"; out repo "$repo"; out tag "$tag"; out targets "$targets"
