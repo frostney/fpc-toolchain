@@ -26,7 +26,7 @@ xtensa-linux	excluded	-	xtensa-lx106-elf-	-	-	needs xtensa-linux-gnu binutils (n
 x86_64-win64	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	-	wine	internal assembler + PE linker
 i386-win32	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	-	wine	internal assembler + PE linker
 aarch64-win64	clang	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	clang:aarch64-windows-gnu	-	-	clang assembles, internal PE linker; run on Windows ARM64
-wasm32-wasip1	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	-	wasmtime	internal assembler + wasm linker; C libraries link through the shipped wasm-ld (-Xe) and wasi-sdk sysroot (uses wasilibc)
+wasm32-wasip1	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	-	wasmtime	internal assembler + wasm linker; native exnref exception units via -CTwasmexceptions; C libraries link through the shipped wasm-ld (-Xe) and wasi-sdk sysroot (uses wasilibc)
 wasm32-wasip1threads	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	-	wasmtime	
 wasm32-wasip2	excluded	-	-	-	-	RTL skeleton (FPC marks wasip2 under development): WasmGrowMemoryCallback undefined
 wasm32-embedded	internal	x86_64-linux,aarch64-linux,aarch64-darwin,x86_64-darwin,x86_64-win64,aarch64-win64	-	SMOKE=unit	-	libraries link with the shipped wasm-ld; FPC makes no programs for it

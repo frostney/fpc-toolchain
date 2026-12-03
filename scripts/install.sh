@@ -268,6 +268,16 @@ mkdir -p "$dest.new/etc"
     printf -- '-Fl%s\n' "$dest/lib/fpc/$ver/units/$t/wasi-sysroot/lib/$t" "$dest/lib/fpc/$ver/units/$t/wasi-sysroot/lib/$t/noeh"
     printf '#ENDIF\n#ENDIF\n#ENDIF\n'
   done
+  # native WebAssembly exception units (exnref): selected by -CTwasmexceptions (which defines
+  # FPC_WASM_EXNREF_EXCEPTIONS in firstpass); later -Fu lines in fpc.cfg prepend ahead of the branchful units.
+  for s in "$dest.new/lib/fpc/$ver/units"/*/exnref; do
+    [ -d "$s" ] || continue
+    t=$(basename "$(dirname "$s")"); cpu=${t%%-*}; os=${t#*-}
+    printf '#IFDEF CPU%s\n#IFDEF %s\n#IFNDEF %sTHREADS\n#IFDEF FPC_WASM_EXNREF_EXCEPTIONS\n' \
+      "$(echo "$cpu" | tr 'a-z' 'A-Z')" "$(echo "$os" | tr 'a-z' 'A-Z')" "$(echo "$os" | tr 'a-z' 'A-Z')"
+    printf -- '-Fu%s\n' "$dest/lib/fpc/$ver/units/$t/exnref/*" "$dest/lib/fpc/$ver/units/$t/exnref/rtl"
+    printf '#ENDIF\n#ENDIF\n#ENDIF\n#ENDIF\n'
+  done
   echo "#ENDIF FPC_CROSSCOMPILING"
   # macOS: link Darwin targets against the active Xcode / Command Line Tools SDK
   if [ "$(uname -s)" = Darwin ] && sdk=$(xcrun --show-sdk-path 2>/dev/null); then

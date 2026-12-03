@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 3 Dec 2026 17:51:21 +0000
+Subject: [PATCH 152/154] compiler: parse -CT in the first option pass so
+ fpc.cfg sees its defines
+
+Target switches (-CT<name>, such as -CTwasmexceptions) define their
+macros through UpdateTargetSwitchStr, which is idempotent across passes.
+Because -CT was skipped in firstpass, fpc.cfg could not branch on
+FPC_WASM_EXNREF_EXCEPTIONS or other target-switch defines when choosing
+unit paths, either from the default fpc.cfg or from an explicit @fpc.cfg
+before the user's options. Parse -CT in firstpass alongside -Ca, -Cb,
+-Cf and -Cp.
+---
+ compiler/options.pas | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/options.pas b/compiler/options.pas
+index c63dc78c..31c39dc5 100644
+--- a/compiler/options.pas
++++ b/compiler/options.pas
+@@ -1593,7 +1593,7 @@ begin
+          (
+           ((length(opt)>1) and (opt[2] in ['i','d','v','T','t','u','n','x','X','l','U'])) or
+           ((length(opt)>3) and (opt[2]='F') and (opt[3] in ['e','f'])) or
+-          ((length(opt)>2) and (opt[2]='C') and (opt[3] in ['a','b','f','p'])) or
++          ((length(opt)>2) and (opt[2]='C') and (opt[3] in ['a','b','f','p','T'])) or
+           ((length(opt)>3) and (opt[2]='W') and (opt[3] in ['m','p']))
+          )
+         ) then

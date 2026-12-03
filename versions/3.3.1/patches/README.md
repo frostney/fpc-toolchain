@@ -180,6 +180,20 @@ satisfy returns nil with `errno` `ENOMEM` instead of stopping the program with r
 `-gh`, whose `GetMem` does not check for a failed allocation). Calling `__wasm_call_ctors` also keeps wasm-ld from
 wrapping every export in a function that runs the constructors before the RTL starts. The smoke row
 `wasm32-wasip1:clib` (`SMOKE_CLIB`) runs such a program under wasmtime.
+0152-0154 support `wasm32-wasip1` builds with native WebAssembly exceptions (`-CTwasmexceptions`, the standardized
+`exnref` proposal). 0152 parses `-CT` in the compiler's first option pass (`compiler/options.pas`), alongside `-Ca`,
+`-Cb`, `-Cf` and `-Cp`, so `FPC_WASM_EXNREF_EXCEPTIONS` is defined before `fpc.cfg` is read (both via plain `fpc`
+and via `fpc-3.3.1`'s `-n @etc/fpc.cfg`) and `fpc.cfg` selects `units/wasm32-wasip1/exnref` with no second switch.
+0153 restores `__stack_pointer` from the procedure's frame pointer at every native WebAssembly catch landing pad
+(`try..except`, `try..finally`, `on`, and nested-exception guards, for both `exnref` and legacy exceptions): throwing
+a native WebAssembly exception skips intervening callees' epilogues, and upstream FPC restored `__stack_pointer` only
+at procedure exit, leaking linear stack space on every caught exception in a loop and leaving implicit `try..finally`
+blocks with `localsize = 0` without a saved stack pointer (`compiler/wasm32/cpupi.pas`, `hlcgcpu.pas`,
+`nwasmflw.pas`). 0154 records `+exception-handling` (both native modes) and `+reference-types` (`exnref`) in
+`TWasmObjOutput`'s `target_features` custom section (`compiler/ogwasm.pas`), matching clang/wasi-sdk so `wasm-ld`
+propagates them into linked modules for tools such as `wasm-opt`. The smoke row `wasm32-wasip1:wasmexn`
+(`SMOKE_WASMEXN`) exercises cross-procedure raise/catch, `try..finally`, `__stack_pointer` restoration and C library
+calls through `wasilibc` under wasmtime.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

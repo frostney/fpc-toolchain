@@ -196,6 +196,15 @@ try {
     $lines += "-Fl$lib", "-Fl$(Join-Path $lib 'noeh')"
     $lines += '#ENDIF', '#ENDIF', '#ENDIF'
   }
+  # native WebAssembly exception units (exnref): selected by -CTwasmexceptions (which defines
+  # FPC_WASM_EXNREF_EXCEPTIONS in firstpass); later -Fu lines in fpc.cfg prepend ahead of the branchful units.
+  foreach ($ex in Get-ChildItem (Join-Path $dest 'units') -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'exnref') }) {
+    $cpu, $os = $ex.Name -split '-', 2
+    $exdir = Join-Path $ex.FullName 'exnref'
+    $lines += "#IFDEF CPU$($cpu.ToUpper())", "#IFDEF $($os.ToUpper())", "#IFNDEF $($os.ToUpper())THREADS", '#IFDEF FPC_WASM_EXNREF_EXCEPTIONS'
+    $lines += "-Fu$(Join-Path $exdir '*')", "-Fu$(Join-Path $exdir 'rtl')"
+    $lines += '#ENDIF', '#ENDIF', '#ENDIF', '#ENDIF'
+  }
   $lines += '#ENDIF FPC_CROSSCOMPILING'
   Add-Content -Path $cfg -Value $lines
 

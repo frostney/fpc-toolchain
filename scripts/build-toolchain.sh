@@ -225,6 +225,29 @@ cross_one() { # cross_one LANE TARGET
      && $lock make installbase CROSSINSTALL=1 CPU_TARGET="$cpu" OS_TARGET="$os" FPC="$(native_ppc)" \
        INSTALL_PREFIX="$stage" "${extra[@]}" ${margv[@]+"${margv[@]}"} >>"$lf" 2>&1) && { rc=0; st=rtl-only; }
   fi
+  # Targets in WASM_EXNREF_TARGETS (toolchain.conf) also ship native WebAssembly exception units (-CTwasmexceptions)
+  # under units/<target>/exnref, built in a clean copy of the tree so no branchful .ppu/.o leaks into them.
+  case " ${WASM_EXNREF_TARGETS:-} " in
+    *" $t "*)
+      if [ $rc = 0 ] && [ "$st" = ok ]; then
+        local etree=$work/tree-exnref-$t estage=$work/exnref-stage-$t
+        copy_tree "$etree"
+        stamp_identity "$etree"
+        echo "=== exnref units (-CTwasmexceptions) ===" >> "$lf"
+        (cd "$etree" && run_make "$lf" crossall CPU_TARGET="$cpu" OS_TARGET="$os" FPC="$(native_ppc)" \
+           -j"$jobs" FPMAKEOPT="-T $jobs" "${extra[@]}" ${margv[@]+"${margv[@]}"} CROSSOPT="-CTwasmexceptions" \
+         && make crossinstall CPU_TARGET="$cpu" OS_TARGET="$os" FPC="$(native_ppc)" \
+           INSTALL_PREFIX="$estage" "${extra[@]}" ${margv[@]+"${margv[@]}"} CROSSOPT="-CTwasmexceptions" >>"$lf" 2>&1)
+        rc=$?
+        if [ $rc = 0 ] && [ -d "$estage/lib/fpc/$FPC_VERSION/units/$t" ]; then
+          rm -rf "$stage/lib/fpc/$FPC_VERSION/units/$t/exnref"
+          mv "$estage/lib/fpc/$FPC_VERSION/units/$t" "$stage/lib/fpc/$FPC_VERSION/units/$t/exnref"
+        else
+          rc=1
+        fi
+        rm -rf "$etree" "$estage"
+      fi ;;
+  esac
   set -e
   local secs=$(( $(date +%s) - t0 ))
   [ $rc = 0 ] || st=FAIL

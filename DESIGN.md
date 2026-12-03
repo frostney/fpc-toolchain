@@ -56,7 +56,7 @@ compiler, build run), `targets.tsv`, `cross-status.tsv` and the installer script
 | asset | contents |
 |---|---|
 | `fpc-<tag>-<host>.tar.xz` (`.zip` on Windows) | compiler, tools, every cross compiler that host ships, its GNU binutils and wasm-ld (`cross/bin`, wasm-ld's libraries in `cross/lib`), the host's own units |
-| `fpc-<tag>-units-<target>.tar.xz` (and `.zip` when a Windows host ships it) | RTL and packages for one target, for every host; for a target in `WASI_SDK_TARGETS`, also the wasi-sdk sysroot (`wasi-sysroot/`) |
+| `fpc-<tag>-units-<target>.tar.xz` (and `.zip` when a Windows host ships it) | RTL and packages for one target, for every host; for a target in `WASI_SDK_TARGETS`, also the wasi-sdk sysroot (`wasi-sysroot/`); for a target in `WASM_EXNREF_TARGETS`, also native `exnref` exception units (`exnref/`) |
 | `fpc-<tag>-source.tar.xz`, `fpc-<tag>-source-patches.tar.xz` | the complete source as built, and the patches |
 | `binutils-2.42.tar.xz` | the source of the GNU binutils that `cross/bin` ships |
 | `SHA256SUMS` | every file above |
@@ -96,6 +96,20 @@ archives and compiles no C. The installers add `lib/wasm32-wasip1` and its `noeh
 starts the heap at `__heap_base` (the internal linker now defines it too), the external linker passes `$linklib` and
 `-Fl` to wasm-ld, and the RTL unit `wasilibc`, used first, links libc and the builtins, puts the malloc family on the
 FPC heap (wasi-libc's dlmalloc would take the same memory) and runs the C constructors and exit handlers.
+
+For a target in `WASM_EXNREF_TARGETS` (3.3.1: `wasm32-wasip1`), `build-toolchain.sh` builds a second set of RTL
+(including `wasilibc`) and packages in a clean source copy with `CROSSOPT=-CTwasmexceptions` and ships them inside
+the target's units archive as `units/<target>/exnref/`. The installers add `-Fu` entries for `exnref/*` and
+`exnref/rtl` to `fpc.cfg` under `#IFDEF FPC_WASM_EXNREF_EXCEPTIONS` (for `wasip1`, not `wasip1threads`), after the
+default `-Fu` lines so FPC's `AddPath(..., true)` prepends them ahead of the branchful units. Because they live one
+level deeper than `units/wasm32-wasip1/*`, branchful compilations never see them. Patches 0152-0154 complete the
+support: `-CT` is parsed in the first option pass so `fpc.cfg` sees `FPC_WASM_EXNREF_EXCEPTIONS` when a program passes
+`-CTwasmexceptions` (both via plain `fpc` and via `fpc-3.3.1`'s `-n @etc/fpc.cfg`), every native WebAssembly catch
+landing pad restores `__stack_pointer` from the procedure's frame pointer (preventing linear-stack leaks across caught
+exceptions in a loop or across C callbacks), and `TWasmObjOutput` records `+exception-handling` and `+reference-types`
+in `target_features`. `fpc.cfg` keeps `wasi-sysroot/lib/wasm32-wasip1/noeh` as the default C++ library path even under
+`-CTwasmexceptions` because `-fno-exceptions` C++ libraries (such as ICU4C) link against `noeh/libc++.a` and
+`noeh/libc++abi.a` without `libunwind`; `-fwasm-exceptions` C++ code overrides it with `-Fl.../eh` on the command line.
 
 Limits:
 
@@ -198,13 +212,17 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has five: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has six: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
   result (patch 0146); `clib` (wasm32-wasip1, with `-Xe`), a program that the shipped wasm-ld links against the
   shipped wasi-libc through `wasilibc`, which calls C functions, starts its heap above the data and the stack,
-  shares it with C's malloc and ends with output that only the flush of C's stdout writes (patches 0148-0151); and
+  shares it with C's malloc and ends with output that only the flush of C's stdout writes (patches 0148-0151);
+  `wasmexn` (wasm32-wasip1, with `-CTwasmexceptions -Xe`), a program built against the native `exnref` exception
+  units and `wasilibc`, checking cross-procedure raise/catch, `try..finally` unwinding, `__stack_pointer` restoration
+  across caught exceptions in a loop and across C `qsort` callbacks, and C stdio flushing under wasmtime (patches
+  0152-0154); and
   `dfaexc` (x86_64 and aarch64 Linux and macOS, at `-O3`), a repeat loop around try..finally with an exit inside,
   and an out parameter that a condition defines and a finally block reads, whose node DFA finishes (patches 0103
   and 0119). 3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns

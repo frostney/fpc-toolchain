@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Mon, 30 Nov 2026 02:57:21 +0000
-Subject: [PATCH 145/151] x86 peephole OpTest/Or2Op: only when the test has the
+Subject: [PATCH 145/154] x86 peephole OpTest/Or2Op: only when the test has the
  size of the instruction before it
 
 PostPeepholeOptTestOr removes "test/or %y,%y" and "test $-1,%y" after an

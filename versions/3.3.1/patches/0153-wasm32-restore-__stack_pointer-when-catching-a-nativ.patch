@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 3 Dec 2026 17:52:49 +0000
+Subject: [PATCH 153/154] wasm32: restore __stack_pointer when catching a
+ native WebAssembly exception
+
+With native WebAssembly exceptions (-CTwasmexceptions, -CTlegacyexceptions),
+throwing unwinds directly to the enclosing catch landing pad without running
+intervening callees' epilogues, leaving __stack_pointer lowered by every
+unwound linear stack frame. FPC restored __stack_pointer only in g_proc_exit,
+so catching exceptions in a loop leaked stack space on every catch until the
+linear stack underflowed, and finally/except blocks ran on the unwound stack.
+In addition, a procedure with an implicit try..finally and localsize = 0 did
+not set pi_uses_exceptions, so patch 0071's skip of g_proc_entry's save left
+its frame pointer uninitialized.
+
+Restore __stack_pointer from NR_LOCAL_FRAME_POINTER_REG at every native catch
+landing pad (try..except, try..finally, on, and nested-exception guards, for
+both exnref and legacy exceptions), mark tcpuprocinfo.HasNativeCatch so
+g_proc_entry always saves __stack_pointer, and alias frame_pointer_ref to
+base_pointer_ref when localsize = 0. Zero instructions are added to the
+non-throwing path.
+---
+ compiler/wasm32/cpupi.pas    |  2 ++
+ compiler/wasm32/hlcgcpu.pas  | 21 +++++++++++++--------
+ compiler/wasm32/nwasmflw.pas | 25 +++++++++++++++++++++++++
+ 3 files changed, 40 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/wasm32/cpupi.pas b/compiler/wasm32/cpupi.pas
+index 3ac02baa..2ba64e02 100644
+--- a/compiler/wasm32/cpupi.pas
++++ b/compiler/wasm32/cpupi.pas
+@@ -56,6 +56,8 @@ interface
+       CurrRaiseLabel : tasmlabel;
+       { the entry code saved __stack_pointer, the exit code restores it }
+       RestoreStackPointer : boolean;
++      { a native wasm catch handler in this procedure restores __stack_pointer from frame_pointer_ref }
++      HasNativeCatch : boolean;
+ 
+       constructor create(aparent: tprocinfo); override;
+       destructor destroy; override;
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index 1da49da1..b197f074 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -2177,27 +2177,30 @@ implementation
+       if not nostackframe then
+         begin
+ 
+-          ttgwasm(tg).allocframepointer(list,pd.frame_pointer_ref);
+           { A procedure without a frame in linear memory does not change
+             __stack_pointer, so it does not need to save it here and restore
+             it at its exit (one global.get and one global.set per call),
+             unless
+             - it sets the base pointer (fpc_wasm32_set_base_pointer: then the
+               base pointer is already allocated here) or uses inline assembler,
+-            - it catches exceptions with native wasm exception handling: a
+-              procedure that raised below it did not run its exit code, so the
+-              restore at this procedure's exit also resets __stack_pointer
+-              after a handled exception (with bf exceptions every procedure
+-              returns through its exit code). }
++            - it catches exceptions with native wasm exception handling (an
++              explicit try or an implicit finally): a procedure that raised
++              below it did not run its exit code, so each catch handler and
++              the exit code restore __stack_pointer (with bf exceptions every
++              procedure returns through its exit code). }
+           if (localsize=0) and
+              (pd.base_pointer_ref.base<>NR_LOCAL_STACK_POINTER_REG) and
+              not(pi_has_assembler_block in current_procinfo.flags) and
++             not(tcpuprocinfo(current_procinfo).HasNativeCatch) and
+              (
+                not(pi_uses_exceptions in current_procinfo.flags) or
+                (ts_wasm_bf_exceptions in current_settings.targetswitches) or
+                (ts_wasm_no_exceptions in current_settings.targetswitches)
+              ) then
+-            exit;
++            begin
++              ttgwasm(tg).allocframepointer(list,pd.frame_pointer_ref);
++              exit;
++            end;
+ 
+           tcpuprocinfo(current_procinfo).RestoreStackPointer:=true;
+           if pd.base_pointer_ref.base<>NR_LOCAL_STACK_POINTER_REG then
+@@ -2209,6 +2212,7 @@ implementation
+           decstack(list,1);
+ 
+           if (localsize>0) then begin
++            ttgwasm(tg).allocframepointer(list,pd.frame_pointer_ref);
+             list.Concat(taicpu.op_ref(a_local_get,pd.base_pointer_ref));
+             incstack(list,1);
+             list.concat(taicpu.op_const(a_i32_const, localsize ));
+@@ -2221,7 +2225,8 @@ implementation
+             incstack(list,1);
+             list.Concat(taicpu.op_sym(a_global_set,RefStackPointerSym));
+             decstack(list,1);
+-          end;
++          end else
++            pd.frame_pointer_ref:=pd.base_pointer_ref;
+         end;
+     end;
+ 
+diff --git a/compiler/wasm32/nwasmflw.pas b/compiler/wasm32/nwasmflw.pas
+index bd93d27b..29765792 100644
+--- a/compiler/wasm32/nwasmflw.pas
++++ b/compiler/wasm32/nwasmflw.pas
+@@ -616,6 +616,23 @@ implementation
+           result:=inherited;
+       end;
+ 
++    { When a native WebAssembly exception unwinds across callees that allocated
++      a frame on the linear stack, their epilogues never ran; restore
++      __stack_pointer to this procedure's frame pointer at the catch landing
++      pad so caught exceptions in a loop do not leak linear stack space and
++      finally/except handlers run with the procedure's own stack pointer. }
++    procedure restore_stack_pointer_after_catch;
++      begin
++        if not (po_nostackframe in current_procinfo.procdef.procoptions) then
++          begin
++            tcpuprocinfo(current_procinfo).HasNativeCatch:=true;
++            current_asmdata.CurrAsmList.concat(taicpu.op_reg(a_local_get,NR_LOCAL_FRAME_POINTER_REG));
++            thlcgwasm(hlcg).incstack(current_asmdata.CurrAsmList,1);
++            current_asmdata.CurrAsmList.concat(taicpu.op_sym(a_global_set,thlcgwasm(hlcg).RefStackPointerSym));
++            thlcgwasm(hlcg).decstack(current_asmdata.CurrAsmList,1);
++          end;
++      end;
++
+ {*****************************************************************************
+                              twasmtryexceptnode
+ *****************************************************************************}
+@@ -672,6 +689,7 @@ implementation
+         current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_try_table));
+         current_asmdata.CurrAsmList.concat(taicpu.op_const(a_br,1));
+         current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
++        restore_stack_pointer_after_catch;
+ 
+         flowcontrol:=[fc_inflowcontrol]+trystate.oldflowcontrol*[fc_catching_exceptions];
+         { on statements }
+@@ -787,6 +805,7 @@ implementation
+                 current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_try_table));
+                 current_asmdata.CurrAsmList.concat(taicpu.op_const(a_br,1));
+                 current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
++                restore_stack_pointer_after_catch;
+ 
+                 hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_raise_nested',[],nil).resetiftemp;
+ 
+@@ -854,6 +873,7 @@ implementation
+         cexceptionstatehandler.end_try_block(current_asmdata.CurrAsmList,tek_except,excepttemps,trystate,nil);
+ 
+         current_asmdata.CurrAsmList.concat(taicpu.op_sym(a_legacy_catch,current_asmdata.WeakRefAsmSymbol(FPC_EXCEPTION_TAG_SYM,AT_WASM_EXCEPTION_TAG)));
++        restore_stack_pointer_after_catch;
+ 
+         flowcontrol:=[fc_inflowcontrol]+trystate.oldflowcontrol*[fc_catching_exceptions];
+         { on statements }
+@@ -965,6 +985,7 @@ implementation
+                   end;
+ 
+                 current_asmdata.CurrAsmList.concat(taicpu.op_sym(a_legacy_catch,current_asmdata.WeakRefAsmSymbol(FPC_EXCEPTION_TAG_SYM,AT_WASM_EXCEPTION_TAG)));
++                restore_stack_pointer_after_catch;
+ 
+                 hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_raise_nested',[],nil).resetiftemp;
+ 
+@@ -1512,6 +1533,7 @@ implementation
+ 
+         { exit the 'catch' block }
+         current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
++        restore_stack_pointer_after_catch;
+ 
+         { exceptionreason:=1 (exception) }
+         hlcg.g_exception_reason_save_const(current_asmdata.CurrAsmList,exceptionreasontype,1,excepttemps.reasonbuf);
+@@ -1707,6 +1729,7 @@ implementation
+         current_asmdata.CurrAsmList.concat(taicpu.op_const(a_br,4)); // jump to the 'finally' section
+ 
+         current_asmdata.CurrAsmList.concat(taicpu.op_sym(a_legacy_catch,current_asmdata.WeakRefAsmSymbol(FPC_EXCEPTION_TAG_SYM,AT_WASM_EXCEPTION_TAG)));
++        restore_stack_pointer_after_catch;
+         { exceptionreason:=1 (exception) }
+         hlcg.g_exception_reason_save_const(current_asmdata.CurrAsmList,exceptionreasontype,1,excepttemps.reasonbuf);
+         current_asmdata.CurrAsmList.concat(taicpu.op_const(a_br,4)); // jump to the 'finally' section
+@@ -2138,6 +2161,7 @@ implementation
+         current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_try_table));
+         current_asmdata.CurrAsmList.concat(taicpu.op_const(a_br,1));
+         current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
++        restore_stack_pointer_after_catch;
+ 
+         hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_raise_nested',[],nil).resetiftemp;
+ 
+@@ -2281,6 +2305,7 @@ implementation
+           end;
+ 
+         current_asmdata.CurrAsmList.concat(taicpu.op_sym(a_legacy_catch,current_asmdata.WeakRefAsmSymbol(FPC_EXCEPTION_TAG_SYM,AT_WASM_EXCEPTION_TAG)));
++        restore_stack_pointer_after_catch;
+ 
+         hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_raise_nested',[],nil).resetiftemp;
+ 

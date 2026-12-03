@@ -164,5 +164,19 @@ if ! grep -q "bin/ppcx64 is not fpc-toolchain's" "$work/out.txt"; then
   echo "FAIL an install kept a bin/ppcx64 that is not its own without a warning"; fails=$((fails + 1))
 fi
 
+# native WebAssembly exception units (exnref): fpc.cfg adds -Fu under FPC_WASM_EXNREF_EXCEPTIONS (excluding
+# wasip1threads, with exnref/* before exnref/rtl so AddPath prepends rtl ahead of *) only when units/<target>/exnref exists
+exn=$(standin 3.3.1+8)
+mkdir -p "$exn/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/rtl"
+install --no-activate --from-dir "$exn"
+exncfg=$root/toolchains/3.3.1+8/etc/fpc.cfg
+printf '#IFDEF CPUWASM32\n#IFDEF WASIP1\n#IFNDEF WASIP1THREADS\n#IFDEF FPC_WASM_EXNREF_EXCEPTIONS\n-Fu%s/toolchains/3.3.1+8/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/*\n-Fu%s/toolchains/3.3.1+8/lib/fpc/3.3.1/units/wasm32-wasip1/exnref/rtl\n#ENDIF\n#ENDIF\n#ENDIF\n#ENDIF\n' "$root" "$root" > "$work/exn.want"
+if ! awk 'NR==FNR { want = want $0 "\n"; next } { got = got $0 "\n" } END { exit !index(got, want) }' "$work/exn.want" "$exncfg"; then
+  echo "FAIL install.sh did not add the expected exnref block to fpc.cfg"; cat "$exncfg"; fails=$((fails + 1))
+fi
+if grep -qF '#IFDEF FPC_WASM_EXNREF_EXCEPTIONS' "$root/toolchains/3.3.1+7/etc/fpc.cfg"; then
+  echo "FAIL install.sh added exnref -Fu entries to a build without units/wasm32-wasip1/exnref"; fails=$((fails + 1))
+fi
+
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
 echo "install.sh activation checks passed"
