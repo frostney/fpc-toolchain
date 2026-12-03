@@ -148,9 +148,11 @@ to `bin/`, for every installed build at each install, older ones included; witho
 path, as `fpc-<version>` runs it, took the first `fpcres` on `PATH`. macOS takes a
 compiler's directory from the path it was started by: `bin/` for `fpc-<version>`, where the build has the programs,
 but `bin/` of the install root for `fpc -V<version>` and the plain `fpc`, so `bin/ppc<cpu>-<version>` and, for the
-default version, `bin/ppc<cpu>` there are scripts that run the compiler by its path in `lib/fpc/<version>/`
-(the driver looks for `ppc<cpu>` in its own directory, then on `PATH`), and 3.2.x's Rosetta 2 compilers in `rosetta/lib/fpc/<version>/` get
-the links too. Windows keeps compilers and programs together in `bin\<host>\`. The smoke row `<host>:fpcres` builds
+default version, `bin/ppc<cpu>` there are scripts that run the compiler by its path in `lib/fpc/<version>/`.
+The driver started by a path looks for `ppc<cpu>` in its own directory first; started by name from `PATH`, it
+takes the first `ppc<cpu>` on `PATH`, so the install root's `bin/` goes first there. A `bin/ppc<cpu>` that is not
+the installer's stays, with a warning. 3.2.x's Rosetta 2 compilers in `rosetta/lib/fpc/<version>/` get the links
+too. Windows keeps compilers and programs together in `bin\<host>\`. The smoke row `<host>:fpcres` builds
 a program with a resource, with an `fpcres` that fails first on `PATH`, both ways; `fpc-toolchain doctor` reports a
 build without the links and the `ln -s` that adds each.
 
