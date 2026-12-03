@@ -131,13 +131,26 @@ toolchains/3.2.4-rc2+1/      one build in FPC's Unix layout, etc/fpc.cfg written
 toolchains/3.2.4 -> 3.2.4-rc2+1
 bin/fpc-3.2.4                runs that build with -n @<its fpc.cfg>
 bin/ppcx64-3.2.4, ...        for `fpc -V3.2.4`
-etc/fpc.cfg                  includes each version's fpc.cfg under #IFDEF VER3_2_4
+etc/fpc.cfg                  includes each version's fpc.cfg under #IFDEF VER3_2_4 (no shim's compiler reads it)
 ```
 
 The compiler looks for `fpc.cfg` in `.`, `~/.fpc.cfg`, then `<exe dir>/../etc`, then `/etc`
 (`options.pas`, `check_configfile`). Linux resolves the compiler's own path, so `lib/fpc/etc -> ../../etc`
 points it at its build's config. `./fpc.cfg` and `~/.fpc.cfg` still win for plain `fpc`; the installer warns,
 and `fpc-<version>` ignores them.
+
+For the same reason a compiler's own directory on Linux is `lib/fpc/<version>/`, not `bin/`. It looks for the
+programs it runs (`fpcres`; `wasa`, `wasmtool`, `postw32`, `fpcjres` for some targets) in its own directory, then on
+`PATH` (`cfileutl.pas` `FindExe`), and for `fpcres`, the assembler and the linker's programs in `-FD` first
+(`comprsrc.pas`, `assemble.pas`, `link.pas`). So the installer links each one a build has from `lib/fpc/<version>/`
+to `bin/`, for every installed build at each install, older ones included; without the links a build run by its
+path, as `fpc-<version>` runs it, took the first `fpcres` on `PATH`. macOS takes a
+compiler's directory from the path it was started by: `bin/` for `fpc-<version>`, where the build has the programs,
+but `bin/` of the install root for `fpc -V<version>`, so `bin/ppc<cpu>-<version>` there is a script that runs the
+compiler by its path in `lib/fpc/<version>/`, and 3.2.x's Rosetta 2 compilers in `rosetta/lib/fpc/<version>/` get
+the links too. Windows keeps compilers and programs together in `bin\<host>\`. The smoke row `<host>:fpcres` builds
+a program with a resource, with an `fpcres` that fails first on `PATH`, both ways; `fpc-toolchain doctor` reports a
+build without the links and the `ln -s` that adds each.
 
 Windows, under `%LOCALAPPDATA%\fpc-toolchains`, uses FPC's Windows layout per build (`bin\<host>\`,
 `units\`), a junction per version and `bin\fpc-<version>.cmd`. `fpc -V` isn't offered there: it needs symlinks.

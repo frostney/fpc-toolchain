@@ -6,7 +6,7 @@
 #   fpc-toolchain env --lock FILE           same, for the build a toolchain.lock pins (must be installed)
 #   fpc-toolchain which VERSION|IDENTITY    print the build's bin directory
 #   fpc-toolchain check --lock FILE         exit 0 iff `fpc` on PATH is exactly the pinned identity
-#   fpc-toolchain doctor [VERSION]          report config shadowing and missing cross binutils
+#   fpc-toolchain doctor [VERSION]          report config shadowing, missing cross binutils and tool links
 #
 # Usage in a shell or CI step:  eval "$(fpc-toolchain env --lock toolchain.lock)"
 set -eu
@@ -66,6 +66,21 @@ case $cmd in
           *) if command -v "${bu}as" >/dev/null 2>&1 && command -v "${bu}ld" >/dev/null 2>&1; then echo "  $t: ${bu}as/ld ok ($cls)"
              else echo "  $t: MISSING ${bu}as/${bu}ld ($cls)"; fi ;;
         esac
+      done
+    done
+    # install.sh links the programs a build's compilers run into the compilers' own directory; one an older
+    # install.sh installed lacks the links, so its compilers take fpcres and the rest from PATH
+    for d in "$root"/toolchains/*; do
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      id=$(basename "$d"); v=${id%%[-+]*}
+      [ -z "${1:-}" ] || [ "$1" = "$v" ] || [ "$1" = "$id" ] || continue
+      for l in "$d/lib/fpc/$v" "$d/rosetta/lib/fpc/$v"; do
+        [ -d "$l" ] || continue
+        for t in fpcres fpcjres wasa wasmtool postw32; do
+          if [ -f "$l/../../../bin/$t" ] && [ ! -e "$l/$t" ] && [ ! -L "$l/$t" ]; then
+            echo "MISSING $id: ${l#"$d"/}/$t, so its compilers run the $t on PATH; fix: ln -s ../../../bin/$t \"$l/$t\""
+          fi
+        done
       done
     done ;;
   *) sed -n '2,12p' "$0"; exit 2 ;;
