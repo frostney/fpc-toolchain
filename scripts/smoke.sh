@@ -13,8 +13,9 @@
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
 # On every POSIX host, the row <host>:fpcres (selectable with --targets) builds a program with a resource, with an
-# fpcres that fails first on PATH, through the front-end and fpc -V<version>, and runs it: the build must compile its
-# resources with its own fpcres.
+# fpcres that fails first on PATH, through --fpc and, when --fpc is a front-end fpc-<version>, through
+# fpc -V<version>, and runs it: the build must compile its resources with its own fpcres. Its detail names the ways
+# it took (fe v); on macOS only v tests the compiler's directory.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
 # SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
@@ -286,13 +287,15 @@ PAS
   to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
   for w in "${ways[@]}"; do
     mkdir -p "$d/$w"; cp "$d/res.pas" "$d/greeting.res" "$d/$w/"
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2206
     if [ "$w" = fe ]; then how=$fpc; built=(env PATH="$d/impostor:$PATH" $fpc res.pas)
     else how="fpc -V$ver"; built=(env PATH="$d/impostor:$(dirname "$fpc"):$PATH" "$tree/bin/fpc" -V"$ver" res.pas); fi
     if ! (cd "$d/$w" && "${built[@]}" > res.log 2>&1); then
-      c=FAIL; l=-; r=-; detail="$how: $(grep -m1 -iE 'impostor|error|fatal' "$d/$w/res.log" | cut -c1-100)"; break
+      c=FAIL; l=-; r=-; detail="$how: $(grep -m1 -iE 'impostor|error|fatal' "$d/$w/res.log" | cut -c1-120)"; break
     fi
     if ! { txt=$(cd "$d/$w" && $to ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; }; then
-      r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-100)"; break
+      r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
     fi
     detail="fpcres ok (${ways[*]})"
   done

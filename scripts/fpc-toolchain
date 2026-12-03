@@ -77,7 +77,7 @@ case $cmd in
       for l in "$d/lib/fpc/$v" "$d/rosetta/lib/fpc/$v"; do
         [ -d "$l" ] || continue
         for t in fpcres fpcjres wasa wasmtool postw32; do
-          if [ -f "$l/../../../bin/$t" ] && [ ! -e "$l/$t" ]; then
+          if [ -f "$l/../../../bin/$t" ] && [ ! -e "$l/$t" ] && [ ! -L "$l/$t" ]; then
             echo "MISSING $id: ${l#"$d"/}/$t, so its compilers run the $t on PATH; fix: ln -s ../../../bin/$t \"$l/$t\""
           fi
         done
