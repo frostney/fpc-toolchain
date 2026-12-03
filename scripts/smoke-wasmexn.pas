@@ -4,10 +4,10 @@
   selected by -CTwasmexceptions in fpc.cfg (patch 0152) and linked with wasm-ld (-Xe) against wasi-libc through
   wasilibc. It checks cross-procedure raise/catch (typed on-handlers, unmatched type skipped, re-raise, and nested
   raise inside an except handler), try..finally unwinding (normal exit, Exit inside try, and exception propagation
-  with managed AnsiString cleanup), __stack_pointer restoration across repeated caught exceptions in a loop and in
-  a zero-frame procedure with an implicit try..finally (patch 0153), and C library calls (strlen, malloc/free,
-  qsort with Pascal callbacks that catch inside or raise across C frames), ending with "wasmexn ok" written to C's
-  buffered stdout and flushed by wasilibc's finalization. }
+  with managed AnsiString cleanup), __stack_pointer restoration across repeated caught exceptions in a loop — both
+  with an implicit try..finally frame and in a zero-frame procedure (localsize = 0) with a bare try..except (patch
+  0153) — and C library calls (strlen, malloc/free, qsort with Pascal callbacks that catch inside or raise across C
+  frames), ending with "wasmexn ok" written to C's buffered stdout and flushed by wasilibc's finalization. }
 {$mode objfpc}
 {$H+}
 {$ifndef FPC_WASM_EXNREF_EXCEPTIONS}
@@ -33,6 +33,7 @@ function fputs(S: PChar; F: Pointer): LongInt; cdecl; external name 'fputs';
 var
   c_stdout: Pointer; external name 'stdout';
   Trace: string = '';
+  ZeroCaught: Integer = 0;
   Failures: Integer = 0;
 
 procedure Check(Ok: Boolean; const What: string);
@@ -154,7 +155,7 @@ begin
 end;
 
 { Implicit try..finally with a managed local and no explicit try block:
-  verifies __stack_pointer is saved and restored even when localsize = 0. }
+  verifies unwinding through an implicit finally frame with a linear stack frame. }
 procedure ImplicitFinallyPassThrough(const Prefix: string);
 var
   S: string;
@@ -162,6 +163,17 @@ begin
   S := Prefix + ':pass';
   if Length(S) > 0 then
     RaiseWithBigFrame;
+end;
+
+{ Zero-frame catching procedure (no locals, bare try..except, localsize = 0):
+  exercises patch 0153's frame_pointer_ref := base_pointer_ref path directly. }
+procedure ZeroFrameCatch;
+begin
+  try
+    RaiseWithBigFrame;
+  except
+    Inc(ZeroCaught);
+  end;
 end;
 
 procedure TestStackPointerRestore;
@@ -179,7 +191,15 @@ begin
     end;
   end;
   SPAfter := GetSP;
-  Check(SPBefore = SPAfter, 'stack pointer leaked: before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
+  Check(SPBefore = SPAfter, 'stack pointer leaked (framed): before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
+
+  ZeroCaught := 0;
+  SPBefore := GetSP;
+  for I := 1 to 100 do
+    ZeroFrameCatch;
+  SPAfter := GetSP;
+  Check(ZeroCaught = 100, 'zero-frame catch count: ' + IntToStr(ZeroCaught));
+  Check(SPBefore = SPAfter, 'stack pointer leaked (zero-frame): before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
 end;
 
 function CompareWithInternalCatch(A, B: Pointer): LongInt; cdecl;

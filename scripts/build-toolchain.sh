@@ -230,7 +230,7 @@ cross_one() { # cross_one LANE TARGET
   case " ${WASM_EXNREF_TARGETS:-} " in
     *" $t "*)
       if [ $rc = 0 ] && [ "$st" = ok ]; then
-        local etree=$work/tree-exnref-$t estage=$work/stage-exnref-$t
+        local etree=$work/tree-exnref-$t estage=$work/exnref-stage-$t
         copy_tree "$etree"
         stamp_identity "$etree"
         echo "=== exnref units (-CTwasmexceptions) ===" >> "$lf"
