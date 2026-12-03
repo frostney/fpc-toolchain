@@ -34,6 +34,7 @@ var
   c_stdout: Pointer; external name 'stdout';
   Trace: string = '';
   ZeroCaught: Integer = 0;
+  ZeroExceptSP: PtrUInt = 0;
   Failures: Integer = 0;
 
 procedure Check(Ok: Boolean; const What: string);
@@ -165,6 +166,15 @@ begin
     RaiseWithBigFrame;
 end;
 
+{ Void call so ZeroFrameCatch stays localsize = 0 (no return-value temp on
+  the linear stack); comparing against a baseline call outside the try checks
+  the exact __stack_pointer inside ZeroFrameCatch's except handler before
+  g_proc_exit runs. }
+procedure RecordZeroExceptSP;
+begin
+  ZeroExceptSP := GetSP;
+end;
+
 { Zero-frame catching procedure (no locals, bare try..except, localsize = 0):
   exercises patch 0153's frame_pointer_ref := base_pointer_ref path directly. }
 procedure ZeroFrameCatch;
@@ -172,13 +182,14 @@ begin
   try
     RaiseWithBigFrame;
   except
+    RecordZeroExceptSP;
     Inc(ZeroCaught);
   end;
 end;
 
 procedure TestStackPointerRestore;
 var
-  SPBefore, SPAfter: PtrUInt;
+  SPBefore, SPAfter, ExpectedZeroSP: PtrUInt;
   I: Integer;
 begin
   SPBefore := GetSP;
@@ -193,12 +204,16 @@ begin
   SPAfter := GetSP;
   Check(SPBefore = SPAfter, 'stack pointer leaked (framed): before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
 
+  RecordZeroExceptSP;
+  ExpectedZeroSP := ZeroExceptSP;
   ZeroCaught := 0;
+  ZeroExceptSP := 0;
   SPBefore := GetSP;
   for I := 1 to 100 do
     ZeroFrameCatch;
   SPAfter := GetSP;
   Check(ZeroCaught = 100, 'zero-frame catch count: ' + IntToStr(ZeroCaught));
+  Check(ZeroExceptSP = ExpectedZeroSP, 'zero-frame except SP: expected=' + IntToStr(ExpectedZeroSP) + ' got=' + IntToStr(ZeroExceptSP));
   Check(SPBefore = SPAfter, 'stack pointer leaked (zero-frame): before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
 end;
 
