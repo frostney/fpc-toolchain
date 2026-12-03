@@ -18,7 +18,7 @@
 #   --sums-sha256 HEX    expected sha256 of the release's SHA256SUMS file (pins every asset; the lock's
 #                        `sha256sums`); without it the downloaded SHA256SUMS is trusted (HTTPS)
 #   --no-activate        do not make this build the active one for its version
-#   --default            also make it the plain `fpc` in ROOT/bin
+#   --default            also make it the plain `fpc` in ROOT/bin, with its compilers as ROOT/bin/ppc<cpu>
 #
 # Layout (ROOT):
 #   toolchains/<identity>/     the unpacked build: bin/ lib/fpc/<version>/ etc/fpc.cfg share/fpc-toolchain/
@@ -26,6 +26,7 @@
 #   toolchains/<version>       -> <identity> (active build of that version)
 #   bin/fpc-<version>          front-end: the active build's driver, reading only that build's fpc.cfg
 #   bin/ppc<cpu>-<version>     compilers for FPC's native `fpc -V<version>` selection (each runs the active build's)
+#   bin/fpc, bin/ppc<cpu>      with --default: the default version's driver and compilers (scripts that run them)
 #   bin/fpc-toolchain          helper: env | which | list | doctor
 #   etc/fpc.cfg                shared config that includes each version's under #IFDEF VER<version>; no compiler the
 #                              shims start reads it: each reads its build's own, through lib/fpc/etc (below)
@@ -294,6 +295,16 @@ if [ $activate = 1 ]; then
     || { rm -f "$root/toolchains/$ver" "$root/toolchains/$ver.new"; ln -s "$bident" "$root/toolchains/$ver"; }
 fi
 
+# write_shim FILE VERSION COMPILER LABEL: FILE runs the active build's COMPILER of VERSION by its path in
+# lib/fpc/<version>/, where it finds its own config and the programs it runs (above): macOS takes a compiler's
+# directory from the path it was started by, which for a link in this bin/ would be this bin/
+write_shim() {
+  rm -f "$1"
+  printf '#!/bin/sh\n# fpc-toolchain compiler shim for %s (generated)\nexec "%s/toolchains/%s/lib/fpc/%s/%s" "$@"\n' \
+    "$4" "$root" "$2" "$2" "$3" > "$1"
+  chmod +x "$1"
+}
+
 regen_shims() {
   # every build gets its tool links first, so a build an older install.sh installed gets them too, and a link that
   # cannot be made stops the install before any shim is gone
@@ -306,7 +317,7 @@ regen_shims() {
     [ -e "$f" ] || [ -L "$f" ] || continue
     if [ -L "$f" ]; then case $(readlink "$f") in ../toolchains/*) rm -f "$f" ;; esac; fi
     case $(basename "$f") in
-      fpc-[0-9]*|ppc*-[0-9]*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
+      fpc-[0-9]*|ppc*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
     esac
   done
   : > "$root/etc/fpc.cfg.new"
@@ -317,22 +328,32 @@ regen_shims() {
     printf '#!/bin/sh\n# fpc-toolchain front-end for FPC %s (generated)\nexec "%s/toolchains/%s/bin/fpc" -n "@%s/toolchains/%s/etc/fpc.cfg" "$@"\n' \
       "$v" "$root" "$v" "$root" "$v" > "$root/bin/fpc-$v"
     chmod +x "$root/bin/fpc-$v"
-    # each compiler runs by its path in lib/fpc/<version>/, where it finds the programs it runs (above): macOS
-    # takes a compiler's directory from the path it was started by, which for a link here would be this bin/
+    # ppc<cpu>-<version> is this installer's name for fpc -V<version>: it replaces whatever has it
     for c in "$a/lib/fpc/$v"/ppc*; do
-      [ -f "$c" ] || continue
-      rm -f "$root/bin/$(basename "$c")-$v"
-      printf '#!/bin/sh\n# fpc-toolchain compiler shim for FPC %s (generated)\nexec "%s/toolchains/%s/lib/fpc/%s/%s" "$@"\n' \
-        "$v" "$root" "$v" "$v" "$(basename "$c")" > "$root/bin/$(basename "$c")-$v"
-      chmod +x "$root/bin/$(basename "$c")-$v"
+      [ -f "$c" ] && write_shim "$root/bin/$(basename "$c")-$v" "$v" "$(basename "$c")" "FPC $v"
     done
     printf '#IFDEF VER%s\n#INCLUDE %s/toolchains/%s/etc/fpc.cfg\n#ENDIF\n' "$(echo "$v" | tr . _)" "$root" "$v" >> "$root/etc/fpc.cfg.new"
   done
   mv -f "$root/etc/fpc.cfg.new" "$root/etc/fpc.cfg"
   if [ -f "$root/etc/default" ]; then
     dv=$(cat "$root/etc/default")
+    # an if, not [ ] && ln: the loop's status is the function's when it comes last, and under set -eu a build
+    # without the last tool (fppkg) would then stop the install with no message
     for t in fpc fpcres fpcmkcfg instantfpc fpcmake fppkg; do
-      [ -e "$root/toolchains/$dv/bin/$t" ] && ln -sfn "../toolchains/$dv/bin/$t" "$root/bin/$t"
+      if [ -e "$root/toolchains/$dv/bin/$t" ]; then ln -sfn "../toolchains/$dv/bin/$t" "$root/bin/$t"; fi
+    done
+    # the plain fpc started by its path looks for ppc<cpu> in its own directory, which macOS takes from that path
+    # (this bin/, for the link above), and otherwise on PATH: so the default build's compilers are here too. A bare
+    # ppc<cpu> is a name other installations use, so one that is not ours (ours were removed above) stays, with a
+    # warning, as the plain fpc then runs it
+    for c in "$root/toolchains/$dv/lib/fpc/$dv"/ppc*; do
+      [ -f "$c" ] || continue
+      s=$root/bin/$(basename "$c")
+      if [ -e "$s" ] || [ -L "$s" ]; then
+        echo "install.sh: $s is not fpc-toolchain's, so the plain fpc on macOS runs it, not $dv's $(basename "$c")" >&2
+        continue
+      fi
+      write_shim "$s" "$dv" "$(basename "$c")" "the default FPC $dv"
     done
   fi
 }

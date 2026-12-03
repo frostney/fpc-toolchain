@@ -16,7 +16,10 @@
 # runs in its own directory, which is lib/fpc/<version>/ on Linux and the directory it was started from on macOS. An
 # install also gives those links to builds an older install.sh installed, turns its linked ppcx64-<version> into a
 # script, and fpc-toolchain doctor then reports nothing missing, and a removed link with its ln -s. smoke.sh's
-# <host>:fpcres row checks a real build with another fpcres first on PATH. Needs no network.
+# <host>:fpcres row checks a real build with another fpcres first on PATH. With --default, the plain bin/fpc must
+# reach the default version's compiler, also after the default moves to another version, where the stand-in driver
+# looks for ppcx64 as macOS's does (its own directory, the path it was started by, then the one in STANDIN_PATH_PPC
+# for PATH); a bin/ppcx64 that is not install.sh's stays, with a warning. Needs no network.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,7 +36,9 @@ standin() {
   printf '# target\tstatus\thosts\tbinutils\tmake args\n' > "$dir/share/fpc-toolchain/targets.tsv"
   # --dir: the directory it was started from, which macOS gives a compiler as its own
   printf '#!/bin/sh\n[ "$1" = --dir ] && { cd "$(dirname "$0")" && pwd; exit 0; }\necho %s\n' "$1" > "$dir/lib/fpc/$ver/ppcx64"
-  printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/fpc"
+  # the driver: with STANDIN_PATH_PPC set, it runs ppcx64 from the directory it was started from, else that one
+  # (macOS's lookup, with STANDIN_PATH_PPC standing for PATH); without, it prints IDENTITY
+  printf '#!/bin/sh\nif [ -n "${STANDIN_PATH_PPC:-}" ]; then d=$(dirname "$0"); [ -x "$d/ppcx64" ] && exec "$d/ppcx64" "$@"; exec "$STANDIN_PATH_PPC" "$@"; fi\necho %s\n' "$1" > "$dir/bin/fpc"
   for t in fpcres wasa wasmtool; do printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/$t"; chmod +x "$dir/bin/$t"; done
   # fpcmkcfg -d ... -o FILE: write an empty config
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n' > "$dir/bin/fpcmkcfg"
@@ -137,6 +142,26 @@ rm -f "$root/toolchains/3.3.1+2/lib/fpc/3.3.1/wasa"
 FPC_TOOLCHAIN_ROOT=$root sh "$here/fpc-toolchain" doctor > "$work/doctor.txt"
 if ! grep -qF "MISSING 3.3.1+2: lib/fpc/3.3.1/wasa, so its compilers run the wasa on PATH; fix: ln -s ../../../bin/wasa \"$root/toolchains/3.3.1+2/lib/fpc/3.3.1/wasa\"" "$work/doctor.txt"; then
   echo "FAIL doctor does not report the missing lib/fpc/3.3.1/wasa of 3.3.1+2 with its fix:"; cat "$work/doctor.txt"; fails=$((fails + 1))
+fi
+
+# --default: bin/ppcx64 runs the default version's active compiler from its lib/fpc/<version>/, because the plain
+# fpc, a link to the build's driver, looks for it in bin/ on macOS; a ppcx64 there that is not ours stays as it is
+printf '#!/bin/sh\necho the ppcx64 on PATH\n' > "$work/path-ppcx64"; chmod +x "$work/path-ppcx64"
+install --default --from-dir "$(standin 3.2.4+1)"
+ran=$(STANDIN_PATH_PPC=$work/path-ppcx64 "$root/bin/fpc" -iW 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != 3.2.4+1 ]; then echo "FAIL --default: the plain fpc runs $ran, expected 3.2.4+1"; fails=$((fails + 1)); fi
+ran=$("$root/bin/ppcx64" --dir 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != "$root/toolchains/3.2.4/lib/fpc/3.2.4" ]; then
+  echo "FAIL --default: bin/ppcx64 starts the compiler from $ran, not from lib/fpc/3.2.4"; fails=$((fails + 1))
+fi
+install --default --from-dir "$(standin 3.3.1+6)"
+ran=$(STANDIN_PATH_PPC=$work/path-ppcx64 "$root/bin/fpc" -iW 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != 3.3.1+6 ]; then echo "FAIL --default to another version: the plain fpc runs $ran, expected 3.3.1+6"; fails=$((fails + 1)); fi
+rm -f "$root/bin/ppcx64"; printf '#!/bin/sh\necho mine\n' > "$root/bin/ppcx64"; chmod +x "$root/bin/ppcx64"
+install --no-activate --from-dir "$(standin 3.3.1+7)"
+if [ "$("$root/bin/ppcx64")" != mine ]; then echo "FAIL an install replaced a bin/ppcx64 that is not its own"; fails=$((fails + 1)); fi
+if ! grep -q "bin/ppcx64 is not fpc-toolchain's" "$work/out.txt"; then
+  echo "FAIL an install kept a bin/ppcx64 that is not its own without a warning"; fails=$((fails + 1))
 fi
 
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
