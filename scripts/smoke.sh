@@ -12,8 +12,9 @@
 # On a Linux host, the row <host>:threads (selectable with --targets) builds a program with threadvars and a
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
-# On every host, the row <host>:fpcres (selectable with --targets) builds a program with a resource, with an fpcres
-# that fails first on PATH, and runs it: the build must compile its resources with its own fpcres.
+# On every POSIX host, the row <host>:fpcres (selectable with --targets) builds a program with a resource, with an
+# fpcres that fails first on PATH, through the front-end and fpc -V<version>, and runs it: the build must compile its
+# resources with its own fpcres.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
 # SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
@@ -249,9 +250,10 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# the build's own fpcres, with another one first on PATH, on the host itself: the front-end runs the build's driver
-# by its path, and a compiler looks for fpcres in -FD, its own directory, then PATH (install.sh links bin/fpcres into
-# lib/fpc/<version>/); --targets selects it by its row name, <host>:fpcres
+# the build's own fpcres, with another one first on PATH, on the host itself, through the front-end (the build's
+# driver run by its path) and through fpc -V<version> (ROOT/bin/ppc<cpu>-<version>): a compiler looks for fpcres in
+# -FD, then its own directory, then on PATH, and install.sh links bin/fpcres into lib/fpc/<version>/; --targets
+# selects it by its row name, <host>:fpcres
 fr="$hostcpu-$hostos:fpcres"
 if [ -z "$only" ] || case ",$only," in *",$fr,"*) true ;; *) false ;; esac; then
   d=$out/fpcres; rm -rf "$d"; mkdir -p "$d/impostor"
@@ -279,15 +281,21 @@ begin
   Write(T);
 end.
 PAS
-  t=$fr; l=-; r=-; detail=
-  if (cd "$d" && PATH="$d/impostor:$PATH" $fpc res.pas > res.log 2>&1); then
-    c=ok; l=ok
-    to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
-    if txt=$(cd "$d" && $to ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; then r=ok; else r=FAIL; fi
-    detail=$(echo "$txt" | tail -n 1 | cut -c1-120)
-  else
-    c=FAIL; detail=$(grep -m1 -iE 'impostor|error|fatal' "$d/res.log" | cut -c1-120)
-  fi
+  t=$fr; c=ok; l=ok; r=ok; detail=
+  ways=(fe); case $fpc in */fpc-[0-9]*) ways+=(v) ;; esac
+  to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
+  for w in "${ways[@]}"; do
+    mkdir -p "$d/$w"; cp "$d/res.pas" "$d/greeting.res" "$d/$w/"
+    if [ "$w" = fe ]; then how=$fpc; built=(env PATH="$d/impostor:$PATH" $fpc res.pas)
+    else how="fpc -V$ver"; built=(env PATH="$d/impostor:$(dirname "$fpc"):$PATH" "$tree/bin/fpc" -V"$ver" res.pas); fi
+    if ! (cd "$d/$w" && "${built[@]}" > res.log 2>&1); then
+      c=FAIL; l=-; r=-; detail="$how: $(grep -m1 -iE 'impostor|error|fatal' "$d/$w/res.log" | cut -c1-100)"; break
+    fi
+    if ! { txt=$(cd "$d/$w" && $to ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; }; then
+      r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-100)"; break
+    fi
+    detail="fpcres ok (${ways[*]})"
+  done
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi

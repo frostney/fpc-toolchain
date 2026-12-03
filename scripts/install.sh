@@ -25,7 +25,7 @@
 #                              (lib/fpc/<version>/ links to the programs in bin/ that its compilers run)
 #   toolchains/<version>       -> <identity> (active build of that version)
 #   bin/fpc-<version>          front-end: the active build's driver, reading only that build's fpc.cfg
-#   bin/ppc<cpu>-<version>     compilers for FPC's native `fpc -V<version>` selection
+#   bin/ppc<cpu>-<version>     compilers for FPC's native `fpc -V<version>` selection (each runs the active build's)
 #   bin/fpc-toolchain          helper: env | which | list | doctor
 #   etc/fpc.cfg                shared config that dispatches on the compiler version (used by `fpc -V`)
 set -eu
@@ -212,11 +212,12 @@ fi
 
 # --- the programs a compiler runs, in its own directory -------------------------------------------
 # A compiler looks for the programs it runs (fpcres for resources; wasa and wasmtool for wasm32, postw32 for win32,
-# fpcjres for jvm) in the -FD directory, then in its own directory, then on PATH (compiler/comprsrc.pas,
-# cfileutl.pas FindExe). On Linux its own directory is lib/fpc/<version>/, not bin/ where the build has them, since
-# /proc/self/exe resolves the bin/ppc* link the driver runs; so are the Rosetta 2 compilers' on macOS. A build run
-# by its path, as fpc-<version> runs it, then took the first fpcres on PATH, or found none. With these links it
-# finds its own.
+# fpcjres for jvm) in its own directory, then on PATH (compiler/cfileutl.pas FindExe), fpcres and the assembler
+# after the -FD directory (comprsrc.pas, assemble.pas). On Linux its own directory is lib/fpc/<version>/, not bin/
+# where the build has them, since /proc/self/exe resolves the bin/ppc* link the driver runs; so are the Rosetta 2
+# compilers' on macOS, and the compilers fpc -V runs (bin/ppc<cpu>-<version> in ROOT, below). A build run by its
+# path, as fpc-<version> runs it, then took the first fpcres on PATH, or found none. With these links it finds its
+# own.
 for l in "$dest.new/lib/fpc/$ver" "$dest.new/rosetta/lib/fpc/$ver"; do
   [ -d "$l" ] || continue
   for t in fpcres fpcjres wasa wasmtool postw32; do
@@ -293,7 +294,9 @@ regen_shims() {
   for f in "$root"/bin/*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     if [ -L "$f" ]; then case $(readlink "$f") in ../toolchains/*) rm -f "$f" ;; esac; fi
-    case $(basename "$f") in fpc-[0-9]*) grep -q 'fpc-toolchain front-end' "$f" 2>/dev/null && rm -f "$f" ;; esac
+    case $(basename "$f") in
+      fpc-[0-9]*|ppc*-[0-9]*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
+    esac
   done
   : > "$root/etc/fpc.cfg.new"
   echo "# fpc-toolchain shared config: dispatches on the compiler version (generated; do not edit)" >> "$root/etc/fpc.cfg.new"
@@ -303,9 +306,14 @@ regen_shims() {
     printf '#!/bin/sh\n# fpc-toolchain front-end for FPC %s (generated)\nexec "%s/toolchains/%s/bin/fpc" -n "@%s/toolchains/%s/etc/fpc.cfg" "$@"\n' \
       "$v" "$root" "$v" "$root" "$v" > "$root/bin/fpc-$v"
     chmod +x "$root/bin/fpc-$v"
+    # each compiler runs by its path in lib/fpc/<version>/, where it finds the programs it runs (above): macOS
+    # takes a compiler's directory from the path it was started by, which for a link here would be this bin/
     for c in "$a/lib/fpc/$v"/ppc*; do
       [ -f "$c" ] || continue
-      ln -sfn "../toolchains/$v/lib/fpc/$v/$(basename "$c")" "$root/bin/$(basename "$c")-$v"
+      rm -f "$root/bin/$(basename "$c")-$v"
+      printf '#!/bin/sh\n# fpc-toolchain compiler shim for FPC %s (generated)\nexec "%s/toolchains/%s/lib/fpc/%s/%s" "$@"\n' \
+        "$v" "$root" "$v" "$v" "$(basename "$c")" > "$root/bin/$(basename "$c")-$v"
+      chmod +x "$root/bin/$(basename "$c")-$v"
     done
     printf '#IFDEF VER%s\n#INCLUDE %s/toolchains/%s/etc/fpc.cfg\n#ENDIF\n' "$(echo "$v" | tr . _)" "$root" "$v" >> "$root/etc/fpc.cfg.new"
   done

@@ -10,7 +10,11 @@
 # inside another build, and fpc-<version> must run that build. The link must also have been renamed over,
 # never removed or linked onto, except with that last mv: rm and ln on PATH log what install.sh removes and
 # where it links. Last, a build whose compiler reports another identity, and a reinstall of the active build
-# whose front end does not run, must fail to install and leave the active build as it was. Needs no network.
+# whose front end does not run, must fail to install and leave the active build as it was. Each build's
+# lib/fpc/<version>/ must run the build's own fpcres, wasa and wasmtool, and have no fpcjres or postw32, which the
+# stand-ins lack: a compiler looks for the programs it runs in its own directory, which is lib/fpc/<version>/ on Linux
+# and wherever bin/ppc<cpu>-<version> starts it. smoke.sh's <host>:fpcres row checks a real build with another fpcres
+# first on PATH. Needs no network.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,6 +31,7 @@ standin() {
   printf '# target\tstatus\thosts\tbinutils\tmake args\n' > "$dir/share/fpc-toolchain/targets.tsv"
   printf '#!/bin/sh\necho %s\n' "$1" > "$dir/lib/fpc/$ver/ppcx64"
   printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/fpc"
+  for t in fpcres wasa wasmtool; do printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/$t"; chmod +x "$dir/bin/$t"; done
   # fpcmkcfg -d ... -o FILE: write an empty config
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n' > "$dir/bin/fpcmkcfg"
   chmod +x "$dir/lib/fpc/$ver/ppcx64" "$dir/bin/fpc" "$dir/bin/fpcmkcfg"
@@ -54,6 +59,16 @@ expect_active() { # VERSION IDENTITY STEP [relinked: the link was removed and li
   if [ -n "$stray" ]; then echo "FAIL $3: leftover $stray"; fails=$((fails + 1)); fi
   ran=$("$root/bin/fpc-$1" -iW 2>&1) || ran="a failure (exit $?)"
   if [ "$ran" != "$2" ]; then echo "FAIL $3: fpc-$1 runs $ran, expected $2"; fails=$((fails + 1)); fi
+  ran=$("$root/bin/ppcx64-$1" -iW 2>&1) || ran="a failure (exit $?)"
+  if [ "$ran" != "$2" ]; then echo "FAIL $3: ppcx64-$1 runs $ran, expected $2"; fails=$((fails + 1)); fi
+  l=$root/toolchains/$2/lib/fpc/$1
+  for t in fpcres wasa wasmtool; do
+    if [ ! -e "$l/$t" ]; then ran=nothing; else ran=$("$l/$t" 2>&1) || ran="a failure (exit $?)"; fi
+    if [ "$ran" != "$2" ]; then echo "FAIL $3: lib/fpc/$1/$t runs $ran, expected the build's bin/$t"; fails=$((fails + 1)); fi
+  done
+  for t in fpcjres postw32; do
+    if [ -e "$l/$t" ] || [ -L "$l/$t" ]; then echo "FAIL $3: lib/fpc/$1/$t exists, but the build has no bin/$t"; fails=$((fails + 1)); fi
+  done
   relinked=no
   grep -qxF -e "rm $root/toolchains/$1" -e "ln $root/toolchains/$1" "$work/watch.log" && relinked=yes
   if [ "$relinked" = yes ] && [ "${4:-}" != relinked ]; then
