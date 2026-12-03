@@ -40,7 +40,8 @@ jobs:
       - name: Source + series give the pinned tree
         run: scripts/fetch-source.sh ${{ matrix.version }} "$RUNNER_TEMP/src"
 
-  # install.sh makes a new build of an installed version the active one, with GNU mv on Linux and BSD mv on macOS.
+  # install.sh makes a new build of an installed version the active one, with GNU mv on Linux and BSD mv on macOS,
+  # and links the programs a build's compilers run into their own directory.
   activation:
     strategy:
       fail-fast: false

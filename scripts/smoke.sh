@@ -12,6 +12,10 @@
 # On a Linux host, the row <host>:threads (selectable with --targets) builds a program with threadvars and a
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
+# On every POSIX host, the row <host>:fpcres (selectable with --targets) builds a program with a resource, with an
+# fpcres that fails first on PATH, through --fpc and, when --fpc is a front-end fpc-<version>, through
+# fpc -V<version>, and runs it: the build must compile its resources with its own fpcres. Its detail names the ways
+# it took (fe v); on macOS only v tests the compiler's directory.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
 # SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
@@ -243,6 +247,58 @@ PAS
   else
     c=FAIL; detail=$(cat "$d/lib.log" "$d/prog.log" 2>/dev/null | grep -m1 -iE 'error|fatal' | cut -c1-120)
   fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the build's own fpcres, with another one first on PATH, on the host itself, through the front-end (the build's
+# driver run by its path) and through fpc -V<version> (ROOT/bin/ppc<cpu>-<version>): a compiler looks for fpcres in
+# -FD, then its own directory, then on PATH, and install.sh links bin/fpcres into lib/fpc/<version>/; --targets
+# selects it by its row name, <host>:fpcres
+fr="$hostcpu-$hostos:fpcres"
+if [ -z "$only" ] || case ",$only," in *",$fr,"*) true ;; *) false ;; esac; then
+  d=$out/fpcres; rm -rf "$d"; mkdir -p "$d/impostor"
+  printf '#!/bin/sh\necho "impostor fpcres on PATH: $*" >&2\nexit 1\n' > "$d/impostor/fpcres"; chmod +x "$d/impostor/fpcres"
+  # greeting.res, a compiled resource file (3.2.x compiles no .rc without windres): the empty entry every .res
+  # starts with, then RCDATA "GREETING" holding "fpcres ok\n". Each entry: data size, header size, type, name,
+  # data version, memory flags, language, version, characteristics, then the data, padded to 4 bytes.
+  {
+    printf '\x00\x00\x00\x00\x20\x00\x00\x00\xff\xff\x00\x00\xff\xff\x00\x00'
+    printf '\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+    printf '\x0a\x00\x00\x00\x30\x00\x00\x00\xff\xff\x0a\x00'
+    printf 'G\x00R\x00E\x00E\x00T\x00I\x00N\x00G\x00\x00\x00\x00\x00'
+    printf '\x00\x00\x00\x00\x30\x00\x09\x04\x00\x00\x00\x00\x00\x00\x00\x00'
+    printf 'fpcres ok\n\x00\x00'
+  } > "$d/greeting.res"
+  cat > "$d/res.pas" <<'PAS'
+program res;
+{$mode objfpc}
+{$R greeting.res}
+uses Classes;
+var S: TResourceStream; T: string;
+begin
+  S := TResourceStream.Create(HINSTANCE, 'GREETING', RT_RCDATA);
+  SetLength(T, S.Size); S.ReadBuffer(T[1], S.Size); S.Free;
+  Write(T);
+end.
+PAS
+  t=$fr; c=ok; l=ok; r=ok; detail=
+  ways=(fe); case $fpc in */fpc-[0-9]*) ways+=(v) ;; esac
+  to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
+  for w in "${ways[@]}"; do
+    mkdir -p "$d/$w"; cp "$d/res.pas" "$d/greeting.res" "$d/$w/"
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2206
+    if [ "$w" = fe ]; then how=$fpc; built=(env PATH="$d/impostor:$PATH" $fpc res.pas)
+    else how="fpc -V$ver"; built=(env PATH="$d/impostor:$(dirname "$fpc"):$PATH" "$tree/bin/fpc" -V"$ver" res.pas); fi
+    if ! (cd "$d/$w" && "${built[@]}" > res.log 2>&1); then
+      c=FAIL; l=-; r=-; detail="$how: $(grep -m1 -iE 'impostor|error|fatal' "$d/$w/res.log" | cut -c1-120)"; break
+    fi
+    if ! { txt=$(cd "$d/$w" && $to ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; }; then
+      r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+    fi
+    detail="fpcres ok (${ways[*]})"
+  done
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi

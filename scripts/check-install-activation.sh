@@ -10,11 +10,17 @@
 # inside another build, and fpc-<version> must run that build. The link must also have been renamed over,
 # never removed or linked onto, except with that last mv: rm and ln on PATH log what install.sh removes and
 # where it links. Last, a build whose compiler reports another identity, and a reinstall of the active build
-# whose front end does not run, must fail to install and leave the active build as it was. Needs no network.
+# whose front end does not run, must fail to install and leave the active build as it was. Each build's
+# lib/fpc/<version>/ must run the build's own fpcres, wasa and wasmtool, and have no fpcjres or postw32, which the
+# stand-ins lack, and bin/ppcx64-<version> must start the compiler from there: a compiler looks for the programs it
+# runs in its own directory, which is lib/fpc/<version>/ on Linux and the directory it was started from on macOS. An
+# install also gives those links to builds an older install.sh installed, turns its linked ppcx64-<version> into a
+# script, and fpc-toolchain doctor then reports nothing missing, and a removed link with its ln -s. smoke.sh's
+# <host>:fpcres row checks a real build with another fpcres first on PATH. Needs no network.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-work=$(mktemp -d "${TMPDIR:-/tmp}/fpc-activation.XXXXXX")
+work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/fpc-activation.XXXXXX")" && pwd)
 trap 'rm -rf "$work"' EXIT
 root=$work/root
 fails=0
@@ -25,8 +31,10 @@ standin() {
   mkdir -p "$dir/bin" "$dir/lib/fpc/$ver/units" "$dir/share/fpc-toolchain"
   printf 'identity=%s\nhost=test-host\n' "$1" > "$dir/share/fpc-toolchain/BUILDINFO"
   printf '# target\tstatus\thosts\tbinutils\tmake args\n' > "$dir/share/fpc-toolchain/targets.tsv"
-  printf '#!/bin/sh\necho %s\n' "$1" > "$dir/lib/fpc/$ver/ppcx64"
+  # --dir: the directory it was started from, which macOS gives a compiler as its own
+  printf '#!/bin/sh\n[ "$1" = --dir ] && { cd "$(dirname "$0")" && pwd; exit 0; }\necho %s\n' "$1" > "$dir/lib/fpc/$ver/ppcx64"
   printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/fpc"
+  for t in fpcres wasa wasmtool; do printf '#!/bin/sh\necho %s\n' "$1" > "$dir/bin/$t"; chmod +x "$dir/bin/$t"; done
   # fpcmkcfg -d ... -o FILE: write an empty config
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n' > "$dir/bin/fpcmkcfg"
   chmod +x "$dir/lib/fpc/$ver/ppcx64" "$dir/bin/fpc" "$dir/bin/fpcmkcfg"
@@ -54,6 +62,20 @@ expect_active() { # VERSION IDENTITY STEP [relinked: the link was removed and li
   if [ -n "$stray" ]; then echo "FAIL $3: leftover $stray"; fails=$((fails + 1)); fi
   ran=$("$root/bin/fpc-$1" -iW 2>&1) || ran="a failure (exit $?)"
   if [ "$ran" != "$2" ]; then echo "FAIL $3: fpc-$1 runs $ran, expected $2"; fails=$((fails + 1)); fi
+  ran=$("$root/bin/ppcx64-$1" -iW 2>&1) || ran="a failure (exit $?)"
+  if [ "$ran" != "$2" ]; then echo "FAIL $3: ppcx64-$1 runs $ran, expected $2"; fails=$((fails + 1)); fi
+  ran=$("$root/bin/ppcx64-$1" --dir 2>&1) || ran="a failure (exit $?)"
+  if [ "$ran" != "$root/toolchains/$1/lib/fpc/$1" ]; then
+    echo "FAIL $3: ppcx64-$1 starts the compiler from $ran, not from its build's lib/fpc/$1"; fails=$((fails + 1))
+  fi
+  l=$root/toolchains/$2/lib/fpc/$1
+  for t in fpcres wasa wasmtool; do
+    if [ ! -e "$l/$t" ]; then ran=nothing; else ran=$("$l/$t" 2>&1) || ran="a failure (exit $?)"; fi
+    if [ "$ran" != "$2" ]; then echo "FAIL $3: lib/fpc/$1/$t runs $ran, expected the build's bin/$t"; fails=$((fails + 1)); fi
+  done
+  for t in fpcjres postw32; do
+    if [ -e "$l/$t" ] || [ -L "$l/$t" ]; then echo "FAIL $3: lib/fpc/$1/$t exists, but the build has no bin/$t"; fails=$((fails + 1)); fi
+  done
   relinked=no
   grep -qxF -e "rm $root/toolchains/$1" -e "ln $root/toolchains/$1" "$work/watch.log" && relinked=yes
   if [ "$relinked" = yes ] && [ "${4:-}" != relinked ]; then
@@ -93,6 +115,29 @@ if sh "$here/install.sh" --root "$root" --host test-host --from-dir "$same" > "$
 fi
 expect_active 3.3.1 3.3.1+2 'a reinstall of the active build that does not run'
 if [ -e "$root/toolchains/3.3.1+2.new" ]; then echo "FAIL a rejected build left 3.3.1+2.new"; fails=$((fails + 1)); fi
+
+# A build an older install.sh installed, without the links, gets them at the next install of any build; and a
+# ppcx64-<version> that an older install.sh made as a link becomes a script, the compiler it pointed at unchanged.
+find "$root/toolchains/3.3.1+1/lib/fpc/3.3.1" "$root/toolchains/3.3.1+2/lib/fpc/3.3.1" -type l -exec rm -f {} +
+rm -f "$root/bin/ppcx64-3.3.1"; ln -s ../toolchains/3.3.1/lib/fpc/3.3.1/ppcx64 "$root/bin/ppcx64-3.3.1"
+before=$(cat "$root/toolchains/3.3.1+2/lib/fpc/3.3.1/ppcx64")
+install --no-activate --from-dir "$(standin 3.3.1+5)"; expect_active 3.3.1 3.3.1+2 'an install after an older install.sh'
+if [ -L "$root/bin/ppcx64-3.3.1" ] || [ "$(cat "$root/toolchains/3.3.1+2/lib/fpc/3.3.1/ppcx64")" != "$before" ]; then
+  echo "FAIL an install after an older install.sh: ppcx64-3.3.1 is still a link, or the compiler changed"; fails=$((fails + 1))
+fi
+if [ ! -e "$root/toolchains/3.3.1+1/lib/fpc/3.3.1/fpcres" ]; then
+  echo "FAIL an install after an older install.sh: inactive 3.3.1+1 did not get its links"; fails=$((fails + 1))
+fi
+
+# fpc-toolchain doctor: nothing missing, then the ln -s for a link that is
+if FPC_TOOLCHAIN_ROOT=$root sh "$here/fpc-toolchain" doctor | grep -q MISSING; then
+  echo "FAIL doctor reports a link missing after an install"; fails=$((fails + 1))
+fi
+rm -f "$root/toolchains/3.3.1+2/lib/fpc/3.3.1/wasa"
+FPC_TOOLCHAIN_ROOT=$root sh "$here/fpc-toolchain" doctor > "$work/doctor.txt"
+if ! grep -qF "MISSING 3.3.1+2: lib/fpc/3.3.1/wasa, so its compilers run the wasa on PATH; fix: ln -s ../../../bin/wasa \"$root/toolchains/3.3.1+2/lib/fpc/3.3.1/wasa\"" "$work/doctor.txt"; then
+  echo "FAIL doctor does not report the missing lib/fpc/3.3.1/wasa of 3.3.1+2 with its fix:"; cat "$work/doctor.txt"; fails=$((fails + 1))
+fi
 
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
 echo "install.sh activation checks passed"
