@@ -201,12 +201,15 @@ uses `actions/cache` as a step.
 
 1. **resolve**: take `version` (else `toolchain.lock`), map the runner to a host, check every requested target
    against that version's `targets.tsv`, pick the release (a pinned build, else the newest of that version),
-   compute the cache key (repository, tag, host, sorted targets, the `SHA256SUMS` of `archives` when given, and
-   the workspace). A dry run's build is tagged `<version>-b0` like every other dry run of that version, so its
+   compute the cache key (repository, tag, host, sorted targets, the `SHA256SUMS` of `archives` when given, the
+   installers, and the workspace). A dry run's build is tagged `<version>-b0` like every other dry run of that version, so its
    `SHA256SUMS` tell the builds apart.
 2. **cache**: `actions/cache` on the install directory, which sits in the runner tool cache
-   (`$RUNNER_TOOL_CACHE/fpc-toolchain/<tag>/<host>-<hash>`, the hash of the targets and of the `SHA256SUMS` of
-   `archives` when given). Self-hosted runners keep it across jobs. `actions/cache` stores that directory relative
+   (`$RUNNER_TOOL_CACHE/fpc-toolchain/<tag>/<host>-<hash>`, the hash of the targets, of the `SHA256SUMS` of
+   `archives` when given, and of `install.sh` and `install.ps1`). Self-hosted runners keep it across jobs. An install
+   is what the installers wrote, `fpc.cfg` included, so an action whose installers changed installs afresh: one that
+   restored the older install would use a toolchain the older installer configured, such as a `fpc.cfg` without the
+   wasi-sdk sysroot's library paths. `actions/cache` stores that directory relative
    to the workspace (absolute only when it is on another drive) and restores it relative to the restoring job's
    workspace, so an entry lands in the install directory only for the workspace that saved it. A Windows runner
    with its workspace on `D:` restored an entry saved from a `C:` workspace to `D:\hostedtoolcache`; with the
