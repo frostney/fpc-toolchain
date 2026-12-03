@@ -210,6 +210,70 @@ begin
   end;
 end;
 
+{ 7. CR-1 regression: outer while with goto target wrapping try..except with inner goto + Break }
+function TestOuterLoopTryInnerGotoBreak(N: LongInt): LongInt;
+label LOuterSkip;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  I := 0;
+  while I < N do
+  begin
+    Inc(I);
+    if I = 2 then
+      goto LOuterSkip;
+    try
+      case I mod 5 of
+        0: Result := Result + 100;
+        1: Result := Result + 10;
+        2: Result := Result + 20;
+        3: begin
+             Result := Result + 30;
+             Break;
+           end;
+        4: raise Exception.Create('unused');
+      end;
+    except
+      Result := Result + 9999;
+    end;
+    Result := Result + 1;
+  LOuterSkip:
+    Result := Result + 2;
+  end;
+end;
+
+{ 8. CR-1 regression with inner goto label inside try..except AND Break to flattened outer while }
+function TestInnerTryGotoAndBreak(N: LongInt): LongInt;
+label LOuter, LInner;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  I := 0;
+  while I < N do
+  begin
+    Inc(I);
+    if I = 1 then
+      goto LOuter;
+    try
+      if I = 2 then
+        goto LInner;
+      if I = 4 then
+        Break;
+      Result := Result + 10;
+    LInner:
+      Result := Result + 5;
+      if I = 3 then
+        Break;
+    except
+      Result := Result + 5000;
+    end;
+  LOuter:
+    Result := Result + 1;
+  end;
+end;
+
 begin
   Check(TestForwardCascade(-1), 1000, 'fwd(-1)');
   Check(TestForwardCascade(0), 1111, 'fwd(0)');
@@ -228,6 +292,8 @@ begin
   Check(TestGotoInsideTry(1), 99, 'tryin(1)');
   Check(TestGotoInsideTry(2), 167, 'tryin(2)');
   Check(TestGotoInsideTry(3), 100, 'tryin(3)');
+  Check(TestOuterLoopTryInnerGotoBreak(5), 45, 'outer-try-break(5)');
+  Check(TestInnerTryGotoAndBreak(5), 22, 'inner-try-goto-break(5)');
   if Failures <> 0 then
     Halt(1);
   WriteLn('wasmgoto ok');

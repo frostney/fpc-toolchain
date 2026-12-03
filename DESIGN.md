@@ -212,7 +212,7 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has six: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has seven: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -221,8 +221,10 @@ Notes:
   shares it with C's malloc and ends with output that only the flush of C's stdout writes (patches 0148-0151);
   `wasmexn` (wasm32-wasip1, with `-CTwasmexceptions -Xe`), a program built against the native `exnref` exception
   units and `wasilibc`, checking cross-procedure raise/catch, `try..finally` unwinding, `__stack_pointer` restoration
-  across caught exceptions in a loop and across C `qsort` callbacks, and C stdio flushing under wasmtime (patches
-  0152-0154); and
+  across caught exceptions in a loop and across C `qsort` callbacks, C stdio flushing, and `goto`+`br_table` inside
+  and around `try..except`/`try..finally` under wasmtime (patches 0152-0155); `wasmgoto` (wasm32-wasip1, with
+  `-O4 -Xe`), selective `wasm32` `goto` lowering and `br_table` in procedures with labels across forward cascades,
+  single-loop cascades, multi-backward state machines, and `try..except`/`try..finally` (patch 0155); and
   `dfaexc` (x86_64 and aarch64 Linux and macOS, at `-O3`), a repeat loop around try..finally with an exit inside,
   and an out parameter that a condition defines and a finally block reads, whose node DFA finishes (patches 0103
   and 0119). 3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
