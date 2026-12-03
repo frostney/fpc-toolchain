@@ -9,7 +9,7 @@
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
   Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
+  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB, SMOKE_DFAEXC; 3.2.4:
   SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one, where the hello world
   links, and run where the hello world runs, and must print "<name> ok". The row fails on any compile, link or run
   failure, whatever the target's class, and the host's own target fails when its row is missing or did not run. A

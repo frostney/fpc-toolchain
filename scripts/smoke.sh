@@ -13,9 +13,10 @@
 # thread and a library with threadvars that it loads, and runs them: threadvars must be per thread, in the library
 # too where the RTL keeps them in TLS sections (FPC_SECTION_THREADVARS).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
-# SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
-# wherever the hello world links, and run wherever the hello world runs, and must print "<name> ok". check-smoke.sh
+# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB,
+# SMOKE_DFAEXC; 3.2.4: SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line,
+# if it has one, wherever the hello world links, each compile stopped after 300 s, and run wherever the hello world
+# runs, and must print "<name> ok". check-smoke.sh
 # fails the row on any compile, link or run failure, whatever the target's class; with --emulators, the host's own
 # target fails when its row is missing or did not run. A build without the key, such as 3.2.4 for testsize, gets no
 # row.
@@ -53,6 +54,16 @@ for f in "$here"/smoke-*.pas; do
   [ -n "$tl" ] && checks+=("$n=$tl")
 done
 
+# limit SECS CMD...: run CMD in a process group of its own and stop the whole group, the compiler the driver started
+# included, after SECS seconds (exit 124), so a compiler that never finishes fails its row instead of holding the job.
+# perl, because macOS has no timeout.
+limit() {
+  perl -e 'my $t = shift; my $p = fork // die "fork: $!\n";
+    if (!$p) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "TERM", -$p; sleep 2; kill "KILL", -$p; exit 124 };
+    alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+
 # check_row NAME: the row <target>:NAME of the target in the loop below ($t, $d, $opts, $r, $runner): built where
 # its hello world linked, run where it ran; on the host's own target it must run
 check_row() {
@@ -61,9 +72,12 @@ check_row() {
   cp "$f" "$d/$n.pas"
   # $xo is a list of options: split it on purpose
   # shellcheck disable=SC2086
-  if ! (cd "$d" && $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then
+  if (cd "$d" && limit 300 $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then nc=ok; else nc=FAIL$?; fi
+  if [ "$nc" = FAIL124 ]; then
+    nc=FAIL; nl=-; nd="the compiler did not finish in 300 s"
+  elif [ "$nc" != ok ]; then
     nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
-  elif ! (cd "$d" && $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then
+  elif ! (cd "$d" && limit 300 $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then
     nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
   else nc=ok; nl=ok
     if [ "$r" = ok ]; then
