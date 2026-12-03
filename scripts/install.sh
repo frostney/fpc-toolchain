@@ -22,6 +22,7 @@
 #
 # Layout (ROOT):
 #   toolchains/<identity>/     the unpacked build: bin/ lib/fpc/<version>/ etc/fpc.cfg share/fpc-toolchain/
+#                              (lib/fpc/<version>/ links to the programs in bin/ that its compilers run)
 #   toolchains/<version>       -> <identity> (active build of that version)
 #   bin/fpc-<version>          front-end: the active build's driver, reading only that build's fpc.cfg
 #   bin/ppc<cpu>-<version>     compilers for FPC's native `fpc -V<version>` selection
@@ -208,6 +209,20 @@ exec "%s" -n "@%s" "$@"
   arch -x86_64 /usr/bin/true 2>/dev/null || echo "warning: Rosetta 2 is not installed (softwareupdate --install-rosetta); x86 targets need it" >&2
   echo "  + x86 targets through the x86_64-darwin build (Rosetta 2)" >&2
 fi
+
+# --- the programs a compiler runs, in its own directory -------------------------------------------
+# A compiler looks for the programs it runs (fpcres for resources; wasa and wasmtool for wasm32, postw32 for win32,
+# fpcjres for jvm) in the -FD directory, then in its own directory, then on PATH (compiler/comprsrc.pas,
+# cfileutl.pas FindExe). On Linux its own directory is lib/fpc/<version>/, not bin/ where the build has them, since
+# /proc/self/exe resolves the bin/ppc* link the driver runs; so are the Rosetta 2 compilers' on macOS. A build run
+# by its path, as fpc-<version> runs it, then took the first fpcres on PATH, or found none. With these links it
+# finds its own.
+for l in "$dest.new/lib/fpc/$ver" "$dest.new/rosetta/lib/fpc/$ver"; do
+  [ -d "$l" ] || continue
+  for t in fpcres fpcjres wasa wasmtool postw32; do
+    if [ -f "$l/../../../bin/$t" ] && [ ! -e "$l/$t" ]; then ln -s "../../../bin/$t" "$l/$t"; fi
+  done
+done
 
 # --- per-build fpc.cfg (FPC's own template via fpcmkcfg, plus cross binutils prefixes) -------------
 cfg=$dest/etc/fpc.cfg

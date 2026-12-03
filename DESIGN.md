@@ -139,6 +139,14 @@ The compiler looks for `fpc.cfg` in `.`, `~/.fpc.cfg`, then `<exe dir>/../etc`, 
 points it at its build's config. `./fpc.cfg` and `~/.fpc.cfg` still win for plain `fpc`; the installer warns,
 and `fpc-<version>` ignores them.
 
+For the same reason a compiler's own directory on Linux is `lib/fpc/<version>/`, not `bin/`. It looks for the
+programs it runs (`fpcres`; `wasa`, `wasmtool`, `postw32`, `fpcjres` for some targets) in `-FD`, then its own
+directory, then `PATH` (`comprsrc.pas`, `cfileutl.pas` `FindExe`), so the installer links each one the build has
+from `lib/fpc/<version>/` to `bin/`. Without the links a build run by its path, as `fpc-<version>` runs it, took
+the first `fpcres` on `PATH`. On macOS the compiler's directory is `bin/`, where the driver runs it, except for
+3.2.x's Rosetta 2 compilers, which get the same links. Windows keeps compilers and programs together in
+`bin\<host>\`. `fpc-toolchain doctor` reports a Linux build installed without the links.
+
 Windows, under `%LOCALAPPDATA%\fpc-toolchains`, uses FPC's Windows layout per build (`bin\<host>\`,
 `units\`), a junction per version and `bin\fpc-<version>.cmd`. `fpc -V` isn't offered there: it needs symlinks.
 

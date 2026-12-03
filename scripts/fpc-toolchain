@@ -57,6 +57,11 @@ case $cmd in
       [ -L "$d" ] || continue
       [ -n "${1:-}" ] && [ "$(basename "$d")" != "$1" ] && continue
       echo "== $(basename "$d") -> $(readlink "$d")"
+      # install.sh links the programs the compilers run into lib/fpc/<version>/, their own directory on Linux; an
+      # older one did not
+      if [ "$(uname -s)" = Linux ] && [ -f "$d/bin/fpcres" ] && [ ! -e "$d/lib/fpc/$(basename "$d")/fpcres" ]; then
+        echo "  MISSING lib/fpc/$(basename "$d")/fpcres: a build run by its path compiles resources with the fpcres on PATH; reinstall it (install.sh $(readlink "$d"))"
+      fi
       awk -F'\t' '$0 !~ /^#/ && NF>=4 && $2!="excluded" {print $1, $2, $4}' "$d/share/fpc-toolchain/targets.tsv" |
       while read -r t cls bu; do
         [ -d "$d/lib/fpc/$(basename "$d")/units/$t" ] || continue
