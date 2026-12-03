@@ -1,0 +1,1076 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 3 Dec 2026 23:14:46 +0000
+Subject: [PATCH] wasm32: selective goto lowering and br_table in procedures
+ with labels
+
+Previously, any wasm32 procedure containing a Pascal goto label triggered
+two severe code-generation regressions:
+1. nwasmset.pas disabled br_table whenever pi_has_label was set, falling
+   back to a linear if/else compare chain even for dense 100+ arm case
+   statements.
+2. cpupi.pas resolve_labels_complex flattened every block, loop, and if
+   in the entire procedure into one top-level state machine, bouncing
+   even forward jumps and fall-throughs back through the state-machine
+   loop and its dispatch br_table.
+
+Instead:
+- Allow nwasmset.pas to emit br_table in procedures with labels, and
+  handle br_table targets in ConvertBranchTargetNumbersToLabels and
+  resolve_labels_via_state_machine (direct forward branches and tiny
+  trampolines for backward targets).
+- Flatten only structured nodes (block, loop, if) that actually contain
+  a goto target label at the same try-nesting level, leaving all other
+  structured subtrees intact and gluing their non-split exit/loop labels.
+- Emit direct forward branches and zero-instruction fall-through across
+  state-machine blocks, and specialize 0-backward-target procedures to a
+  forward block cascade and 1-backward-target procedures (with no prefix
+  jump crossing the loop header) to a direct loop with no state variable
+  or dispatch br_table.
+- Fix resolve_labels_pass2 to write the resolved catch label depth to
+  operand 1 (not operand 0, the exception tag) of a_catch/a_catch_ref.
+---
+ compiler/wasm32/aasmcpu.pas  |   8 +
+ compiler/wasm32/cpupi.pas    | 913 +++++++++++++++++++++++++++++------
+ compiler/wasm32/nwasmset.pas |   3 -
+ 3 files changed, 762 insertions(+), 162 deletions(-)
+
+diff --git a/compiler/wasm32/aasmcpu.pas b/compiler/wasm32/aasmcpu.pas
+index 8de3f1b0..25773199 100644
+--- a/compiler/wasm32/aasmcpu.pas
++++ b/compiler/wasm32/aasmcpu.pas
+@@ -239,6 +239,7 @@       tai_wasmstruc_block = class(taicpu_wasm_structured_instruction)
+         destructor Destroy; override;
+         function getcopy:TLinkedListItem;override;
+         procedure Map(f: TAsmMapFunc; blockstack: twasmstruc_stack);override;
++        procedure StripBlock(list: TAsmList);
+         procedure ConvertToFlatList(l: TAsmList);override;
+       end;
+ 
+@@ -1485,6 +1486,13 @@ implementation
+         blockstack.pop;
+       end;
+ 
++    procedure tai_wasmstruc_block.StripBlock(list: TAsmList);
++      begin
++        list.concatList(inner_asmlist);
++        if FLabelIsNew then
++          list.concat(tai_label.create(FLabel));
++      end;
++
+     procedure tai_wasmstruc_block.ConvertToFlatList(l: TAsmList);
+       begin
+         l.Concat(block_instr);
+diff --git a/compiler/wasm32/cpupi.pas b/compiler/wasm32/cpupi.pas
+index 2ba64e02..c061700f 100644
+--- a/compiler/wasm32/cpupi.pas
++++ b/compiler/wasm32/cpupi.pas
+@@ -434,6 +434,26 @@       twasmblockstack = class(tlinkedlist)
+                 internalerror(2023101601);
+               lblopidx:=1;
+             end;
++          a_br_table:
++            begin
++              if assigned(instr.br_table_targets) then
++                begin
++                  bl:=nil;
++                  l:=nil;
++                  instr:=taicpu(instr.br_table_targets.First);
++                  while assigned(instr) do
++                    begin
++                      if (instr.ops=1) and (instr.oper[0]^.typ=top_const) then
++                        begin
++                          bl:=blockstack[instr.oper[0]^.val];
++                          l:=bl.getlabel;
++                          instr.loadsymbol(0,l,0);
++                        end;
++                      instr:=taicpu(instr.Next);
++                    end;
++                end;
++              exit;
++            end;
+           else
+             exit;
+         end;
+@@ -723,7 +743,7 @@       twasmblockstack = class(tlinkedlist)
+                                         Message1(parser_f_unsupported_feature,'a_catch or a_catch_ref with wrong ref type');
+                                       if (catchinstr.oper[1]^.ref^.symbol.nestingdepth<>-1) and
+                                          (cur_nesting_depth>=catchinstr.oper[1]^.ref^.symbol.nestingdepth) then
+-                                        catchinstr.loadconst(0,cur_nesting_depth-catchinstr.oper[1]^.ref^.symbol.nestingdepth)
++                                        catchinstr.loadconst(1,cur_nesting_depth-catchinstr.oper[1]^.ref^.symbol.nestingdepth)
+                                       else
+                                         begin
+                                           result:=false;
+@@ -844,12 +864,479 @@       twasmblockstack = class(tlinkedlist)
+       procedure resolve_labels_via_state_machine(asmlist: TAsmList);
+         var
+           blocks: TFPHashObjectList;
+-          curr_block, tmplist: TAsmList;
+-          hp, hpnext: tai;
+-          block_nr, machine_state, target_block_index, catch_nr: Integer;
++          curr_block: TAsmList;
++          hp, prevnoncomment, nextnoncomment: tai;
++          block_nr, machine_state, direct_loop_block, back_count, back_target: Integer;
+           state_machine_loop_start_label, state_machine_exit: TAsmLabel;
+           catchinstr, brtable: taicpu;
++          non_split_labels: TFPHashList;
++          has_back_target: array of Boolean;
++          max_fwd_target: array of Integer;
++          force_general_sm, crosses_loop: Boolean;
++
++        procedure analyze_branches_in_list(list: TAsmList; cur_block_nr: Integer);
++          var
++            p, t: tai;
++            ins: taicpu;
++            tidx, k: Integer;
++          begin
++            if not assigned(list) then
++              exit;
++            p:=tai(list.First);
++            while assigned(p) do
++              begin
++                if p.typ=ait_instruction then
++                  begin
++                    ins:=taicpu(p);
++                    if (ins.opcode in [a_br,a_br_if]) and (ins.ops=1) and
++                       (ins.oper[0]^.typ=top_ref) and assigned(ins.oper[0]^.ref^.symbol) then
++                      begin
++                        tidx:=blocks.FindIndexOf(ins.oper[0]^.ref^.symbol.Name);
++                        if tidx<>-1 then
++                          begin
++                            if tidx<=cur_block_nr then
++                              has_back_target[tidx]:=true
++                            else if tidx>max_fwd_target[cur_block_nr] then
++                              max_fwd_target[cur_block_nr]:=tidx;
++                          end;
++                      end
++                    else if (ins.opcode=a_br_table) and assigned(ins.br_table_targets) then
++                      begin
++                        t:=tai(ins.br_table_targets.First);
++                        while assigned(t) do
++                          begin
++                            if (t.typ=ait_instruction) and (taicpu(t).ops=1) and
++                               (taicpu(t).oper[0]^.typ=top_ref) and assigned(taicpu(t).oper[0]^.ref^.symbol) then
++                              begin
++                                tidx:=blocks.FindIndexOf(taicpu(t).oper[0]^.ref^.symbol.Name);
++                                if tidx<>-1 then
++                                  begin
++                                    if tidx<=cur_block_nr then
++                                      has_back_target[tidx]:=true
++                                    else if tidx>max_fwd_target[cur_block_nr] then
++                                      max_fwd_target[cur_block_nr]:=tidx;
++                                  end;
++                              end;
++                            t:=tai(t.Next);
++                          end;
++                      end;
++                  end
++                else if p.typ=ait_wasm_structured_instruction then
++                  begin
++                    case taicpu_wasm_structured_instruction(p).wstyp of
++                      aitws_block:
++                        analyze_branches_in_list(tai_wasmstruc_block(p).inner_asmlist,cur_block_nr);
++                      aitws_loop:
++                        analyze_branches_in_list(tai_wasmstruc_loop(p).inner_asmlist,cur_block_nr);
++                      aitws_if:
++                        begin
++                          analyze_branches_in_list(tai_wasmstruc_if(p).then_asmlist,cur_block_nr);
++                          analyze_branches_in_list(tai_wasmstruc_if(p).else_asmlist,cur_block_nr);
++                        end;
++                      aitws_try_table:
++                        begin
++                          t:=tai(tai_wasmstruc_try_table(p).try_table_instr.try_table_catch_clauses.First);
++                          while assigned(t) do
++                            begin
++                              ins:=taicpu(t);
++                              if (ins.opcode in [a_catch,a_catch_ref]) and (ins.ops=2) and
++                                 (ins.oper[1]^.typ=top_ref) and assigned(ins.oper[1]^.ref^.symbol) and
++                                 (blocks.FindIndexOf(ins.oper[1]^.ref^.symbol.Name)<>-1) then
++                                force_general_sm:=true
++                              else if (ins.opcode in [a_catch_all,a_catch_all_ref]) and (ins.ops=1) and
++                                      (ins.oper[0]^.typ=top_ref) and assigned(ins.oper[0]^.ref^.symbol) and
++                                      (blocks.FindIndexOf(ins.oper[0]^.ref^.symbol.Name)<>-1) then
++                                force_general_sm:=true;
++                              t:=tai(t.Next);
++                            end;
++                          analyze_branches_in_list(tai_wasmstruc_try_table(p).inner_asmlist,cur_block_nr);
++                        end;
++                      aitws_legacy_try_catch:
++                        begin
++                          analyze_branches_in_list(tai_wasmstruc_legacy_try_catch(p).try_asmlist,cur_block_nr);
++                          for k:=low(tai_wasmstruc_legacy_try_catch(p).catch_list) to high(tai_wasmstruc_legacy_try_catch(p).catch_list) do
++                            analyze_branches_in_list(tai_wasmstruc_legacy_try_catch(p).catch_list[k].asmlist,cur_block_nr);
++                          analyze_branches_in_list(tai_wasmstruc_legacy_try_catch(p).catch_all_asmlist,cur_block_nr);
++                        end;
++                      aitws_legacy_try_delegate:
++                        analyze_branches_in_list(tai_wasmstruc_legacy_try_delegate(p).try_asmlist,cur_block_nr);
++                    end;
++                  end;
++                p:=tai(p.Next);
++              end;
++          end;
++
++        procedure collect_refs_in_list(list: TAsmList; skip_node: tai; refs: TFPHashList);
++          var
++            p, t: tai;
++            ins: taicpu;
++            k: Integer;
++          begin
++            if not assigned(list) then
++              exit;
++            p:=tai(list.First);
++            while assigned(p) do
++              begin
++                if p=skip_node then
++                  begin
++                    p:=tai(p.Next);
++                    continue;
++                  end;
++                if p.typ=ait_instruction then
++                  begin
++                    ins:=taicpu(p);
++                    if (ins.opcode in [a_br,a_br_if]) and (ins.ops=1) and
++                       (ins.oper[0]^.typ=top_ref) and assigned(ins.oper[0]^.ref^.symbol) then
++                      begin
++                        if refs.Find(ins.oper[0]^.ref^.symbol.Name)=nil then
++                          refs.Add(ins.oper[0]^.ref^.symbol.Name,Pointer(1));
++                      end
++                    else if (ins.opcode=a_br_table) and assigned(ins.br_table_targets) then
++                      begin
++                        t:=tai(ins.br_table_targets.First);
++                        while assigned(t) do
++                          begin
++                            if (t.typ=ait_instruction) and (taicpu(t).ops=1) and
++                               (taicpu(t).oper[0]^.typ=top_ref) and assigned(taicpu(t).oper[0]^.ref^.symbol) then
++                              if refs.Find(taicpu(t).oper[0]^.ref^.symbol.Name)=nil then
++                                refs.Add(taicpu(t).oper[0]^.ref^.symbol.Name,Pointer(1));
++                            t:=tai(t.Next);
++                          end;
++                      end;
++                  end
++                else if p.typ=ait_wasm_structured_instruction then
++                  begin
++                    case taicpu_wasm_structured_instruction(p).wstyp of
++                      aitws_block:
++                        collect_refs_in_list(tai_wasmstruc_block(p).inner_asmlist,nil,refs);
++                      aitws_loop:
++                        collect_refs_in_list(tai_wasmstruc_loop(p).inner_asmlist,nil,refs);
++                      aitws_if:
++                        begin
++                          collect_refs_in_list(tai_wasmstruc_if(p).then_asmlist,nil,refs);
++                          collect_refs_in_list(tai_wasmstruc_if(p).else_asmlist,nil,refs);
++                        end;
++                      aitws_try_table:
++                        begin
++                          t:=tai(tai_wasmstruc_try_table(p).try_table_instr.try_table_catch_clauses.First);
++                          while assigned(t) do
++                            begin
++                              ins:=taicpu(t);
++                              if (ins.opcode in [a_catch,a_catch_ref]) and (ins.ops=2) and
++                                 (ins.oper[1]^.typ=top_ref) and assigned(ins.oper[1]^.ref^.symbol) then
++                                begin
++                                  if refs.Find(ins.oper[1]^.ref^.symbol.Name)=nil then
++                                    refs.Add(ins.oper[1]^.ref^.symbol.Name,Pointer(1));
++                                end
++                              else if (ins.opcode in [a_catch_all,a_catch_all_ref]) and (ins.ops=1) and
++                                      (ins.oper[0]^.typ=top_ref) and assigned(ins.oper[0]^.ref^.symbol) then
++                                begin
++                                  if refs.Find(ins.oper[0]^.ref^.symbol.Name)=nil then
++                                    refs.Add(ins.oper[0]^.ref^.symbol.Name,Pointer(1));
++                                end;
++                              t:=tai(t.Next);
++                            end;
++                          collect_refs_in_list(tai_wasmstruc_try_table(p).inner_asmlist,nil,refs);
++                        end;
++                      aitws_legacy_try_catch:
++                        begin
++                          collect_refs_in_list(tai_wasmstruc_legacy_try_catch(p).try_asmlist,nil,refs);
++                          for k:=low(tai_wasmstruc_legacy_try_catch(p).catch_list) to high(tai_wasmstruc_legacy_try_catch(p).catch_list) do
++                            collect_refs_in_list(tai_wasmstruc_legacy_try_catch(p).catch_list[k].asmlist,nil,refs);
++                          collect_refs_in_list(tai_wasmstruc_legacy_try_catch(p).catch_all_asmlist,nil,refs);
++                        end;
++                      aitws_legacy_try_delegate:
++                        collect_refs_in_list(tai_wasmstruc_legacy_try_delegate(p).try_asmlist,nil,refs);
++                    end;
++                  end;
++                p:=tai(p.Next);
++              end;
++          end;
++
++        function is_non_split_label(lbl: tai_label; prev_item, next_item: tai): Boolean;
++          var
++            refs_outside: TFPHashList;
++            owner: tai;
++          begin
++            result:=false;
++            if is_goto_target(lbl.labsym) then
++              exit;
++            owner:=nil;
++            if assigned(prev_item) and (prev_item.typ=ait_wasm_structured_instruction) and
++               (taicpu_wasm_structured_instruction(prev_item).wstyp in
++                [aitws_block,aitws_if,aitws_try_table,aitws_legacy_try_catch,aitws_legacy_try_delegate]) then
++              owner:=prev_item
++            else if assigned(next_item) and (next_item.typ=ait_wasm_structured_instruction) and
++                    (taicpu_wasm_structured_instruction(next_item).wstyp=aitws_loop) then
++              owner:=next_item
++            else
++              exit;
++            { Only keep lbl glued to its intact structured owner if no branch outside owner targets it }
++            refs_outside:=TFPHashList.Create;
++            try
++              collect_refs_in_list(asmlist,owner,refs_outside);
++              result:=refs_outside.Find(lbl.labsym.Name)=nil;
++            finally
++              refs_outside.Free;
++            end;
++          end;
++
++        procedure rewrite_branches_in_list(list: TAsmList; cur_block_nr, extra_depth: Integer);
++          var
++            p, pnext: tai;
++            ins, t: taicpu;
++            tidx, k, back_idx, catch_nr: Integer;
++            back_states: array of Integer;
++            has_sm_target: Boolean;
++            local_tmp: TAsmList;
++            nb: Integer;
++          begin
++            if not assigned(list) then
++              exit;
++            local_tmp:=TAsmList.Create;
++            try
++              p:=tai(list.First);
++              while assigned(p) do
++                begin
++                  pnext:=tai(p.Next);
++                  if (p.typ=ait_instruction) and (taicpu(p).opcode=a_br_table) then
++                    begin
++                      ins:=taicpu(p);
++                      has_sm_target:=false;
++                      t:=taicpu(ins.br_table_targets.First);
++                      while assigned(t) do
++                        begin
++                          if (t.ops=1) and (t.oper[0]^.typ=top_ref) and assigned(t.oper[0]^.ref^.symbol) and
++                             (blocks.FindIndexOf(t.oper[0]^.ref^.symbol.Name)<>-1) then
++                            begin
++                              has_sm_target:=true;
++                              break;
++                            end;
++                          t:=taicpu(t.Next);
++                        end;
++                      if has_sm_target then
++                        begin
++                          { Lower br_table targets in blocks: forward targets (tidx > cur_block_nr)
++                            branch directly to the outer state-machine block end_block at depth
++                            extra_depth + nb + (tidx - cur_block_nr - 1); backward/self targets
++                            (tidx <= cur_block_nr) jump via a tiny trampoline block to state_machine_loop. }
++                          SetLength(back_states,0);
++                          t:=taicpu(ins.br_table_targets.First);
++                          while assigned(t) do
++                            begin
++                              if (t.ops=1) and (t.oper[0]^.typ=top_ref) and assigned(t.oper[0]^.ref^.symbol) then
++                                begin
++                                  tidx:=blocks.FindIndexOf(t.oper[0]^.ref^.symbol.Name);
++                                  if (tidx<>-1) and (tidx<=cur_block_nr) and (tidx<>direct_loop_block) then
++                                    begin
++                                      back_idx:=-1;
++                                      for k:=0 to High(back_states) do
++                                        if back_states[k]=tidx then
++                                          begin
++                                            back_idx:=k;
++                                            break;
++                                          end;
++                                      if back_idx=-1 then
++                                        begin
++                                          SetLength(back_states,Length(back_states)+1);
++                                          back_states[High(back_states)]:=tidx;
++                                        end;
++                                    end;
++                                end;
++                              t:=taicpu(t.Next);
++                            end;
++                          nb:=Length(back_states);
++                          for k:=0 to nb-1 do
++                            list.InsertBefore(taicpu.op_none(a_block),p);
++                          t:=taicpu(ins.br_table_targets.First);
++                          while assigned(t) do
++                            begin
++                              if (t.ops=1) and (t.oper[0]^.typ=top_ref) and assigned(t.oper[0]^.ref^.symbol) then
++                                begin
++                                  tidx:=blocks.FindIndexOf(t.oper[0]^.ref^.symbol.Name);
++                                  if tidx<>-1 then
++                                    begin
++                                      if tidx>cur_block_nr then
++                                        t.loadconst(0,nb+extra_depth+(tidx-cur_block_nr-1))
++                                      else if tidx=direct_loop_block then
++                                        t.loadsymbol(0,state_machine_loop_start_label,0)
++                                      else
++                                        begin
++                                          back_idx:=-1;
++                                          for k:=0 to nb-1 do
++                                            if back_states[k]=tidx then
++                                              begin
++                                                back_idx:=k;
++                                                break;
++                                              end;
++                                          t.loadconst(0,back_idx);
++                                        end;
++                                    end;
++                                end;
++                              t:=taicpu(t.Next);
++                            end;
++                          if nb>0 then
++                            begin
++                              local_tmp.Clear;
++                              for k:=0 to nb-1 do
++                                begin
++                                  local_tmp.Concat(taicpu.op_none(a_end_block));
++                                  local_tmp.Concat(taicpu.op_const(a_i32_const,back_states[k]));
++                                  local_tmp.Concat(taicpu.op_const(a_local_set,machine_state));
++                                  local_tmp.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
++                                end;
++                              list.insertListAfter(p,local_tmp);
++                            end;
++                        end;
++                    end
++                  else if (p.typ=ait_instruction) and (taicpu(p).opcode in [a_br,a_br_if]) and
++                          (taicpu(p).ops=1) and
++                          (taicpu(p).oper[0]^.typ=top_ref) and
++                          assigned(taicpu(p).oper[0]^.ref^.symbol) then
++                    begin
++                      tidx:=blocks.FindIndexOf(taicpu(p).oper[0]^.ref^.symbol.Name);
++                      if tidx<>-1 then
++                        begin
++                          if tidx>cur_block_nr then
++                            { Forward target: jump directly to enclosing state-machine block end_block }
++                            taicpu(p).loadconst(0,extra_depth+(tidx-cur_block_nr-1))
++                          else if tidx=direct_loop_block then
++                            { Single backward loop header: branch directly to the loop }
++                            taicpu(p).loadsymbol(0,state_machine_loop_start_label,0)
++                          else
++                            begin
++                              { Backward/self target: bounce through state_machine_loop }
++                              local_tmp.Clear;
++                              if taicpu(p).opcode=a_br_if then
++                                local_tmp.Concat(taicpu.op_none(a_if));
++                              local_tmp.Concat(taicpu.op_const(a_i32_const,tidx));
++                              local_tmp.Concat(taicpu.op_const(a_local_set,machine_state));
++                              local_tmp.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
++                              if taicpu(p).opcode=a_br_if then
++                                local_tmp.Concat(taicpu.op_none(a_end_if));
++                              list.insertListAfter(p,local_tmp);
++                              list.Remove(p);
++                            end;
++                        end;
++                    end
++                  else if p.typ=ait_wasm_structured_instruction then
++                    begin
++                      case taicpu_wasm_structured_instruction(p).wstyp of
++                        aitws_block:
++                          rewrite_branches_in_list(tai_wasmstruc_block(p).inner_asmlist,cur_block_nr,extra_depth+1);
++                        aitws_loop:
++                          rewrite_branches_in_list(tai_wasmstruc_loop(p).inner_asmlist,cur_block_nr,extra_depth+1);
++                        aitws_if:
++                          begin
++                            rewrite_branches_in_list(tai_wasmstruc_if(p).then_asmlist,cur_block_nr,extra_depth+1);
++                            rewrite_branches_in_list(tai_wasmstruc_if(p).else_asmlist,cur_block_nr,extra_depth+1);
++                          end;
++                        aitws_try_table:
++                          begin
++                            rewrite_branches_in_list(tai_wasmstruc_try_table(p).inner_asmlist,cur_block_nr,extra_depth+1);
++                            if tai_wasmstruc_try_table(p).try_table_instr.try_table_catch_clauses.Count>0 then
++                              begin
++                                nb:=0;
++                                catchinstr:=taicpu(tai_wasmstruc_try_table(p).try_table_instr.try_table_catch_clauses.First);
++                                while assigned(catchinstr) do
++                                  begin
++                                    case catchinstr.opcode of
++                                      a_catch,a_catch_ref:
++                                        if (catchinstr.ops=2) and (catchinstr.oper[1]^.typ=top_ref) and assigned(catchinstr.oper[1]^.ref^.symbol) and
++                                           (blocks.FindIndexOf(catchinstr.oper[1]^.ref^.symbol.Name)<>-1) then
++                                          inc(nb);
++                                      a_catch_all,a_catch_all_ref:
++                                        if (catchinstr.ops=1) and (catchinstr.oper[0]^.typ=top_ref) and assigned(catchinstr.oper[0]^.ref^.symbol) and
++                                           (blocks.FindIndexOf(catchinstr.oper[0]^.ref^.symbol.Name)<>-1) then
++                                          inc(nb);
++                                      else
++                                        internalerror(2025100516);
++                                    end;
++                                    catchinstr:=taicpu(catchinstr.Next);
++                                  end;
++                                if nb>0 then
++                                  begin
++                                    for catch_nr:=0 to nb do
++                                      list.InsertBefore(taicpu.op_none(a_block),p);
++                                    local_tmp.Clear;
++                                    local_tmp.Concat(taicpu.op_const(a_br,nb));
++                                    catch_nr:=nb-1;
++                                    catchinstr:=taicpu(tai_wasmstruc_try_table(p).try_table_instr.try_table_catch_clauses.Last);
++                                    while assigned(catchinstr) do
++                                      begin
++                                        tidx:=-1;
++                                        case catchinstr.opcode of
++                                          a_catch,a_catch_ref:
++                                            if (catchinstr.ops=2) and (catchinstr.oper[1]^.typ=top_ref) and assigned(catchinstr.oper[1]^.ref^.symbol) then
++                                              begin
++                                                tidx:=blocks.FindIndexOf(catchinstr.oper[1]^.ref^.symbol.Name);
++                                                if tidx<>-1 then
++                                                  catchinstr.loadconst(1,catch_nr);
++                                              end;
++                                          a_catch_all,a_catch_all_ref:
++                                            if (catchinstr.ops=1) and (catchinstr.oper[0]^.typ=top_ref) and assigned(catchinstr.oper[0]^.ref^.symbol) then
++                                              begin
++                                                tidx:=blocks.FindIndexOf(catchinstr.oper[0]^.ref^.symbol.Name);
++                                                if tidx<>-1 then
++                                                  catchinstr.loadconst(0,catch_nr);
++                                              end;
++                                          else
++                                            internalerror(2025100516);
++                                        end;
++                                        if tidx<>-1 then
++                                          begin
++                                            local_tmp.Concat(taicpu.op_none(a_end_block));
++                                            local_tmp.Concat(taicpu.op_const(a_i32_const,tidx));
++                                            local_tmp.Concat(taicpu.op_const(a_local_set,machine_state));
++                                            local_tmp.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
++                                            dec(catch_nr);
++                                          end;
++                                        catchinstr:=taicpu(catchinstr.Previous);
++                                      end;
++                                    local_tmp.Concat(taicpu.op_none(a_end_block));
++                                    list.insertListAfter(p,local_tmp);
++                                  end;
++                              end;
++                          end;
++                        aitws_legacy_try_catch:
++                          begin
++                            rewrite_branches_in_list(tai_wasmstruc_legacy_try_catch(p).try_asmlist,cur_block_nr,extra_depth+1);
++                            for k:=low(tai_wasmstruc_legacy_try_catch(p).catch_list) to high(tai_wasmstruc_legacy_try_catch(p).catch_list) do
++                              rewrite_branches_in_list(tai_wasmstruc_legacy_try_catch(p).catch_list[k].asmlist,cur_block_nr,extra_depth+1);
++                            rewrite_branches_in_list(tai_wasmstruc_legacy_try_catch(p).catch_all_asmlist,cur_block_nr,extra_depth+1);
++                          end;
++                        aitws_legacy_try_delegate:
++                          rewrite_branches_in_list(tai_wasmstruc_legacy_try_delegate(p).try_asmlist,cur_block_nr,extra_depth+1);
++                      end;
++                    end;
++                  p:=pnext;
++                end;
++            finally
++              local_tmp.Free;
++            end;
++          end;
++
+         begin
++          { First decide which top-level labels stay glued to their intact structured owner }
++          non_split_labels:=TFPHashList.Create;
++          prevnoncomment:=nil;
++          hp:=tai(asmlist.First);
++          while assigned(hp) do
++            begin
++              if hp.typ=ait_label then
++                begin
++                  nextnoncomment:=tai(hp.Next);
++                  while assigned(nextnoncomment) and
++                        (nextnoncomment.typ in [ait_comment,ait_tempalloc,ait_regalloc,ait_varloc,ait_force_line,ait_label]) do
++                    nextnoncomment:=tai(nextnoncomment.Next);
++                  if tai_label(hp).labsym.is_used and is_non_split_label(tai_label(hp),prevnoncomment,nextnoncomment) then
++                    non_split_labels.Add(tai_label(hp).labsym.Name,Pointer(1));
++                end
++              else if not (hp.typ in [ait_comment,ait_tempalloc,ait_regalloc,ait_varloc,ait_force_line]) then
++                prevnoncomment:=hp;
++              hp:=tai(hp.Next);
++            end;
++
+           blocks:=TFPHashObjectList.Create;
+           curr_block:=TAsmList.Create;
+           blocks.Add('.start',curr_block);
+@@ -858,7 +1345,7 @@       twasmblockstack = class(tlinkedlist)
+             if assigned(hp) then
+               begin
+                 asmlist.Remove(hp);
+-                if hp.typ=ait_label then
++                if (hp.typ=ait_label) and (non_split_labels.Find(tai_label(hp).labsym.Name)=nil) then
+                   begin
+                     if (tai_label(hp).labsym.is_used) then
+                       begin
+@@ -870,141 +1357,142 @@       twasmblockstack = class(tlinkedlist)
+                   curr_block.Concat(hp);
+               end;
+           until not assigned(hp);
+-          { asmlist is now empty }
+-          asmlist.Concat(tai_comment.Create(strpnew('labels resolved via state machine')));
+-          machine_state:=AllocWasmLocal(wbt_i32);
+-          asmlist.Concat(tai_comment.Create(strpnew('machine state is in local '+tostr(machine_state))));
+-          asmlist.Concat(taicpu.op_const(a_i32_const,0));
+-          asmlist.Concat(taicpu.op_const(a_local_set,machine_state));
+-          asmlist.Concat(taicpu.op_none(a_block));
+-          asmlist.Concat(taicpu.op_none(a_loop));
+-          current_asmdata.getjumplabel(state_machine_loop_start_label);
+-          asmlist.concat(tai_label.create(state_machine_loop_start_label));
+-          current_asmdata.getjumplabel(state_machine_exit);
++          FreeAndNil(non_split_labels);
++          { If no top-level label needed splitting, skip the state machine completely }
++          if blocks.Count=1 then
++            begin
++              asmlist.concatList(TAsmList(blocks[0]));
++              blocks.Free;
++              exit;
++            end;
++          { Analyze branch directions across blocks to pick the lightest lowering:
++            0 backward targets -> forward-only nested blocks (no loop, no state var)
++            1 backward target (with no prefix jump crossing it) -> single loop (no state var, no br_table)
++            >=2 backward targets -> general br_table state machine }
++          SetLength(has_back_target,blocks.Count);
++          SetLength(max_fwd_target,blocks.Count);
+           for block_nr:=0 to blocks.Count-1 do
+-            asmlist.Concat(taicpu.op_none(a_block));
+-          { one br_table instead of a compare chain over all blocks }
+-          asmlist.Concat(taicpu.op_const(a_local_get,machine_state));
+-          brtable:=taicpu.op_none(a_br_table);
++            begin
++              has_back_target[block_nr]:=false;
++              max_fwd_target[block_nr]:=-1;
++            end;
++          force_general_sm:=false;
+           for block_nr:=0 to blocks.Count-1 do
+-            brtable.br_table_targets.Concat(taicpu.op_const(a_br,block_nr));
+-          { default: never taken, the state is always a block number }
+-          brtable.br_table_targets.Concat(taicpu.op_const(a_br,0));
+-          asmlist.Concat(brtable);
+-          tmplist:=TAsmList.Create;
++            analyze_branches_in_list(TAsmList(blocks[block_nr]),block_nr);
++
++          back_count:=0;
++          back_target:=-1;
+           for block_nr:=0 to blocks.Count-1 do
++            if has_back_target[block_nr] then
++              begin
++                inc(back_count);
++                back_target:=block_nr;
++              end;
++          crosses_loop:=false;
++          if (not force_general_sm) and (back_count=1) then
++            for block_nr:=0 to back_target-1 do
++              if max_fwd_target[block_nr]>back_target then
++                crosses_loop:=true;
++
++          if (not force_general_sm) and (back_count=0) then
+             begin
+-              asmlist.Concat(taicpu.op_none(a_end_block));
+-              asmlist.Concat(tai_comment.Create(strpnew('block '+tostr(block_nr)+' for label '+blocks.NameOfIndex(block_nr))));
+-              curr_block:=TAsmList(blocks[block_nr]);
+-              hp:=tai(curr_block.First);
+-              while assigned(hp) do
++              direct_loop_block:=-1;
++              asmlist.Concat(tai_comment.Create(strpnew('labels resolved via forward block cascade')));
++              for block_nr:=1 to blocks.Count-1 do
++                asmlist.Concat(taicpu.op_none(a_block));
++              for block_nr:=0 to blocks.Count-1 do
+                 begin
+-                  hpnext:=tai(hp.next);
+-                  if (hp.typ=ait_instruction) and (taicpu(hp).opcode=a_br_table) then
+-                    { twasmcasenode only emits br_table in procedures without labels }
+-                    internalerror(2026101604);
+-                  if (hp.typ=ait_instruction) and (taicpu(hp).opcode in [a_br,a_br_if]) and
+-                     (taicpu(hp).ops=1) and
+-                     (taicpu(hp).oper[0]^.typ=top_ref) and
+-                     assigned(taicpu(hp).oper[0]^.ref^.symbol) then
+-                    begin
+-                      target_block_index:=blocks.FindIndexOf(taicpu(hp).oper[0]^.ref^.symbol.Name);
+-                      curr_block.InsertBefore(tai_comment.Create(strpnew(
+-                        'branch '+gas_op2str[taicpu(hp).opcode]+
+-                        ' '+taicpu(hp).oper[0]^.ref^.symbol.Name+
+-                        ' target_block_index='+tostr(target_block_index))),hp);
+-                      if target_block_index<>-1 then
+-                        begin
+-                          tmplist.Clear;
+-                          if taicpu(hp).opcode=a_br_if then
+-                            tmplist.Concat(taicpu.op_none(a_if));
+-                          tmplist.Concat(taicpu.op_const(a_i32_const,target_block_index));
+-                          tmplist.Concat(taicpu.op_const(a_local_set,machine_state));
+-                          tmplist.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
+-                          if taicpu(hp).opcode=a_br_if then
+-                            tmplist.Concat(taicpu.op_none(a_end_if));
+-                          curr_block.insertListAfter(hp,tmplist);
+-                          curr_block.Remove(hp);
+-                        end;
+-                    end
+-                  else if (hp.typ=ait_wasm_structured_instruction) and
+-                          (taicpu_wasm_structured_instruction(hp).wstyp=aitws_try_table) and
+-                          (tai_wasmstruc_try_table(hp).try_table_instr.try_table_catch_clauses.Count>0) then
++                  if block_nr>0 then
++                    asmlist.Concat(taicpu.op_none(a_end_block));
++                  asmlist.Concat(tai_comment.Create(strpnew('block '+tostr(block_nr)+' for label '+blocks.NameOfIndex(block_nr))));
++                  curr_block:=TAsmList(blocks[block_nr]);
++                  rewrite_branches_in_list(curr_block,block_nr,0);
++                  asmlist.concatList(curr_block);
++                end;
++              blocks.Free;
++            end
++          else if (not force_general_sm) and (back_count=1) and (not crosses_loop) then
++            begin
++              direct_loop_block:=back_target;
++              asmlist.Concat(tai_comment.Create(strpnew('labels resolved via single-loop block cascade')));
++              current_asmdata.getjumplabel(state_machine_loop_start_label);
++              current_asmdata.getjumplabel(state_machine_exit);
++              if back_target>0 then
++                begin
++                  for block_nr:=1 to back_target do
++                    asmlist.Concat(taicpu.op_none(a_block));
++                  for block_nr:=0 to back_target-1 do
+                     begin
+-                      {
+-                        block            ;; Count
+-                          block          ;; Count-1
+-                            ...
+-                            block        ;; 1
+-                              block      ;; 0
+-                                try_table (catch 0) (catch 1) (catch 2) ... (catch Count-1)
+-                                  ;; code inside try
+-                                end_try_table
+-                                br Count
+-                              end_block  ;; 0
+-                              br catch_0_label
+-                            end_block
+-                            br catch_1_label
+-                            ...
+-                          end_block      ;; Count-1
+-                          br catch_Count-1_label
+-                        end_block        ;; Count
+-                      }
+-                      for catch_nr:=0 to tai_wasmstruc_try_table(hp).try_table_instr.try_table_catch_clauses.Count do
+-                        curr_block.InsertBefore(taicpu.op_none(a_block),hp);
+-                      tmplist.Clear;
+-                      tmplist.Concat(taicpu.op_const(a_br,tai_wasmstruc_try_table(hp).try_table_instr.try_table_catch_clauses.Count));
+-                      catchinstr:=taicpu(tai_wasmstruc_try_table(hp).try_table_instr.try_table_catch_clauses.Last);
+-                      for catch_nr:=tai_wasmstruc_try_table(hp).try_table_instr.try_table_catch_clauses.Count-1 downto 0 do
+-                        begin
+-                          case catchinstr.opcode of
+-                            a_catch,a_catch_ref:
+-                              begin
+-                                if (catchinstr.ops<>2) or
+-                                   (catchinstr.oper[1]^.typ<>top_ref) or
+-                                   not assigned(catchinstr.oper[1]^.ref^.symbol) then
+-                                  internalerror(2025100517);
+-                                target_block_index:=blocks.FindIndexOf(catchinstr.oper[1]^.ref^.symbol.Name);
+-                                catchinstr.loadconst(1,catch_nr);
+-                              end;
+-                            a_catch_all,a_catch_all_ref:
+-                              begin
+-                                if (catchinstr.ops<>1) or
+-                                   (catchinstr.oper[0]^.typ<>top_ref) or
+-                                   not assigned(catchinstr.oper[0]^.ref^.symbol) then
+-                                  internalerror(2025100518);
+-                                target_block_index:=blocks.FindIndexOf(catchinstr.oper[0]^.ref^.symbol.Name);
+-                                catchinstr.loadconst(0,catch_nr);
+-                              end;
+-                            else
+-                              internalerror(2025100516);
+-                          end;
+-                          tmplist.Concat(taicpu.op_none(a_end_block));
+-                          tmplist.Concat(taicpu.op_const(a_i32_const,target_block_index));
+-                          tmplist.Concat(taicpu.op_const(a_local_set,machine_state));
+-                          tmplist.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
+-                          catchinstr:=taicpu(catchinstr.Previous);
+-                        end;
+-                      tmplist.Concat(taicpu.op_none(a_end_block));
+-                      curr_block.insertListAfter(hp,tmplist);
++                      if block_nr>0 then
++                        asmlist.Concat(taicpu.op_none(a_end_block));
++                      asmlist.Concat(tai_comment.Create(strpnew('block '+tostr(block_nr)+' for label '+blocks.NameOfIndex(block_nr))));
++                      curr_block:=TAsmList(blocks[block_nr]);
++                      rewrite_branches_in_list(curr_block,block_nr,0);
++                      asmlist.concatList(curr_block);
+                     end;
+-                  hp:=hpnext;
++                  asmlist.Concat(taicpu.op_none(a_end_block));
+                 end;
+-              if block_nr<(blocks.Count-1) then
++              asmlist.Concat(taicpu.op_none(a_block));
++              asmlist.Concat(taicpu.op_none(a_loop));
++              asmlist.concat(tai_label.create(state_machine_loop_start_label));
++              for block_nr:=back_target+1 to blocks.Count-1 do
++                asmlist.Concat(taicpu.op_none(a_block));
++              for block_nr:=back_target to blocks.Count-1 do
+                 begin
+-                  curr_block.Concat(taicpu.op_const(a_i32_const,block_nr+1));
+-                  curr_block.Concat(taicpu.op_const(a_local_set,machine_state));
+-                  curr_block.Concat(taicpu.op_sym(a_br,state_machine_loop_start_label));
+-                end
+-              else
+-                curr_block.Concat(taicpu.op_sym(a_br,state_machine_exit));
+-              asmlist.concatList(curr_block);
++                  if block_nr>back_target then
++                    asmlist.Concat(taicpu.op_none(a_end_block));
++                  asmlist.Concat(tai_comment.Create(strpnew('block '+tostr(block_nr)+' for label '+blocks.NameOfIndex(block_nr))));
++                  curr_block:=TAsmList(blocks[block_nr]);
++                  rewrite_branches_in_list(curr_block,block_nr,0);
++                  if block_nr=(blocks.Count-1) then
++                    curr_block.Concat(taicpu.op_sym(a_br,state_machine_exit));
++                  asmlist.concatList(curr_block);
++                end;
++              blocks.Free;
++              asmlist.Concat(taicpu.op_none(a_end_loop));
++              asmlist.Concat(taicpu.op_none(a_end_block));
++              asmlist.concat(tai_label.create(state_machine_exit));
++            end
++          else
++            begin
++              direct_loop_block:=-1;
++              { asmlist is now empty }
++              asmlist.Concat(tai_comment.Create(strpnew('labels resolved via state machine')));
++              machine_state:=AllocWasmLocal(wbt_i32);
++              asmlist.Concat(tai_comment.Create(strpnew('machine state is in local '+tostr(machine_state))));
++              asmlist.Concat(taicpu.op_const(a_i32_const,0));
++              asmlist.Concat(taicpu.op_const(a_local_set,machine_state));
++              asmlist.Concat(taicpu.op_none(a_block));
++              asmlist.Concat(taicpu.op_none(a_loop));
++              current_asmdata.getjumplabel(state_machine_loop_start_label);
++              asmlist.concat(tai_label.create(state_machine_loop_start_label));
++              current_asmdata.getjumplabel(state_machine_exit);
++              for block_nr:=0 to blocks.Count-1 do
++                asmlist.Concat(taicpu.op_none(a_block));
++              { one br_table instead of a compare chain over all blocks }
++              asmlist.Concat(taicpu.op_const(a_local_get,machine_state));
++              brtable:=taicpu.op_none(a_br_table);
++              for block_nr:=0 to blocks.Count-1 do
++                brtable.br_table_targets.Concat(taicpu.op_const(a_br,block_nr));
++              { default: never taken, the state is always a block number }
++              brtable.br_table_targets.Concat(taicpu.op_const(a_br,0));
++              asmlist.Concat(brtable);
++              for block_nr:=0 to blocks.Count-1 do
++                begin
++                  asmlist.Concat(taicpu.op_none(a_end_block));
++                  asmlist.Concat(tai_comment.Create(strpnew('block '+tostr(block_nr)+' for label '+blocks.NameOfIndex(block_nr))));
++                  curr_block:=TAsmList(blocks[block_nr]);
++                  rewrite_branches_in_list(curr_block,block_nr,0);
++                  { Non-final blocks fall straight through end_block into block_nr+1 }
++                  if block_nr=(blocks.Count-1) then
++                    curr_block.Concat(taicpu.op_sym(a_br,state_machine_exit));
++                  asmlist.concatList(curr_block);
++                end;
++              blocks.Free;
++              asmlist.Concat(taicpu.op_none(a_end_loop));
++              asmlist.Concat(taicpu.op_none(a_end_block));
++              asmlist.concat(tai_label.create(state_machine_exit));
+             end;
+-          FreeAndNil(tmplist);
+-          asmlist.Concat(taicpu.op_none(a_end_loop));
+-          asmlist.Concat(taicpu.op_none(a_end_block));
+-          asmlist.concat(tai_label.create(state_machine_exit));
+         end;
+ 
+       procedure filter_start_exit_code(asmlist: TAsmList; out entry_code, proc_body, exit_code: TAsmList);
+@@ -1041,7 +1529,116 @@       twasmblockstack = class(tlinkedlist)
+           proc_body.insertList(asmlist);
+         end;
+ 
+-      procedure resolve_labels_of_asmlist_with_try_blocks_recursive(asmlist: TAsmList);
++      function asmlist_has_goto_target(asmlist: TAsmList): Boolean;
++        var
++          hp: tai;
++        begin
++          result:=false;
++          if not assigned(asmlist) then
++            exit;
++          hp:=tai(asmlist.First);
++          while assigned(hp) do
++            begin
++              if (hp.typ=ait_label) and is_goto_target(tai_label(hp).labsym) then
++                exit(true)
++              else if hp.typ=ait_wasm_structured_instruction then
++                case taicpu_wasm_structured_instruction(hp).wstyp of
++                  aitws_block:
++                    if asmlist_has_goto_target(tai_wasmstruc_block(hp).inner_asmlist) then
++                      exit(true);
++                  aitws_loop:
++                    if asmlist_has_goto_target(tai_wasmstruc_loop(hp).inner_asmlist) then
++                      exit(true);
++                  aitws_if:
++                    if asmlist_has_goto_target(tai_wasmstruc_if(hp).then_asmlist) or
++                       asmlist_has_goto_target(tai_wasmstruc_if(hp).else_asmlist) then
++                      exit(true);
++                  else
++                    { try_table / legacy_try form independent state-machine scopes;
++                      gotos cannot jump from outside a try into its body. }
++                    ;
++                end;
++              hp:=tai(hp.Next);
++            end;
++        end;
++
++      procedure flatten_goto_containing_structures(asmlist: TAsmList);
++        var
++          hp, hpnext: tai;
++          tmp: TAsmList;
++          i: Integer;
++        begin
++          if not assigned(asmlist) then
++            exit;
++          tmp:=TAsmList.Create;
++          try
++            hp:=tai(asmlist.First);
++            while assigned(hp) do
++              begin
++                hpnext:=tai(hp.Next);
++                if hp.typ=ait_wasm_structured_instruction then
++                  case taicpu_wasm_structured_instruction(hp).wstyp of
++                    aitws_block:
++                      if asmlist_has_goto_target(tai_wasmstruc_block(hp).inner_asmlist) then
++                        begin
++                          flatten_goto_containing_structures(tai_wasmstruc_block(hp).inner_asmlist);
++                          tmp.Clear;
++                          tai_wasmstruc_block(hp).StripBlock(tmp);
++                          asmlist.insertListAfter(hp,tmp);
++                          asmlist.Remove(hp);
++                          hp.Free;
++                        end
++                      else
++                        flatten_goto_containing_structures(tai_wasmstruc_block(hp).inner_asmlist);
++                    aitws_loop:
++                      if asmlist_has_goto_target(tai_wasmstruc_loop(hp).inner_asmlist) then
++                        begin
++                          flatten_goto_containing_structures(tai_wasmstruc_loop(hp).inner_asmlist);
++                          tmp.Clear;
++                          tai_wasmstruc_loop(hp).ConvertToBr(tmp);
++                          asmlist.insertListAfter(hp,tmp);
++                          asmlist.Remove(hp);
++                          hp.Free;
++                        end
++                      else
++                        flatten_goto_containing_structures(tai_wasmstruc_loop(hp).inner_asmlist);
++                    aitws_if:
++                      if asmlist_has_goto_target(tai_wasmstruc_if(hp).then_asmlist) or
++                         asmlist_has_goto_target(tai_wasmstruc_if(hp).else_asmlist) then
++                        begin
++                          flatten_goto_containing_structures(tai_wasmstruc_if(hp).then_asmlist);
++                          flatten_goto_containing_structures(tai_wasmstruc_if(hp).else_asmlist);
++                          tmp.Clear;
++                          tai_wasmstruc_if(hp).ConvertToBrIf(tmp,@AllocWasmLocal);
++                          asmlist.insertListAfter(hp,tmp);
++                          asmlist.Remove(hp);
++                          hp.Free;
++                        end
++                      else
++                        begin
++                          flatten_goto_containing_structures(tai_wasmstruc_if(hp).then_asmlist);
++                          flatten_goto_containing_structures(tai_wasmstruc_if(hp).else_asmlist);
++                        end;
++                    aitws_try_table:
++                      flatten_goto_containing_structures(tai_wasmstruc_try_table(hp).inner_asmlist);
++                    aitws_legacy_try_catch:
++                      begin
++                        flatten_goto_containing_structures(tai_wasmstruc_legacy_try_catch(hp).try_asmlist);
++                        for i:=low(tai_wasmstruc_legacy_try_catch(hp).catch_list) to high(tai_wasmstruc_legacy_try_catch(hp).catch_list) do
++                          flatten_goto_containing_structures(tai_wasmstruc_legacy_try_catch(hp).catch_list[i].asmlist);
++                        flatten_goto_containing_structures(tai_wasmstruc_legacy_try_catch(hp).catch_all_asmlist);
++                      end;
++                    aitws_legacy_try_delegate:
++                      flatten_goto_containing_structures(tai_wasmstruc_legacy_try_delegate(hp).try_asmlist);
++                  end;
++                hp:=hpnext;
++              end;
++          finally
++            tmp.Free;
++          end;
++        end;
++
++      procedure resolve_labels_of_asmlist_with_try_blocks_recursive(asmlist: TAsmList; run_state_machine: Boolean = true);
+         var
+           hp: tai;
+           i: Integer;
+@@ -1053,31 +1650,36 @@       twasmblockstack = class(tlinkedlist)
+             begin
+               if hp.typ=ait_wasm_structured_instruction then
+                 begin
+-                  if taicpu_wasm_structured_instruction(hp).wstyp=aitws_try_table then
+-                    begin
+-                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_try_table(hp).inner_asmlist);
+-                    end
+-                  else
+-                    begin
+-                      if not (taicpu_wasm_structured_instruction(hp).wstyp in [aitws_legacy_try_catch,aitws_legacy_try_delegate]) then
+-                        internalerror(2023102201);
+-                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_legacy_try(hp).try_asmlist);
+-                      if taicpu_wasm_structured_instruction(hp).wstyp=aitws_legacy_try_catch then
++                  case taicpu_wasm_structured_instruction(hp).wstyp of
++                    aitws_block:
++                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_block(hp).inner_asmlist,false);
++                    aitws_loop:
++                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_loop(hp).inner_asmlist,false);
++                    aitws_if:
++                      begin
++                        resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_if(hp).then_asmlist,false);
++                        resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_if(hp).else_asmlist,false);
++                      end;
++                    aitws_try_table:
++                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_try_table(hp).inner_asmlist,true);
++                    aitws_legacy_try_catch:
++                      begin
++                        resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_legacy_try_catch(hp).try_asmlist,true);
+                         with tai_wasmstruc_legacy_try_catch(hp) do
+                           begin
+                             for i:=low(catch_list) to high(catch_list) do
+-                              resolve_labels_of_asmlist_with_try_blocks_recursive(catch_list[i].asmlist);
+-                            resolve_labels_of_asmlist_with_try_blocks_recursive(catch_all_asmlist);
+-                          end
+-                      else if taicpu_wasm_structured_instruction(hp).wstyp=aitws_legacy_try_delegate then
+-                        {nothing}
+-                      else
+-                        internalerror(2023102202);
+-                    end;
++                              resolve_labels_of_asmlist_with_try_blocks_recursive(catch_list[i].asmlist,true);
++                            resolve_labels_of_asmlist_with_try_blocks_recursive(catch_all_asmlist,true);
++                          end;
++                      end;
++                    aitws_legacy_try_delegate:
++                      resolve_labels_of_asmlist_with_try_blocks_recursive(tai_wasmstruc_legacy_try_delegate(hp).try_asmlist,true);
++                  end;
+                 end;
+               hp:=tai(hp.next);
+             end;
+-          resolve_labels_via_state_machine(asmlist);
++          if run_state_machine then
++            resolve_labels_via_state_machine(asmlist);
+         end;
+ 
+       procedure resolve_labels_complex(var asmlist: TAsmList);
+@@ -1092,16 +1694,9 @@       twasmblockstack = class(tlinkedlist)
+           wasm_convert_to_structured_asmlist(asmlist);
+ 
+           map_structured_asmlist(asmlist,@ConvertBranchTargetNumbersToLabels);
+-          map_structured_asmlist(asmlist,@ConvertIfToBrIf);
+-          map_structured_asmlist(asmlist,@ConvertLoopToBr);
+-
+-          wasm_convert_to_flat_asmlist(asmlist);
+-
+-          map_structured_asmlist(asmlist,@StripBlockInstructions);
+-
+-          wasm_convert_to_structured_asmlist(asmlist);
++          flatten_goto_containing_structures(asmlist);
+ 
+-          resolve_labels_of_asmlist_with_try_blocks_recursive(asmlist);
++          resolve_labels_of_asmlist_with_try_blocks_recursive(asmlist,true);
+ 
+           wasm_convert_to_flat_asmlist(asmlist);
+ 
+diff --git a/compiler/wasm32/nwasmset.pas b/compiler/wasm32/nwasmset.pas
+index 60b8940e..902d46b8 100644
+--- a/compiler/wasm32/nwasmset.pas
++++ b/compiler/wasm32/nwasmset.pas
+@@ -479,15 +479,12 @@ implementation
+             //  end
+             //else
+             { br_table: a single indirect branch instead of a compare chain.
+-              Not in procedures with labels: goto lowering (cpupi
+-              resolve_labels_complex) does not handle br_table targets.
+               Only for selectors of up to 32 bits: the index is computed as
+               an i32 (wasm32 has cpu64bitalu, so 64-bit selectors get here
+               too, and truncating them would map e.g. $100000002 to 2). }
+             max_label:=case_get_max(labels);
+             if (cs_opt_level1 in current_settings.optimizerswitches) and
+                (opsize.size<=4) and
+-               not(pi_has_label in current_procinfo.flags) and
+                (labelcnt>=4) and
+                (max_label.svalue>=min_label.svalue) and
+                ((max_label-min_label).uvalue<=8192) and

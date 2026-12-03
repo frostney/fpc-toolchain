@@ -194,6 +194,18 @@ blocks with `localsize = 0` without a saved stack pointer (`compiler/wasm32/cpup
 propagates them into linked modules for tools such as `wasm-opt`. The smoke row `wasm32-wasip1:wasmexn`
 (`SMOKE_WASMEXN`) exercises cross-procedure raise/catch, `try..finally`, `__stack_pointer` restoration and C library
 calls through `wasilibc` under wasmtime.
+0155 replaces wholesale state-machine flattening in `wasm32` procedures with labels and re-enables `br_table` for their
+`case` statements (`compiler/wasm32/aasmcpu.pas`, `cpupi.pas`, `nwasmset.pas`). Previously `nwasmset.pas` fell back to
+a linear `if`/`else` compare chain whenever `pi_has_label` was set, and `cpupi.pas` (`resolve_labels_complex`) stripped
+every `block`, `loop`, and `if` in the procedure into a single state-machine loop whose blocks bounced even forward
+branches and fall-throughs back through the dispatch `br_table`. 0155 flattens only structured nodes that actually
+contain a `goto` target at the same `try`-nesting level (leaving all other structured subtrees intact), handles
+`br_table` in `ConvertBranchTargetNumbersToLabels` and `resolve_labels_via_state_machine`, lowers forward branches and
+fall-throughs directly without touching the state variable, specializes 0-backward-target blocks to a forward block
+cascade and 1-backward-target blocks (with no prefix jump crossing the loop header) to a direct loop with no state
+variable or dispatch `br_table`, and fixes `resolve_labels_pass2` to write the resolved label depth to operand 1 (not
+operand 0, the exception tag) of `a_catch`/`a_catch_ref`. The smoke row `wasm32-wasip1:wasmgoto` (`SMOKE_WASMGOTO`)
+exercises all four lowering paths plus `try..except`/`try..finally` with `goto` and `br_table` under wasmtime.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
