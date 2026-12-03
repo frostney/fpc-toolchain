@@ -17,12 +17,12 @@
 # fpc -V<version>, and runs it: the build must compile its resources with its own fpcres. Its detail names the ways
 # it took (fe v); on macOS only v tests the compiler's directory.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-# build's SMOKE_<NAME> (its toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
-# SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one,
-# wherever the hello world links, and run wherever the hello world runs, and must print "<name> ok". check-smoke.sh
-# fails the row on any compile, link or run failure, whatever the target's class; with --emulators, the host's own
-# target fails when its row is missing or did not run. A build without the key, such as 3.2.4 for testsize, gets no
-# row.
+# build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
+# options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
+# world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure, whatever
+# the target's class; with --emulators, the host's own target fails when its row is missing or did not run. A build
+# without the key, such as 3.2.4 for testsize, gets no row. Each check compile is stopped after 300 s, and each
+# program run here after 120 s.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -57,23 +57,48 @@ for f in "$here"/smoke-*.pas; do
   [ -n "$tl" ] && checks+=("$n=$tl")
 done
 
+# limit SECS CMD...: run CMD, with no input, in a process group of its own and stop the whole group, the compiler the
+# driver started included, after SECS seconds (exit 124), so a compiler or a program that never finishes fails its
+# row instead of holding the job. An interrupt (INT, TERM, HUP) stops the group too, and then limit itself dies of it,
+# so the shell stops the whole run as it would without limit. perl: macOS has no timeout.
+limit() {
+  perl -e 'my $t = shift; my $p = 0;
+    my $stop = sub { if ($p) { kill "TERM", -$p; sleep 2; kill "KILL", -$p } };
+    $SIG{ALRM} = sub { $stop->(); exit 124 };
+    for my $s (qw(INT TERM HUP)) { $SIG{$s} = sub { $stop->(); $SIG{$s} = "DEFAULT"; kill $s, $$; exit 128 } }
+    $p = fork // die "fork: $!\n";
+    if (!$p) {
+      $SIG{$_} = "DEFAULT" for qw(INT TERM HUP ALRM);
+      setpgrp(0, 0); open STDIN, "<", "/dev/null";
+      exec { $ARGV[0] } @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 };
+    }
+    alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+
 # check_row NAME: the row <target>:NAME of the target in the loop below ($t, $d, $opts, $r, $runner): built where
 # its hello world linked, run where it ran; on the host's own target it must run
 check_row() {
-  local n=$1 f="$here/smoke-$1.pas" nc nl nr=- nd='' nexe ntxt to xo
+  local n=$1 f="$here/smoke-$1.pas" nc nl nr=- nd='' nexe ntxt xo
   xo=$(sed -n '1s/^{ %OPT=\(.*\) }$/\1/p' "$f")
   cp "$f" "$d/$n.pas"
   # $xo is a list of options: split it on purpose
   # shellcheck disable=SC2086
-  if ! (cd "$d" && $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then
-    nc=FAIL; nl=-; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
-  elif ! (cd "$d" && $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then
-    nc=ok; nl=FAIL; nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
-  else nc=ok; nl=ok
+  if (cd "$d" && limit 300 $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then nc=ok; else nc=FAIL$?; fi
+  nl=-
+  if [ "$nc" = ok ]; then
+    # shellcheck disable=SC2086
+    if (cd "$d" && limit 300 $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then nl=ok; else nl=FAIL$?; fi
+  fi
+  if [ "$nc" = FAIL124 ] || [ "$nl" = FAIL124 ]; then
+    nd="the compiler did not finish in 300 s"
+  elif [ "$nc" != ok ] || [ "$nl" != ok ]; then
+    nd=$(grep -m1 -iE 'error|fatal' "$d/$n.log" | cut -c1-120)
+  fi
+  nc=${nc%%[0-9]*}; nl=${nl%%[0-9]*}
+  if [ "$nl" = ok ]; then
     if [ "$r" = ok ]; then
       nexe=$(ls "$d/$n" "$d/$n.exe" "$d/$n.wasm" 2>/dev/null | head -n 1)
-      to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
-      if ntxt=$(cd "$d" && WINEDEBUG=-all $to $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "$n ok"; then nr=ok
+      if ntxt=$(cd "$d" && WINEDEBUG=-all limit 120 $runner "$nexe" 2>&1) && echo "$ntxt" | grep -q "$n ok"; then nr=ok
       else nr=FAIL; fi
       nd=$(echo "$ntxt" | tail -n 1 | cut -c1-120)
     elif [ "$r" = no-emulator ]; then nr=no-emulator; fi
@@ -149,8 +174,7 @@ for td in "$units"/*/; do
       esac
     fi
     if [ -n "$runner" ] || { [ "$cpu" = "$hostcpu" ] && [ "$os" = "$hostos" ]; }; then
-      to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
-      if txt=$(cd "$d" && WINEDEBUG=-all $to $runner "$exe" 2>&1) && echo "$txt" | grep -q "hello from"; then
+      if txt=$(cd "$d" && WINEDEBUG=-all limit 120 $runner "$exe" 2>&1) && echo "$txt" | grep -q "hello from"; then
         r=ok; detail=$(echo "$txt" | grep -m1 "hello from")
       else r=FAIL; detail=$(echo "$txt" | tail -n 1 | cut -c1-120); fi
     else r=no-emulator; fi
@@ -241,8 +265,7 @@ PAS
   t=$tv; l=-; r=-; detail=
   if (cd "$d" && $fpc tvlib.pas > lib.log 2>&1 && $fpc tvprog.pas > prog.log 2>&1); then
     c=ok; l=ok
-    to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
-    if txt=$(cd "$d" && $to ./tvprog 2>&1) && echo "$txt" | grep -q "threads ok"; then r=ok; else r=FAIL; fi
+    if txt=$(cd "$d" && limit 120 ./tvprog 2>&1) && echo "$txt" | grep -q "threads ok"; then r=ok; else r=FAIL; fi
     detail=$(echo "$txt" | tail -n 1 | cut -c1-120)
   else
     c=FAIL; detail=$(cat "$d/lib.log" "$d/prog.log" 2>/dev/null | grep -m1 -iE 'error|fatal' | cut -c1-120)
@@ -284,7 +307,6 @@ end.
 PAS
   t=$fr; c=ok; l=ok; r=ok; detail=
   ways=(fe); case $fpc in */fpc-[0-9]*) ways+=(v) ;; esac
-  to=; command -v timeout >/dev/null 2>&1 && to="timeout 120"
   for w in "${ways[@]}"; do
     mkdir -p "$d/$w"; cp "$d/res.pas" "$d/greeting.res" "$d/$w/"
     # $fpc is a command and its options: split it on purpose
@@ -294,7 +316,7 @@ PAS
     if ! (cd "$d/$w" && "${built[@]}" > res.log 2>&1); then
       c=FAIL; l=-; r=-; detail="$how: $(grep -m1 -iE 'impostor|error|fatal' "$d/$w/res.log" | cut -c1-120)"; break
     fi
-    if ! { txt=$(cd "$d/$w" && $to ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; }; then
+    if ! { txt=$(cd "$d/$w" && limit 120 ./res 2>&1) && echo "$txt" | grep -q "fpcres ok"; }; then
       r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
     fi
     detail="fpcres ok (${ways[*]})"

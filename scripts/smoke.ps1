@@ -9,11 +9,12 @@
   Runs: the host's own target, i386-win32 on x64, x86_64-win64 on ARM64 (emulation), wasm32 with wasmtime.
   Links every internal and binutils target (with the binutils shipped in cross\bin).
   Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
-  build's SMOKE_<NAME> (toolchain.conf; 3.3.1: SMOKE_NESTINL, SMOKE_TESTSIZE, SMOKE_INLEXIT, SMOKE_CLIB; 3.2.4:
-  SMOKE_NESTINL, SMOKE_INLEXIT): it is built with the options of its `{ %OPT=... }` first line, if it has one, where the hello world
-  links, and run where the hello world runs, and must print "<name> ok". The row fails on any compile, link or run
-  failure, whatever the target's class, and the host's own target fails when its row is missing or did not run. A
-  build without the key gets no row.
+  build's SMOKE_<NAME> (the keys of its toolchain.conf, versions\<version>\toolchain.conf here): it is built with
+  the options of its `{ %OPT=... }` first line, if it has one, where the hello world links, and run where the hello
+  world runs, and must print "<name> ok". Each of its compiles is stopped after 300 s, and each program run here
+  (the hello worlds' too) after 120 s. The
+  row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
+  its row is missing or did not run. A build without the key gets no row.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -34,6 +35,23 @@ function ConfList([string]$Key) {
   @($conf | Select-String "^$Key=(.*)$" | ForEach-Object { $_.Matches[0].Groups[1].Value }) -split ',' | Where-Object { $_ }
 }
 $req = ConfList 'SMOKE_REQUIRE_RUN'
+# Limit SECS LOG EXE ARGS: run EXE with ARGS in the current directory, with no input and both output streams to LOG,
+# and return its exit code; after SECS seconds stop it and every process it started and return 124, so a compiler or
+# a program that never finishes fails its row instead of holding the job
+function Limit([int]$Secs, [string]$Log, [string]$Exe, [string[]]$Arguments) {
+  $si = [System.Diagnostics.ProcessStartInfo]::new($Exe)
+  foreach ($a in $Arguments) { $si.ArgumentList.Add($a) }
+  $si.WorkingDirectory = (Get-Location).ProviderPath
+  $si.UseShellExecute = $false; $si.RedirectStandardInput = $true
+  $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($si)
+  $p.StandardInput.Close()
+  $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+  $done = $p.WaitForExit($Secs * 1000)
+  if (-not $done) { $p.Kill($true); $p.WaitForExit() }
+  Set-Content -Path $Log -Value ($so.Result + $se.Result) -NoNewline
+  if ($done) { $p.ExitCode } else { 124 }
+}
 # the check programs and their targets
 $checks = [ordered]@{}
 foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {
@@ -76,9 +94,13 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $runs = ($t -eq $HostId) -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64') -or ($t -eq 'x86_64-win64' -and $HostId -eq 'aarch64-win64')
     # wasmtime 49 dropped wasi-threads, so wasip1threads binaries are linked, not run
     if ($exe -and $exe.Extension -eq '.wasm' -and $os -eq 'wasip1' -and (Get-Command wasmtime -ErrorAction SilentlyContinue)) {
-      $txt = (& wasmtime run $exe.FullName) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      $ec = Limit 120 (Join-Path $o 'run.log') (Get-Command wasmtime).Source @('run', $exe.FullName)
+      $txt = (Get-Content (Join-Path $o 'run.log')) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      if ($ec -eq 124) { $detail = 'the program did not finish in 120 s' }
     } elseif ($exe -and $runs) {
-      $txt = (& $exe.FullName) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      $ec = Limit 120 (Join-Path $o 'run.log') $exe.FullName @()
+      $txt = (Get-Content (Join-Path $o 'run.log')) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      if ($ec -eq 124) { $detail = 'the program did not finish in 120 s' }
     } else { $r = 'no-emulator' }
   }
   if ($c -eq 'FAIL') { $detail = (Select-String -Path (Join-Path $o 'compile.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
@@ -95,23 +117,28 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     if ($first -match '^\{ %OPT=(.*) \}$') { $xo = @($Matches[1] -split ' ' | Where-Object { $_ }) }
     Copy-Item $f (Join-Path $o "$n.pas")
     Push-Location $o
-    & $Fpc @opts @xo -Cn "$n.pas" *> (Join-Path $o "$n.log")
-    $nc = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
+    $log = Join-Path $o "$n.log"
+    $ec = Limit 300 $log $Fpc ($opts + $xo + @('-Cn', "$n.pas"))
+    $nc = if ($ec -eq 0) { 'ok' } else { 'FAIL' }
     $nl = '-'; $nr = '-'; $nd = ''
     if ($nc -eq 'ok') {
-      & $Fpc @opts @xo "$n.pas" *> (Join-Path $o "$n.log")
-      $nl = if ($LASTEXITCODE -eq 0) { 'ok' } else { 'FAIL' }
+      $ec = Limit 300 $log $Fpc ($opts + $xo + @("$n.pas"))
+      $nl = if ($ec -eq 0) { 'ok' } else { 'FAIL' }
     }
-    Pop-Location
     if ($nl -eq 'ok') {
       if ($r -eq 'ok') {
         # run as the hello world ran: wasm32 under wasmtime
-        if ($os -eq 'wasip1') { $nd = (& wasmtime run (Join-Path $o "$n.wasm")) -join ' ' }
-        else { $nd = (& (Join-Path $o "$n.exe")) -join ' ' }
-        $nr = if ($LASTEXITCODE -eq 0 -and $nd -match "$n ok") { 'ok' } else { 'FAIL' }
+        $runlog = Join-Path $o "$n.run.log"
+        if ($os -eq 'wasip1') { $ec = Limit 120 $runlog (Get-Command wasmtime).Source @('run', (Join-Path $o "$n.wasm")) }
+        else { $ec = Limit 120 $runlog (Join-Path $o "$n.exe") @() }
+        $nd = (Get-Content $runlog) -join ' '
+        $nr = if ($ec -eq 0 -and $nd -match "$n ok") { 'ok' } else { 'FAIL' }
+        if ($ec -eq 124) { $nd = "the program did not finish in 120 s" }
       } elseif ($r -eq 'no-emulator') { $nr = 'no-emulator' }
       if ($t -eq $HostId -and $nr -ne 'ok' -and $nr -ne 'FAIL') { $nr = 'FAIL'; $nd = "not run: the host's hello world did not run" }
-    } else { $nd = (Select-String -Path (Join-Path $o "$n.log") -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
+    } elseif ($ec -eq 124) { $nd = 'the compiler did not finish in 300 s' }
+    else { $nd = (Select-String -Path $log -Pattern 'Error|Fatal' | Select-Object -First 1).Line }
+    Pop-Location
     if ($nc -eq 'FAIL' -or $nl -eq 'FAIL' -or $nr -eq 'FAIL') { $bad = $true }
     $rows += "${t}:$n`t$nc`t$nl`t$nr`t$nd"
     Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:$n", $nc, $nl, $nr, $nd)
