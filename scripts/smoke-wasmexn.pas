@@ -10,6 +10,7 @@
   frames), ending with "wasmexn ok" written to C's buffered stdout and flushed by wasilibc's finalization. }
 {$mode objfpc}
 {$H+}
+{$GOTO ON}
 {$ifndef FPC_WASM_EXNREF_EXCEPTIONS}
   {$error smoke-wasmexn requires -CTwasmexceptions (FPC_WASM_EXNREF_EXCEPTIONS)}
 {$endif}
@@ -266,12 +267,98 @@ begin
   Check(SPBefore = SPAfter, 'stack pointer after C unwind: before=' + IntToStr(SPBefore) + ' after=' + IntToStr(SPAfter));
 end;
 
+{ Exercise native exnref try_table + a_catch operand-1 resolution inside procedures with goto and br_table
+  (patch 0155), including an inner try..except with its own goto label and Break targeting a flattened outer loop. }
+function GotoWithExnRefCase(Mode: LongInt): LongInt;
+label LRetry, LFinish;
+var
+  Tries: LongInt;
+  Caught, Retry: Boolean;
+begin
+  Result := 0;
+  Tries := 0;
+LRetry:
+  Inc(Tries);
+  Caught := False;
+  Retry := False;
+  try
+    try
+      case Mode of
+        0: Result := Result + 10;
+        1: raise EMyError.Create('exn1');
+        2: if Tries = 1 then
+             raise EMyError.Create('exn2')
+           else
+             Result := Result + 20;
+        3: Result := Result + 30;
+        4: Result := Result + 40;
+      end;
+    finally
+      Result := Result + 1;
+    end;
+  except
+    on E: EMyError do
+    begin
+      Result := Result + 100;
+      Caught := True;
+      if (Mode = 2) and (Tries = 1) then
+        Retry := True;
+    end;
+  end;
+  if Retry then
+    goto LRetry;
+  if Caught then
+    goto LFinish;
+  Result := Result + 1000;
+LFinish:
+  Result := Result + Tries * 10000;
+end;
+
+function InnerTryGotoBreakExnRef(N: LongInt): LongInt;
+label LOuter, LInner;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  I := 0;
+  while I < N do
+  begin
+    Inc(I);
+    if I = 1 then
+      goto LOuter;
+    try
+      if I = 2 then
+        goto LInner;
+      if I = 4 then
+        Break;
+      Result := Result + 10;
+    LInner:
+      Result := Result + 5;
+      if I = 3 then
+        Break;
+    except
+      Result := Result + 5000;
+    end;
+  LOuter:
+    Result := Result + 1;
+  end;
+end;
+
+procedure TestGotoWithExnRef;
+begin
+  Check(GotoWithExnRefCase(0) = 11011, 'goto-exnref(0)');
+  Check(GotoWithExnRefCase(1) = 10101, 'goto-exnref(1)');
+  Check(GotoWithExnRefCase(2) = 21122, 'goto-exnref(2)');
+  Check(InnerTryGotoBreakExnRef(5) = 22, 'inner-try-goto-break-exnref(5)');
+end;
+
 begin
   TestCrossProcAndFinally;
   TestFinallyNormalAndExit;
   TestNestedRaise;
   TestStackPointerRestore;
   TestCLib;
+  TestGotoWithExnRef;
   if Failures <> 0 then
     Halt(1);
   { no newline: only wasilibc's finalization flush writes it }
