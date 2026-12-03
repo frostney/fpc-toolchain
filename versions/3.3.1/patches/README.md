@@ -28,7 +28,7 @@ are computed in copies, never in a node's own set, so a variable that an `if` co
 handler reads no longer changes on every pass (a function result passed as an `out` parameter in a `try..finally`
 hung the compiler at `-O2 -OoDFA`, `-O3` and `-O4`), and a set that grows is always seen as a change. The smoke
 row `<target>:dfaexc` (`SMOKE_DFAEXC`) runs the case, and a repeat loop around it with an exit inside, on x86_64
-and aarch64 Linux and macOS. 0120-0121 fix two x86 peephole bugs
+and aarch64 Linux and macOS, each compile stopped after 300 s. 0120-0121 fix two x86 peephole bugs
 of trunk itself: 0120 (`CMovMov2CMov` at `-O3`: a CMOV wrote its source register while
 instructions before the MOV it replaced still used it; 0089 made it reachable in procedures with exception
 handling) and 0121 (`LeaOp2Op` at `-O1` dropped the `@tpoff` relocation of a threadvar, which only the section

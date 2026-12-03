@@ -11,7 +11,8 @@
   Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
   build's SMOKE_<NAME> (the keys of its toolchain.conf, versions\<version>\toolchain.conf here): it is built with
   the options of its `{ %OPT=... }` first line, if it has one, where the hello world links, and run where the hello
-  world runs, and must print "<name> ok". Each of its compiles is stopped after 300 s and its run after 120 s. The
+  world runs, and must print "<name> ok". Each of its compiles is stopped after 300 s, and each program run here
+  (the hello worlds' too) after 120 s. The
   row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run. A build without the key gets no row.
 #>
@@ -93,9 +94,13 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $runs = ($t -eq $HostId) -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64') -or ($t -eq 'x86_64-win64' -and $HostId -eq 'aarch64-win64')
     # wasmtime 49 dropped wasi-threads, so wasip1threads binaries are linked, not run
     if ($exe -and $exe.Extension -eq '.wasm' -and $os -eq 'wasip1' -and (Get-Command wasmtime -ErrorAction SilentlyContinue)) {
-      $txt = (& wasmtime run $exe.FullName) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      $ec = Limit 120 (Join-Path $o 'run.log') (Get-Command wasmtime).Source @('run', $exe.FullName)
+      $txt = (Get-Content (Join-Path $o 'run.log')) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      if ($ec -eq 124) { $detail = 'the program did not finish in 120 s' }
     } elseif ($exe -and $runs) {
-      $txt = (& $exe.FullName) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      $ec = Limit 120 (Join-Path $o 'run.log') $exe.FullName @()
+      $txt = (Get-Content (Join-Path $o 'run.log')) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
+      if ($ec -eq 124) { $detail = 'the program did not finish in 120 s' }
     } else { $r = 'no-emulator' }
   }
   if ($c -eq 'FAIL') { $detail = (Select-String -Path (Join-Path $o 'compile.log') -Pattern 'Error|Fatal' | Select-Object -First 1).Line }

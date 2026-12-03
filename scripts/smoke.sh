@@ -59,13 +59,19 @@ done
 
 # limit SECS CMD...: run CMD, with no input, in a process group of its own and stop the whole group, the compiler the
 # driver started included, after SECS seconds (exit 124), so a compiler or a program that never finishes fails its
-# row instead of holding the job; an interrupt (INT, TERM, HUP) stops the group too. perl: macOS has no timeout.
+# row instead of holding the job. An interrupt (INT, TERM, HUP) stops the group too, and then limit itself dies of it,
+# so the shell stops the whole run as it would without limit. perl: macOS has no timeout.
 limit() {
-  perl -e 'my $t = shift; my $p = fork // die "fork: $!\n";
-    if (!$p) { setpgrp(0, 0); open STDIN, "<", "/dev/null"; exec { $ARGV[0] } @ARGV or exit 127 }
-    my $stop = sub { kill "TERM", -$p; sleep 2; kill "KILL", -$p; exit shift };
-    $SIG{ALRM} = sub { $stop->(124) }; $SIG{INT} = sub { $stop->(130) };
-    $SIG{TERM} = sub { $stop->(143) }; $SIG{HUP} = sub { $stop->(129) };
+  perl -e 'my $t = shift; my $p = 0;
+    my $stop = sub { if ($p) { kill "TERM", -$p; sleep 2; kill "KILL", -$p } };
+    $SIG{ALRM} = sub { $stop->(); exit 124 };
+    for my $s (qw(INT TERM HUP)) { $SIG{$s} = sub { $stop->(); $SIG{$s} = "DEFAULT"; kill $s, $$; exit 128 } }
+    $p = fork // die "fork: $!\n";
+    if (!$p) {
+      $SIG{$_} = "DEFAULT" for qw(INT TERM HUP ALRM);
+      setpgrp(0, 0); open STDIN, "<", "/dev/null";
+      exec { $ARGV[0] } @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 };
+    }
     alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
 }
 
