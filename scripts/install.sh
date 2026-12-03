@@ -295,6 +295,12 @@ if [ $activate = 1 ]; then
 fi
 
 regen_shims() {
+  # every build gets its tool links first, so a build an older install.sh installed gets them too, and a link that
+  # cannot be made stops the install before any shim is gone
+  for b in "$root"/toolchains/*; do
+    [ -d "$b" ] && [ ! -L "$b" ] || continue
+    bv=$(basename "$b"); link_tools "$b" "${bv%%[-+]*}"
+  done
   # remove our old shims, then recreate for every active version
   for f in "$root"/bin/*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
@@ -302,10 +308,6 @@ regen_shims() {
     case $(basename "$f") in
       fpc-[0-9]*|ppc*-[0-9]*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
     esac
-  done
-  for b in "$root"/toolchains/*; do
-    [ -d "$b" ] && [ ! -L "$b" ] || continue
-    bv=$(basename "$b"); link_tools "$b" "${bv%%[-+]*}"
   done
   : > "$root/etc/fpc.cfg.new"
   echo "# fpc-toolchain shared config: dispatches on the compiler version (generated; do not edit)" >> "$root/etc/fpc.cfg.new"
