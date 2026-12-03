@@ -18,7 +18,7 @@
 #   --sums-sha256 HEX    expected sha256 of the release's SHA256SUMS file (pins every asset; the lock's
 #                        `sha256sums`); without it the downloaded SHA256SUMS is trusted (HTTPS)
 #   --no-activate        do not make this build the active one for its version
-#   --default            also make it the plain `fpc` in ROOT/bin
+#   --default            also make it the plain `fpc` in ROOT/bin, with its compilers as ROOT/bin/ppc<cpu>
 #
 # Layout (ROOT):
 #   toolchains/<identity>/     the unpacked build: bin/ lib/fpc/<version>/ etc/fpc.cfg share/fpc-toolchain/
@@ -26,6 +26,7 @@
 #   toolchains/<version>       -> <identity> (active build of that version)
 #   bin/fpc-<version>          front-end: the active build's driver, reading only that build's fpc.cfg
 #   bin/ppc<cpu>-<version>     compilers for FPC's native `fpc -V<version>` selection (each runs the active build's)
+#   bin/fpc, bin/ppc<cpu>      with --default: the default version's driver and compilers (scripts that run them)
 #   bin/fpc-toolchain          helper: env | which | list | doctor
 #   etc/fpc.cfg                shared config that includes each version's under #IFDEF VER<version>; no compiler the
 #                              shims start reads it: each reads its build's own, through lib/fpc/etc (below)
@@ -306,7 +307,7 @@ regen_shims() {
     [ -e "$f" ] || [ -L "$f" ] || continue
     if [ -L "$f" ]; then case $(readlink "$f") in ../toolchains/*) rm -f "$f" ;; esac; fi
     case $(basename "$f") in
-      fpc-[0-9]*|ppc*-[0-9]*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
+      fpc-[0-9]*|ppc*) grep -q -e 'fpc-toolchain front-end' -e 'fpc-toolchain compiler shim' "$f" 2>/dev/null && rm -f "$f" ;;
     esac
   done
   : > "$root/etc/fpc.cfg.new"
@@ -332,7 +333,17 @@ regen_shims() {
   if [ -f "$root/etc/default" ]; then
     dv=$(cat "$root/etc/default")
     for t in fpc fpcres fpcmkcfg instantfpc fpcmake fppkg; do
-      [ -e "$root/toolchains/$dv/bin/$t" ] && ln -sfn "../toolchains/$dv/bin/$t" "$root/bin/$t"
+      if [ -e "$root/toolchains/$dv/bin/$t" ]; then ln -sfn "../toolchains/$dv/bin/$t" "$root/bin/$t"; fi
+    done
+    # the plain fpc looks for its compiler in its own directory, then on PATH: macOS gives the link above this bin/,
+    # so each of the default build's compilers is here too, as a script that runs it by its path in lib/fpc/<version>/
+    for c in "$root/toolchains/$dv/lib/fpc/$dv"/ppc*; do
+      [ -f "$c" ] || continue
+      s=$root/bin/$(basename "$c")
+      if [ -e "$s" ] || [ -L "$s" ]; then continue; fi   # not ours (ours were removed above): leave it
+      printf '#!/bin/sh\n# fpc-toolchain compiler shim for the default FPC %s (generated)\nexec "%s/toolchains/%s/lib/fpc/%s/%s" "$@"\n' \
+        "$dv" "$root" "$dv" "$dv" "$(basename "$c")" > "$s"
+      chmod +x "$s"
     done
   fi
 }

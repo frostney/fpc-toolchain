@@ -139,5 +139,21 @@ if ! grep -qF "MISSING 3.3.1+2: lib/fpc/3.3.1/wasa, so its compilers run the was
   echo "FAIL doctor does not report the missing lib/fpc/3.3.1/wasa of 3.3.1+2 with its fix:"; cat "$work/doctor.txt"; fails=$((fails + 1))
 fi
 
+# --default: bin/ppcx64 runs the default version's active compiler from its lib/fpc/<version>/, because the plain
+# fpc, a link to the build's driver, looks for it in bin/ on macOS; a ppcx64 there that is not ours stays as it is
+install --default --from-dir "$(standin 3.2.4+1)"
+ran=$("$root/bin/ppcx64" -iW 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != 3.2.4+1 ]; then echo "FAIL --default: bin/ppcx64 runs $ran, expected 3.2.4+1"; fails=$((fails + 1)); fi
+ran=$("$root/bin/ppcx64" --dir 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != "$root/toolchains/3.2.4/lib/fpc/3.2.4" ]; then
+  echo "FAIL --default: bin/ppcx64 starts the compiler from $ran, not from lib/fpc/3.2.4"; fails=$((fails + 1))
+fi
+install --default --from-dir "$(standin 3.3.1+6)"
+ran=$("$root/bin/ppcx64" -iW 2>&1) || ran="a failure (exit $?)"
+if [ "$ran" != 3.3.1+6 ]; then echo "FAIL --default to another version: bin/ppcx64 runs $ran, expected 3.3.1+6"; fails=$((fails + 1)); fi
+rm -f "$root/bin/ppcx64"; printf '#!/bin/sh\necho mine\n' > "$root/bin/ppcx64"; chmod +x "$root/bin/ppcx64"
+install --no-activate --from-dir "$(standin 3.3.1+7)"
+if [ "$("$root/bin/ppcx64")" != mine ]; then echo "FAIL an install replaced a bin/ppcx64 that is not its own"; fails=$((fails + 1)); fi
+
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
 echo "install.sh activation checks passed"
