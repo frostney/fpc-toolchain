@@ -4,7 +4,8 @@
   information from -O3 on (-O2 -OoDFA). Until patch 0119 its solver never finished when an if condition inside a
   protected block defines a variable, here through an out parameter, that is read where an exception continues:
   the compiler spun at 100% CPU (fpc-toolchain issue 6). A repeat loop around try..finally with an exit inside,
-  as a file watcher's start-up loop has it, still hung 3.3.1+3 at -O3 and -O4. Prints "dfaexc ok". }
+  as a file watcher's start-up loop has it, also hung 3.3.1+3, which predates 0119, at -O3 and -O4. Prints
+  "dfaexc ok". }
 {$mode objfpc}
 program dfaexc;
 
@@ -57,22 +58,26 @@ begin
 end;
 
 var
-  Ok: Boolean;
+  Ok, B: Boolean;
+  Q: Pointer;
 begin
   Ok := True;
-  if not Start(1) or (Freed <> 4) then
+  Freed := 0; B := Start(1);
+  if not B or (Freed <> 4) then
   begin
-    WriteLn('dfaexc FAIL: Start(1) took ', Freed, ' passes, expected 4 and True');
+    WriteLn('dfaexc FAIL: Start(1) returned ', B, ' after ', Freed, ' passes, expected TRUE after 4');
     Ok := False;
   end;
-  if Start(0) or (Freed <> 5) then
+  Freed := 0; B := Start(0);
+  if B or (Freed <> 1) then
   begin
-    WriteLn('dfaexc FAIL: Start(0) did not stop after one pass');
+    WriteLn('dfaexc FAIL: Start(0) returned ', B, ' after ', Freed, ' passes, expected FALSE after 1');
     Ok := False;
   end;
-  if (Found <> @Freed) or (Freed <> 6) then
+  Freed := 0; Q := Found;
+  if (Q <> @Freed) or (Freed <> 1) then
   begin
-    WriteLn('dfaexc FAIL: Found returned the wrong pointer or ran the wrong branch');
+    WriteLn('dfaexc FAIL: Found returned the wrong pointer (', Q = @Freed, ') or counted ', Freed, ', expected 1');
     Ok := False;
   end;
   if not Ok then
