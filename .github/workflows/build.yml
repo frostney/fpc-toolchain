@@ -466,15 +466,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false -R "$GITHUB_REPOSITORY"
-      - name: The action's v1 branch
-        # GITHUB_TOKEN cannot push commits that change workflows; the maintainer fast-forwards v1 after this job.
-        run: echo "action test passed on every runner at $(git rev-parse --short HEAD); fast-forward v1 to it" >> "$GITHUB_STEP_SUMMARY"
+      - name: Action pin
+        run: |
+          printf 'action test passed on every runner; pin `uses: %s@%s # %s`\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
 
   # The published release, installed from its public URLs on every host. A release that the publish job publishes
   # with GITHUB_TOKEN starts no workflow, so smoke.yml runs here, and its result is this run's.

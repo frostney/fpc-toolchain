@@ -260,8 +260,9 @@ uses `actions/cache` as a step.
    filled it, so it is true only when this step used the cached toolchain.
 4. **sysroots** (optional): `fpc-sysroot.sh`, cached the same way.
 
-The action is versioned apart from the toolchains: `@v1` is a branch, fast-forwarded only to commits whose action
-test passed on every runner. The toolchain build comes from `version`. Using the action twice installs two
+The action commit is independent of the toolchains: every published release tag has passed the action test on
+every runner, so workflows pin `uses:` to a release tag's full commit SHA (with the tag in a trailing comment)
+rather than a moving branch. The toolchain build comes from `version`. Using the action twice installs two
 versions side by side, each in its own directory with its own cache entry.
 
 ## Licences
