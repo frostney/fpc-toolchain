@@ -7,7 +7,10 @@ vdir=$here/versions/${tag%%[-+]*}
 . "$vdir/toolchain.conf"
 id=$(echo "$tag" | sed 's/-b\([0-9][0-9]*\)$/+\1/')
 n=$(find "$vdir/patches" -name '*.patch' | wc -l | tr -d ' ')
-sha=$(git -C "$here" rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null || git -C "$here" rev-parse --verify HEAD)
+if ! sha=$(git -C "$here" rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null); then
+  sha=$(git -C "$here" rev-parse --verify HEAD)
+  echo "release-notes.sh: tag $tag not found locally; using HEAD ($sha)" >&2
+fi
 wasi=
 if [ -n "${WASI_SDK_TARGETS:-}" ]; then
   wasi="
