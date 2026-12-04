@@ -15,7 +15,7 @@ Free Pascal 3.2.4 and 3.3.1 for Linux, macOS and Windows, with every cross compi
 ## GitHub Actions
 
 ```yaml
-- uses: frostney/fpc-toolchain@v1
+- uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # 3.3.1-b14
   with:
     version: 3.2.4
     targets: x86_64-win64,aarch64-linux   # optional, default: native only
@@ -25,14 +25,16 @@ Free Pascal 3.2.4 and 3.3.1 for Linux, macOS and Windows, with every cross compi
 Use it twice for both versions; `fpc-3.2.4` and `fpc-3.3.1` then both work, and plain `fpc` is the last one:
 
 ```yaml
-- uses: frostney/fpc-toolchain@v1
+- uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # 3.3.1-b14
   with: { version: 3.2.4 }
-- uses: frostney/fpc-toolchain@v1
+- uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # 3.3.1-b14
   with: { version: 3.3.1, targets: wasm32-wasip1 }
 - run: fpc-3.2.4 hello.pas && fpc-3.3.1 -Pwasm32 -Twasip1 hello.pas
 ```
 
-`version: 3.2.4` takes the newest 3.2.4 build, `version: 3.2.4-rc2-b1` pins one. Without `version`, the action reads `toolchain.lock`. Inputs and outputs are under [Reference](#reference).
+Pin the action to a full commit SHA rather than a moving branch so your workflow changes only in a commit of its own. To update the action, take a newer release tag's commit and update the SHA and trailing comment.
+
+Which commit of the action runs is separate from `version:`, which picks the FPC toolchain build to install: `version: 3.2.4` takes the newest 3.2.4 build, `version: 3.2.4-rc2-b1` pins one, and without `version` the action reads `toolchain.lock`. Inputs and outputs are under [Reference](#reference).
 
 ## Install locally
 
@@ -74,7 +76,7 @@ Counts include the host itself. Every host ships the GNU binutils its targets ne
 
 `fpc -iW` prints the build, for example `3.2.4-rc2+1`. Its release tag uses `-b` instead of `+`: `3.2.4-rc2-b1`. `fpc -iV` stays `3.2.4`, so unit paths and `$fpcversion` behave as usual. A tag builds and releases only its own version. When 3.2.4 final ships, its builds restart at `3.2.4-b1`.
 
-The action has its own version: `@v1` is a branch that moves forward only after the action test passed on every runner.
+Every published release tag has passed the action test on every runner, so pin `uses:` to a release tag's full commit SHA rather than a moving branch.
 
 ## Licences
 

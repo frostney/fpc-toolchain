@@ -7,6 +7,7 @@ vdir=$here/versions/${tag%%[-+]*}
 . "$vdir/toolchain.conf"
 id=$(echo "$tag" | sed 's/-b\([0-9][0-9]*\)$/+\1/')
 n=$(find "$vdir/patches" -name '*.patch' | wc -l | tr -d ' ')
+sha=$(git -C "$here" rev-parse --verify --quiet "refs/tags/${tag}^{commit}" 2>/dev/null || git -C "$here" rev-parse --verify HEAD)
 wasi=
 if [ -n "${WASI_SDK_TARGETS:-}" ]; then
   wasi="
@@ -26,7 +27,7 @@ the complete source; \`binutils-2.42.tar.xz\` is the source of the GNU binutils 
 
 GitHub Actions:
 
-    - uses: $TOOLCHAIN_REPO@v1
+    - uses: $TOOLCHAIN_REPO@$sha # $tag
       with:
         version: $tag
         targets: x86_64-win64   # optional
