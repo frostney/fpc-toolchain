@@ -1,23 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 7 Dec 2026 11:03:19 +0000
+Date: Mon, 7 Dec 2026 11:15:55 +0000
 Subject: [PATCH 159/159] optloop: record field promotion walks each node once
 
 recordloopfindrefs, which optimize_record_writes (the FORLOOP switch, on
-from -O3) runs over a while loop for each local record, walks the left,
+from -O3) runs over a while loop for each local record, walked the left,
 right and t1 children of an if, while/repeat, for or try..except node
-itself, so that it can count the right and t1 children one loop level
-deeper, and then returned fen_false, so foreachnodestatic walked the same
-children again. Each nested level doubled the work: a while loop over a
-chain of 29 "if .. else if" branches (each if node is the else part of
-the one before) never finished compiling.
+itself, so that it could count the right and t1 children one loop level
+deeper, and then returned fen_false, so foreachnodestatic walked the
+same children again. Each nested level doubled the work: a while loop
+over a chain of 29 "if .. else if" branches (each if node is the else
+part of the one before) never finished compiling.
 
 It now also walks t2 (a for loop's body, which only the second walk
 reached before) one level deeper, and returns fen_norecurse_*, so every
 node is walked once. ConvertForLoops turns for loops into while loops
 before both callers run this pass, so no for node reaches it today; the
-t2 walk keeps what the caller's walk did should one reach it. Its scores, which the second walk had added again
-at every level, now count each use of a field once.
+t2 walk keeps what the caller's walk did should one reach it. Its
+scores, which the second walk had added again at every level, now count
+each use of a field once.
 
 tests/test/opt/trecpromo1.pp (-O3).
 ---
@@ -69,14 +70,14 @@ index eacfe268..0abae56f 100644
          result:=fen_false;
 diff --git a/tests/test/opt/trecpromo1.pp b/tests/test/opt/trecpromo1.pp
 new file mode 100644
-index 00000000..f61cdc9a
+index 00000000..34cc8e66
 --- /dev/null
 +++ b/tests/test/opt/trecpromo1.pp
 @@ -0,0 +1,131 @@
 +{ %OPT=-O3 }
 +{ Record field promotion (optimize_record_writes, FORLOOP switch, on from -O3)
-+  walked each if, while or for node's children twice, so a loop whose body
-+  nests if nodes deeply, such as a long "if .. else if" chain, took time
++  walked each if, loop or try..except node's children twice, so a loop whose
++  body nests if nodes deeply, such as a long "if .. else if" chain, took time
 +  exponential in the depth: this one did not compile. A field written only in
 +  a for loop's body keeps its value when the body does not run. }
 +program trecpromo1;

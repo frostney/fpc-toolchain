@@ -1,6 +1,6 @@
 { %OPT=-O3 }
 { smoke-recpromo.pas: the smoke row <target>:recpromo (SMOKE_RECPROMO in toolchain.conf), compiled with the options of
-  its first line. Record field promotion (the FORLOOP switch, on from -O3) walked each if, while or for node's
+  its first line. Record field promotion (the FORLOOP switch, on from -O3) walked each if, loop or try..except node's
   children twice, so a while loop around a long "if .. else if" chain took time exponential in its length: 3.3.1+14,
   before patch 0159, never finished compiling this program, and the row's 300 s limit fails such a hang. A field
   written only in a for loop's body keeps its value when the body does not run. Prints "recpromo ok". }
