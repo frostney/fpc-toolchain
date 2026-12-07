@@ -213,6 +213,21 @@ non-instruction `tai` nodes (`p1.typ <> ait_instruction`), matching `compiler/ar
 the end of a `try` block or a procedure with managed locals; passing that node to `RegModifiedByInstruction` cast
 `tai_marker` to `taicpu` and raised `EAccessViolation` (`tests/test/opt/taoptbit.pp`, issue #55). The smoke row
 `<target>:aoptbit` (`SMOKE_AOPTBIT`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at `-O2`.
+0157 makes `TAoptBaseCpu.RegModifiedByInstruction` in `compiler/aarch64/aoptcpub.pas` report a write of NZCV
+(`NR_DEFAULTFLAGS`) by `cmp`, `cmn`, `tst`, `ccmp`, `ccmn`, `fcmp`, `fcmpe`, `fccmp`, `fccmpe`, `bl`, `blr` and every
+instruction with the `S` postfix; it looked only at explicit operands, which never name NZCV. `OptPass2Bitwise`
+(`compiler/armgen/aoptarm.pas`) checks `RegModifiedBetween(NR_DEFAULTFLAGS)` before it turns `and reg; ...; cmp reg,
+#0; b.cond` into `tst` or `ands` and drops the `cmp`: from `-O3`, where the `cmp` may be several instructions later,
+the branch then tested the flags of another comparison in between (`tests/test/opt/ta64flags1.pp`). `OptPass2TST`'s
+TstBcTst2TstBc has the same check. With the flags tracked, the branch of `OptPass2Bitwise` that drops the `cmp` as
+dead when the next instruction writes the flags asks `OverwritesFlags`, which leaves out instructions that also read
+them (conditional ones, a condition operand as `ccmp`/`csel` or ARM's `it` have, `adc`, `sbc`, `ngc`, an explicit
+flags operand; on ARM `rsc`, `rrx`, `mrs` and `vmrs`), and removes the `and` too only when it sets no flags. Since
+`tst` or `ands` moves the flag write up to the `and`, the rewrite also requires that nothing between the `and` and the
+`cmp` reads the flags, and TstBcAnd2AndsBc moves an `ands` up only when nothing in between sets the flags. These last
+checks have no test, as no Pascal program tried reaches them; they only narrow when an optimisation applies. The smoke
+row `<target>:a64flags` (`SMOKE_A64FLAGS`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at
+`-O3`.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
