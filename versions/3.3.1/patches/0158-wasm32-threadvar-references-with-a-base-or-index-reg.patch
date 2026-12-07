@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 7 Dec 2026 11:03:12 +0000
+Date: Mon, 7 Dec 2026 11:11:14 +0000
 Subject: [PATCH 158/158] wasm32: threadvar references with a base or index
  register
 
@@ -13,9 +13,10 @@ for such a reference (2022071407 for one with an index register), at
 every optimisation level: a threadvar array of any element type, a
 two-dimensional one, an array at the start of a threadvar record.
 
-prepare_stack_for_ref now pushes the TLS address, adds the base and the
-scaled index registers and subtracts a negative offset, as
-a_loadaddr_ref_stack already does for the address of such a reference.
+prepare_stack_for_ref now pushes the address through
+a_loadaddr_ref_stack, which adds the base and the scaled index registers
+and a negative offset to the TLS address, as for the address of such a
+reference.
 A positive offset stays the memarg offset of the load or store that
 follows, as for a reference without registers and for the array access
 just below it.
@@ -26,61 +27,16 @@ address the threadvar without a register, so a wrong offset in either
 direction shows; a field after the index (array of records) reaches the
 positive memarg offset.
 ---
- compiler/wasm32/hlcgcpu.pas |  58 ++++++++++++---
+ compiler/wasm32/hlcgcpu.pas |  24 +++---
  tests/test/tthrvararr1.pp   | 144 ++++++++++++++++++++++++++++++++++++
- 2 files changed, 192 insertions(+), 10 deletions(-)
+ 2 files changed, 157 insertions(+), 11 deletions(-)
  create mode 100644 tests/test/tthrvararr1.pp
 
 diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
-index b197f074..2e5674ce 100644
+index b197f074..2790f724 100644
 --- a/compiler/wasm32/hlcgcpu.pas
 +++ b/compiler/wasm32/hlcgcpu.pas
-@@ -1205,6 +1205,44 @@ implementation
-   function thlcgwasm.prepare_stack_for_ref(list: TAsmList; var ref: treference; dup: boolean): longint;
-     var
-       tmpref: treference;
-+
-+    { pushes the address of a threadvar (the symbol's TLS address) plus the
-+      reference's base and index registers and its offset if negative, such
-+      as an element of a threadvar array indexed by a variable }
-+    procedure push_tls_address;
-+      begin
-+        list.Concat(taicpu.op_ref(a_global_get,tmpref));
-+        incstack(list,1);
-+        if ref.base<>NR_NO then
-+          begin
-+            list.Concat(taicpu.op_reg(a_local_get,ref.base));
-+            incstack(list,1);
-+            list.Concat(taicpu.op_none(a_i32_add));
-+            decstack(list,1);
-+          end;
-+        if ref.index<>NR_NO then
-+          begin
-+            list.Concat(taicpu.op_reg(a_local_get,ref.index));
-+            incstack(list,1);
-+            if ref.scalefactor>1 then
-+              begin
-+                list.Concat(taicpu.op_const(a_i32_const,ref.scalefactor));
-+                incstack(list,1);
-+                list.Concat(taicpu.op_none(a_i32_mul));
-+                decstack(list,1);
-+              end;
-+            list.Concat(taicpu.op_none(a_i32_add));
-+            decstack(list,1);
-+          end;
-+        if ref.offset<0 then
-+          begin
-+            list.Concat(taicpu.op_const(a_i32_const,-ref.offset));
-+            incstack(list,1);
-+            list.Concat(taicpu.op_none(a_i32_sub));
-+            decstack(list,1);
-+          end;
-+      end;
-+
-     begin
-       result:=0;
-       { fake location that indicates the value is already on the stack? }
-@@ -1230,19 +1268,19 @@ implementation
+@@ -1230,19 +1230,21 @@ implementation
          begin
            if not assigned(ref.symbol) then
              internalerror(2022071405);
@@ -88,23 +44,26 @@ index b197f074..2e5674ce 100644
 -            internalerror(2022071406);
 -          if ref.index<>NR_NO then
 -            internalerror(2022071407);
++          { the TLS address plus the base and index registers and a
++            negative offset, as for its address, such as an element of a
++            threadvar array indexed by a variable; a positive offset stays
++            in the reference: the load or store that follows encodes it as
++            its memarg offset }
            tmpref:=ref;
-+          tmpref.base:=NR_NO;
-+          tmpref.index:=NR_NO;
-           tmpref.offset:=0;
+-          tmpref.offset:=0;
 -          list.Concat(taicpu.op_ref(a_global_get,tmpref));
 -          incstack(list,1);
-+          push_tls_address;
++          if tmpref.offset>0 then
++            tmpref.offset:=0;
++          a_loadaddr_ref_stack(list,voidpointertype,voidpointertype,tmpref);
            if dup then
 -            begin
 -              list.Concat(taicpu.op_ref(a_global_get,tmpref));
 -              incstack(list,1);
 -            end;
-+            push_tls_address;
++            a_loadaddr_ref_stack(list,voidpointertype,voidpointertype,tmpref);
 +          ref.base:=NR_NO;
 +          ref.index:=NR_NO;
-+          { a positive offset stays in the reference: the load or store that
-+            follows encodes it as its memarg offset }
 +          if ref.offset<0 then
 +            ref.offset:=0;
            result:=1;
@@ -112,7 +71,7 @@ index b197f074..2e5674ce 100644
        else if assigned(ref.symbol) and (ref.base=NR_NO) and (ref.index=NR_NO) then
 diff --git a/tests/test/tthrvararr1.pp b/tests/test/tthrvararr1.pp
 new file mode 100644
-index 00000000..eedaad3f
+index 00000000..eb55d915
 --- /dev/null
 +++ b/tests/test/tthrvararr1.pp
 @@ -0,0 +1,144 @@
@@ -252,7 +211,7 @@ index 00000000..eedaad3f
 +  for I := 1 to 4 do
 +    Check(PtrUInt(@R[I]) - PtrUInt(@R[1]), (I - 1) * SizeOf(TRec), 28);
 +  for I := 0 to 3 do
-+    Check(PtrUInt(@X[I].B) - PtrUInt(@X[0]), I * SizeOf(TRec) + 4, 29);
++    Check(PtrUInt(@X[I].B) - PtrUInt(@X[0]), I * SizeOf(TRec) + (PtrUInt(@X[0].B) - PtrUInt(@X[0])), 29);
 +end;
 +
 +begin
