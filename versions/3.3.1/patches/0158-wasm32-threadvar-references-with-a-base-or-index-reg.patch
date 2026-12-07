@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 7 Dec 2026 09:50:39 +0000
+Subject: [PATCH 158/158] wasm32: threadvar references with a base or index
+ register
+
+On wasm32-wasip1threads a threadvar is a reference relative to its TLS
+address (refaddr addr_got_tls, which "global.get sym@GOT@TLS" pushes).
+Indexing a threadvar array by a variable puts the scaled index in the
+reference's base register (tcgvecnode.update_reference_reg_mul), and
+thlcgwasm.prepare_stack_for_ref stopped with internal error 2022071406
+for such a reference (2022071407 for one with an index register), at
+every optimisation level: a threadvar array of any element type, a
+two-dimensional one, an array in a threadvar record.
+
+prepare_stack_for_ref now pushes the TLS address, adds the base and the
+scaled index registers and subtracts a negative offset, as
+a_loadaddr_ref_stack already does for the address of such a reference.
+A positive offset stays the memarg offset of the load or store that
+follows, as for a reference without registers and for the array access
+just below it.
+
+tests/test/tthrvararr1.pp (frostney/fpc-toolchain issue 54).
+---
+ compiler/wasm32/hlcgcpu.pas | 58 ++++++++++++++++++----
+ tests/test/tthrvararr1.pp   | 95 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 143 insertions(+), 10 deletions(-)
+ create mode 100644 tests/test/tthrvararr1.pp
+
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index b197f074..2e5674ce 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -1205,6 +1205,44 @@ implementation
+   function thlcgwasm.prepare_stack_for_ref(list: TAsmList; var ref: treference; dup: boolean): longint;
+     var
+       tmpref: treference;
++
++    { pushes the address of a threadvar (the symbol's TLS address) plus the
++      reference's base and index registers and its offset if negative, such
++      as an element of a threadvar array indexed by a variable }
++    procedure push_tls_address;
++      begin
++        list.Concat(taicpu.op_ref(a_global_get,tmpref));
++        incstack(list,1);
++        if ref.base<>NR_NO then
++          begin
++            list.Concat(taicpu.op_reg(a_local_get,ref.base));
++            incstack(list,1);
++            list.Concat(taicpu.op_none(a_i32_add));
++            decstack(list,1);
++          end;
++        if ref.index<>NR_NO then
++          begin
++            list.Concat(taicpu.op_reg(a_local_get,ref.index));
++            incstack(list,1);
++            if ref.scalefactor>1 then
++              begin
++                list.Concat(taicpu.op_const(a_i32_const,ref.scalefactor));
++                incstack(list,1);
++                list.Concat(taicpu.op_none(a_i32_mul));
++                decstack(list,1);
++              end;
++            list.Concat(taicpu.op_none(a_i32_add));
++            decstack(list,1);
++          end;
++        if ref.offset<0 then
++          begin
++            list.Concat(taicpu.op_const(a_i32_const,-ref.offset));
++            incstack(list,1);
++            list.Concat(taicpu.op_none(a_i32_sub));
++            decstack(list,1);
++          end;
++      end;
++
+     begin
+       result:=0;
+       { fake location that indicates the value is already on the stack? }
+@@ -1230,19 +1268,19 @@ implementation
+         begin
+           if not assigned(ref.symbol) then
+             internalerror(2022071405);
+-          if ref.base<>NR_NO then
+-            internalerror(2022071406);
+-          if ref.index<>NR_NO then
+-            internalerror(2022071407);
+           tmpref:=ref;
++          tmpref.base:=NR_NO;
++          tmpref.index:=NR_NO;
+           tmpref.offset:=0;
+-          list.Concat(taicpu.op_ref(a_global_get,tmpref));
+-          incstack(list,1);
++          push_tls_address;
+           if dup then
+-            begin
+-              list.Concat(taicpu.op_ref(a_global_get,tmpref));
+-              incstack(list,1);
+-            end;
++            push_tls_address;
++          ref.base:=NR_NO;
++          ref.index:=NR_NO;
++          { a positive offset stays in the reference: the load or store that
++            follows encodes it as its memarg offset }
++          if ref.offset<0 then
++            ref.offset:=0;
+           result:=1;
+         end
+       else if assigned(ref.symbol) and (ref.base=NR_NO) and (ref.index=NR_NO) then
+diff --git a/tests/test/tthrvararr1.pp b/tests/test/tthrvararr1.pp
+new file mode 100644
+index 00000000..d8945426
+--- /dev/null
++++ b/tests/test/tthrvararr1.pp
+@@ -0,0 +1,95 @@
++{ Elements of threadvar arrays and records reached through a variable index.
++  On wasm32-wasip1threads a threadvar is a reference relative to its TLS
++  address (addr_got_tls), and thlcgwasm.prepare_stack_for_ref stopped with
++  internal error 2022071406 once indexing gave that reference a base
++  register. }
++{$mode objfpc}
++program tthrvararr1;
++
++type
++  TRec = record
++    A: Byte;
++    B: LongInt;
++    C: array[0..3] of Word;
++  end;
++
++threadvar
++  W: array[0..12] of QWord;
++  N: array[-3..3] of LongInt;
++  R: array[1..4] of TRec;
++  M: array[0..2, 0..2] of Byte;
++
++procedure Check(Got, Want: Int64; Code: LongInt);
++begin
++  if Got <> Want then
++    begin
++      WriteLn('got ', Got, ', expected ', Want, ' (case ', Code, ')');
++      Halt(Code);
++    end;
++end;
++
++function Find(O: QWord): LongInt;
++var
++  I: LongInt;
++begin
++  for I := 0 to 12 do
++    if W[I] = O then
++      Exit(I);
++  Result := -1;
++end;
++
++procedure Run(Seed: LongInt);
++var
++  I, J: LongInt;
++  P: PLongInt;
++  S: Int64;
++begin
++  for I := 0 to 12 do
++    W[I] := Seed * 100 + I;
++  for I := -3 to 3 do
++    N[I] := Seed * 10 + I;
++  for I := 1 to 4 do
++    begin
++      R[I].A := I;
++      R[I].B := Seed + I;
++      for J := 0 to 3 do
++        R[I].C[J] := I * 10 + J;
++    end;
++  for I := 0 to 2 do
++    for J := 0 to 2 do
++      M[I, J] := I * 3 + J + Seed;
++  { read-modify-write through a variable index }
++  for I := -3 to 3 do
++    Inc(N[I], 1000);
++  for I := 1 to 4 do
++    Inc(R[I].C[I - 1], 7);
++  I := 2;
++  P := @N[I];
++  Inc(P^);
++  S := 0;
++  for I := 0 to 12 do
++    S := S + W[I];
++  Check(S, Seed * 1300 + 78, 1);
++  Check(Find(Seed * 100 + 9), 9, 2);
++  for I := -3 to 3 do
++    Check(N[I], Seed * 10 + I + 1000 + Ord(I = 2), 3);
++  for I := 1 to 4 do
++    begin
++      Check(R[I].A, I, 4);
++      Check(R[I].B, Seed + I, 5);
++      Check(R[I].C[I - 1], I * 10 + I - 1 + 7, 6);
++      if R[I].B <> Seed + I then
++        Halt(7);
++    end;
++  S := 0;
++  for I := 0 to 2 do
++    for J := 0 to 2 do
++      S := S + M[I, J];
++  Check(S, 36 + 9 * Seed, 8);
++end;
++
++begin
++  Run(1);
++  Run(7);
++  WriteLn('ok');
++end.

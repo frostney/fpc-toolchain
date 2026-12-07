@@ -226,6 +226,13 @@ ARM `rsc` and `rrx`), and removes the `and` too only when it sets no flags. Sinc
 up to the `and`, the rewrite also requires that nothing between the `and` and the `cmp` reads the flags, and
 TstBcAnd2AndsBc moves an `ands` up only when nothing in between sets the flags. The smoke row `<target>:a64flags`
 (`SMOKE_A64FLAGS`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at `-O3`.
+0158 makes `thlcgwasm.prepare_stack_for_ref` in `compiler/wasm32/hlcgcpu.pas` accept a threadvar reference
+(`addr_got_tls`) that has a base or index register: it pushes the TLS address (`global.get sym@GOT@TLS`), adds the
+base and the scaled index and subtracts a negative offset, as `a_loadaddr_ref_stack` does for its address, and a
+positive offset stays the memarg offset of the load or store. Indexing a threadvar array with a variable puts the
+scaled index in the base register, so on `wasm32-wasip1threads` such an access stopped the compiler with internal
+error 2022071406 at every optimisation level (`tests/test/tthrvararr1.pp`, issue #54). The smoke row
+`wasm32-wasip1threads:tlsarr` (`SMOKE_TLSARR`) compiles and links the case; wasmtime no longer runs wasi-threads.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
