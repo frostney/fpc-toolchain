@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 7 Dec 2026 09:51:04 +0000
+Subject: [PATCH 159/159] optloop: record field promotion walks each node once
+
+recordloopfindrefs, which optimize_record_writes (the FORLOOP switch, on
+from -O3) runs over a while loop for each local record, walks the left,
+right and t1 children of an if, while/repeat, for or try..except node
+itself, so that it can count the right and t1 children one loop level
+deeper, and then returned fen_false, so foreachnodestatic walked the same
+children again. Each nested level doubled the work: a while loop over a
+chain of 29 "if .. else if" branches (each if node is the else part of
+the one before) never finished compiling.
+
+It now also walks t2 (a for loop's body, which only the second walk
+reached before) one level deeper, and returns fen_norecurse_*, so every
+node is walked once. Its scores, which the second walk had added again
+at every level, now count each use of a field once.
+
+tests/test/opt/trecpromo1.pp (-O3).
+---
+ compiler/optloop.pas         |  17 +++--
+ tests/test/opt/trecpromo1.pp | 127 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 140 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/trecpromo1.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index eacfe268..48cbd591 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -938,20 +938,29 @@ unit optloop;
+                 Exit;
+               end;
+           else
++            { if, while/repeat and for nodes: their children are walked here,
++              so the caller must not walk them again (fen_norecurse_*):
++              walking each nested level twice made the time exponential in
++              the nesting depth, such as a long "if ... else if" chain }
+             if n.InheritsFrom(TLoopNode) then
+               begin
++                result:=fen_norecurse_false;
+                 if foreachnodestatic(pm_postprocess, TLoopNode(n).left, @recordloopfindrefs_recursive, arg) then
+-                  result:=fen_true;
++                  result:=fen_norecurse_true;
+ 
+                 { Writes inside loops may not get executed, so we need to read an initial value to be safe,
+-                  hence the incrementation of Depth prior to analysing the right and t1 nodes }
++                  hence the incrementation of Depth prior to analysing the right, t1 and t2 nodes }
+                 Inc(PRecordData(arg)^.Depth);
+                 if foreachnodestatic(pm_postprocess, TLoopNode(n).right, @recordloopfindrefs_recursive, arg) then
+-                  result:=fen_true;
++                  result:=fen_norecurse_true;
+                 if foreachnodestatic(pm_postprocess, TLoopNode(n).t1, @recordloopfindrefs_recursive, arg) then
+-                  result:=fen_true;
++                  result:=fen_norecurse_true;
++                { a for loop's body }
++                if foreachnodestatic(pm_postprocess, TLoopNode(n).t2, @recordloopfindrefs_recursive, arg) then
++                  result:=fen_norecurse_true;
+ 
+                 Dec(PRecordData(arg)^.Depth);
++                Exit;
+               end;
+         end;
+         result:=fen_false;
+diff --git a/tests/test/opt/trecpromo1.pp b/tests/test/opt/trecpromo1.pp
+new file mode 100644
+index 00000000..81b76431
+--- /dev/null
++++ b/tests/test/opt/trecpromo1.pp
+@@ -0,0 +1,127 @@
++{ %OPT=-O3 }
++{ Record field promotion (optimize_record_writes, FORLOOP switch, on from -O3)
++  walked each if, while or for node's children twice, so a loop whose body
++  nests if nodes deeply, such as a long "if .. else if" chain, took time
++  exponential in the depth: this one did not compile. A field written only in
++  a for loop's body keeps its value when the body does not run. }
++program trecpromo1;
++{$mode objfpc}
++const MAXX = 64;
++type
++  TPair = record X, Y: Byte; end;
++  TExpr = record
++    Count: Integer;
++    Sum: Integer;
++    Kinds: array[0..MAXX - 1] of Byte;
++  end;
++
++procedure GetPair(out P: TPair); noinline;
++begin
++  P.X := 1; P.Y := 2;
++end;
++
++procedure Push(var E: TExpr; K: Byte); inline;
++begin
++  if E.Count >= MAXX then
++    Exit;
++  E.Kinds[E.Count] := K;
++  Inc(E.Sum, K);
++  Inc(E.Count);
++end;
++
++{ a while loop around a 32-branch if .. else if chain of inlined record
++  field updates: record field promotion walked such a chain twice per level }
++function Parse(const S: string; var E: TExpr): Integer; noinline;
++var
++  Base: TPair;
++  I: Integer;
++  C: Char;
++begin
++  GetPair(Base);
++  E.Count := Base.X - 1; E.Sum := Base.Y - 2;
++  I := 1;
++  while I <= Length(S) do
++  begin
++    C := S[I];
++    if C = 'a' then Push(E, 1)
++    else if C = 'b' then Push(E, 2)
++    else if C = 'c' then Push(E, 3)
++    else if C = 'd' then Push(E, 4)
++    else if C = 'e' then Push(E, 5)
++    else if C = 'f' then Push(E, 6)
++    else if C = 'g' then Push(E, 7)
++    else if C = 'h' then Push(E, 8)
++    else if C = 'i' then Push(E, 9)
++    else if C = 'j' then Push(E, 10)
++    else if C = 'k' then Push(E, 11)
++    else if C = 'l' then Push(E, 12)
++    else if C = 'm' then Push(E, 13)
++    else if C = 'n' then Push(E, 14)
++    else if C = 'o' then Push(E, 15)
++    else if C = 'p' then Push(E, 16)
++    else if C = 'q' then Push(E, 17)
++    else if C = 'r' then Push(E, 18)
++    else if C = 's' then Push(E, 19)
++    else if C = 't' then Push(E, 20)
++    else if C = 'u' then Push(E, 21)
++    else if C = 'v' then Push(E, 22)
++    else if C = 'w' then Push(E, 23)
++    else if C = 'x' then Push(E, 24)
++    else if C = 'y' then Push(E, 25)
++    else if C = 'z' then Push(E, 26)
++    else if C = 'A' then Push(E, 27)
++    else if C = 'B' then Push(E, 28)
++    else if C = 'C' then Push(E, 29)
++    else if C = 'D' then Push(E, 30)
++    else if C = 'E' then Push(E, 31)
++    else if C = 'F' then Push(E, 32);
++    Inc(I);
++  end;
++  Result := E.Count * 1000 + E.Sum;
++end;
++
++{ a field written only in a for loop's body inside a while loop keeps its
++  value when the body never runs }
++function ForBody(N, M: Integer): Integer; noinline;
++var
++  E: TExpr;
++  I, J: Integer;
++begin
++  E.Count := 7; E.Sum := 5;
++  I := 0;
++  while I < N do
++  begin
++    for J := 1 to M do
++      E.Count := J;
++    Inc(E.Sum);
++    Inc(I);
++  end;
++  Result := E.Count * 1000 + E.Sum;
++end;
++
++var
++  Ok: Boolean = True;
++  Ex: TExpr;
++  R: Integer;
++begin
++  R := Parse('abzF?Ex', Ex);
++  if R <> 6 * 1000 + 1 + 2 + 26 + 32 + 31 + 24 then
++  begin
++    WriteLn('FAIL: Parse returned ', R); Ok := False;
++  end;
++  if ForBody(3, 0) <> 7008 then
++  begin
++    WriteLn('FAIL: ForBody(3, 0) returned ', ForBody(3, 0)); Ok := False;
++  end;
++  if ForBody(2, 4) <> 4007 then
++  begin
++    WriteLn('FAIL: ForBody(2, 4) returned ', ForBody(2, 4)); Ok := False;
++  end;
++  if ForBody(0, 4) <> 7005 then
++  begin
++    WriteLn('FAIL: ForBody(0, 4) returned ', ForBody(0, 4)); Ok := False;
++  end;
++  if not Ok then
++    Halt(1);
++  WriteLn('ok');
++end.

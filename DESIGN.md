@@ -212,7 +212,7 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has ten: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has eleven: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -230,8 +230,10 @@ Notes:
   `aoptbit` (aarch64 Linux, macOS and Windows, at `-O2`), an `and`/`cmp ..., #0` pair before a `tai_marker` node at
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
-  between, whose `cmp` the peephole pass keeps (patch 0157); and `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54).
+  between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); and `recpromo` (x86_64 and
+  aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
+  promotion finishes (patch 0159).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

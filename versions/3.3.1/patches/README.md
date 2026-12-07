@@ -233,6 +233,14 @@ positive offset stays the memarg offset of the load or store. Indexing a threadv
 scaled index in the base register, so on `wasm32-wasip1threads` such an access stopped the compiler with internal
 error 2022071406 at every optimisation level (`tests/test/tthrvararr1.pp`, issue #54). The smoke row
 `wasm32-wasip1threads:tlsarr` (`SMOKE_TLSARR`) compiles and links the case; wasmtime no longer runs wasi-threads.
+0159 makes `recordloopfindrefs` in `compiler/optloop.pas`, which record field promotion (`optimize_record_writes`, the
+`FORLOOP` switch, on from `-O3`) runs over a while loop for each local record, walk each node once. It walked an if,
+loop or try..except node's children itself, to count the inner ones one loop level deeper, and then returned
+`fen_false`, so `foreachnodestatic` walked them again: each nested `else if` doubled the work, and a while loop around
+29 such branches never finished compiling (reported for 3.3.1+11 and +12, seen with +14). It now returns
+`fen_norecurse_*` and also walks a for loop's body (`t2`), which only the second walk reached, so each use of a field
+counts once (`tests/test/opt/trecpromo1.pp`). The smoke row `<target>:recpromo` (`SMOKE_RECPROMO`) builds the case at
+`-O3` on x86_64 and aarch64 Linux and macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
