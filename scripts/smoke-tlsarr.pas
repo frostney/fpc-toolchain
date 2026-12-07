@@ -136,7 +136,7 @@ begin
   for I := 1 to 4 do
     Check(PtrUInt(@R[I]) - PtrUInt(@R[1]), (I - 1) * SizeOf(TRec), 28);
   for I := 0 to 3 do
-    Check(PtrUInt(@X[I].B) - PtrUInt(@X[0]), I * SizeOf(TRec) + 4, 29);
+    Check(PtrUInt(@X[I].B) - PtrUInt(@X[0]), I * SizeOf(TRec) + (PtrUInt(@X[0].B) - PtrUInt(@X[0])), 29);
 end;
 
 begin

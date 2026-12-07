@@ -229,13 +229,12 @@ checks have no test, as no Pascal program tried reaches them; they only narrow w
 row `<target>:a64flags` (`SMOKE_A64FLAGS`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at
 `-O3`.
 0158 makes `thlcgwasm.prepare_stack_for_ref` in `compiler/wasm32/hlcgcpu.pas` accept a threadvar reference
-(`addr_got_tls`) that has a base or index register: it pushes the TLS address (`global.get sym@GOT@TLS`), adds the
-base and the scaled index and subtracts a negative offset, as `a_loadaddr_ref_stack` does for its address, and a
-positive offset stays the memarg offset of the load or store. Indexing a threadvar array with a variable puts the
-scaled index in the base register, so on `wasm32-wasip1threads` such an access stopped the compiler with internal
-error 2022071406 at every optimisation level (`tests/test/tthrvararr1.pp`, issue #54). The smoke row
-`wasm32-wasip1threads:tlsarr` (`SMOKE_TLSARR`) compiles and links the case; it is not run, since wasmtime 49
-dropped wasi-threads.
+(`addr_got_tls`) that has a base or index register: it pushes the address through `a_loadaddr_ref_stack`, which adds
+the base, the scaled index and a negative offset to the TLS address (`global.get sym@GOT@TLS`), and a positive offset
+stays the memarg offset of the load or store. Indexing a threadvar array with a variable puts the scaled index in the
+base register, so on `wasm32-wasip1threads` such an access stopped the compiler with internal error 2022071406 at
+every optimisation level (`tests/test/tthrvararr1.pp`, issue #54). The smoke row `wasm32-wasip1threads:tlsarr`
+(`SMOKE_TLSARR`) compiles and links the case; it is not run, since wasmtime 49 dropped wasi-threads.
 0159 makes `recordloopfindrefs` in `compiler/optloop.pas`, which record field promotion (`optimize_record_writes`, the
 `FORLOOP` switch, on from `-O3`) runs over a while loop for each local record, walk each node once. It walked an if,
 loop or try..except node's children itself, to count the inner ones one loop level deeper, and then returned
