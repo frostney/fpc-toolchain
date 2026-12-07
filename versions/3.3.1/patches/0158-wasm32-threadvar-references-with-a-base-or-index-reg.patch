@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 7 Dec 2026 11:11:14 +0000
+Subject: [PATCH 158/158] wasm32: threadvar references with a base or index
+ register
+
+On wasm32-wasip1threads a threadvar is a reference relative to its TLS
+address (refaddr addr_got_tls, which "global.get sym@GOT@TLS" pushes).
+Indexing a threadvar array by a variable puts the scaled index in the
+reference's base register (tcgvecnode.update_reference_reg_mul), and
+thlcgwasm.prepare_stack_for_ref stopped with internal error 2022071406
+for such a reference (2022071407 for one with an index register), at
+every optimisation level: a threadvar array of any element type, a
+two-dimensional one, an array at the start of a threadvar record.
+
+prepare_stack_for_ref now pushes the address through
+a_loadaddr_ref_stack, which adds the base and the scaled index registers
+and a negative offset to the TLS address, as for the address of such a
+reference.
+A positive offset stays the memarg offset of the load or store that
+follows, as for a reference without registers and for the array access
+just below it.
+
+tests/test/tthrvararr1.pp (frostney/fpc-toolchain issue 54) writes
+through variable indexes and reads back through constant ones, which
+address the threadvar without a register, so a wrong offset in either
+direction shows; a field after the index (array of records) reaches the
+positive memarg offset.
+---
+ compiler/wasm32/hlcgcpu.pas |  24 +++---
+ tests/test/tthrvararr1.pp   | 144 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 157 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test/tthrvararr1.pp
+
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index b197f074..2790f724 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -1230,19 +1230,21 @@ implementation
+         begin
+           if not assigned(ref.symbol) then
+             internalerror(2022071405);
+-          if ref.base<>NR_NO then
+-            internalerror(2022071406);
+-          if ref.index<>NR_NO then
+-            internalerror(2022071407);
++          { the TLS address plus the base and index registers and a
++            negative offset, as for its address, such as an element of a
++            threadvar array indexed by a variable; a positive offset stays
++            in the reference: the load or store that follows encodes it as
++            its memarg offset }
+           tmpref:=ref;
+-          tmpref.offset:=0;
+-          list.Concat(taicpu.op_ref(a_global_get,tmpref));
+-          incstack(list,1);
++          if tmpref.offset>0 then
++            tmpref.offset:=0;
++          a_loadaddr_ref_stack(list,voidpointertype,voidpointertype,tmpref);
+           if dup then
+-            begin
+-              list.Concat(taicpu.op_ref(a_global_get,tmpref));
+-              incstack(list,1);
+-            end;
++            a_loadaddr_ref_stack(list,voidpointertype,voidpointertype,tmpref);
++          ref.base:=NR_NO;
++          ref.index:=NR_NO;
++          if ref.offset<0 then
++            ref.offset:=0;
+           result:=1;
+         end
+       else if assigned(ref.symbol) and (ref.base=NR_NO) and (ref.index=NR_NO) then
+diff --git a/tests/test/tthrvararr1.pp b/tests/test/tthrvararr1.pp
+new file mode 100644
+index 00000000..eb55d915
+--- /dev/null
++++ b/tests/test/tthrvararr1.pp
+@@ -0,0 +1,144 @@
++{ Elements of threadvar arrays and records reached through a variable index.
++  On wasm32-wasip1threads a threadvar is a reference relative to its TLS
++  address (addr_got_tls), and thlcgwasm.prepare_stack_for_ref stopped with
++  internal error 2022071406 once indexing gave that reference a base
++  register. }
++{$mode objfpc}
++program tthrvararr1;
++
++type
++  TRec = record
++    A: Byte;
++    B: LongInt;
++    C: array[0..3] of Word;
++  end;
++
++threadvar
++  W: array[0..12] of QWord;
++  N: array[-3..3] of LongInt;
++  R: array[1..4] of TRec;
++  M: array[0..2, 0..2] of Byte;
++  { a field after the index: a positive offset that stays the memarg offset }
++  X: array[0..3] of TRec;
++  { an array at offset 0 of a threadvar record }
++  Q: record
++    A: array[0..3] of LongInt;
++    Z: LongInt;
++  end;
++
++procedure Check(Got, Want: Int64; Code: LongInt);
++begin
++  if Got <> Want then
++    begin
++      WriteLn('got ', Got, ', expected ', Want, ' (case ', Code, ')');
++      Halt(Code);
++    end;
++end;
++
++function Find(O: QWord): LongInt;
++var
++  I: LongInt;
++begin
++  for I := 0 to 12 do
++    if W[I] = O then
++      Exit(I);
++  Result := -1;
++end;
++
++procedure Run(Seed: LongInt);
++var
++  I, J: LongInt;
++  P: PLongInt;
++  S: Int64;
++begin
++  for I := 0 to 12 do
++    W[I] := Seed * 100 + I;
++  for I := -3 to 3 do
++    N[I] := Seed * 10 + I;
++  for I := 1 to 4 do
++    begin
++      R[I].A := I;
++      R[I].B := Seed + I;
++      for J := 0 to 3 do
++        R[I].C[J] := I * 10 + J;
++    end;
++  for I := 0 to 2 do
++    for J := 0 to 2 do
++      M[I, J] := I * 3 + J + Seed;
++  for I := 0 to 3 do
++    begin
++      X[I].A := I + Seed;
++      X[I].B := Seed * 7 + I;
++      for J := 0 to 3 do
++        X[I].C[J] := I * 4 + J + Seed;
++    end;
++  for I := 0 to 3 do
++    Q.A[I] := Seed + I * 3;
++  Q.Z := Seed;
++  { read-modify-write through a variable index }
++  for I := -3 to 3 do
++    Inc(N[I], 1000);
++  for I := 1 to 4 do
++    Inc(R[I].C[I - 1], 7);
++  I := 2;
++  P := @N[I];
++  Inc(P^);
++  S := 0;
++  for I := 0 to 12 do
++    S := S + W[I];
++  Check(S, Seed * 1300 + 78, 1);
++  Check(Find(Seed * 100 + 9), 9, 2);
++  for I := -3 to 3 do
++    Check(N[I], Seed * 10 + I + 1000 + Ord(I = 2), 3);
++  for I := 1 to 4 do
++    begin
++      Check(R[I].A, I, 4);
++      Check(R[I].B, Seed + I, 5);
++      Check(R[I].C[I - 1], I * 10 + I - 1 + 7, 6);
++      if R[I].B <> Seed + I then
++        Halt(7);
++    end;
++  S := 0;
++  for I := 0 to 2 do
++    for J := 0 to 2 do
++      S := S + M[I, J];
++  Check(S, 36 + 9 * Seed, 8);
++  { the writes above went through a variable index; read them back through
++    constant ones, which address the threadvar without a register }
++  Check(W[0], Seed * 100, 9);
++  Check(W[12], Seed * 100 + 12, 10);
++  Check(N[-3], Seed * 10 - 3 + 1000, 11);
++  Check(N[2], Seed * 10 + 2 + 1000 + 1, 12);
++  Check(N[3], Seed * 10 + 3 + 1000, 13);
++  Check(R[1].B, Seed + 1, 14);
++  Check(R[4].B, Seed + 4, 15);
++  Check(R[1].C[0], 10 + 7, 16);
++  Check(R[2].C[0], 20, 17);
++  Check(R[4].C[3], 43 + 7, 18);
++  Check(X[0].B, Seed * 7, 19);
++  Check(X[3].B, Seed * 7 + 3, 20);
++  Check(X[2].A, 2 + Seed, 21);
++  Check(X[3].C[2], 14 + Seed, 22);
++  Check(Q.A[0], Seed, 23);
++  Check(Q.A[3], Seed + 9, 24);
++  Check(Q.Z, Seed, 25);
++  S := 0;
++  for I := 0 to 3 do
++    S := S + X[I].B + X[I].C[I];
++  Check(S, Seed * 28 + 6 + 30 + 4 * Seed, 26);
++  S := 0;
++  for I := 0 to 3 do
++    S := S + Q.A[I];
++  Check(S, 4 * Seed + 18, 27);
++  { the addresses themselves }
++  for I := 1 to 4 do
++    Check(PtrUInt(@R[I]) - PtrUInt(@R[1]), (I - 1) * SizeOf(TRec), 28);
++  for I := 0 to 3 do
++    Check(PtrUInt(@X[I].B) - PtrUInt(@X[0]), I * SizeOf(TRec) + (PtrUInt(@X[0].B) - PtrUInt(@X[0])), 29);
++end;
++
++begin
++  Run(1);
++  Run(7);
++  WriteLn('ok');
++end.
