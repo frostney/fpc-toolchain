@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 7 Dec 2026 09:50:04 +0000
+Subject: [PATCH 157/157] aarch64 peephole: RegModifiedByInstruction reports
+ writes of NZCV
+
+TAoptBaseCpu.RegModifiedByInstruction (compiler/aarch64/aoptcpub.pas)
+only looked at explicit operands, and no AArch64 instruction names NZCV
+as one, so it never reported a write of the flags. OptPass2Bitwise
+(compiler/armgen/aoptarm.pas) checks RegModifiedBetween(NR_DEFAULTFLAGS)
+before it turns
+
+    and   w0, w0, #3
+    cmp   w1, w2          (another comparison)
+    cset  w1, lt
+    cmp   w0, #0
+    b.eq  .L
+
+into "tst w0, #3" with the second cmp removed; at -O3, where
+GetNextInstructionUsingReg looks past instructions that do not use w0,
+the b.eq then tested the flags of "cmp w1, w2". OptPass2TST's
+TstBcTst2TstBc has the same check before it removes a second tst.
+
+RegModifiedByInstruction now reports NZCV as written by cmp, cmn, tst,
+ccmp, ccmn, fcmp, fcmpe, fccmp, fccmpe, bl and blr (calls do not
+preserve the flags) and every instruction with the S postfix.
+
+That makes OptPass2Bitwise's other branch, which drops "cmp reg, #0" as
+dead when the next instruction writes the flags, reachable on AArch64
+for instructions as well as labels. An instruction that also reads the
+flags (a conditional one, ccmp or csel with their condition operand, adc,
+sbc, ngc) does not make them dead, so that branch now asks
+OverwritesFlags, which excludes those; on ARM it was the same
+RegModifiedByInstruction test, which counted adcs or a conditional
+instruction with the S postfix. TstBcAnd2AndsBc moves an "ands" up to
+the tst at -O3: the code after the ands reads its flags, so nothing in
+between may set them.
+
+tests/test/opt/ta64flags1.pp (-O3).
+---
+ compiler/aarch64/aoptcpub.pas | 17 +++++++++
+ compiler/armgen/aoptarm.pas   | 39 +++++++++++++++++++-
+ tests/test/opt/ta64flags1.pp  | 69 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 123 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/ta64flags1.pp
+
+diff --git a/compiler/aarch64/aoptcpub.pas b/compiler/aarch64/aoptcpub.pas
+index 6a1b2cb2..a3e9c376 100644
+--- a/compiler/aarch64/aoptcpub.pas
++++ b/compiler/aarch64/aoptcpub.pas
+@@ -122,6 +122,23 @@ Implementation
+       result:=false;
+       if (p1=nil) or (p1.typ<>ait_instruction) then
+         exit;
++      { NZCV is never an explicit operand of the instructions that write it }
++      if SuperRegistersEqual(reg,NR_DEFAULTFLAGS) then
++        begin
++          case taicpu(p1).opcode of
++            A_CMP,A_CMN,A_TST,
++            A_CCMP,A_CCMN,
++            A_FCMP,A_FCMPE,A_FCCMP,A_FCCMPE,
++            { calls do not preserve the flags }
++            A_BL,A_BLR:
++              exit(true);
++            else
++              ;
++          end;
++          { adds, subs, ands, bics, negs, adcs, sbcs, ... }
++          if taicpu(p1).oppostfix=PF_S then
++            exit(true);
++        end;
+       for i:=0 to taicpu(p1).ops-1 do
+         case taicpu(p1).oper[i]^.typ of
+           top_reg:
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 21ae7dce..a83752e8 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -1812,6 +1812,36 @@ Implementation
+     var
+       hp1, hp2: tai;
+       WorkingReg: TRegister;
++
++    { True if hp overwrites the flags without reading them first, so the
++      flags set before it are dead }
++    function OverwritesFlags(hp: tai): Boolean;
++{$ifdef AARCH64}
++      var
++        i: Integer;
++{$endif AARCH64}
++      begin
++        Result := False;
++        if (hp.typ <> ait_instruction) or
++          (taicpu(hp).condition <> C_None) or
++          not RegModifiedByInstruction(NR_DEFAULTFLAGS, hp) then
++          Exit;
++        case taicpu(hp).opcode of
++          { these read the carry flag }
++          A_ADC, A_SBC{$ifdef ARM}, A_RSC{$endif ARM}{$ifdef AARCH64}, A_NGC{$endif AARCH64}:
++            Exit;
++          else
++            ;
++        end;
++{$ifdef AARCH64}
++        { csel, ccmp and the like take their condition as an operand }
++        for i := 0 to taicpu(hp).ops - 1 do
++          if taicpu(hp).oper[i]^.typ = top_conditioncode then
++            Exit;
++{$endif AARCH64}
++        Result := True;
++      end;
++
+     begin
+       Result := False;
+       {
+@@ -1921,8 +1951,7 @@ Implementation
+             end
+           else if
+             (hp2.typ = ait_label) or
+-            { Conditional comparison instructions have already been covered }
+-            RegModifiedByInstruction(NR_DEFAULTFLAGS, hp2) then
++            OverwritesFlags(hp2) then
+             begin
+               { The comparison is a null operation }
+               if RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
+@@ -1987,6 +2016,12 @@ Implementation
+                     (
+                       { Make sure the target register isn't used in between }
+                       not RegUsedBetween(taicpu(hp2).oper[0]^.reg, hp1, hp2) and
++                      { If the and sets the flags, the code after it reads them, so
++                        nothing in between may set them once the and moves up }
++                      (
++                        (taicpu(hp2).oppostfix = PF_None) or
++                        not RegModifiedBetween(NR_DEFAULTFLAGS, hp1, hp2)
++                      ) and
+                       (
+                         { If the second operand is a register, make sure it isn't modified in between }
+                         (taicpu(p).oper[1]^.typ <> top_reg) or
+diff --git a/tests/test/opt/ta64flags1.pp b/tests/test/opt/ta64flags1.pp
+new file mode 100644
+index 00000000..53064c35
+--- /dev/null
++++ b/tests/test/opt/ta64flags1.pp
+@@ -0,0 +1,69 @@
++{ %OPT=-O3 }
++{ AArch64 peephole optimizer (OptPass2Bitwise): "and reg; ...; cmp reg, #0; b.cond"
++  became "ands"/"tst" with the cmp removed even when an instruction between them
++  set the flags again, such as the cmp of another comparison, because
++  RegModifiedByInstruction never reported a write of NZCV. The branch then
++  tested the other comparison's flags. }
++{$mode objfpc}
++program ta64flags1;
++
++function F1(a, b, c: LongInt): LongInt; noinline;
++var
++  t: LongInt;
++  r: Boolean;
++begin
++  t := a and 3;
++  r := b < c;
++  if t <> 0 then
++    begin
++      if r then Result := 1 else Result := 2;
++    end
++  else
++    begin
++      if r then Result := 3 else Result := 4;
++    end;
++end;
++
++function F2(a, b, c: LongInt): LongInt; noinline;
++var
++  t, u: LongInt;
++begin
++  t := a and $F0;
++  u := Ord(b > c);
++  if t = 0 then Result := u + 10 else Result := u + 20;
++end;
++
++function F3(a: QWord; b, c: Int64): LongInt; noinline;
++var
++  t: QWord;
++  u: LongInt;
++begin
++  t := a and not QWord(7);
++  if b < c then u := 5 else u := 6;
++  if t <> 0 then Result := u else Result := -u;
++end;
++
++procedure Check(Got, Want, Code: LongInt);
++begin
++  if Got <> Want then
++    begin
++      WriteLn('got ', Got, ', expected ', Want, ' (case ', Code, ')');
++      Halt(Code);
++    end;
++end;
++
++begin
++  Check(F1(1, 0, 1), 1, 1);
++  Check(F1(1, 1, 0), 2, 2);
++  Check(F1(4, 0, 1), 3, 3);
++  Check(F1(4, 1, 0), 4, 4);
++  Check(F2(16, 1, 0), 21, 5);
++  Check(F2(16, 0, 1), 20, 6);
++  Check(F2(1, 1, 0), 11, 7);
++  Check(F2(1, 0, 1), 10, 8);
++  Check(F3(8, 0, 1), 5, 9);
++  Check(F3(8, 1, 0), 6, 10);
++  Check(F3(1, 0, 1), -5, 11);
++  Check(F3(1, 1, 0), -6, 12);
++  WriteLn('ok');
++end.
