@@ -30,7 +30,10 @@ begin
 end;
 
 { a while loop around a 32-branch if .. else if chain of inlined record
-  field updates: record field promotion walked such a chain twice per level }
+  field updates: record field promotion walked such a chain twice per level.
+  E is a var parameter, which promotion leaves alone; the local Base, passed
+  only as the out parameter of a routine that is not inlined, is what makes
+  it walk the loop }
 function Parse(const S: string; var E: TExpr): Integer; noinline;
 var
   Base: TPair;
@@ -81,7 +84,8 @@ begin
 end;
 
 { a field written only in a for loop's body inside a while loop keeps its
-  value when the body never runs }
+  value when the body never runs (the for loop is a nested while loop by the
+  time record promotion runs: ConvertForLoops comes first) }
 function ForBody(N, M: Integer): Integer; noinline;
 var
   E: TExpr;

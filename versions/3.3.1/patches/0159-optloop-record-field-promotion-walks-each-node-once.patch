@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 7 Dec 2026 09:51:04 +0000
+Date: Mon, 7 Dec 2026 11:03:19 +0000
 Subject: [PATCH 159/159] optloop: record field promotion walks each node once
 
 recordloopfindrefs, which optimize_record_writes (the FORLOOP switch, on
@@ -14,28 +14,31 @@ the one before) never finished compiling.
 
 It now also walks t2 (a for loop's body, which only the second walk
 reached before) one level deeper, and returns fen_norecurse_*, so every
-node is walked once. Its scores, which the second walk had added again
+node is walked once. ConvertForLoops turns for loops into while loops
+before both callers run this pass, so no for node reaches it today; the
+t2 walk keeps what the caller's walk did should one reach it. Its scores, which the second walk had added again
 at every level, now count each use of a field once.
 
 tests/test/opt/trecpromo1.pp (-O3).
 ---
- compiler/optloop.pas         |  17 +++--
- tests/test/opt/trecpromo1.pp | 127 +++++++++++++++++++++++++++++++++++
- 2 files changed, 140 insertions(+), 4 deletions(-)
+ compiler/optloop.pas         |  20 ++++--
+ tests/test/opt/trecpromo1.pp | 131 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 147 insertions(+), 4 deletions(-)
  create mode 100644 tests/test/opt/trecpromo1.pp
 
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
-index eacfe268..48cbd591 100644
+index eacfe268..0abae56f 100644
 --- a/compiler/optloop.pas
 +++ b/compiler/optloop.pas
-@@ -938,20 +938,29 @@ unit optloop;
+@@ -938,20 +938,32 @@ unit optloop;
                  Exit;
                end;
            else
-+            { if, while/repeat and for nodes: their children are walked here,
-+              so the caller must not walk them again (fen_norecurse_*):
-+              walking each nested level twice made the time exponential in
-+              the nesting depth, such as a long "if ... else if" chain }
++            { if, while/repeat, for and try..except nodes: their children
++              are walked here, so the caller must not walk them again
++              (fen_norecurse_*): walking each nested level twice made the
++              time exponential in the nesting depth, such as a long
++              "if ... else if" chain }
              if n.InheritsFrom(TLoopNode) then
                begin
 +                result:=fen_norecurse_false;
@@ -53,7 +56,9 @@ index eacfe268..48cbd591 100644
                  if foreachnodestatic(pm_postprocess, TLoopNode(n).t1, @recordloopfindrefs_recursive, arg) then
 -                  result:=fen_true;
 +                  result:=fen_norecurse_true;
-+                { a for loop's body }
++                { a for loop's body, as the caller's walk reached it before;
++                  ConvertForLoops turns for loops into while loops before
++                  this pass, so no for node reaches it today }
 +                if foreachnodestatic(pm_postprocess, TLoopNode(n).t2, @recordloopfindrefs_recursive, arg) then
 +                  result:=fen_norecurse_true;
  
@@ -64,10 +69,10 @@ index eacfe268..48cbd591 100644
          result:=fen_false;
 diff --git a/tests/test/opt/trecpromo1.pp b/tests/test/opt/trecpromo1.pp
 new file mode 100644
-index 00000000..81b76431
+index 00000000..f61cdc9a
 --- /dev/null
 +++ b/tests/test/opt/trecpromo1.pp
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,131 @@
 +{ %OPT=-O3 }
 +{ Record field promotion (optimize_record_writes, FORLOOP switch, on from -O3)
 +  walked each if, while or for node's children twice, so a loop whose body
@@ -100,7 +105,10 @@ index 00000000..81b76431
 +end;
 +
 +{ a while loop around a 32-branch if .. else if chain of inlined record
-+  field updates: record field promotion walked such a chain twice per level }
++  field updates: record field promotion walked such a chain twice per level.
++  E is a var parameter, which promotion leaves alone; the local Base, passed
++  only as the out parameter of a routine that is not inlined, is what makes
++  it walk the loop }
 +function Parse(const S: string; var E: TExpr): Integer; noinline;
 +var
 +  Base: TPair;
@@ -151,7 +159,8 @@ index 00000000..81b76431
 +end;
 +
 +{ a field written only in a for loop's body inside a while loop keeps its
-+  value when the body never runs }
++  value when the body never runs (the for loop is a nested while loop by the
++  time record promotion runs: ConvertForLoops comes first) }
 +function ForBody(N, M: Integer): Integer; noinline;
 +var
 +  E: TExpr;
