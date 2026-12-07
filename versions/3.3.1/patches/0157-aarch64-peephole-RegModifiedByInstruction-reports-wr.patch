@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 7 Dec 2026 10:20:36 +0000
+Date: Mon, 7 Dec 2026 10:31:46 +0000
 Subject: [PATCH 157/157] aarch64 peephole: RegModifiedByInstruction reports
  writes of NZCV
 
@@ -28,13 +28,14 @@ preserve the flags) and every instruction with the S postfix.
 That makes OptPass2Bitwise's other branch, which drops "cmp reg, #0" as
 dead when the next instruction writes the flags, reachable on AArch64
 for instructions as well as labels. An instruction that also reads the
-flags (a conditional one, ccmp or csel with their condition operand, adc,
-sbc, ngc, ARM's rsc and rrx, an explicit flags operand) does not make
-them dead, so that branch now asks OverwritesFlags, which excludes those
-through ReadsFlags; on ARM it was the same RegModifiedByInstruction
-test, which counted adcs or a conditional instruction with the S
-postfix. The same branch removes the and itself only when it does not
-set flags, since an instruction between it and the cmp may read them.
+flags (a conditional one, ccmp or csel with their condition operand,
+adc, sbc, ngc, ARM's rsc, rrx and mrs/vmrs, an explicit flags operand, a
+condition operand such as ARM's it) does not make them dead, so that
+branch now asks OverwritesFlags, which excludes those through
+ReadsFlags; on ARM it was the same RegModifiedByInstruction test, which
+counted adcs or a conditional instruction with the S postfix. The same
+branch removes the and itself only when it does not set flags, since an
+instruction between it and the cmp may read them.
 
 Turning the and into tst or ands moves the flag write up to the and, so
 OptPass2Bitwise now also requires that nothing between the and and the
@@ -42,12 +43,15 @@ cmp reads the flags (FlagsReadBetween). TstBcAnd2AndsBc moves an "ands"
 up to the tst at -O3: the code after the ands reads its flags, so
 nothing in between may set them.
 
-tests/test/opt/ta64flags1.pp (-O3).
+tests/test/opt/ta64flags1.pp (-O3) covers the cmp case. The dead-cmp
+branch, the read check and the TstBcAnd2AndsBc guard have no test: no
+Pascal program tried reaches them, and they only narrow when an
+optimisation applies.
 ---
  compiler/aarch64/aoptcpub.pas | 17 ++++++++
- compiler/armgen/aoptarm.pas   | 76 ++++++++++++++++++++++++++++++++---
+ compiler/armgen/aoptarm.pas   | 78 ++++++++++++++++++++++++++++++++---
  tests/test/opt/ta64flags1.pp  | 69 +++++++++++++++++++++++++++++++
- 3 files changed, 157 insertions(+), 5 deletions(-)
+ 3 files changed, 159 insertions(+), 5 deletions(-)
  create mode 100644 tests/test/opt/ta64flags1.pp
 
 diff --git a/compiler/aarch64/aoptcpub.pas b/compiler/aarch64/aoptcpub.pas
@@ -79,10 +83,10 @@ index 6a1b2cb2..a3e9c376 100644
          case taicpu(p1).oper[i]^.typ of
            top_reg:
 diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
-index 21ae7dce..1e6a597e 100644
+index 21ae7dce..8bd0434b 100644
 --- a/compiler/armgen/aoptarm.pas
 +++ b/compiler/armgen/aoptarm.pas
-@@ -1812,6 +1812,62 @@ Implementation
+@@ -1812,6 +1812,64 @@ Implementation
      var
        hp1, hp2: tai;
        WorkingReg: TRegister;
@@ -107,16 +111,18 @@ index 21ae7dce..1e6a597e 100644
 +            top_reg:
 +              if SuperRegistersEqual(taicpu(hp).oper[i]^.reg, NR_DEFAULTFLAGS) then
 +                Exit;
-+{$ifdef AARCH64}
-+            { csel, ccmp and the like take their condition as an operand }
++            { csel, ccmp and the like (AArch64), it (ARM) take their condition
++              as an operand }
 +            top_conditioncode:
 +              Exit;
-+{$endif AARCH64}
 +{$ifdef ARM}
 +            { rrx shifts the carry flag in }
 +            top_shifterop:
 +              if taicpu(hp).oper[i]^.shifterop^.shiftmode = SM_RRX then
 +                Exit;
++            { mrs and vmrs with a status register }
++            top_specialreg:
++              Exit;
 +{$endif ARM}
 +            else
 +              ;
@@ -145,7 +151,7 @@ index 21ae7dce..1e6a597e 100644
      begin
        Result := False;
        {
-@@ -1860,7 +1916,10 @@ Implementation
+@@ -1860,7 +1918,10 @@ Implementation
          not RegModifiedBetween(NR_DEFAULTFLAGS, p, hp1) and
          GetNextInstruction(hp1, hp2) then
          begin
@@ -157,7 +163,7 @@ index 21ae7dce..1e6a597e 100644
              begin
                AllocRegBetween(NR_DEFAULTFLAGS, p, hp1, UsedRegs);
  
-@@ -1921,11 +1980,12 @@ Implementation
+@@ -1921,11 +1982,12 @@ Implementation
              end
            else if
              (hp2.typ = ait_label) or
@@ -174,7 +180,7 @@ index 21ae7dce..1e6a597e 100644
                  begin
                    DebugMsg(SPeepholeOptimization + 'Bitwise; CMP -> nop', p);
                    RemoveInstruction(hp1);
-@@ -1987,6 +2047,12 @@ Implementation
+@@ -1987,6 +2049,12 @@ Implementation
                      (
                        { Make sure the target register isn't used in between }
                        not RegUsedBetween(taicpu(hp2).oper[0]^.reg, hp1, hp2) and
