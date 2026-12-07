@@ -206,6 +206,13 @@ cascade and 1-backward-target blocks (with no prefix jump crossing the loop head
 variable or dispatch `br_table`, and fixes `resolve_labels_pass2` to write the resolved label depth to operand 1 (not
 operand 0, the exception tag) of `a_catch`/`a_catch_ref`. The smoke row `wasm32-wasip1:wasmgoto` (`SMOKE_WASMGOTO`)
 exercises all four lowering paths plus `try..except`/`try..finally` with `goto` and `br_table` under wasmtime.
+0156 guards `TAoptBaseCpu.RegModifiedByInstruction` in `compiler/aarch64/aoptcpub.pas` against `nil` and
+non-instruction `tai` nodes (`p1.typ <> ait_instruction`), matching `compiler/arm/aoptcpub.pas` and
+`compiler/avr/aoptcpub.pas`. On AArch64 at `-O2` and above, `TARMAsmOptimizer.OptPass2Bitwise` matches an `and` +
+`cmp ..., #0` pair and calls `GetNextInstruction(hp1, hp2)`, which can return `tai_marker(mark_NoLineInfoStart)` at
+the end of a `try` block or a procedure with managed locals; passing that node to `RegModifiedByInstruction` cast
+`tai_marker` to `taicpu` and raised `EAccessViolation` (`tests/test/opt/taoptbit.pp`, issue #55). The smoke row
+`<target>:aoptbit` (`SMOKE_AOPTBIT`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at `-O2`.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
