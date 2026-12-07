@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 7 Dec 2026 08:56:29 +0000
+Subject: [PATCH] aarch64: RegModifiedByInstruction skips non-instruction tai
+ nodes
+
+On AArch64 at -O2 and above, TARMAsmOptimizer.OptPass2Bitwise matches an
+and/cmp ..., #0 pair and calls GetNextInstruction(hp1, hp2), which can
+return a non-instruction tai node such as tai_marker(mark_NoLineInfoStart)
+at the end of a try block or a procedure with managed locals. It then
+calls RegModifiedByInstruction(NR_DEFAULTFLAGS, hp2).
+
+Unlike compiler/arm/aoptcpub.pas and compiler/avr/aoptcpub.pas,
+TAoptBaseCpu.RegModifiedByInstruction in compiler/aarch64/aoptcpub.pas
+did not guard against p1 = nil or p1.typ <> ait_instruction before casting
+p1 to taicpu and indexing oper[i]^, raising EAccessViolation.
+
+Guard TAoptBaseCpu.RegModifiedByInstruction against nil and non-instruction
+tai nodes, and add tests/test/opt/taoptbit.pp.
+---
+ compiler/aarch64/aoptcpub.pas |  2 +
+ tests/test/opt/taoptbit.pp    | 73 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 75 insertions(+)
+ create mode 100644 tests/test/opt/taoptbit.pp
+
+diff --git a/compiler/aarch64/aoptcpub.pas b/compiler/aarch64/aoptcpub.pas
+index 37e19780..6a1b2cb2 100644
+--- a/compiler/aarch64/aoptcpub.pas
++++ b/compiler/aarch64/aoptcpub.pas
+@@ -120,6 +120,8 @@   TAoptBaseCpu = class(TAoptBase)
+       preg: tregister;
+     begin
+       result:=false;
++      if (p1=nil) or (p1.typ<>ait_instruction) then
++        exit;
+       for i:=0 to taicpu(p1).ops-1 do
+         case taicpu(p1).oper[i]^.typ of
+           top_reg:
+diff --git a/tests/test/opt/taoptbit.pp b/tests/test/opt/taoptbit.pp
+new file mode 100644
+index 00000000..293df3d0
+--- /dev/null
++++ b/tests/test/opt/taoptbit.pp
+@@ -0,0 +1,73 @@
++{ %OPT=-O2 }
++{ AArch64 peephole optimizer (OptPass2Bitwise -> RegModifiedByInstruction): an
++  and/cmp ..., #0 pair directly before a non-instruction tai node (such as
++  tai_marker(mark_NoLineInfoStart) at the end of a try block or a procedure
++  with managed locals) must not cast that node to taicpu. }
++{$mode objfpc}{$H+}
++program taoptbit;
++
++var
++  Cleanups: LongInt;
++  Hits: LongInt;
++
++procedure TryFinallyEmptyBranch(B: Boolean; X: PtrInt);
++begin
++  try
++    if B and (X = 0) then ;
++  finally
++    Inc(Cleanups);
++  end;
++end;
++
++procedure ManagedLocalEmptyBranch(B: Boolean);
++var
++  S: string;
++begin
++  S := '';
++  if B and (S = '') then ;
++end;
++
++procedure TryFinallyWithBody(B: Boolean; X: PtrInt);
++begin
++  try
++    if B and (X = 0) then
++      Inc(Hits);
++  finally
++    Inc(Cleanups);
++  end;
++end;
++
++function ManagedLocalBitwiseAnd(B: Boolean; const Prefix: string): Boolean;
++var
++  S: string;
++begin
++  S := Prefix + '';
++  Result := B and (S = 'ok');
++end;
++
++begin
++  Cleanups := 0;
++  Hits := 0;
++
++  TryFinallyEmptyBranch(True, 0);
++  TryFinallyEmptyBranch(False, 0);
++  TryFinallyEmptyBranch(True, 1);
++  if Cleanups <> 3 then
++    Halt(1);
++
++  ManagedLocalEmptyBranch(True);
++  ManagedLocalEmptyBranch(False);
++
++  TryFinallyWithBody(True, 0);
++  TryFinallyWithBody(False, 0);
++  TryFinallyWithBody(True, 1);
++  if (Cleanups <> 6) or (Hits <> 1) then
++    Halt(2);
++
++  if (not ManagedLocalBitwiseAnd(True, 'ok')) or
++     ManagedLocalBitwiseAnd(False, 'ok') or
++     ManagedLocalBitwiseAnd(True, 'no') then
++    Halt(3);
++
++  WriteLn('ok');
++end.
+-- 
+2.56.1
+
