@@ -221,7 +221,9 @@ instruction with the `S` postfix; it looked only at explicit operands, which nev
 the branch then tested the flags of another comparison in between (`tests/test/opt/ta64flags1.pp`). `OptPass2TST`'s
 TstBcTst2TstBc has the same check. With the flags tracked, the branch of `OptPass2Bitwise` that drops the `cmp` as
 dead when the next instruction writes the flags asks `OverwritesFlags`, which leaves out instructions that also read
-them (conditional ones, `ccmp`/`csel` with a condition operand, `adc`, `sbc`, `ngc`; on ARM `rsc`), and
+them (conditional ones, `ccmp`/`csel` with a condition operand, `adc`, `sbc`, `ngc`, an explicit flags operand; on
+ARM `rsc` and `rrx`), and removes the `and` too only when it sets no flags. Since `tst` or `ands` moves the flag write
+up to the `and`, the rewrite also requires that nothing between the `and` and the `cmp` reads the flags, and
 TstBcAnd2AndsBc moves an `ands` up only when nothing in between sets the flags. The smoke row `<target>:a64flags`
 (`SMOKE_A64FLAGS`) runs the case on `aarch64-linux`, `aarch64-darwin` and `aarch64-win64` at `-O3`.
 `toolchain.conf` pins the resulting tree

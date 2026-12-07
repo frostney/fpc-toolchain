@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 7 Dec 2026 09:50:04 +0000
+Date: Mon, 7 Dec 2026 10:20:36 +0000
 Subject: [PATCH 157/157] aarch64 peephole: RegModifiedByInstruction reports
  writes of NZCV
 
@@ -29,19 +29,25 @@ That makes OptPass2Bitwise's other branch, which drops "cmp reg, #0" as
 dead when the next instruction writes the flags, reachable on AArch64
 for instructions as well as labels. An instruction that also reads the
 flags (a conditional one, ccmp or csel with their condition operand, adc,
-sbc, ngc) does not make them dead, so that branch now asks
-OverwritesFlags, which excludes those; on ARM it was the same
-RegModifiedByInstruction test, which counted adcs or a conditional
-instruction with the S postfix. TstBcAnd2AndsBc moves an "ands" up to
-the tst at -O3: the code after the ands reads its flags, so nothing in
-between may set them.
+sbc, ngc, ARM's rsc and rrx, an explicit flags operand) does not make
+them dead, so that branch now asks OverwritesFlags, which excludes those
+through ReadsFlags; on ARM it was the same RegModifiedByInstruction
+test, which counted adcs or a conditional instruction with the S
+postfix. The same branch removes the and itself only when it does not
+set flags, since an instruction between it and the cmp may read them.
+
+Turning the and into tst or ands moves the flag write up to the and, so
+OptPass2Bitwise now also requires that nothing between the and and the
+cmp reads the flags (FlagsReadBetween). TstBcAnd2AndsBc moves an "ands"
+up to the tst at -O3: the code after the ands reads its flags, so
+nothing in between may set them.
 
 tests/test/opt/ta64flags1.pp (-O3).
 ---
- compiler/aarch64/aoptcpub.pas | 17 +++++++++
- compiler/armgen/aoptarm.pas   | 39 +++++++++++++++++++-
- tests/test/opt/ta64flags1.pp  | 69 +++++++++++++++++++++++++++++++++++
- 3 files changed, 123 insertions(+), 2 deletions(-)
+ compiler/aarch64/aoptcpub.pas | 17 ++++++++
+ compiler/armgen/aoptarm.pas   | 76 ++++++++++++++++++++++++++++++++---
+ tests/test/opt/ta64flags1.pp  | 69 +++++++++++++++++++++++++++++++
+ 3 files changed, 157 insertions(+), 5 deletions(-)
  create mode 100644 tests/test/opt/ta64flags1.pp
 
 diff --git a/compiler/aarch64/aoptcpub.pas b/compiler/aarch64/aoptcpub.pas
@@ -73,47 +79,85 @@ index 6a1b2cb2..a3e9c376 100644
          case taicpu(p1).oper[i]^.typ of
            top_reg:
 diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
-index 21ae7dce..a83752e8 100644
+index 21ae7dce..1e6a597e 100644
 --- a/compiler/armgen/aoptarm.pas
 +++ b/compiler/armgen/aoptarm.pas
-@@ -1812,6 +1812,36 @@ Implementation
+@@ -1812,6 +1812,62 @@ Implementation
      var
        hp1, hp2: tai;
        WorkingReg: TRegister;
 +
-+    { True if hp overwrites the flags without reading them first, so the
-+      flags set before it are dead }
-+    function OverwritesFlags(hp: tai): Boolean;
-+{$ifdef AARCH64}
++    { True if the instruction hp may read the flags }
++    function ReadsFlags(hp: tai): Boolean;
 +      var
 +        i: Integer;
-+{$endif AARCH64}
 +      begin
-+        Result := False;
-+        if (hp.typ <> ait_instruction) or
-+          (taicpu(hp).condition <> C_None) or
-+          not RegModifiedByInstruction(NR_DEFAULTFLAGS, hp) then
++        Result := True;
++        if taicpu(hp).condition <> C_None then
 +          Exit;
 +        case taicpu(hp).opcode of
 +          { these read the carry flag }
-+          A_ADC, A_SBC{$ifdef ARM}, A_RSC{$endif ARM}{$ifdef AARCH64}, A_NGC{$endif AARCH64}:
++          A_ADC, A_SBC{$ifdef ARM}, A_RSC, A_RRX{$endif ARM}{$ifdef AARCH64}, A_NGC{$endif AARCH64}:
 +            Exit;
 +          else
 +            ;
 +        end;
-+{$ifdef AARCH64}
-+        { csel, ccmp and the like take their condition as an operand }
 +        for i := 0 to taicpu(hp).ops - 1 do
-+          if taicpu(hp).oper[i]^.typ = top_conditioncode then
-+            Exit;
++          case taicpu(hp).oper[i]^.typ of
++            top_reg:
++              if SuperRegistersEqual(taicpu(hp).oper[i]^.reg, NR_DEFAULTFLAGS) then
++                Exit;
++{$ifdef AARCH64}
++            { csel, ccmp and the like take their condition as an operand }
++            top_conditioncode:
++              Exit;
 +{$endif AARCH64}
-+        Result := True;
++{$ifdef ARM}
++            { rrx shifts the carry flag in }
++            top_shifterop:
++              if taicpu(hp).oper[i]^.shifterop^.shiftmode = SM_RRX then
++                Exit;
++{$endif ARM}
++            else
++              ;
++          end;
++        Result := False;
++      end;
++
++    { True if hp overwrites the flags without reading them first, so the
++      flags set before it are dead }
++    function OverwritesFlags(hp: tai): Boolean;
++      begin
++        Result := (hp.typ = ait_instruction) and
++          RegModifiedByInstruction(NR_DEFAULTFLAGS, hp) and
++          not ReadsFlags(hp);
++      end;
++
++    { True if an instruction after p1 and before p2 may read the flags }
++    function FlagsReadBetween(p1, p2: tai): Boolean;
++      begin
++        Result := False;
++        while GetNextInstruction(p1, p1) and (p1 <> p2) do
++          if (p1.typ <> ait_instruction) or ReadsFlags(p1) then
++            Exit(True);
 +      end;
 +
      begin
        Result := False;
        {
-@@ -1921,8 +1951,7 @@ Implementation
+@@ -1860,7 +1916,10 @@ Implementation
+         not RegModifiedBetween(NR_DEFAULTFLAGS, p, hp1) and
+         GetNextInstruction(hp1, hp2) then
+         begin
+-          if MatchInstruction(hp2, [A_B, A_CMP, A_CMN, A_TST{$ifndef AARCH64}, A_TEQ{$endif not AARCH64}], [C_EQ, C_NE], [PF_None]) then
++          if MatchInstruction(hp2, [A_B, A_CMP, A_CMN, A_TST{$ifndef AARCH64}, A_TEQ{$endif not AARCH64}], [C_EQ, C_NE], [PF_None]) and
++            { the flags are now set at p: nothing before the cmp may still
++              read the flags set before p }
++            not FlagsReadBetween(p, hp1) then
+             begin
+               AllocRegBetween(NR_DEFAULTFLAGS, p, hp1, UsedRegs);
+ 
+@@ -1921,11 +1980,12 @@ Implementation
              end
            else if
              (hp2.typ = ait_label) or
@@ -121,9 +165,16 @@ index 21ae7dce..a83752e8 100644
 -            RegModifiedByInstruction(NR_DEFAULTFLAGS, hp2) then
 +            OverwritesFlags(hp2) then
              begin
-               { The comparison is a null operation }
-               if RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
-@@ -1987,6 +2016,12 @@ Implementation
+-              { The comparison is a null operation }
+-              if RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
++              { The comparison is a null operation; p itself goes too
++                unless it sets flags that something may still read }
++              if (taicpu(p).oppostfix = PF_None) and
++                RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'Bitwise; CMP -> nop', p);
+                   RemoveInstruction(hp1);
+@@ -1987,6 +2047,12 @@ Implementation
                      (
                        { Make sure the target register isn't used in between }
                        not RegUsedBetween(taicpu(hp2).oper[0]^.reg, hp1, hp2) and
@@ -138,7 +189,7 @@ index 21ae7dce..a83752e8 100644
                          (taicpu(p).oper[1]^.typ <> top_reg) or
 diff --git a/tests/test/opt/ta64flags1.pp b/tests/test/opt/ta64flags1.pp
 new file mode 100644
-index 00000000..53064c35
+index 00000000..a4e9c21a
 --- /dev/null
 +++ b/tests/test/opt/ta64flags1.pp
 @@ -0,0 +1,69 @@
@@ -183,8 +234,8 @@ index 00000000..53064c35
 +  u: LongInt;
 +begin
 +  t := a and not QWord(7);
-+  if b < c then u := 5 else u := 6;
-+  if t <> 0 then Result := u else Result := -u;
++  u := Ord(b < c);
++  if t <> 0 then Result := u + 5 else Result := -u;
 +end;
 +
 +procedure Check(Got, Want, Code: LongInt);
@@ -205,9 +256,9 @@ index 00000000..53064c35
 +  Check(F2(16, 0, 1), 20, 6);
 +  Check(F2(1, 1, 0), 11, 7);
 +  Check(F2(1, 0, 1), 10, 8);
-+  Check(F3(8, 0, 1), 5, 9);
-+  Check(F3(8, 1, 0), 6, 10);
-+  Check(F3(1, 0, 1), -5, 11);
-+  Check(F3(1, 1, 0), -6, 12);
++  Check(F3(8, 0, 1), 6, 9);
++  Check(F3(8, 1, 0), 5, 10);
++  Check(F3(1, 0, 1), -1, 11);
++  Check(F3(1, 1, 0), 0, 12);
 +  WriteLn('ok');
 +end.

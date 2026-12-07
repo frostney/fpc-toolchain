@@ -39,8 +39,8 @@ var
   u: LongInt;
 begin
   t := a and not QWord(7);
-  if b < c then u := 5 else u := 6;
-  if t <> 0 then Result := u else Result := -u;
+  u := Ord(b < c);
+  if t <> 0 then Result := u + 5 else Result := -u;
 end;
 
 procedure Check(Got, Want, Code: LongInt);
@@ -61,9 +61,9 @@ begin
   Check(F2(16, 0, 1), 20, 6);
   Check(F2(1, 1, 0), 11, 7);
   Check(F2(1, 0, 1), 10, 8);
-  Check(F3(8, 0, 1), 5, 9);
-  Check(F3(8, 1, 0), 6, 10);
-  Check(F3(1, 0, 1), -5, 11);
-  Check(F3(1, 1, 0), -6, 12);
+  Check(F3(8, 0, 1), 6, 9);
+  Check(F3(8, 1, 0), 5, 10);
+  Check(F3(1, 0, 1), -1, 11);
+  Check(F3(1, 1, 0), 0, 12);
   WriteLn('a64flags ok');
 end.
