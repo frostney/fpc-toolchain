@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 10 Dec 2026 15:51:23 +0000
+Subject: [PATCH] cfileutl: quote single quotes and backslashes for a POSIX
+ shell
+
+maybequoted and maybequoted_for_script wrote a single quote inside a
+single-quoted Unix string as \' and a backslash as \\. A POSIX shell
+takes everything between single quotes literally, so \' ended the quoted
+text and left the rest of the line unbalanced: with a unit output path
+such as "O'Brien/" the assembler pipe (-ap) and ppas.sh failed with
+"unterminated quoted string", and the no-pipe path passed a wrong file
+name. A single quote is now written as '\'' and a backslash as itself.
+
+UnixRequoteWithDoubleQuotes, which turns such a string into the Windows
+quoting ExecuteProcess takes, now reads it as a shell does: literal text
+inside single quotes, a backslash escaping the next character outside
+them, words separated by unquoted blanks, and each word with quoted or
+escaped parts requoted as a whole.
+
+TAsmScriptUnix.AddLinkCommand quotes the file name of its echo and
+DoExitLink lines too.
+---
+ compiler/cfileutl.pas | 127 ++++++++++++++++++++++++------------------
+ compiler/cscript.pas  |   4 +-
+ 2 files changed, 76 insertions(+), 55 deletions(-)
+
+diff --git a/compiler/cfileutl.pas b/compiler/cfileutl.pas
+index b69c38fc..5e81330b 100644
+--- a/compiler/cfileutl.pas
++++ b/compiler/cfileutl.pas
+@@ -1369,18 +1369,21 @@ function Unix2AmigaPath(path: String): String;{$IFDEF USEINLINE}inline;{$ENDIF}
+          if s[i]=quote_char then
+            begin
+              quoted:=true;
+-             result:=result+'\'+quote_char;
++             { a POSIX shell takes everything inside single quotes literally,
++               so a single quote ends the quoted text, is written escaped and
++               starts a new quoted text }
++             if quote_script=script_unix then
++               result:=result+quote_char+'\'+quote_char+quote_char
++             else
++               result:=result+'\'+quote_char;
+            end
+          else case s[i] of
+            '\':
+              begin
++               { literal inside single quotes }
+                if quote_script=script_unix then
+-                 begin
+-                   result:=result+'\\';
+-                   quoted:=true
+-                 end
+-               else
+-                 result:=result+'\';
++                 quoted:=true;
++               result:=result+'\';
+              end;
+            ' ',
+            #128..#255 :
+@@ -1434,18 +1437,21 @@ function Unix2AmigaPath(path: String): String;{$IFDEF USEINLINE}inline;{$ENDIF}
+            if s[i]=quote_char then
+              begin
+                quoted:=true;
+-               result:=result+'\'+quote_char;
++               { a POSIX shell takes everything inside single quotes literally,
++                 so a single quote ends the quoted text, is written escaped and
++                 starts a new quoted text }
++               if quote_script=script_unix then
++                 result:=result+quote_char+'\'+quote_char+quote_char
++               else
++                 result:=result+'\'+quote_char;
+              end
+            else case s[i] of
+              '\':
+                begin
++                 { literal inside single quotes }
+                  if quote_script=script_unix then
+-                   begin
+-                     result:=result+'\\';
+-                     quoted:=true
+-                   end
+-                 else
+-                   result:=result+'\';
++                   quoted:=true;
++                 result:=result+'\';
+                end;
+              ' ',
+              #128..#255 :
+@@ -1480,59 +1486,74 @@ function Unix2AmigaPath(path: String): String;{$IFDEF USEINLINE}inline;{$ENDIF}
+ 
+ 
+     { requotes a string that was quoted for Unix for passing to ExecuteProcess,
+-      because it only supports Windows-style quoting; this routine assumes that
+-      everything that has to be quoted for Windows, was also quoted (but
+-      differently for Unix) -- which is the case }
++      because it only supports Windows-style quoting. The string is read as a
++      POSIX shell reads it: inside single quotes every character is literal,
++      outside them a backslash escapes the next character, and an unquoted
++      space or tab separates words. A word that had quoted or escaped parts is
++      requoted for Windows as a whole; this routine assumes that everything
++      that has to be quoted for Windows, was also quoted (but differently for
++      Unix) -- which is the case }
+     function UnixRequoteWithDoubleQuotes(const QuotedStr: TCmdStr): TCmdStr;
+       var
+         i: longint;
+-        temp: TCmdStr;
+-        inquotes: boolean;
++        word: TCmdStr;
++        inquotes,
++        wordquoted: boolean;
++
++      procedure flushword;
++        begin
++          if wordquoted then
++            { requote for Windows }
++            result:=result+maybequoted_for_script(word,script_dos)
++          else
++            result:=result+word;
++          word:='';
++          wordquoted:=false;
++        end;
++
+       begin
+-        if QuotedStr='' then
+-          begin
+-            result:='';
+-            exit;
+-          end;
+-        inquotes:=false;
+         result:='';
++        word:='';
++        inquotes:=false;
++        wordquoted:=false;
+         i:=1;
+-        temp:='';
+         while i<=length(QuotedStr) do
+           begin
+-            case QuotedStr[i] of
+-              '''':
+-                begin
+-                  if not(inquotes) then
++            if inquotes then
++              begin
++                if QuotedStr[i]='''' then
++                  inquotes:=false
++                else
++                  word:=word+QuotedStr[i];
++              end
++            else
++              case QuotedStr[i] of
++                '''':
++                  begin
++                    inquotes:=true;
++                    wordquoted:=true;
++                  end;
++                '\':
++                  if i<length(QuotedStr) then
+                     begin
+-                      inquotes:=true;
+-                      temp:=''
++                      inc(i);
++                      word:=word+QuotedStr[i];
++                      wordquoted:=true;
+                     end
+                   else
+-                    begin
+-                      { requote for Windows }
+-                      result:=result+maybequoted_for_script(temp,script_dos);
+-                      inquotes:=false;
+-                    end;
+-                end;
+-              '\':
+-                begin
+-                  if inquotes then
+-                    temp:=temp+QuotedStr[i+1]
+-                  else
+-                    result:=result+QuotedStr[i+1];
+-                  inc(i);
+-                end;
+-              else
+-                begin
+-                  if inquotes then
+-                    temp:=temp+QuotedStr[i]
+-                  else
++                    { a trailing backslash escapes nothing and stays }
++                    word:=word+'\';
++                ' ',#9:
++                  begin
++                    flushword;
+                     result:=result+QuotedStr[i];
+-                end;
+-            end;
++                  end;
++                else
++                  word:=word+QuotedStr[i];
++              end;
+             inc(i);
+           end;
++        flushword;
+       end;
+ 
+ 
+diff --git a/compiler/cscript.pas b/compiler/cscript.pas
+index 0ecb4eff..b349b006 100644
+--- a/compiler/cscript.pas
++++ b/compiler/cscript.pas
+@@ -368,12 +368,12 @@ procedure TScript.WriteToDisk;
+ Procedure TAsmScriptUnix.AddLinkCommand (Const Command, Options, FileName : TCmdStr);
+ begin
+   if FileName<>'' then
+-   Add('echo Linking '+ScriptFixFileName(FileName));
++   Add('echo Linking '+maybequoted(ScriptFixFileName(FileName)));
+   Add('OFS=$IFS');
+   Add('IFS="');
+   Add('"');
+   Add(maybequoted(command)+' '+Options);
+-  Add('if [ $? != 0 ]; then DoExitLink '+ScriptFixFileName(FileName)+'; fi');
++  Add('if [ $? != 0 ]; then DoExitLink '+maybequoted(ScriptFixFileName(FileName))+'; fi');
+   Add('IFS=$OFS');
+ end;
+ 

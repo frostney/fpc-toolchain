@@ -1,7 +1,7 @@
 # Patches
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
-from `fixes_3_2`; 0003 and 0004 are ours, the 3.2.4 ports of 3.3.1's patches 0146 and 0144.
+from `fixes_3_2`; 0003 to 0005 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144 and 0165.
 
 | patch | upstream | why |
 |---|---|---|
@@ -9,6 +9,7 @@ from `fixes_3_2`; 0003 and 0004 are ours, the 3.2.4 ports of 3.3.1's patches 014
 | 0002 | `c118291b` | The same deadlock when the child opens `/dev/null` for `poNoConsole`, which lwpt's tests use. Unix only. |
 | 0003 | none | At `-O2` an `Exit` taken before the function result moves to another register returned that register's stale value ([#24](https://github.com/frostney/fpc-toolchain/issues/24), FPC issue #41558). GocciaScript hit it with 3.3.1. All targets. |
 | 0004 | none | On aarch64 and mips a nested `inline` routine, inlined into its parent, read the parent's stack-passed parameters from other slots of the frame ([#25](https://github.com/frostney/fpc-toolchain/issues/25)). GocciaScript hit it with 3.3.1. aarch64 and mips. |
+| 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
@@ -45,6 +46,20 @@ x29+24) from the slots of `A3` and `A4` (sp+16 and sp+24), and `tests/test/tinln
 code does. The code is the same as trunk's, and so is the change. Compiling the compiler's own units at `-O2`
 changes no x86_64 code; for aarch64 it changes 2 of 196 units, where reads of locals use sp directly instead of a
 copy of it. The smoke row `<target>:nestinl` (`SMOKE_NESTINL`) runs the case on aarch64 and mips.
+
+0005 quotes a single quote and a backslash in a path for a POSIX shell, in `compiler/cfileutl.pas` and
+`compiler/cscript.pas`; it is 3.3.1's patch 0165 (issue #63), which applies to 3.2.4 unchanged. `maybequoted` and
+`maybequoted_for_script` wrote a single quote inside a single-quoted Unix string as `\'` and a backslash as `\\`, but a
+shell takes everything between single quotes literally, so `\'` ended the quoted text. A single quote is now written
+as `'\''` and a backslash as itself. `UnixRequoteWithDoubleQuotes`, which turns such a command line into the
+Windows-style quoting `ExecuteProcess` takes when the compiler starts the assembler or the linker itself, now reads it
+as a shell does, and the `echo Linking` and `DoExitLink` lines of `ppas.sh` quote the file name too. With 3.2.4-rc2+3
+and the output directory `O'Brien/out`, `ppas.sh` stopped with a syntax error on aarch64 Linux and macOS, and the
+assembler pipe (`-ap`) with `Unterminated quoted string` on aarch64 Linux; on aarch64 macOS, 3.2.4 assembles with
+clang (`as_clang_asdarwin`, as on x86_64 macOS), which `TExternalAssembler.DoPipe` does not pipe to, so `-ap` built
+there. The default route, which starts the assembler and the linker itself, built on both. The smoke row
+`<host>:quotedpath` (`SMOKE_QUOTEDPATH`) builds a unit and a program into a directory named `it's quoted` by default,
+with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is
