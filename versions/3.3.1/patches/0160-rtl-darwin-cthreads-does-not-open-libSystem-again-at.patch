@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 10 Dec 2026 10:50:55 +0000
+Subject: [PATCH 160/161] rtl/darwin: cthreads does not open libSystem again at
+ start-up
+
+cthreads' thread manager start (CInitThreads, which SetCThreadManager
+runs from the unit's initialization) called LoadPthreads, and on Darwin
+that opened libSystem.dylib by name with dlopen only to look up
+pthread_setname_np. libSystem is loaded with every program, but a
+library name without a path is searched for along dyld's library paths
+before the loaded image is found, so every program that uses cthreads
+paid for that search when it started: about 446,000 instructions of
+start-up on aarch64-darwin (macOS 26, measured with the instructions
+retired that /usr/bin/time -l reports, a median of 21 runs), about 3% of
+a small program's start.
+
+pthread_setname_np is now looked up with dlsym(RTLD_DEFAULT) when it is
+first called: the variable starts at a routine that looks it up, stores
+it and calls it, so the checks that it is assigned keep working and only
+a program that names a thread pays for the lookup. LoadPthreads opens
+nothing and UnLoadPthreads closes nothing, so PthreadDLL stays nil.
+---
+ rtl/darwin/pthread.inc | 28 ++++++++++++++++++++--------
+ 1 file changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/rtl/darwin/pthread.inc b/rtl/darwin/pthread.inc
+index c5c02f5f..0e062250 100644
+--- a/rtl/darwin/pthread.inc
++++ b/rtl/darwin/pthread.inc
+@@ -86,23 +86,35 @@ function pthread_mutexattr_gettype(_para1:Ppthread_mutexattr_t; _para2:Pcint):ci
+ function pthread_mutexattr_settype(_para1:Ppthread_mutexattr_t; _para2:cint):cint;cdecl;external 'c' name 'pthread_mutexattr_settype';
+ function pthread_cond_timedwait(__cond:ppthread_cond_t; __mutex:ppthread_mutex_t; __abstime:ptimespec):cint; cdecl;external 'c' name 'pthread_cond_timedwait';
+ 
++function pthread_setname_np_first(name: PAnsiChar):cint;cdecl; forward;
++
+ var
+-  // available in macOS 10.6 / iOS 3.2 and higher
+-  pthread_setname_np: function(name: PAnsiChar):cint;cdecl;
++  { available in macOS 10.6 / iOS 3.2 and higher; looked up when it is first called }
++  pthread_setname_np: function(name: PAnsiChar):cint;cdecl = @pthread_setname_np_first;
+ 
+ var
++  { always nil: cthreads opens no library on Darwin }
+   PthreadDLL: Pointer;
+ 
++function pthread_setname_np_first(name: PAnsiChar):cint;cdecl;
++var
++  f: pointer;
++begin
++  f:=dlsym(RTLD_DEFAULT,'pthread_setname_np');
++  if f=nil then
++    exit(ESysENOSYS);
++  pointer(pthread_setname_np):=f;
++  Result:=pthread_setname_np(name);
++end;
++
++{ Opening libSystem again by name, only to look up pthread_setname_np, made every
++  program that uses cthreads search the library paths for it at start-up. }
+ function LoadPthreads: Boolean;
+ begin
+-  PThreadDLL:=DlOpen('libSystem.dylib',RTLD_LAZY);
+-  Result:=PThreadDLL<>Nil;
+-  if not Result then
+-    exit;
+-  Pointer(pthread_setname_np):=dlsym(PthreadDLL,'pthread_setname_np');
++  Result:=True;
+ end;
+ 
+ function UnLoadPthreads: Boolean;
+ begin
+-  Result:=dlclose(PThreadDLL)=0;
++  Result:=True;
+ end;
