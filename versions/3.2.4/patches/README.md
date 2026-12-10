@@ -54,10 +54,11 @@ shell takes everything between single quotes literally, so `\'` ended the quoted
 as `'\''` and a backslash as itself. `UnixRequoteWithDoubleQuotes`, which turns such a command line into the
 Windows-style quoting `ExecuteProcess` takes when the compiler starts the assembler or the linker itself, now reads it
 as a shell does, and the `echo Linking` and `DoExitLink` lines of `ppas.sh` quote the file name too. With 3.2.4-rc2+3
-and the output directory `O'Brien/out`, `ppas.sh` stopped with a syntax error on aarch64 Linux and macOS, and the
-assembler pipe (`-ap`) with `Unterminated quoted string` on aarch64 Linux; on aarch64 macOS, 3.2.4 assembles with
-clang (`as_clang_asdarwin`, as on x86_64 macOS), which `TExternalAssembler.DoPipe` does not pipe to, so `-ap` built
-there. The default route, which starts the assembler and the linker itself, built on both. The smoke row
+and the output directory `O'Brien/out`, `ppas.sh` stopped with a syntax error on x86_64 and aarch64 Linux and on
+aarch64 macOS, and the assembler pipe (`-ap`) with `Unterminated quoted string` on aarch64 Linux. `-ap` built on the
+other two: x86_64 Linux writes its objects with the internal assembler, and macOS assembles with clang
+(`as_clang_asdarwin`), which `TExternalAssembler.DoPipe` does not pipe to. The default route, which starts the
+assembler and the linker itself, built on all three. The smoke row
 `<host>:quotedpath` (`SMOKE_QUOTEDPATH`) builds a unit and a program into a directory named `it's quoted` by default,
 with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
 

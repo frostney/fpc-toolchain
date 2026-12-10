@@ -8,9 +8,10 @@ maybequoted and maybequoted_for_script wrote a single quote inside a
 single-quoted Unix string as \' and a backslash as \\. A POSIX shell
 takes everything between single quotes literally, so \' ended the quoted
 text and left the rest of the line unbalanced: with a unit output path
-such as "O'Brien/" the assembler pipe (-ap) and ppas.sh failed with
-"unterminated quoted string", and the no-pipe path passed a wrong file
-name. A single quote is now written as '\'' and a backslash as itself.
+such as "O'Brien/" ppas.sh (-s) failed with a shell syntax error, and so
+did the assembler pipe (-ap) where the compiler pipes to an external
+assembler, as on aarch64 Linux. A single quote is now written as '\''
+and a backslash as itself.
 
 UnixRequoteWithDoubleQuotes, which turns such a string into the Windows
 quoting ExecuteProcess takes, now reads it as a shell does: literal text
