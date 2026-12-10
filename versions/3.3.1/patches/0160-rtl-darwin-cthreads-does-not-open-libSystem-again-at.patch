@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 10 Dec 2026 09:35:27 +0000
+Date: Thu, 10 Dec 2026 10:50:55 +0000
 Subject: [PATCH 160/161] rtl/darwin: cthreads does not open libSystem again at
  start-up
 
@@ -25,7 +25,7 @@ nothing and UnLoadPthreads closes nothing, so PthreadDLL stays nil.
  1 file changed, 20 insertions(+), 8 deletions(-)
 
 diff --git a/rtl/darwin/pthread.inc b/rtl/darwin/pthread.inc
-index c5c02f5f..9832e27a 100644
+index c5c02f5f..0e062250 100644
 --- a/rtl/darwin/pthread.inc
 +++ b/rtl/darwin/pthread.inc
 @@ -86,23 +86,35 @@ function pthread_mutexattr_gettype(_para1:Ppthread_mutexattr_t; _para2:Pcint):ci
@@ -41,7 +41,7 @@ index c5c02f5f..9832e27a 100644
 +  pthread_setname_np: function(name: PAnsiChar):cint;cdecl = @pthread_setname_np_first;
  
  var
-+  { always nil: libSystem, which has the pthread functions, is loaded with the program }
++  { always nil: cthreads opens no library on Darwin }
    PthreadDLL: Pointer;
  
 +function pthread_setname_np_first(name: PAnsiChar):cint;cdecl;

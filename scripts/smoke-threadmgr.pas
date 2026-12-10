@@ -1,15 +1,16 @@
 { smoke-threadmgr.pas: the smoke row <target>:threadmgr (SMOKE_THREADMGR in toolchain.conf). On Darwin, cthreads looks
   up pthread_setname_np when it is first called instead of opening libSystem again at start-up (patch 0160 of 3.3.1),
-  and finds its pthread functions in libsystem_pthread with dlsym when the thread manager starts instead of importing
-  them (patch 0161). A function missing everywhere stops the program with runtime error 232; the thread manager's
-  start is run again here and must return True. Then a thread with threadvars of its own, which names itself and
-  reads the name back, a critical section entered from both threads, an RTL event set and waited for in both
-  directions, a wait that must last until its timeout, a yield and a join. Prints "threadmgr ok". }
+  and finds its pthread functions with dlsym on the handle of libsystem_pthread, which dlopen returns without loading
+  it, when the thread manager starts, instead of importing them (patch 0161). A function missing everywhere stops the
+  program with runtime error 232 at start-up. This checks that libsystem_pthread is loaded under the path 0161 opens,
+  then runs a thread with threadvars of its own, which names itself and reads the name back, holds a critical section
+  that the main thread must fail to enter until it is released, and waits for an RTL event, set and waited for in
+  both directions; a wait that must last until its timeout, a yield and a join. Prints "threadmgr ok". }
 {$mode objfpc}
 program smokethreadmgr;
 
 uses
-  cthreads, SysUtils;
+  cthreads, dl, SysUtils;
 
 threadvar
   Counter: LongInt;
@@ -39,24 +40,23 @@ begin
   for I := 1 to 1000 do
     Inc(Counter);
   WorkerCounter := Counter;
+  { holds the critical section until the main thread sets Go }
   EnterCriticalSection(CS);
   Inc(Shared);
-  LeaveCriticalSection(CS);
   RTLEventSetEvent(Ready);
   RTLEventWaitFor(Go);
+  LeaveCriticalSection(CS);
   Result := 7;
 end;
 
 var
-  TM: TThreadManager;
   Start: QWord;
   Id: TThreadID;
   ThreadId: TThreadID;
 begin
   Failures := 0;
-  GetThreadManager(TM);
-  if not TM.InitManager() then
-    Fail('the thread manager did not find every pthread function');
+  if dlopen('/usr/lib/system/libsystem_pthread.dylib', RTLD_LAZY or RTLD_NOLOAD) = nil then
+    Fail('libsystem_pthread is not loaded under its path, so cthreads looks its functions up through RTLD_DEFAULT');
   if GetCurrentThreadId = TThreadID(0) then
     Fail('no thread id');
   Counter := 5;
@@ -77,16 +77,21 @@ begin
     RTLEventWaitFor(Ready);
     if TryEnterCriticalSection(CS) <> 0 then
     begin
-      Inc(Shared);
+      Fail('TryEnterCriticalSection entered a critical section the other thread holds');
       LeaveCriticalSection(CS);
-    end
-    else
-      Fail('TryEnterCriticalSection');
+    end;
     ThreadSwitch;
     RTLEventSetEvent(Go);
     if WaitForThreadTerminate(Id, 0) <> 7 then
       Fail('the thread''s result');
     CloseThread(Id);
+    if TryEnterCriticalSection(CS) <> 0 then
+    begin
+      Inc(Shared);
+      LeaveCriticalSection(CS);
+    end
+    else
+      Fail('TryEnterCriticalSection after the other thread released it');
   end;
   RTLEventResetEvent(Go);
   RTLEventDestroy(Ready);
