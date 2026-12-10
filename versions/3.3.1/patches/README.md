@@ -244,6 +244,17 @@ loop or try..except node's children itself, to count the inner ones one loop lev
 body (`t2`), which only the second walk reached; `ConvertForLoops` turns for loops into while loops before the pass
 runs, so no for node reaches it today. The smoke row `<target>:recpromo` (`SMOKE_RECPROMO`) builds the case at `-O3`
 on x86_64 and aarch64 Linux and macOS.
+0160-0161 change what `cthreads` costs a Darwin program at start-up, in `rtl/darwin/pthread.inc`, which only
+`cthreads` includes. 0160: the thread manager's start opened `libSystem.dylib` again by name, which searches dyld's
+library paths, only to look up `pthread_setname_np`; that function is now looked up with `dlsym(RTLD_DEFAULT)` when it
+is first called, and `LoadPthreads` opens nothing. 0161: the 32 pthread functions were imports from libSystem, which
+re-exports them from `libsystem_pthread`, one of the last of the libraries dyld searches for each; they are now
+variables that `LoadPthreads` sets with `dlsym` on `libsystem_pthread`'s handle (`dlopen` with `RTLD_NOLOAD`), falling
+back to `RTLD_DEFAULT`, and it returns False when one is missing. On aarch64-darwin (macOS 26) the two take about
+446,000 and 1.65 million instructions off the start of a program linked with chained fixups that uses `cthreads`.
+The smoke row `<target>:threadmgr` (`SMOKE_THREADMGR`) runs the thread manager's start again, which must find every
+function, and a thread with threadvars, a critical section, RTL events and a thread name, on aarch64 and x86_64
+macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

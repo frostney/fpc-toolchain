@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 10 Dec 2026 09:37:29 +0000
+Subject: [PATCH 161/161] rtl/darwin: cthreads looks up the pthread functions
+ in libsystem_pthread
+
+cthreads imported 32 pthread functions from libc, which on Darwin is
+libSystem. libSystem itself exports none of them: it re-exports about
+forty libraries, and dyld resolves an import against libSystem by
+searching those in turn, with libsystem_pthread among the last. Every
+import a program keeps is bound that way when the program is loaded
+with chained fixups, and on its first call with lazy binding; for a
+program linked with chained fixups that uses cthreads, that was about
+1.65 million instructions of every start on aarch64-darwin (macOS 26,
+instructions retired from /usr/bin/time -l, a median of 21 runs), about
+11% of a small command's start, whether or not it started a thread.
+
+The pthread functions are now variables that LoadPthreads, which the
+thread manager's start runs before anything else in the unit calls one,
+sets with dlsym on libsystem_pthread's handle: dlopen with RTLD_NOLOAD
+returns the already loaded library without searching for it, and a
+lookup in one library costs a few thousand instructions. A function it
+does not find there is looked up with RTLD_DEFAULT, and LoadPthreads
+returns False if one is missing everywhere, as it did when libSystem
+could not be opened. The callers are unchanged: they call through the
+variables as they called the imports. sem_* and sched_yield, which are
+in libsystem_kernel, stay imports.
+
+Looking each function up only when it is first called would save the
+lookups a program never needs, at most about 80,000 instructions for
+the 32 (dlsym of all of them took about 120,000 in a C program), and
+would need a stub routine for each function.
+---
+ rtl/darwin/pthread.inc | 119 +++++++++++++++++++++++++++++------------
+ 1 file changed, 86 insertions(+), 33 deletions(-)
+
+diff --git a/rtl/darwin/pthread.inc b/rtl/darwin/pthread.inc
+index 9832e27a..88e2a87e 100644
+--- a/rtl/darwin/pthread.inc
++++ b/rtl/darwin/pthread.inc
+@@ -41,33 +41,34 @@
+     TSemaphore  = sem_t;
+     PSemaphore  = ^TSemaphore;
+ 
+-function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external 'c';
+-function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external 'c';
+-function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external 'c';
+-function  pthread_attr_init           (p : ppthread_attr_t):cint; cdecl; external 'c';
+-function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external 'c';
+-function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external 'c';
+-function  pthread_attr_setdetachstate (p : ppthread_attr_t;i:cint):cint;cdecl;external 'c';
+-function  pthread_attr_setstacksize(p: ppthread_attr_t; stacksize: size_t):cint;cdecl;external 'c';
+-function  pthread_attr_destroy     (p:ppthread_attr_t):cint;cdecl;external 'c';
+-function  pthread_create ( p: ppthread_t;attr : ppthread_attr_t;f:__startroutine_t;arg:pointer):cint;cdecl;external 'c';
+-procedure pthread_exit  ( p: pointer); cdecl;external 'c';
+-function  pthread_self:pthread_t; cdecl;external 'c';
+-function  pthread_mutex_init (p:ppthread_mutex_t;o:ppthread_mutexattr_t):cint; cdecl;external 'c';
+-function  pthread_mutex_destroy (p:ppthread_mutex_t):cint; cdecl;external 'c';
+-function  pthread_mutex_lock    (p:ppthread_mutex_t):cint; cdecl;external 'c';
+-function  pthread_mutex_trylock (p:ppthread_mutex_t):cint; cdecl;external 'c';
+-function  pthread_mutex_unlock  (p:ppthread_mutex_t):cint; cdecl;external 'c';
+-function  pthread_cancel(_para1:pthread_t):cint;cdecl;external 'c';
+-function  pthread_detach(_para1:pthread_t):cint;cdecl;external 'c';
+-function  pthread_join(_para1:pthread_t; _para2:Ppointer):cint;cdecl;external 'c';
+-function  pthread_cond_destroy(_para1:Ppthread_cond_t):cint;cdecl;external 'c' name 'pthread_cond_destroy';
+-function  pthread_cond_init(_para1:Ppthread_cond_t;_para2:Ppthread_condattr_t):cint;cdecl;external  'c' name 'pthread_cond_init';
+-function  pthread_cond_signal(_para1:Ppthread_cond_t):cint;cdecl;external 'c' name 'pthread_cond_signal';
+-function  pthread_cond_broadcast(_para1:Ppthread_cond_t):cint;cdecl;external 'c' name 'pthread_cond_broadcast';
+-function  pthread_cond_wait(_para1:Ppthread_cond_t;_para2:Ppthread_mutex_t):cint;cdecl;external 'c' name 'pthread_cond_wait';
+-function pthread_kill(__thread:pthread_t; __signo:cint):cint;cdecl;external 'c';
+-function pthread_sigmask(how: cint; nset: psigset; oset: psigset): cint; cdecl; external 'c';
++var
++  pthread_getspecific: function(t : pthread_key_t):pointer; cdecl;
++  pthread_setspecific: function(t : pthread_key_t;p:pointer):cint; cdecl;
++  pthread_key_create: function(p : ppthread_key_t;f: __destr_func_t):cint; cdecl;
++  pthread_attr_init: function(p : ppthread_attr_t):cint; cdecl;
++  pthread_attr_setinheritsched: function(p : ppthread_attr_t;i:cint):cint; cdecl;
++  pthread_attr_setscope: function(p : ppthread_attr_t;i:cint):cint; cdecl;
++  pthread_attr_setdetachstate: function(p : ppthread_attr_t;i:cint):cint; cdecl;
++  pthread_attr_setstacksize: function(p: ppthread_attr_t; stacksize: size_t):cint; cdecl;
++  pthread_attr_destroy: function(p:ppthread_attr_t):cint; cdecl;
++  pthread_create: function( p: ppthread_t;attr : ppthread_attr_t;f:__startroutine_t;arg:pointer):cint; cdecl;
++  pthread_exit: procedure( p: pointer); cdecl;
++  pthread_self: function:pthread_t; cdecl;
++  pthread_mutex_init: function(p:ppthread_mutex_t;o:ppthread_mutexattr_t):cint; cdecl;
++  pthread_mutex_destroy: function(p:ppthread_mutex_t):cint; cdecl;
++  pthread_mutex_lock: function(p:ppthread_mutex_t):cint; cdecl;
++  pthread_mutex_trylock: function(p:ppthread_mutex_t):cint; cdecl;
++  pthread_mutex_unlock: function(p:ppthread_mutex_t):cint; cdecl;
++  pthread_cancel: function(_para1:pthread_t):cint; cdecl;
++  pthread_detach: function(_para1:pthread_t):cint; cdecl;
++  pthread_join: function(_para1:pthread_t; _para2:Ppointer):cint; cdecl;
++  pthread_cond_destroy: function(_para1:Ppthread_cond_t):cint; cdecl;
++  pthread_cond_init: function(_para1:Ppthread_cond_t;_para2:Ppthread_condattr_t):cint; cdecl;
++  pthread_cond_signal: function(_para1:Ppthread_cond_t):cint; cdecl;
++  pthread_cond_broadcast: function(_para1:Ppthread_cond_t):cint; cdecl;
++  pthread_cond_wait: function(_para1:Ppthread_cond_t;_para2:Ppthread_mutex_t):cint; cdecl;
++  pthread_kill: function(__thread:pthread_t; __signo:cint):cint; cdecl;
++  pthread_sigmask: function(how: cint; nset: psigset; oset: psigset):cint; cdecl;
+ 
+ // not yet implemented in Mac OS X 10.4.8!
+ // function sem_init(__sem:Psem_t; __pshared:cint;__value:cuint):cint;cdecl; external 'c' name 'sem_init';
+@@ -80,11 +81,12 @@ function sem_trywait(__sem:Psem_t):cint;cdecl;external 'c'  name 'sem_trywait';
+ function sem_post(__sem:Psem_t):cint;cdecl;external 'c'  name 'sem_post';
+ function sem_getvalue(__sem:Psem_t; __sval:Pcint):cint;cdecl;external 'c'  name 'sem_getvalue';
+ 
+-function pthread_mutexattr_init(_para1:Ppthread_mutexattr_t):cint;cdecl;external 'c' name 'pthread_mutexattr_init';
+-function pthread_mutexattr_destroy(_para1:Ppthread_mutexattr_t):cint;cdecl;external 'c' name 'pthread_mutexattr_destroy';
+-function pthread_mutexattr_gettype(_para1:Ppthread_mutexattr_t; _para2:Pcint):cint;cdecl;external 'c' name 'pthread_mutexattr_gettype';
+-function pthread_mutexattr_settype(_para1:Ppthread_mutexattr_t; _para2:cint):cint;cdecl;external 'c' name 'pthread_mutexattr_settype';
+-function pthread_cond_timedwait(__cond:ppthread_cond_t; __mutex:ppthread_mutex_t; __abstime:ptimespec):cint; cdecl;external 'c' name 'pthread_cond_timedwait';
++var
++  pthread_mutexattr_init: function(_para1:Ppthread_mutexattr_t):cint; cdecl;
++  pthread_mutexattr_destroy: function(_para1:Ppthread_mutexattr_t):cint; cdecl;
++  pthread_mutexattr_gettype: function(_para1:Ppthread_mutexattr_t; _para2:Pcint):cint; cdecl;
++  pthread_mutexattr_settype: function(_para1:Ppthread_mutexattr_t; _para2:cint):cint; cdecl;
++  pthread_cond_timedwait: function(__cond:ppthread_cond_t; __mutex:ppthread_mutex_t; __abstime:ptimespec):cint; cdecl;
+ 
+ function pthread_setname_np_first(name: PAnsiChar):cint;cdecl; forward;
+ 
+@@ -107,11 +109,62 @@ function pthread_setname_np_first(name: PAnsiChar):cint;cdecl;
+   Result:=pthread_setname_np(name);
+ end;
+ 
++function PthreadFunction(lib: pointer; name: PAnsiChar; var found: Boolean): pointer;
++begin
++  PthreadFunction:=dlsym(lib,name);
++  if (PthreadFunction=nil) and (lib<>RTLD_DEFAULT) then
++    PthreadFunction:=dlsym(RTLD_DEFAULT,name);
++  if PthreadFunction=nil then
++    found:=False;
++end;
++
+ { Opening libSystem again by name, only to look up pthread_setname_np, made every
+-  program that uses cthreads search the library paths for it at start-up. }
++  program that uses cthreads search the library paths for it at start-up.
++
++  The pthread functions are looked up here, in libsystem_pthread, which is loaded
++  with libSystem: as imports, dyld bound each one when the program was loaded by
++  searching the libraries libSystem re-exports in turn, and libsystem_pthread is
++  among the last of them. The handle stays open, as libSystem does. }
+ function LoadPthreads: Boolean;
++var
++  lib: pointer;
+ begin
+   Result:=True;
++  lib:=dlopen('/usr/lib/system/libsystem_pthread.dylib',RTLD_LAZY or RTLD_NOLOAD);
++  if lib=nil then
++    lib:=RTLD_DEFAULT;
++  pointer(pthread_getspecific):=PthreadFunction(lib,'pthread_getspecific',Result);
++  pointer(pthread_setspecific):=PthreadFunction(lib,'pthread_setspecific',Result);
++  pointer(pthread_key_create):=PthreadFunction(lib,'pthread_key_create',Result);
++  pointer(pthread_attr_init):=PthreadFunction(lib,'pthread_attr_init',Result);
++  pointer(pthread_attr_setinheritsched):=PthreadFunction(lib,'pthread_attr_setinheritsched',Result);
++  pointer(pthread_attr_setscope):=PthreadFunction(lib,'pthread_attr_setscope',Result);
++  pointer(pthread_attr_setdetachstate):=PthreadFunction(lib,'pthread_attr_setdetachstate',Result);
++  pointer(pthread_attr_setstacksize):=PthreadFunction(lib,'pthread_attr_setstacksize',Result);
++  pointer(pthread_attr_destroy):=PthreadFunction(lib,'pthread_attr_destroy',Result);
++  pointer(pthread_create):=PthreadFunction(lib,'pthread_create',Result);
++  pointer(pthread_exit):=PthreadFunction(lib,'pthread_exit',Result);
++  pointer(pthread_self):=PthreadFunction(lib,'pthread_self',Result);
++  pointer(pthread_mutex_init):=PthreadFunction(lib,'pthread_mutex_init',Result);
++  pointer(pthread_mutex_destroy):=PthreadFunction(lib,'pthread_mutex_destroy',Result);
++  pointer(pthread_mutex_lock):=PthreadFunction(lib,'pthread_mutex_lock',Result);
++  pointer(pthread_mutex_trylock):=PthreadFunction(lib,'pthread_mutex_trylock',Result);
++  pointer(pthread_mutex_unlock):=PthreadFunction(lib,'pthread_mutex_unlock',Result);
++  pointer(pthread_cancel):=PthreadFunction(lib,'pthread_cancel',Result);
++  pointer(pthread_detach):=PthreadFunction(lib,'pthread_detach',Result);
++  pointer(pthread_join):=PthreadFunction(lib,'pthread_join',Result);
++  pointer(pthread_cond_destroy):=PthreadFunction(lib,'pthread_cond_destroy',Result);
++  pointer(pthread_cond_init):=PthreadFunction(lib,'pthread_cond_init',Result);
++  pointer(pthread_cond_signal):=PthreadFunction(lib,'pthread_cond_signal',Result);
++  pointer(pthread_cond_broadcast):=PthreadFunction(lib,'pthread_cond_broadcast',Result);
++  pointer(pthread_cond_wait):=PthreadFunction(lib,'pthread_cond_wait',Result);
++  pointer(pthread_kill):=PthreadFunction(lib,'pthread_kill',Result);
++  pointer(pthread_sigmask):=PthreadFunction(lib,'pthread_sigmask',Result);
++  pointer(pthread_mutexattr_init):=PthreadFunction(lib,'pthread_mutexattr_init',Result);
++  pointer(pthread_mutexattr_destroy):=PthreadFunction(lib,'pthread_mutexattr_destroy',Result);
++  pointer(pthread_mutexattr_gettype):=PthreadFunction(lib,'pthread_mutexattr_gettype',Result);
++  pointer(pthread_mutexattr_settype):=PthreadFunction(lib,'pthread_mutexattr_settype',Result);
++  pointer(pthread_cond_timedwait):=PthreadFunction(lib,'pthread_cond_timedwait',Result);
+ end;
+ 
+ function UnLoadPthreads: Boolean;
