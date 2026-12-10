@@ -234,8 +234,8 @@ Notes:
   elements of threadvar arrays reached through a variable index (patch 0158, issue #54); and `recpromo` (x86_64 and
   aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
   promotion finishes (patch 0159); and `threadmgr` (aarch64 and x86_64 macOS), a thread manager that finds every
-  pthread function in `libsystem_pthread`, and a thread with threadvars, a critical section, RTL events and a name
-  (patches 0160-0161).
+  pthread function in `libsystem_pthread`, and a thread with threadvars, a critical section, RTL events, a name it
+  reads back and a timed wait (patches 0160-0161).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

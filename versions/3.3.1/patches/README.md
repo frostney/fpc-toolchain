@@ -250,11 +250,13 @@ library paths, only to look up `pthread_setname_np`; that function is now looked
 is first called, and `LoadPthreads` opens nothing. 0161: the 32 pthread functions were imports from libSystem, which
 re-exports them from `libsystem_pthread`, one of the last of the libraries dyld searches for each; they are now
 variables that `LoadPthreads` sets with `dlsym` on `libsystem_pthread`'s handle (`dlopen` with `RTLD_NOLOAD`), falling
-back to `RTLD_DEFAULT`, and it returns False when one is missing. On aarch64-darwin (macOS 26) the two take about
+back to `RTLD_DEFAULT`; one missing everywhere is named on standard error and stops the program with runtime error
+232, since the thread manager's start would call it through nil. A main executable that makes every `dlsym` return
+nil (`DYLD_DLSYM_RESULT=null`) can therefore no longer use `cthreads`. On aarch64-darwin (macOS 26) the two take about
 446,000 and 1.65 million instructions off the start of a program linked with chained fixups that uses `cthreads`.
 The smoke row `<target>:threadmgr` (`SMOKE_THREADMGR`) runs the thread manager's start again, which must find every
-function, and a thread with threadvars, a critical section, RTL events and a thread name, on aarch64 and x86_64
-macOS.
+function, and a thread with threadvars that names itself and reads the name back, a critical section, RTL events and
+a wait that must last until its timeout, on aarch64 and x86_64 macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

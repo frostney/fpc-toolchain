@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 10 Dec 2026 09:37:29 +0000
+Date: Thu, 10 Dec 2026 10:16:37 +0000
 Subject: [PATCH 161/161] rtl/darwin: cthreads looks up the pthread functions
  in libsystem_pthread
 
@@ -20,9 +20,13 @@ thread manager's start runs before anything else in the unit calls one,
 sets with dlsym on libsystem_pthread's handle: dlopen with RTLD_NOLOAD
 returns the already loaded library without searching for it, and a
 lookup in one library costs a few thousand instructions. A function it
-does not find there is looked up with RTLD_DEFAULT, and LoadPthreads
-returns False if one is missing everywhere, as it did when libSystem
-could not be opened. The callers are unchanged: they call through the
+does not find there is looked up with RTLD_DEFAULT. One missing
+everywhere is named on standard error and stops the program with
+runtime error 232: CInitThreads calls pthread_self and
+pthread_key_create whatever LoadPthreads returns, so it would otherwise
+call through nil. That is what happens to a main executable that makes
+every dlsym return nil (DYLD_DLSYM_RESULT=null in its dyld environment):
+it can no longer use cthreads, where the imports bound before. The callers are unchanged: they call through the
 variables as they called the imports. sem_* and sched_yield, which are
 in libsystem_kernel, stay imports.
 
@@ -31,11 +35,11 @@ lookups a program never needs, at most about 80,000 instructions for
 the 32 (dlsym of all of them took about 120,000 in a C program), and
 would need a stub routine for each function.
 ---
- rtl/darwin/pthread.inc | 119 +++++++++++++++++++++++++++++------------
- 1 file changed, 86 insertions(+), 33 deletions(-)
+ rtl/darwin/pthread.inc | 131 ++++++++++++++++++++++++++++++-----------
+ 1 file changed, 98 insertions(+), 33 deletions(-)
 
 diff --git a/rtl/darwin/pthread.inc b/rtl/darwin/pthread.inc
-index 9832e27a..88e2a87e 100644
+index 9832e27a..4891c6eb 100644
 --- a/rtl/darwin/pthread.inc
 +++ b/rtl/darwin/pthread.inc
 @@ -41,33 +41,34 @@
@@ -118,17 +122,24 @@ index 9832e27a..88e2a87e 100644
  
  function pthread_setname_np_first(name: PAnsiChar):cint;cdecl; forward;
  
-@@ -107,11 +109,62 @@ function pthread_setname_np_first(name: PAnsiChar):cint;cdecl;
+@@ -107,11 +109,74 @@ function pthread_setname_np_first(name: PAnsiChar):cint;cdecl;
    Result:=pthread_setname_np(name);
  end;
  
 +function PthreadFunction(lib: pointer; name: PAnsiChar; var found: Boolean): pointer;
++const
++  msg: PAnsiChar = 'cthreads: dlsym did not find ';
 +begin
 +  PthreadFunction:=dlsym(lib,name);
 +  if (PthreadFunction=nil) and (lib<>RTLD_DEFAULT) then
 +    PthreadFunction:=dlsym(RTLD_DEFAULT,name);
 +  if PthreadFunction=nil then
-+    found:=False;
++    begin
++      fpwrite(2,msg,strlen(msg));
++      fpwrite(2,name,strlen(name));
++      fpwrite(2,#10,1);
++      found:=False;
++    end;
 +end;
 +
  { Opening libSystem again by name, only to look up pthread_setname_np, made every
@@ -179,6 +190,11 @@ index 9832e27a..88e2a87e 100644
 +  pointer(pthread_mutexattr_gettype):=PthreadFunction(lib,'pthread_mutexattr_gettype',Result);
 +  pointer(pthread_mutexattr_settype):=PthreadFunction(lib,'pthread_mutexattr_settype',Result);
 +  pointer(pthread_cond_timedwait):=PthreadFunction(lib,'pthread_cond_timedwait',Result);
++  { CInitThreads calls pthread_self and pthread_key_create whatever this returns, so
++    stop here rather than call through nil: a main executable can make every dlsym
++    return nil (DYLD_DLSYM_RESULT=null in its dyld environment). }
++  if not Result then
++    RunError(232);
  end;
  
  function UnLoadPthreads: Boolean;
