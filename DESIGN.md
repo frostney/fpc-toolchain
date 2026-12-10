@@ -238,6 +238,9 @@ Notes:
   events, a name it reads back and a timed wait (patches 0160-0161); and `consttemp` (x86_64, i386 and aarch64 Linux
   and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a threadvar and,
   with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue #57).
+  The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1: x86_64 and aarch64
+  Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space, by
+  default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (patch 0165, issue #63).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
