@@ -16,6 +16,9 @@
 # fpcres that fails first on PATH, through --fpc and, when --fpc is a front-end fpc-<version>, through
 # fpc -V<version>, and runs it: the build must compile its resources with its own fpcres. Its detail names the ways
 # it took (fe v); on macOS only v tests the compiler's directory.
+# On a host its build lists in SMOKE_QUOTEDPATH, the row <host>:quotedpath (selectable with --targets) builds a unit
+# and a program into a directory whose name holds a single quote and a space, three ways (default, -ap, -s and its
+# ppas.sh), and runs the program: the compiler must quote such paths for /bin/sh.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
 # options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
@@ -320,6 +323,56 @@ PAS
       r=FAIL; detail="$how: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
     fi
     detail="fpcres ok (${ways[*]})"
+  done
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# a unit and a program built into a directory whose name holds a single quote and a space, on the host itself: the
+# compiler quotes such a path for /bin/sh when it pipes its output to the assembler (-ap), when it calls the assembler
+# and the linker, and in the ppas.sh that -s writes, which is run here from the output directory. A host gets the row
+# only where the build's toolchain.conf lists it in SMOKE_QUOTEDPATH (3.3.1 from patch 0165); --targets selects it
+# by its row name, <host>:quotedpath
+qp="$hostcpu-$hostos:quotedpath"
+qphosts=$(sed -n 's/^SMOKE_QUOTEDPATH=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$qphosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$qp,"*) true ;; *) false ;; esac; }; then
+  d=$out/quotedpath; rm -rf "$d"; mkdir -p "$d"
+  t=$qp; c=ok; l=ok; r=ok; detail=
+  ways=(default ap s)
+  for w in "${ways[@]}"; do
+    q="$d/$w/it's quoted"; mkdir -p "$q/out"
+    cat > "$q/qpunit.pas" <<'PAS'
+unit qpunit;
+interface
+function Greeting: string;
+implementation
+function Greeting: string;
+begin
+  Greeting := 'quotedpath ok';
+end;
+end.
+PAS
+    cat > "$q/qp.pas" <<'PAS'
+program qp;
+uses qpunit;
+begin
+  WriteLn(Greeting);
+end.
+PAS
+    case $w in default) wo=() ;; ap) wo=(-ap) ;; s) wo=(-s) ;; esac
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2086
+    if ! (cd "$q" && limit 300 $fpc ${wo[@]+"${wo[@]}"} -FU"$q/out" -FE"$q/out" qp.pas > build.log 2>&1); then
+      c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal|quoted|syntax' "$q/build.log" | cut -c1-120)"; break
+    fi
+    if [ "$w" = s ] && ! (cd "$q/out" && limit 300 sh ./ppas.sh > ppas.log 2>&1); then
+      l=FAIL; r=-; detail="$w: ppas.sh: $(grep -m1 -iE 'error|fatal|syntax|unterminated|t create' "$q/out/ppas.log" | cut -c1-120)"; break
+    fi
+    if ! { txt=$(cd "$q/out" && limit 120 ./qp 2>&1) && grep -q "quotedpath ok" <<< "$txt"; }; then
+      r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+    fi
+    detail="quotedpath ok (${ways[*]})"
   done
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2

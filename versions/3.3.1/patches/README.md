@@ -286,6 +286,19 @@ an inlined call, the other is compiled with NOREGVAR and indexes a typed constan
 loop; each crashes on its own. The delete nodes go at the end of the routine, so the temps stay live through its whole
 body. The smoke row `<target>:consttemp` (`SMOKE_CONSTTEMP`) runs the case on x86_64, i386 and aarch64 Linux and on
 aarch64 and x86_64 macOS at `-O2`.
+0165 quotes a single quote and a backslash in a path for a POSIX shell, in `compiler/cfileutl.pas` and
+`compiler/cscript.pas`. `maybequoted` and `maybequoted_for_script` wrote a single quote inside a single-quoted Unix
+string as `\'` and a backslash as `\\`, but a shell takes everything between single quotes literally, so `\'` ended
+the quoted text. A single quote is now written as `'\''` and a backslash as itself. With a unit output directory such
+as `O'Brien/`, the assembler pipe (`-ap`, which runs through `/bin/sh` and which macOS uses by default) stopped with a
+shell syntax error, and `ppas.sh` (`-s`) wrote its object files under `O\Brien`. `UnixRequoteWithDoubleQuotes`, which
+turns such a command line into the Windows-style quoting `ExecuteProcess` takes when the compiler starts the assembler
+or the linker itself, now reads it as a shell does: literal text inside single quotes, a backslash escaping the next
+character outside them, words split at unquoted blanks, and each word with quoted or escaped parts quoted again as a
+whole. The `echo Linking` and `DoExitLink` lines of `ppas.sh` quote the file name too (issue #63). The compiler
+testsuite chooses each test's output directory, so the smoke row `<host>:quotedpath` (`SMOKE_QUOTEDPATH`, a list of
+hosts) builds a unit and a program into a directory named `it's quoted` by default, with `-ap` and with `-s` and its
+`ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
