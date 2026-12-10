@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 29 Oct 2026 21:46:50 +0000
+Subject: [PATCH 163/164]   * create delete nodes for const temps. as well to
+ keep them alive
+
+(cherry picked from commit c277e9a7e2bd8794b309633ef2eee56a16bb8983)
+---
+ compiler/optcse.pas | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/compiler/optcse.pas b/compiler/optcse.pas
+index 5ba5e6e6..1455d8c5 100644
+--- a/compiler/optcse.pas
++++ b/compiler/optcse.pas
+@@ -848,6 +848,7 @@       tconstentry = record
+                        constentries[i].valuenode.resultdef.size,tt_persistent,true);
+                      addstatement(creates,constentries[i].temp);
+                      addstatement(creates,cassignmentnode.create_internal(ctemprefnode.create(constentries[i].temp),constentries[i].valuenode));
++                     addstatement(deletes,ctempdeletenode.create(constentries[i].temp));
+                      current_filepos:=old_current_filepos;
+                      foreachnodestatic(pm_postprocess,rootnode,@replaceconsts,@constentries[i]);
+                      inc(fpu_regs_assigned);
+@@ -873,6 +874,7 @@       tconstentry = record
+                      addstatement(creates,constentries[i].temp);
+                      addstatement(creates,cassignmentnode.create_internal(ctemprefnode.create(constentries[i].temp),
+                        caddrnode.create_internal(constentries[i].valuenode)));
++                     addstatement(deletes,ctempdeletenode.create(constentries[i].temp));
+                      current_filepos:=old_current_filepos;
+                      foreachnodestatic(pm_postprocess,rootnode,@replaceconsts,@constentries[i]);
+                      inc(int_regs_assigned);
