@@ -331,8 +331,8 @@ fi
 # a unit and a program built into a directory whose name holds a single quote and a space, on the host itself: the
 # compiler quotes such a path for /bin/sh when it pipes its output to the assembler (-ap), when it calls the assembler
 # and the linker, and in the ppas.sh that -s writes, which is run here from the output directory. A host gets the row
-# only where the build's toolchain.conf lists it in SMOKE_QUOTEDPATH (3.3.1 from patch 0165); --targets selects it
-# by its row name, <host>:quotedpath
+# only where the build's toolchain.conf lists it in SMOKE_QUOTEDPATH (3.3.1 from patch 0165, 3.2.4 from patch 0005);
+# --targets selects it by its row name, <host>:quotedpath
 qp="$hostcpu-$hostos:quotedpath"
 qphosts=$(sed -n 's/^SMOKE_QUOTEDPATH=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$qphosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
