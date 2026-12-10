@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 10 Dec 2026 14:58:05 +0000
+Subject: [PATCH 164/164] tests: tconsttemp1, const temps stay live across a
+ loop
+
+From -O2, do_consttovar keeps the address of a threadvar, and on AArch64
+of any global that is not a register variable, in a temp. Before the
+previous commit nothing kept that temp live after its last use, so in a
+loop the register allocator gave its register to another value and the
+next iteration loaded through it. Loops synchronise register temps only
+when REGVAR is on and the routine has no label: the test covers a routine
+with a label and a threadvar, and one compiled with NOREGVAR that indexes
+a typed constant array.
+---
+ tests/test/opt/tconsttemp1.pp | 125 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 125 insertions(+)
+ create mode 100644 tests/test/opt/tconsttemp1.pp
+
+diff --git a/tests/test/opt/tconsttemp1.pp b/tests/test/opt/tconsttemp1.pp
+new file mode 100644
+index 00000000..f61ecc2f
+--- /dev/null
++++ b/tests/test/opt/tconsttemp1.pp
+@@ -0,0 +1,125 @@
++{ %OPT=-O2 }
++{ From -O2 (the CONSTS switch), do_consttovar keeps the address of a threadvar,
++  and on AArch64 of any global that is not a register variable, in a temp from
++  the start of a routine. Without a delete node for that temp nothing kept its
++  register alive past its last use in the text, while a loop's next iteration
++  still read it: a while or for loop synchronises its register temps only when
++  REGVAR is on and the routine has no label. A later temp took the register,
++  and the next iteration wrote through, or indexed off, the wrong address.
++  Loop covers a routine with a label and a threadvar, Names2 one without
++  register variables and a typed constant array. }
++{$mode objfpc}{$H+}{$goto on}
++program tconsttemp1;
++
++threadvar
++  Flag: Boolean;
++  Depth: Integer;
++
++type
++  TKind = (kA, kB, kC, kD, kE, kF);
++
++const
++  Names: array[TKind] of AnsiString = ('a', 'b', 'c', 'd', 'e', 'f');
++
++var
++  Sum: Int64;
++  Seen: Integer;
++  Idx: array[TKind] of Integer;
++
++procedure Use(A: Integer); noinline;
++begin
++  Sum := Sum + A;
++end;
++
++function Twice(A: Integer): Integer; inline;
++begin
++  Use(100);
++  Result := A * 2;
++end;
++
++{ a routine with a label: its while loop synchronises no register variables }
++function Loop(N: Integer): Integer;
++label
++  LOut;
++var
++  I: Integer;
++begin
++  I := 0;
++  while True do
++  begin
++    Inc(I);
++    if I > N then
++      goto LOut;
++    if Odd(I) then
++    begin
++      Flag := True;
++      Use(I);
++    end
++    else
++    begin
++      if Flag then
++        Use(1);
++      Flag := False;
++      Use(Twice(Depth - 1));
++    end;
++  end;
++LOut:
++  Result := I;
++end;
++
++function Len(const S: AnsiString): Integer; noinline;
++begin
++  if S = '' then
++  begin
++    WriteLn('tconsttemp1 FAIL: empty name');
++    Halt(1);
++  end;
++  Result := Length(S);
++end;
++
++procedure Add(const S: AnsiString; I: Integer); noinline;
++begin
++  Inc(Seen, Length(S) + I);
++end;
++
++{$push}{$OPTIMIZATION NOREGVAR}{$R+}
++{ without register variables, a for loop synchronises none either }
++procedure Names2;
++var
++  K: TKind;
++begin
++  for K := Low(TKind) to High(TKind) do
++  begin
++    case K of
++      kA..kC: Idx[K] := Len(Names[K]);
++    else
++      Idx[K] := Len(Names[K]) * 2;
++    end;
++    case K of
++      kE, kF: Add('$c.' + Names[K], Idx[K]);
++    else
++      Add('$js.' + Names[K], Idx[K]);
++    end;
++  end;
++end;
++{$pop}
++
++begin
++  Depth := 5;
++  Flag := False;
++  Sum := 0;
++  if (Loop(10) <> 11) or Flag or (Sum <> 25 + 5 * (1 + 100 + 8)) then
++  begin
++    WriteLn('tconsttemp1 FAIL: label loop, Flag=', Flag, ' Sum=', Sum);
++    Halt(1);
++  end;
++  Sum := 0;
++  Seen := 0;
++  Names2;
++  if (Seen <> 4 * 5 + 2 * 4 + 3 + 6) then
++  begin
++    WriteLn('tconsttemp1 FAIL: for loop, Sum=', Sum, ' Seen=', Seen);
++    Halt(1);
++  end;
++  WriteLn('ok');
++end.
