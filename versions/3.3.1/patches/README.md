@@ -253,12 +253,14 @@ re-exports them from `libsystem_pthread`, one of the last of the libraries dyld 
 with `RTLD_NOLOAD`), falling back to `RTLD_DEFAULT`; one missing everywhere is named on standard error and stops the
 program with runtime error 232, since the thread manager's start would call it through nil. A main executable that
 makes every `dlsym` return nil (`DYLD_DLSYM_RESULT=null`) can therefore no longer use `cthreads`. The three it never
-calls stay imports. On aarch64-darwin (macOS 26) the two take about 446,000 and 1.65 million instructions off the
-start of a program linked with chained fixups that uses `cthreads`.
-The smoke row `<target>:threadmgr` (`SMOKE_THREADMGR`) checks that `libsystem_pthread` is loaded under the path 0161
-opens, runs a thread with threadvars that names itself and reads the name back, holds a critical section the main
-thread must fail to enter and waits for RTL events, and checks a wait that must last until its timeout, on aarch64
-and x86_64 macOS.
+calls, like the `sem_*` functions, stay `external` declarations, which import nothing while nothing calls them;
+`sched_yield` stays an import. On aarch64-darwin (macOS 26) the two take about 446,000 and 1.65 million instructions
+off the start of a program linked with chained fixups that uses `cthreads`.
+The smoke row `<target>:threadmgr` (`SMOKE_THREADMGR`) checks that `libsystem_pthread` is still loaded under the
+path 0161 opens (a wrong path inside `cthreads` only makes the start slower, since the `RTLD_DEFAULT` fallback still
+finds every function, so the row cannot see it), runs a thread with threadvars that names itself and reads the name
+back, holds a critical section the main thread must fail to enter and waits for RTL events, and checks a wait that
+must last until its timeout, on aarch64 and x86_64 macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 

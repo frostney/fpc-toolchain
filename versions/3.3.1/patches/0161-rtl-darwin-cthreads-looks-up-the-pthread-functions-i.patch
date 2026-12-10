@@ -23,9 +23,10 @@ it, and a lookup in one library costs a few thousand instructions. A
 function it does not find there is looked up with RTLD_DEFAULT. The
 callers are unchanged: they call through the variables as they called
 the imports. pthread_attr_setdetachstate, pthread_kill and
-pthread_mutexattr_gettype, which cthreads never calls, stay imports,
-which cost nothing while nothing refers to them, as do sem_* and
-sched_yield, which are in libsystem_kernel.
+pthread_mutexattr_gettype, which cthreads never calls, stay external
+declarations, which import nothing while nothing calls them, as the
+sem_* declarations do; sched_yield, which is in libsystem_kernel, stays
+an import.
 
 A function missing everywhere is named on standard error and stops the
 program with runtime error 232: CInitThreads calls pthread_self and
