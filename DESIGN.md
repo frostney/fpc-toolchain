@@ -212,7 +212,7 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has thirteen: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has fourteen: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -235,9 +235,12 @@ Notes:
   aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
   promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
-  events, a name it reads back and a timed wait (patches 0160-0161); and `unusedpara` (aarch64 Linux, macOS and
+  events, a name it reads back and a timed wait (patches 0160-0161); `unusedpara` (aarch64 Linux, macOS and
   Windows, at `-O2`), a nested function whose unused `$parentfp` is skipped returning a record in registers that is
-  stored to a stack slot needing an address register (patch 0162, issue #62).
+  stored to a stack slot needing an address register (patch 0162, issue #62); and `consttemp` (x86_64, i386 and
+  aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
+  threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
+  #57).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

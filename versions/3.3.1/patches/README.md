@@ -273,6 +273,19 @@ the result registers, which keep `x0` in use, so no case tried there fails; the 
 release there. Other targets return this record in memory or keep `$parentfp` in another register than the result.
 The smoke row `<target>:unusedpara` (`SMOKE_UNUSEDPARA`) runs the case on `aarch64-linux`, `aarch64-darwin` and
 `aarch64-win64` at `-O2`.
+0163 is upstream c277e9a7e2 ("create delete nodes for const temps as well to keep them alive"), and 0164 its test.
+From `-O2`, CONSTS (`do_consttovar` in `compiler/optcse.pas`) loads the address of each threadvar a routine uses (in
+PIC code, of each global), and on AArch64, SPARC and RISC-V of each global that is not a register variable, once into
+a temp before the routine's body, and gave that temp no delete node. Nothing then kept its register live after the
+temp's last use, so inside a loop the register allocator gave that register to another value and the next iteration
+loaded through it. A while or repeat loop keeps its register temps live only when it synchronises them
+(`sync_regvars`), which it does only with REGVAR on and in a routine without a label (for loops are while loops by
+then). 3.3.1+14 and +15 crash with runtime error 216 at `-O2` and `-O4` on aarch64 Linux and macOS and on x86_64 and
+i386 Linux (`tests/test/opt/tconsttemp1.pp`, issue #57): one routine has a label and a loop over two threadvars with
+an inlined call, the other is compiled with NOREGVAR and indexes a typed constant array and a global array in a for
+loop; each crashes on its own. The delete nodes go at the end of the routine, so the temps stay live through its whole
+body. The smoke row `<target>:consttemp` (`SMOKE_CONSTTEMP`) runs the case on x86_64, i386 and aarch64 Linux and on
+aarch64 and x86_64 macOS at `-O2`.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
