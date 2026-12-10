@@ -265,9 +265,9 @@ must last until its timeout, on aarch64 and x86_64 macOS.
 `-O2`, UNUSEDPARA leaves out the `$parentfp` of a nested routine that never uses it (`can_skip_para_push`), so no
 register is allocated for it, but `freeparas` still released that parameter's register after the call. On AArch64
 that register is `x0`, which after the call holds the first part of the function result, so the register allocator
-could hand `x0` to a new value while the result was still in it. On aarch64-darwin a record of 9 to 16 bytes
-returned in `x0`/`w1` and stored to a stack slot whose offset is neither 8-byte aligned nor within `stur`'s reach
-took `x0` for the slot's address: `add x0, sp, #off; str x0, [x0]` stored the address instead of the result
+could hand `x0` to a new value while the result was still in it. On aarch64-darwin, storing the test's 12-byte
+record, returned in `x0`/`w1`, to a stack slot whose offset is neither 8-byte aligned nor within `stur`'s reach took
+`x0` for the slot's address: `add x0, sp, #off; str x0, [x0]` stored the address instead of the result
 (`tests/test/opt/tunusedpara1.pp`, issue #62). aarch64-linux stores such a record in 4-byte pieces through copies of
 the result registers, which keep `x0` in use, so no case tried there fails; the patch still removes the extra
 release there. Other targets return this record in memory or keep `$parentfp` in another register than the result.
