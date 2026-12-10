@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 10 Dec 2026 14:43:36 +0000
+Subject: [PATCH] ncgcal: a skipped $parentfp keeps its register after the call
+
+From -O2, UNUSEDPARA skips loading the $parentfp of a nested routine that
+never uses it (can_skip_para_push), so pushparas allocates no register
+for it. freeparas still released that parameter's register after the
+call. On AArch64 that register is x0, which after the call holds the
+first part of the function result: the result was then free for any new
+register. Storing a record returned in x0/x1 to a stack slot whose
+offset is neither 8-byte aligned nor within stur's reach took x0 for the
+slot's address and wrote "add x0, sp, #off; str x0, [x0]", the address
+instead of the result.
+
+freeparas now skips the parameters pushparas skipped, so each register
+is released as often as it was allocated. Only $parentfp can be skipped
+(tparavarsym.is_used).
+
+tests/test/opt/tunusedpara1.pp (-O2).
+---
+ compiler/ncgcal.pas            |  6 +++-
+ tests/test/opt/tunusedpara1.pp | 58 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tunusedpara1.pp
+
+diff --git a/compiler/ncgcal.pas b/compiler/ncgcal.pas
+index 5aa8cf64..00619020 100644
+--- a/compiler/ncgcal.pas
++++ b/compiler/ncgcal.pas
+@@ -979,7 +979,11 @@ implementation
+          ppn:=tcgcallparanode(left);
+          while assigned(ppn) do
+            begin
+-             if (ppn.left.nodetype<>nothingn) then
++             { a parameter that pushparas skipped (an unused $parentfp) never
++               got its registers: releasing them here would release a register
++               that now holds the function result, such as x0 on aarch64 }
++             if (ppn.left.nodetype<>nothingn) and
++                not can_skip_para_push(ppn.parasym) then
+                begin
+                  if (ppn.parasym.paraloc[callerside].location^.loc <> LOC_REFERENCE) then
+                    paramanager.freecgpara(current_asmdata.CurrAsmList,ppn.parasym.paraloc[callerside]);
+diff --git a/tests/test/opt/tunusedpara1.pp b/tests/test/opt/tunusedpara1.pp
+new file mode 100644
+index 00000000..e8b99946
+--- /dev/null
++++ b/tests/test/opt/tunusedpara1.pp
+@@ -0,0 +1,58 @@
++{ %OPT=-O2 }
++{ A call to a nested function whose $parentfp parameter is unused (-O2's
++  UNUSEDPARA skips loading it) and that returns a record in registers: the
++  caller released the register of the skipped $parentfp after the call, x0 on
++  AArch64, which then held the first part of the result. Storing the result to
++  a stack slot that needs an address register (an offset neither 8-byte
++  aligned nor within stur's reach) took x0 for that address and wrote
++  "str x0, [x0]", the slot's address instead of the result. }
++{$mode objfpc}
++program tunusedpara1;
++
++type
++  TVal = record
++    Code: Byte;
++    Nullable: Boolean;
++    Heap: Integer;
++  end;
++  TField = record
++    T: TVal;
++    Storage: Byte;
++    Mutable: Boolean;
++  end;
++
++procedure Check(const AF: TField);
++begin
++  if (AF.T.Code <> $7F) or AF.T.Nullable or (AF.T.Heap <> 3) or (AF.Storage <> 0) or not AF.Mutable then
++    begin
++      WriteLn('tunusedpara1 FAIL: Code=', AF.T.Code, ' Heap=', AF.T.Heap);
++      Halt(1);
++    end;
++end;
++
++procedure Test;
++var
++  Pad: array[0..100] of Integer;
++  N: TVal;
++
++  function F(const AT: TVal; const AMut: Boolean): TField;
++  begin
++    Result.T := AT;
++    Result.Storage := 0;
++    Result.Mutable := AMut;
++  end;
++
++begin
++  Pad[0] := 1;
++  N.Code := $7F;
++  N.Nullable := False;
++  N.Heap := 3;
++  Check(F(N, True));
++  if Pad[0] = 0 then
++    WriteLn(Pad[0]);
++end;
++
++begin
++  Test;
++  WriteLn('ok');
++end.
