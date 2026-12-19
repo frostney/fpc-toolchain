@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 19 Dec 2026 09:25:26 +0000
+Subject: [PATCH] darwin: spell EILSEQ's message "Illegal byte sequence"
+
+The Darwin errno table gave EILSEQ (92) the text "llegal byte
+sequence", without its first letter, so StrError and SysErrorMessage
+returned it on every Darwin target. macOS answers EILSEQ when a file is
+created under a name that is not valid UTF-8 on APFS. The Linux, BSD,
+BeOS and Haiku tables and macOS's own strerror spell it "Illegal byte
+sequence".
+
+tsyserrmsg1 checks StrError and SysErrorMessage of ESysEILSEQ on Darwin
+targets.
+---
+ rtl/darwin/errnostr.inc                  |  2 +-
+ tests/test/units/sysutils/tsyserrmsg1.pp | 28 ++++++++++++++++++++++++
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/units/sysutils/tsyserrmsg1.pp
+
+diff --git a/rtl/darwin/errnostr.inc b/rtl/darwin/errnostr.inc
+index 642a83cf..53a6b2b7 100644
+--- a/rtl/darwin/errnostr.inc
++++ b/rtl/darwin/errnostr.inc
+@@ -119,7 +119,7 @@
+         'Operation canceled',                                   { ECANCELED }
+         'Identifier removed',                                      { EIDRM }
+         'No message of desired type',                      { ENOMSG }
+-        'llegal byte sequence',                                  { EILSEQ }
++        'Illegal byte sequence',                                 { EILSEQ }
+         'Attribute not found'                                      { ENOATTR }
+ );
+ 
+diff --git a/tests/test/units/sysutils/tsyserrmsg1.pp b/tests/test/units/sysutils/tsyserrmsg1.pp
+new file mode 100644
+index 00000000..6391bfff
+--- /dev/null
++++ b/tests/test/units/sysutils/tsyserrmsg1.pp
+@@ -0,0 +1,28 @@
++{ %target=darwin,ios,iphonesim }
++{ SysErrorMessage of EILSEQ spells "Illegal" on Darwin targets: the
++  Darwin errno table had "llegal byte sequence" }
++program tsyserrmsg1;
++
++{$mode objfpc}{$h+}
++
++uses
++  BaseUnix, Errors, SysUtils;
++
++const
++  Expected = 'Illegal byte sequence';
++
++begin
++  if ESysEILSEQ<>92 then
++    halt(1);
++  if StrError(ESysEILSEQ)<>Expected then
++    begin
++      writeln('StrError(ESysEILSEQ) = ''',StrError(ESysEILSEQ),'''');
++      halt(2);
++    end;
++  if SysErrorMessage(ESysEILSEQ)<>Expected then
++    begin
++      writeln('SysErrorMessage(ESysEILSEQ) = ''',SysErrorMessage(ESysEILSEQ),'''');
++      halt(3);
++    end;
++  writeln('ok');
++end.

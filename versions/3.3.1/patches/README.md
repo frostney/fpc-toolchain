@@ -299,6 +299,14 @@ whole. The `echo Linking` and `DoExitLink` lines of `ppas.sh` quote the file nam
 testsuite chooses each test's output directory, so the smoke row `<host>:quotedpath` (`SMOKE_QUOTEDPATH`, a list of
 hosts) builds a unit and a program into a directory named `it's quoted` by default, with `-ap` and with `-s` and its
 `ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
+0166 corrects the message of `EILSEQ` (92) in the Darwin errno table, `rtl/darwin/errnostr.inc`, from
+`llegal byte sequence` to `Illegal byte sequence`, as the Linux, BSD, BeOS and Haiku tables and macOS's own
+`strerror` spell it. `StrError` and `SysErrorMessage` return the table's text, so every Darwin target showed the
+misspelling; macOS answers `EILSEQ` when a file is created on APFS under a name that is not valid UTF-8, which is
+where GocciaScript printed it (issue #64). The other messages of the table keep FPC's wording, which differs from
+macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
+`tests/test/units/sysutils/tsyserrmsg1.pp` checks both functions on Darwin targets, and the smoke row
+`<target>:errnostr` (`SMOKE_ERRNOSTR`) runs the same check on aarch64 and x86_64 macOS.
 `toolchain.conf` pins the resulting tree
 (`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
 
