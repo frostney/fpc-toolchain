@@ -82,6 +82,12 @@ same wrong way on aarch64 and mips. The wrong slot is read without a diagnostic,
 `inline` routine that reads a parameter its parent got on the stack) compiles correctly on x86_64, so tests there
 do not show it.
 
+[#64](https://github.com/frostney/fpc-toolchain/issues/64) is not a compiler bug, but 3.2.4 has it too: the Darwin
+errno table spells `EILSEQ`'s message `llegal byte sequence`, which `SysErrorMessage(92)` returns on every Darwin
+target. GocciaScript hit it with 3.3.1 (patch 0166); no project built with 3.2.4 has, so 3.2.4 does not carry it.
+A port is the same one-line change to `rtl/darwin/errnostr.inc`, line 122, as 3.3.1's patch 0166 (whose context
+differs from 3.2.4's at the end of the file), with `SMOKE_ERRNOSTR` for the smoke row.
+
 | bug | effect | switches | trunk fix |
 |---|---|---|---|
 | F03 | wrong code: shr/sar narrowing in the x86 peephole optimiser | -O1+ | 0011 |
