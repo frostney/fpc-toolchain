@@ -1,0 +1,32 @@
+# Definition of Done
+
+Every applicable item below is a gate, not a suggestion.
+
+## Implementation and checks
+
+- The change matches the requested scope and keeps each supported version tree (`versions/3.2.4/`, `versions/3.3.1/`) reproducible from `scripts/fetch-source.sh`.
+- Compiler, RTL, or patch-series fixes include a smoke check (`scripts/smoke-<name>.pas` enabled in `versions/<version>/toolchain.conf`) or regression test that exercises the fixed behavior.
+- `.github/workflows/ci.yml` passes on the final head: `lint` (`actionlint`, `shellcheck -S error scripts/*.sh scripts/fpc-toolchain`, PowerShell syntax check on `scripts/*.ps1`), `source` (`scripts/fetch-source.sh` for `3.2.4` and `3.3.1`), `activation` (`scripts/check-install-activation.sh` on Linux and macOS), and `download-retry`.
+- Documentation (`README.md`, `DESIGN.md`) affected by the change is current, independent code review and specification checks are completed on the final head with all valid findings resolved, and the pull request description accurately reflects the final diff.
+
+## Live verifier
+
+The live verifier builds, installs, and exercises the toolchain or GitHub Action as a consumer would. It runs before handoff and, for a `merged` delivery, again on the merged revision on `main`.
+
+### Before handoff
+
+- **Compiler, patch-series, or build-script changes** (`versions/**`, `scripts/build-toolchain.sh`, `scripts/fetch-source.sh`, `scripts/bootstrap.sh`, `scripts/build-binutils.sh`, `scripts/wasi-sdk.sh`, `scripts/fpc-sysroot.sh`):
+  1. Fetch the patched source tree (`scripts/fetch-source.sh <version> <src-dir>`) and build the affected toolchain with `scripts/build-toolchain.sh --version <version> --src <src-dir> --work <work-dir> --bootstrap <ppc> --build 0 ... native finish package` (adding cross steps as needed, or running a `workflow_dispatch` dry run of `.github/workflows/build.yml` on the branch).
+  2. Install the built toolchain into a scratch root with `sh scripts/install.sh --root <scratch-root> --from <work-dir>/dist/<archive>.tar.xz` (or `--from-dir <work-dir>/stage`).
+  3. Run `scripts/smoke.sh --fpc <scratch-root>/bin/fpc-<version> --out <smoke-dir> --emulators` (optionally scoped with `--targets` to the built/affected targets) and verify `scripts/check-smoke.sh` passes, including the real smoke row (`<target>:<name>`) for the changed behavior.
+- **Installer or GitHub Action changes** (`action.yml`, `scripts/action*.sh`, `scripts/install.sh`, `scripts/install.ps1`, `scripts/fpc-toolchain*`):
+  - Confirm `ci.yml`'s `activation` and `download-retry` jobs pass, and run `.github/workflows/action-test.yml` (or exercise the changed installer/action path directly against a real release or dry-run artifact).
+- **Docs-only changes** that do not alter `versions/`, `scripts/`, `action.yml`, or `.github/workflows/`: confirm `ci.yml` passes and referenced paths and commands match the repository.
+
+### After merge (`merged` delivery)
+
+- Wait for `.github/workflows/ci.yml` to pass on the merge commit on `main`.
+- **Compiler, patch-series, or build-script changes**: confirm the merged revision on `main` (re-running the build, install, and `scripts/smoke.sh` + `scripts/check-smoke.sh` check against the merge commit, or a `build.yml` `workflow_dispatch` dry run on `main`, especially when concurrent commits landed before the merge).
+- **Installer or GitHub Action changes**: confirm `.github/workflows/action-test.yml` passes on `main`.
+- **Docs-only changes**: confirm the updated files and passing `ci.yml` on `main`.
+- **Release boundary**: Tagging a release (`*-b<N>`), running `.github/workflows/smoke.yml` on the published release across all hosts, and bumping downstream consumers' `toolchain.lock` or workflow pins belong to release publication rather than ordinary `merged` deliveries.
