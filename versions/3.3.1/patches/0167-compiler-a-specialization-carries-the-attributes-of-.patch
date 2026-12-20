@@ -1,0 +1,533 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Mon, 16 Nov 2026 15:25:53 +1000
+Subject: [PATCH] compiler: a specialization carries the attributes of its
+ generic type's declaration
+
+Backported from Free Pascal 774c9f87dcf1068efba759cabb0486d73406262e
+(!1745). Adjust the patch context to the parser declaration on this base.
+---
+ compiler/pdecl.pas                 |  21 +++++
+ compiler/pgenutil.pas              |   8 ++
+ compiler/ppu.pas                   |   2 +-
+ compiler/symdef.pas                |   9 +-
+ compiler/utils/ppuutils/ppudump.pp |   2 +
+ tests/test/tcustomattr51.pp        | 142 ++++++++++++++++++++++++++++
+ tests/test/tcustomattr52.pp        |  37 ++++++++
+ tests/test/ucustomattr51a.pp       | 143 +++++++++++++++++++++++++++++
+ tests/test/ucustomattr52a.pp       |  30 ++++++
+ 9 files changed, 392 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tcustomattr51.pp
+ create mode 100644 tests/test/tcustomattr52.pp
+ create mode 100644 tests/test/ucustomattr51a.pp
+ create mode 100644 tests/test/ucustomattr52a.pp
+
+diff --git a/compiler/pdecl.pas b/compiler/pdecl.pas
+index 68e82a9a..81ecd811 100644
+--- a/compiler/pdecl.pas
++++ b/compiler/pdecl.pas
+@@ -47,6 +47,8 @@ interface
+     procedure property_dec;
+     procedure resourcestring_dec(out had_generic:boolean);
+     procedure parse_rttiattributes(var rtti_attrs_def:trtti_attribute_list);
++    { gives a specialization the attributes written on its generic's declaration }
++    procedure specialize_rtti_attributes(genericdef,specialization:tstoreddef);
+     function parse_forward_declaration(sym:tsym;gentypename,genorgtypename:tidstring;genericdef:tdef;generictypelist:tfphashobjectlist;out newtype:ttypesym):tdef;
+ 
+ implementation
+@@ -584,6 +586,25 @@ implementation
+       end;
+ 
+ 
++    procedure specialize_rtti_attributes(genericdef,specialization:tstoreddef);
++      var
++        attr : trtti_attribute;
++      begin
++        if not assigned(genericdef.rtti_attribute_list) or
++           (genericdef.rtti_attribute_list.get_attribute_count=0) or
++           assigned(specialization.rtti_attribute_list) then
++          exit;
++        { this also looks TCustomAttribute up, which a module that parses no attribute of its own
++          has not done yet, and the routines that make the attributes return it }
++        attr:=trtti_attribute(genericdef.rtti_attribute_list.rtti_attributes[0]);
++        if not is_system_custom_attribute_descendant(ttypesym(attr.typesym).typedef) then
++          internalerror(2026111602);
++        { the copies are bound to this module, which writes the specialization's type information
++          and so generates the routines that make the attributes }
++        trtti_attribute_list.copyandbind(genericdef.rtti_attribute_list,specialization.rtti_attribute_list);
++      end;
++
++
+     function parse_forward_declaration(sym:tsym;gentypename,genorgtypename:tidstring;genericdef:tdef;generictypelist:tfphashobjectlist;out newtype:ttypesym):tdef;
+       var
+         wasforward : boolean;
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index 327534c7..4b3aaede 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -2223,6 +2223,14 @@                       else if genericdef.owner.symtabletype=recordsymtable then
+                         consume(_SEMICOLON);
+                     end;
+                 end;
++                { as in Delphi, the attributes written on a generic type's declaration are
++                  each specialization's; they go to the final def, so after a method
++                  reference has become an interface, and a specialization that is itself
++                  generic has no type information }
++                if (genericdef.typ<>procdef) and
++                   (result.typ<>errordef) and
++                   not(df_generic in result.defoptions) then
++                  specialize_rtti_attributes(genericdef,tstoreddef(result));
+                 { Consume the remainder of the buffer }
+                 while current_scanner.replay_stack_depth>replaydepth do
+                   consume(current_scanner.token);
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index 7ddeff2f..6f507483 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -48,7 +48,7 @@ interface
+   CurrentPPUVersion = 208;
+   { for any other changes to the ppu format, increase this version number
+     (it's a cardinal) }
+-  CurrentPPULongVersion = 34;
++  CurrentPPULongVersion = 35;
+ 
+ { unit flags }
+   uf_big_endian          = $000004;
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 5faeee3f..56699123 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -67,8 +67,9 @@        trtti_attribute = class
+           typesymderef    : tderef;
+           typeconstr      : tdef;
+           typeconstrderef : tderef;
+-          { these two are not stored in PPU }
++          { stored in the PPU, so that the module of a specialization can copy the call of its generic's attribute }
+           constructorcall : tnode;
++          { not stored in the PPU }
+           constructorpd   : tdef;
+           paras           : array of tnode;
+           constructor ppuload(ppufile:tcompilerppufile);
+@@ -3309,6 +3310,7 @@ implementation
+       begin
+         for i:=0 to high(paras) do
+           paras[i]:=ppuloadnodetree(ppufile);
++        constructorcall:=ppuloadnodetree(ppufile);
+       end;
+ 
+ 
+@@ -3318,6 +3320,7 @@ implementation
+       begin
+         for i:=0 to high(paras) do
+           ppuwritenodetree(ppufile,paras[i]);
++        ppuwritenodetree(ppufile,constructorcall);
+       end;
+ 
+ 
+@@ -3342,6 +3345,8 @@ implementation
+         typeconstrderef.build(typeconstr);
+         for i:=0 to high(paras) do
+           paras[i].buildderefimpl;
++        if assigned(constructorcall) then
++          constructorcall.buildderefimpl;
+       end;
+ 
+ 
+@@ -3353,6 +3358,8 @@ implementation
+         typeconstr:=tdef(typeconstrderef.resolve);
+         for i:=0 to high(paras) do
+           paras[i].derefimpl;
++        if assigned(constructorcall) then
++          constructorcall.derefimpl;
+       end;
+ 
+ 
+diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
+index 2f84a134..2d3af222 100644
+--- a/compiler/utils/ppuutils/ppudump.pp
++++ b/compiler/utils/ppuutils/ppudump.pp
+@@ -1877,6 +1877,8 @@ procedure readattrparas(def: TPpuDef);
+         begin
+           readnodetree;
+         end;
++      writeln([space,'** Custom Attribute ',attr,' Constructor Call **']);
++      readnodetree;
+       delete(space,1,4);
+     end;
+   delete(space,1,4);
+diff --git a/tests/test/tcustomattr51.pp b/tests/test/tcustomattr51.pp
+new file mode 100644
+index 00000000..6fcd084d
+--- /dev/null
++++ b/tests/test/tcustomattr51.pp
+@@ -0,0 +1,142 @@
++{ %RECOMPILE }
++program tcustomattr51;
++
++{ the attributes written on a generic type's declaration are in the type information of each of its
++  specializations, wherever the specialization is made; a type that inherits from a specialization has
++  only its own }
++
++{$mode delphi}
++
++uses
++  TypInfo, ucustomattr51a;
++
++type
++  [TTag('local')]
++  TLocal<T> = class
++  end;
++
++  [TTag('self')]
++  TSelf<T> = class
++    function AsLongInt: TSelf<LongInt>;
++  end;
++
++  [TTag('own')]
++  TChildOwn = class(TBox<LongInt>)
++  end;
++
++  TChildPlain = class(TBox<LongInt>)
++  end;
++
++function TSelf<T>.AsLongInt: TSelf<LongInt>;
++begin
++  Result := nil;
++end;
++
++procedure Check(aInfo: PTypeInfo; const aExpected: array of String; aCode: LongInt);
++var
++  table: PAttributeTable;
++  attr: TCustomAttribute;
++  i: LongInt;
++begin
++  table := GetAttributeTable(aInfo);
++  if Length(aExpected) = 0 then
++    begin
++      if Assigned(table) and (table^.AttributeCount <> 0) then
++        Halt(aCode);
++      Exit;
++    end;
++  if not Assigned(table) or (table^.AttributeCount <> Length(aExpected)) then
++    Halt(aCode);
++  for i := 0 to High(aExpected) do
++    begin
++      attr := GetAttribute(table, i);
++      if not (attr is TTagAttribute) or (TTagAttribute(attr).Text <> aExpected[i]) then
++        Halt(aCode + 100);
++      attr.Free;
++    end;
++end;
++
++procedure CheckPrivate(aInfo: PTypeInfo; aCode: LongInt);
++var
++  table: PAttributeTable;
++  attr: TCustomAttribute;
++begin
++  table := GetAttributeTable(aInfo);
++  if not Assigned(table) or (table^.AttributeCount <> 1) then
++    Halt(aCode);
++  attr := GetAttribute(table, 0);
++  if not (attr is TPrivateAttribute) then
++    Halt(aCode + 100);
++  attr.Free;
++end;
++
++procedure CheckClass(aInfo: PTypeInfo; aClass: TClass; aCode: LongInt);
++var
++  table: PAttributeTable;
++  attr: TCustomAttribute;
++begin
++  table := GetAttributeTable(aInfo);
++  if not Assigned(table) or (table^.AttributeCount <> 1) then
++    Halt(aCode);
++  attr := GetAttribute(table, 0);
++  if attr.ClassType <> aClass then
++    Halt(aCode + 100);
++  attr.Free;
++end;
++
++procedure CheckSum(aInfo: PTypeInfo; aExpected, aCode: LongInt);
++var
++  table: PAttributeTable;
++  attr: TCustomAttribute;
++begin
++  table := GetAttributeTable(aInfo);
++  if not Assigned(table) or (table^.AttributeCount <> 1) then
++    Halt(aCode);
++  attr := GetAttribute(table, 0);
++  if not (attr is TSumAttribute) or (TSumAttribute(attr).Sum <> aExpected) then
++    Halt(aCode + 100);
++  attr.Free;
++end;
++
++{ the stored arguments of the first attribute equal those of the same attribute on a type
++  that is not generic }
++procedure CheckArgs(aInfo, aPlain: PTypeInfo; aCode: LongInt);
++var
++  table, plain: PAttributeTable;
++begin
++  table := GetAttributeTable(aInfo);
++  plain := GetAttributeTable(aPlain);
++  if not Assigned(table) or not Assigned(plain) then
++    Halt(aCode);
++  if (table^.AttributesList[0].ArgLen = 0) or
++     (table^.AttributesList[0].ArgLen <> plain^.AttributesList[0].ArgLen) or
++     (CompareByte(table^.AttributesList[0].ArgData^, plain^.AttributesList[0].ArgData^,
++        table^.AttributesList[0].ArgLen) <> 0) then
++    Halt(aCode + 100);
++end;
++
++begin
++  Check(TypeInfo(TBox<LongInt>), ['class', 'n42'], 1);
++  Check(TypeInfo(TBoxOfLongInt), ['class', 'n42'], 2);
++  Check(TypeInfo(TBox<AnsiString>), ['class', 'n42'], 3);
++  Check(BoxOfByteInfo, ['class', 'n42'], 4);
++  Check(TypeInfo(TPair<Byte>), ['record'], 5);
++  Check(TypeInfo(IGet<LongInt>), ['interface'], 6);
++  Check(TypeInfo(TArr<LongInt>), ['array'], 7);
++  Check(TypeInfo(TProc<LongInt>), ['procvar'], 8);
++  Check(TypeInfo(TContainer.TNested<LongInt>), ['nested'], 9);
++  Check(TypeInfo(TLocal<LongInt>), ['local'], 10);
++  Check(TypeInfo(TSelf<LongInt>), ['self'], 11);
++  Check(TypeInfo(TSelf<Byte>), ['self'], 12);
++  Check(TypeInfo(TChildOwn), ['own'], 13);
++  Check(TypeInfo(TChildPlain), [], 14);
++  CheckPrivate(TypeInfo(TPrivBox<LongInt>), 15);
++  { the declaration's constructor, Create(1, 20) with its default }
++  CheckSum(TypeInfo(TDefaultBox<LongInt>), 1030, 16);
++  CheckSum(TypeInfo(TThreeBox<LongInt>), 2123, 17);
++  CheckArgs(TypeInfo(TThreeBox<LongInt>), TypeInfo(TPlainThree), 18);
++  Check(TypeInfo(TDerivedBox<LongInt>), ['derived'], 19);
++  CheckClass(TypeInfo(TDerivedBox<LongInt>), TDerivedTagAttribute, 20);
++  Check(TypeInfo(TRef<LongInt>), ['reference'], 21);
++  Writeln('ok');
++end.
+diff --git a/tests/test/tcustomattr52.pp b/tests/test/tcustomattr52.pp
+new file mode 100644
+index 00000000..81c024c5
+--- /dev/null
++++ b/tests/test/tcustomattr52.pp
+@@ -0,0 +1,37 @@
++{ %RECOMPILE }
++{ %OPT=-Sew }
++program tcustomattr52;
++
++{ a program that declares no attribute of its own gets the attributes of the generic types it specializes,
++  also when their unit is loaded from its PPU; a deprecated constructor is reported where the attribute
++  is written, not again for each specialization }
++
++{$mode delphi}
++
++uses
++  TypInfo, ucustomattr51a, ucustomattr52a;
++
++function Count(aInfo: PTypeInfo): LongInt;
++var
++  table: PAttributeTable;
++begin
++  table := GetAttributeTable(aInfo);
++  if Assigned(table) then
++    Result := table^.AttributeCount
++  else
++    Result := 0;
++end;
++
++begin
++  if Count(TypeInfo(TPair<Word>)) <> 1 then
++    Halt(1);
++  if Count(TypeInfo(TArr<Int64>)) <> 1 then
++    Halt(2);
++  if Count(TypeInfo(TBox<Int64>)) <> 2 then
++    Halt(3);
++  if Count(TypeInfo(TOldBox<Int64>)) <> 1 then
++    Halt(4);
++  if Count(TypeInfo(TRef<Int64>)) <> 1 then
++    Halt(5);
++  Writeln('ok');
++end.
+diff --git a/tests/test/ucustomattr51a.pp b/tests/test/ucustomattr51a.pp
+new file mode 100644
+index 00000000..24173b60
+--- /dev/null
++++ b/tests/test/ucustomattr51a.pp
+@@ -0,0 +1,143 @@
++unit ucustomattr51a;
++
++{$mode delphi}
++{$modeswitch functionreferences}
++
++interface
++
++uses
++  TypInfo;
++
++type
++  TTagAttribute = class(TCustomAttribute)
++  private
++    fText: String;
++  public
++    constructor Create(const aText: String); overload;
++    constructor Create(aNumber: LongInt); overload;
++    property Text: String read fText;
++  end;
++
++{$push}
++{$warn 3018 off}
++  TPrivateAttribute = class(TCustomAttribute)
++  private
++    constructor Create;
++  end;
++{$pop}
++
++  { takes its ancestor's constructors }
++  TDerivedTagAttribute = class(TTagAttribute)
++  end;
++
++  { with one argument only the first is a candidate, with its default the call
++    has two arguments, and with two both would be }
++  TSumAttribute = class(TCustomAttribute)
++  public
++    Sum: LongInt;
++    constructor Create(a: LongInt; b: LongInt = 20); overload;
++    constructor Create(a, b: LongInt; c: LongInt = 30); overload;
++  end;
++
++  [TSum(1)]
++  TDefaultBox<T> = class
++  end;
++
++  [TSum(1, 2, 3)]
++  TThreeBox<T> = class
++  end;
++
++  [TDerivedTag('derived')]
++  TDerivedBox<T> = class
++  end;
++
++  { the same attribute on a type that is not generic, to compare the arguments the type
++    information stores with }
++  [TSum(1, 2, 3)]
++  TPlainThree = class
++  end;
++
++
++  [TTag('class'), TTag(42)]
++  TBox<T> = class
++    f: T;
++  end;
++
++  [TTag('record')]
++  TPair<T> = record
++    a, b: T;
++  end;
++
++  [TTag('interface')]
++  IGet<T> = interface
++    function Get: T;
++  end;
++
++  [TTag('array')]
++  TArr<T> = array of T;
++
++  [TTag('procvar')]
++  TProc<T> = procedure(aValue: T);
++
++  { a specialization of it becomes an interface }
++  [TTag('reference')]
++  TRef<T> = reference to procedure(aValue: T);
++
++  TContainer = class
++  public type
++    [TTag('nested')]
++    TNested<T> = class
++    end;
++  end;
++
++  { the constructor can only be called from this unit }
++  [TPrivate]
++  TPrivBox<T> = class
++  end;
++
++  { specialized in this unit's interface }
++  TBoxOfLongInt = TBox<LongInt>;
++
++{ TBox<Byte>, specialized in this unit's implementation only }
++function BoxOfByteInfo: PTypeInfo;
++
++implementation
++
++constructor TTagAttribute.Create(const aText: String);
++begin
++  inherited Create;
++  fText := aText;
++end;
++
++constructor TTagAttribute.Create(aNumber: LongInt);
++var
++  s: String;
++begin
++  inherited Create;
++  Str(aNumber, s);
++  fText := 'n' + s;
++end;
++
++constructor TPrivateAttribute.Create;
++begin
++  inherited Create;
++end;
++
++constructor TSumAttribute.Create(a: LongInt; b: LongInt);
++begin
++  inherited Create;
++  Sum := 1000 + a * 10 + b;
++end;
++
++constructor TSumAttribute.Create(a, b: LongInt; c: LongInt);
++begin
++  inherited Create;
++  Sum := 2000 + a * 100 + b * 10 + c;
++end;
++
++function BoxOfByteInfo: PTypeInfo;
++begin
++  Result := TypeInfo(TBox<Byte>);
++end;
++
++end.
+diff --git a/tests/test/ucustomattr52a.pp b/tests/test/ucustomattr52a.pp
+new file mode 100644
+index 00000000..9ea92590
+--- /dev/null
++++ b/tests/test/ucustomattr52a.pp
+@@ -0,0 +1,30 @@
++unit ucustomattr52a;
++
++{$mode delphi}
++
++interface
++
++type
++  TOldAttribute = class(TCustomAttribute)
++  public
++    constructor Create; deprecated;
++  end;
++
++  { the use in the attribute is the only one, and it is not reported here; a
++    specialization must not report it again: the body the specializations replay is
++    compiled with the warning on (tcustomattr52 has -Sew) }
++{$push}
++{$warn SYMBOL_DEPRECATED off}
++  [TOld]
++{$pop}
++  TOldBox<T> = class
++  end;
++
++implementation
++
++constructor TOldAttribute.Create;
++begin
++  inherited Create;
++end;
++
++end.

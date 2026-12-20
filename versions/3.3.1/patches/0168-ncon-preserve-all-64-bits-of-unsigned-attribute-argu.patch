@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 20 Dec 2026 21:13:01 +0000
+Subject: [PATCH] ncon: preserve all 64 bits of unsigned attribute arguments
+
+The attribute table stores the ordinal as bytes. Converting it to
+Int64 triggered internal error 200706094 for valid QWord arguments
+above High(Int64). Use the same bit representation as the typed
+constant writer in ngtcon. The expression and its type are checked
+before emission.
+
+tcustomattr53 checks the constructor value and the raw argument data
+at the signed boundary and at High(QWord).
+---
+ compiler/ncon.pas           |  4 ++-
+ tests/test/tcustomattr53.pp | 60 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/tcustomattr53.pp
+
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index 6a42076e..b34866b5 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -763,7 +763,9 @@ implementation
+ 
+     function tordconstnode.emit_data(tcb:ttai_typedconstbuilder):sizeint;
+       begin
+-        tcb.emit_ord_const(value,resultdef);
++        { emit_ord_const takes the bits of the ordinal. Converting to Int64
++          would reject a valid QWord above High(Int64). }
++        tcb.emit_ord_const(value.svalue,resultdef);
+         result:=resultdef.size;
+       end;
+ 
+diff --git a/tests/test/tcustomattr53.pp b/tests/test/tcustomattr53.pp
+new file mode 100644
+index 00000000..28dde352
+--- /dev/null
++++ b/tests/test/tcustomattr53.pp
+@@ -0,0 +1,60 @@
++program tcustomattr53;
++
++{ An unsigned attribute argument above High(Int64) must reach both the
++  constructor and the parameter data in the attribute table unchanged. }
++
++{$mode delphi}
++
++uses
++  TypInfo;
++
++type
++  TNumberAttribute = class(TCustomAttribute)
++    Value: QWord;
++    constructor Create(AValue: QWord);
++  end;
++
++  [TNumber(9223372036854775807)]
++  TSignedMax = record end;
++  [TNumber(9223372036854775808)]
++  TFirstUnsigned = record end;
++  [TNumber(18446744073709551615)]
++  TLastUnsigned = record end;
++  [TNumber(High(QWord))]
++  THigh = record end;
++
++constructor TNumberAttribute.Create(AValue: QWord);
++begin
++  inherited Create;
++  Value := AValue;
++end;
++
++procedure Check(Info: PTypeInfo; Expected: QWord; Code: Integer);
++var
++  Table: PAttributeTable;
++  Attr: TCustomAttribute;
++  Raw: QWord;
++begin
++  Table := GetAttributeTable(Info);
++  if not Assigned(Table) or (Table^.AttributeCount <> 1) then
++    Halt(Code);
++  Attr := GetAttribute(Table, 0);
++  if not (Attr is TNumberAttribute) or (TNumberAttribute(Attr).Value <> Expected) then
++    Halt(Code + 10);
++  with Table^.AttributesList[0] do
++    begin
++      if (ArgLen <> SizeOf(Raw)) or not Assigned(ArgData) then
++        Halt(Code + 20);
++      Move(ArgData^, Raw, SizeOf(Raw));
++    end;
++  if Raw <> Expected then
++    Halt(Code + 30);
++end;
++
++begin
++  Check(TypeInfo(TSignedMax), High(Int64), 1);
++  Check(TypeInfo(TFirstUnsigned), QWord(1) shl 63, 2);
++  Check(TypeInfo(TLastUnsigned), High(QWord), 3);
++  Check(TypeInfo(THigh), High(QWord), 4);
++  WriteLn('ok');
++end.

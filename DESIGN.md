@@ -22,8 +22,12 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
-The patches are carried here only. None is reported or sent to FPC upstream, so a fix stays a patch in
-`versions/<version>/patches/` for as long as the base needs it.
+We carry our patches here only and keep them out of upstream submissions. A fix stays in
+`versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
+
+For 3.3.1, patch 0167 changes the PPU long version from 34 to 35. A unit now stores the constructor call
+for each attribute so a specialization in another unit can recreate it. Rebuild units when switching
+between these formats.
 
 For 3.2.4 final: point `FPC_SOURCE_COMMIT` at the `release_3_2_4` tag, drop the patches the final contains, set
 `FPC_UPSTREAM_MINORPATCH=` and tag `3.2.4-b1`.
@@ -242,6 +246,8 @@ Notes:
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
   #57); and `errnostr` (aarch64 and x86_64 macOS), `StrError` and `SysErrorMessage` of `EILSEQ` returning
   `Illegal byte sequence` (patch 0166, issue #64).
+  The `attr` check covers all six 3.3.1 hosts plus i386 Linux and Win32. It reads `High(QWord)` from both
+  the attribute instance on a specialized record and the raw argument table (patches 0167 and 0168).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
