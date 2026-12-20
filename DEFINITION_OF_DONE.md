@@ -21,12 +21,14 @@ The live verifier builds, installs, and exercises the toolchain or GitHub Action
   3. Run `scripts/smoke.sh --fpc <scratch-root>/bin/fpc-<version> --out <smoke-dir> --emulators` (optionally scoped with `--targets` to the built/affected targets), verify `scripts/check-smoke.sh` passes, and confirm `<smoke-dir>/smoke.tsv` contains the passing `<target>:<name>` row for the changed behavior.
 - **Installer or GitHub Action changes** (`action.yml`, `scripts/action*.sh`, `scripts/install.sh`, `scripts/install.ps1`, `scripts/fpc-toolchain*`):
   - Confirm `ci.yml`'s `activation` and `download-retry` jobs pass, and run `.github/workflows/action-test.yml` (or exercise the changed installer/action path directly against a real release or dry-run artifact).
+- **Helper paths not exercised by the standard workflows** (including `scripts/fpc-sysroot.sh` and `scripts/fpc-toolchain*`):
+  - Exercise the helper from the reviewed revision directly against a scratch installation (never relying only on an older published release's bundled copy): for `scripts/fpc-sysroot.sh`, fetch a sysroot into scratch space and cross-link a libc-using program with the returned flags; for `scripts/fpc-toolchain` and `scripts/fpc-toolchain.ps1`, run the changed subcommand(s) directly against a scratch root.
 - **Docs-only changes** that do not alter `versions/`, `scripts/`, `action.yml`, or `.github/workflows/`: confirm `ci.yml` passes and referenced paths and commands match the repository.
 
 ### After merge (`merged` delivery)
 
 - Wait for `.github/workflows/ci.yml` to pass on the merge commit on `main`.
 - **Compiler, patch-series, or build-script changes**: confirm the merged revision on `main` (re-running the build, install, and `scripts/smoke.sh` + `scripts/check-smoke.sh` check against the merge commit, or a `build.yml` `workflow_dispatch` dry run on `main`, especially when concurrent commits landed before the merge).
-- **Installer or GitHub Action changes**: confirm `.github/workflows/action-test.yml` passes on `main`.
+- **Installer, GitHub Action, or helper changes**: confirm `.github/workflows/action-test.yml` passes on `main` and repeat any direct helper or sysroot check above against the merged revision on `main`.
 - **Docs-only changes**: confirm the updated files and passing `ci.yml` on `main`.
 - **Release boundary**: Tagging a release (`*-b<N>`), running `.github/workflows/smoke.yml` on the published release across all hosts, and bumping downstream consumers' `toolchain.lock` or workflow pins belong to release publication rather than ordinary `merged` deliveries.
