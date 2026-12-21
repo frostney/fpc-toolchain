@@ -1,28 +1,12 @@
 { %OPT=-O2 -Cr }
-{ The type attribute on a generic record must survive specialization (0167).
-  Both the constructor and its RTTI arguments must retain all 64 bits (0168). }
+{ smoke-attr.pas: the smoke row <target>:attr (SMOKE_ATTR in toolchain.conf). Specialize a generic record
+  from another unit (0167) and check High(QWord) in the constructor and raw arguments (0168).
+  Use -O2 -Cr to catch range errors in optimized code at the unsigned boundary. Prints "attr ok". }
 {$mode delphi}
 program attr;
 
 uses
-  TypInfo;
-
-type
-  TNumberAttribute = class(TCustomAttribute)
-    Value: QWord;
-    constructor Create(AValue: QWord);
-  end;
-
-  [TNumber(High(QWord))]
-  TBox<T> = record
-    Item: T;
-  end;
-
-constructor TNumberAttribute.Create(AValue: QWord);
-begin
-  inherited Create;
-  Value := AValue;
-end;
+  TypInfo, attrtypes;
 
 var
   Table: PAttributeTable;

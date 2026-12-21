@@ -25,9 +25,9 @@ updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get 
 We carry our patches here only and keep them out of upstream submissions. A fix stays in
 `versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
 
-For 3.3.1, patch 0167 changes the PPU long version from 34 to 35. A unit now stores the constructor call
-for each attribute so a specialization in another unit can recreate it. Rebuild units when switching
-between these formats.
+See [custom attributes](versions/3.3.1/patches/README.md#custom-attributes) for the PPU format change in 3.3.1+18.
+For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
+`scripts/release-notes.sh` includes that text only for the matching tag.
 
 For 3.2.4 final: point `FPC_SOURCE_COMMIT` at the `release_3_2_4` tag, drop the patches the final contains, set
 `FPC_UPSTREAM_MINORPATCH=` and tag `3.2.4-b1`.
@@ -216,7 +216,9 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has fifteen: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
+  `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
+  3.3.1 has sixteen: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -246,8 +248,8 @@ Notes:
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
   #57); and `errnostr` (aarch64 and x86_64 macOS), `StrError` and `SysErrorMessage` of `EILSEQ` returning
   `Illegal byte sequence` (patch 0166, issue #64).
-  The `attr` check covers all six 3.3.1 hosts plus i386 Linux and Win32. It reads `High(QWord)` from both
-  the attribute instance on a specialized record and the raw argument table (patches 0167 and 0168).
+  The `attr` check specializes a generic from `attrtypes.ppu` on all six 3.3.1 hosts plus i386 Linux and Win32.
+  It reads `High(QWord)` from the attribute and its raw argument table (patches 0167 and 0168).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

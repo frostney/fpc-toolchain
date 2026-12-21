@@ -312,8 +312,11 @@ macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
 
 0167 backports [FPC !1745](https://gitlab.com/freepascal.org/fpc/source/-/merge_requests/1745).
 Generic types now carry their declaration's attributes into each specialization, including when a consumer
-loads the generic from a compiled unit. The PPU long version changes from 34 to 35, so rebuild existing units.
-The first specialization still determines which fields have RTTI.
+loads the generic from a compiled unit. The first specialization still determines which fields have RTTI.
+
+**Rebuild your project and its dependencies in a clean unit output directory** when switching between
+3.3.1+17 or earlier and 3.3.1+18 or later. The PPU long version changes from 34 to 35 to store the
+attribute constructor call. Neither compiler can load units built with the other format.
 
 0168 fixes internal error `200706094` when an attribute constructor takes a `QWord` above `High(Int64)`.
 The compiler now writes the argument's bits directly, as it does for typed constants. The constructor and
@@ -324,8 +327,8 @@ the largest decimal literal and `High(QWord)`. The `<target>:attr` smoke check c
 
 ## Updating the series
 
-`toolchain.conf` pins the resulting tree
-(`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
+`FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
+The build fails if the base or the series drifts.
 
 To take a new series from a branch built on the same base:
 

@@ -15,6 +15,8 @@
   (the hello worlds' too) after 120 s. The
   row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run. A build without the key gets no row.
+  A companion directory smoke-<name>/ provides unit sources only to the first compile.
+  The linking compile must load their compiled units from the target output directory.
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -118,7 +120,10 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     Copy-Item $f (Join-Path $o "$n.pas")
     Push-Location $o
     $log = Join-Path $o "$n.log"
-    $ec = Limit 300 $log $Fpc ($opts + $xo + @('-Cn', "$n.pas"))
+    $compileOpts = $opts + $xo
+    $companion = Join-Path $PSScriptRoot "smoke-$n"
+    if (Test-Path -LiteralPath $companion -PathType Container) { $compileOpts += "-Fu$companion" }
+    $ec = Limit 300 $log $Fpc ($compileOpts + @('-Cn', "$n.pas"))
     $nc = if ($ec -eq 0) { 'ok' } else { 'FAIL' }
     $nl = '-'; $nr = '-'; $nd = ''
     if ($nc -eq 'ok') {

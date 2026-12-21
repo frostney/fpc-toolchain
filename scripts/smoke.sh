@@ -25,7 +25,8 @@
 # world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure, whatever
 # the target's class; with --emulators, the host's own target fails when its row is missing or did not run. A build
 # without the key, such as 3.2.4 for testsize, gets no row. Each check compile is stopped after 300 s, and each
-# program run here after 120 s.
+# program run here after 120 s. A companion directory smoke-<name>/ provides unit sources only to the first
+# compile. The linking compile must load their compiled units from the target output directory.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -84,9 +85,11 @@ check_row() {
   local n=$1 f="$here/smoke-$1.pas" nc nl nr=- nd='' nexe ntxt xo
   xo=$(sed -n '1s/^{ %OPT=\(.*\) }$/\1/p' "$f")
   cp "$f" "$d/$n.pas"
+  local compile_opts=("${opts[@]}")
+  if [ -d "$here/smoke-$n" ]; then compile_opts+=("-Fu$here/smoke-$n"); fi
   # $xo is a list of options: split it on purpose
   # shellcheck disable=SC2086
-  if (cd "$d" && limit 300 $fpc "${opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then nc=ok; else nc=FAIL$?; fi
+  if (cd "$d" && limit 300 $fpc "${compile_opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then nc=ok; else nc=FAIL$?; fi
   nl=-
   if [ "$nc" = ok ]; then
     # shellcheck disable=SC2086
