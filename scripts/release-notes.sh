@@ -21,10 +21,16 @@ if [ -n "${WASM_EXNREF_TARGETS:-}" ]; then
   wasi="$wasi
 \`$WASM_EXNREF_TARGETS\` also ships native WebAssembly exception (\`exnref\`) units, selected with \`-CTwasmexceptions\`."
 fi
+upgrade=
+if [ -f "$vdir/releases/$tag.md" ]; then
+  upgrade="
+$(cat "$vdir/releases/$tag.md")
+"
+fi
 cat <<NOTES
 FPC $id (\`fpc -iW\`) for Linux, macOS and Windows, with every cross compiler each host can build from free tools.
 Targets per host: [MATRIX.md](https://github.com/$TOOLCHAIN_REPO/blob/$tag/versions/$FPC_VERSION/MATRIX.md).
-
+$upgrade
 Built from FPC \`$FPC_SOURCE_COMMIT\` with $n patches (\`versions/$FPC_VERSION/patches/\`). The \`-source\` archive is
 the complete source; \`binutils-2.42.tar.xz\` is the source of the GNU binutils in each host archive.$wasi
 

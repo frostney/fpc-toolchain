@@ -22,8 +22,13 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
-The patches are carried here only. None is reported or sent to FPC upstream, so a fix stays a patch in
-`versions/<version>/patches/` for as long as the base needs it.
+We carry our patches here only and keep them out of upstream submissions. A fix stays in
+`versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
+
+See [custom attributes](versions/3.3.1/patches/README.md#custom-attributes) for the PPU format change in 3.3.1+18.
+For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
+`scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
+notes. If the tag changes, rename the note and update its links to point to the new tag.
 
 For 3.2.4 final: point `FPC_SOURCE_COMMIT` at the `release_3_2_4` tag, drop the patches the final contains, set
 `FPC_UPSTREAM_MINORPATCH=` and tag `3.2.4-b1`.
@@ -212,7 +217,9 @@ Notes:
   `scripts/smoke-<name>.pas` is also built for the targets in its `SMOKE_<NAME>` (`toolchain.conf`), with the
   options of its `{ %OPT=... }` first line, wherever their hello world links, and run wherever their hello world
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
-  run after 120 s, so a compiler or program that never finishes fails its row. 3.3.1 has fifteen: `nestinl` (aarch64
+  run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
+  `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
+  3.3.1 has sixteen: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -240,8 +247,10 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57); and `errnostr` (aarch64 and x86_64 macOS), `StrError` and `SysErrorMessage` of `EILSEQ` returning
-  `Illegal byte sequence` (patch 0166, issue #64).
+  #57). The last two checks are `errnostr` (aarch64 and x86_64 macOS) and `attr` (all six hosts, i386 Linux and Win32).
+  `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
+  issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
+  raw argument table (patches 0167 and 0168).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

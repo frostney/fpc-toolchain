@@ -307,8 +307,29 @@ where GocciaScript printed it (issue #64). The other messages of the table keep 
 macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
 `tests/test/units/sysutils/tsyserrmsg1.pp` checks both functions on Darwin targets, and the smoke row
 `<target>:errnostr` (`SMOKE_ERRNOSTR`) runs the same check on aarch64 and x86_64 macOS.
-`toolchain.conf` pins the resulting tree
-(`FPC_EXPECT_TREE`), so the build fails if the base or the series drifts.
+
+## Custom attributes
+
+0167 backports upstream commit 774c9f87dc ([FPC !1745](https://gitlab.com/freepascal.org/fpc/source/-/merge_requests/1745)).
+Generic types now carry their declaration's attributes into each specialization, including when a consumer
+loads the generic from a compiled unit. The first specialization still determines which fields have RTTI.
+
+**Rebuild your project and dependencies in a clean unit output directory** when switching between PPU
+long versions 34 and 35. Neither compiler can load units built with the other format. Patch 0167 introduces
+version 35 to store the attribute constructor call. The first published build with this change is 3.3.1+18.
+Local builds that include 0167 use version 35 even when `fpc -iW` reports `3.3.1+0`.
+
+0168 fixes internal error `200706094` when an attribute constructor takes a `QWord` above `High(Int64)`.
+The compiler now writes the argument's bits directly, as it does for typed constants. The constructor and
+the raw argument table both receive the full value.
+
+`tcustomattr51` and `tcustomattr52` cover specialization across units. `tcustomattr53` checks the signed boundary,
+the largest decimal literal and `High(QWord)`. The `<target>:attr` smoke check combines both fixes on a generic record.
+
+## Updating the series
+
+`FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
+The build fails if the base or the series drifts.
 
 To take a new series from a branch built on the same base:
 
