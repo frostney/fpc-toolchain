@@ -27,7 +27,8 @@ We carry our patches here only and keep them out of upstream submissions. A fix 
 
 See [custom attributes](versions/3.3.1/patches/README.md#custom-attributes) for the PPU format change in 3.3.1+18.
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
-`scripts/release-notes.sh` includes that text only for the matching tag.
+`scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
+notes. If the tag changes, rename the note and update its links to point to the new tag.
 
 For 3.2.4 final: point `FPC_SOURCE_COMMIT` at the `release_3_2_4` tag, drop the patches the final contains, set
 `FPC_UPSTREAM_MINORPATCH=` and tag `3.2.4-b1`.

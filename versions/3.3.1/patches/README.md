@@ -314,9 +314,10 @@ macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
 Generic types now carry their declaration's attributes into each specialization, including when a consumer
 loads the generic from a compiled unit. The first specialization still determines which fields have RTTI.
 
-**Rebuild your project and dependencies in a clean unit output directory** when switching between
-3.3.1+17 or earlier and 3.3.1+18 or later. The PPU long version changes from 34 to 35 to store the
-attribute constructor call. Neither compiler can load units built with the other format.
+**Rebuild your project and dependencies in a clean unit output directory** when switching between PPU
+long versions 34 and 35. Neither compiler can load units built with the other format. Patch 0167 introduces
+version 35 to store the attribute constructor call. The first published build with this change is 3.3.1+18.
+Local builds that include 0167 use version 35 even when `fpc -iW` reports `3.3.1+0`.
 
 0168 fixes internal error `200706094` when an attribute constructor takes a `QWord` above `High(Int64)`.
 The compiler now writes the argument's bits directly, as it does for typed constants. The constructor and
