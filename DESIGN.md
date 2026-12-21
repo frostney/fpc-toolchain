@@ -246,10 +246,10 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57); and `errnostr` (aarch64 and x86_64 macOS), `StrError` and `SysErrorMessage` of `EILSEQ` returning
-  `Illegal byte sequence` (patch 0166, issue #64).
-  The `attr` check specializes a generic from `attrtypes.ppu` on all six 3.3.1 hosts plus i386 Linux and Win32.
-  It reads `High(QWord)` from the attribute and its raw argument table (patches 0167 and 0168).
+  #57). The last two checks are `errnostr` (aarch64 and x86_64 macOS) and `attr` (all six hosts, i386 Linux and Win32).
+  `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
+  issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
+  raw argument table (patches 0167 and 0168).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

@@ -1,7 +1,7 @@
 { %OPT=-O2 -Cr }
 { smoke-attr.pas: the smoke row <target>:attr (SMOKE_ATTR in toolchain.conf). Specialize a generic record
   from another unit (0167) and check High(QWord) in the constructor and raw arguments (0168).
-  Use -O2 -Cr to catch range errors in optimized code at the unsigned boundary. Prints "attr ok". }
+  Run optimized code with range checking enabled (-O2 -Cr). Prints "attr ok". }
 {$mode delphi}
 program attr;
 

@@ -122,7 +122,10 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $log = Join-Path $o "$n.log"
     $compileOpts = $opts + $xo
     $companion = Join-Path $PSScriptRoot "smoke-$n"
-    if (Test-Path -LiteralPath $companion -PathType Container) { $compileOpts += "-Fu$companion" }
+    if (Test-Path -LiteralPath $companion -PathType Container) {
+      # Rebuild the companion even when -Out still holds a PPU from a previous run.
+      $compileOpts += @('-B', "-Fu$companion")
+    }
     $ec = Limit 300 $log $Fpc ($compileOpts + @('-Cn', "$n.pas"))
     $nc = if ($ec -eq 0) { 'ok' } else { 'FAIL' }
     $nl = '-'; $nr = '-'; $nd = ''
