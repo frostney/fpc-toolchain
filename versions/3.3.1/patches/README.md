@@ -344,6 +344,24 @@ at 100000 started its product at 1410065408 instead of 10000000000 at `-O3` (iss
 `tests/test/opt/tmul32to64cse1.pp` covers both, and the smoke row `<target>:mul32to64` (`SMOKE_MUL32TO64`) runs the
 same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Linux and Windows.
 
+## Strength reduction of for loops
+
+From `-O3`, `dostrengthreductiontest` in `compiler/optloop.pas` replaces `I * M` and `A[I]` in a `for` loop by a value
+that steps with the counter.
+
+0171 puts the start value of the loop in a temp before it computes the first product. The product had a copy of the
+start expression, which the loop then evaluated a second time: `for I := Next to N` called `Next` twice and ran from
+the second result (issue #79). The two array cases of the routine already used a temp.
+
+0172 leaves an array index alone where range checks are on, and a product where overflow checks are on, since the
+stepping value has no check. Under `{$R+}` a loop over a static array whose element size is not a power of two read
+past the end; under `{$Q+}` a product wrapped without an error, and a loop that never ran, or that had a `continue`,
+could stop with runtime error 215 for a value it never used. `A[X + I]` already had the range test. The nodes the
+routine creates now take the switches of the expression they replace, not those at the end of the routine (issue #80).
+
+`tests/test/opt/tstrength1.pp` covers 0171 and `tstrength2.pp` covers 0172. The smoke row `<target>:strength`
+(`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
