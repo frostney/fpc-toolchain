@@ -334,8 +334,8 @@ operands of `Int64(A) * B`, which then has the same operands as `LongInt(A * B)`
 From `-O2`, CSE used one product for both, and from `-O3` strength reduction kept one temp for both. On aarch64
 `Int64(A) * B + LongInt(A * B)` became twice the 64-bit product, or the assembler refused the instruction
 (`add x0,w0,w0,sxtw`, `add w1,x23,#2`); on arm the compiler stopped with internal error 2005090901; on i386 it
-stopped at an `adc` without a second operand. An array index is such a 64-bit product, so `Bytes[I * 6]` beside
-`I * 6 + 2` in a loop was enough. x86_64 keeps the extensions and was not affected (issue #77).
+stopped at an `adc` without a second operand. An array index on aarch64 is such a 64-bit product, so there
+`Bytes[I * 6]` beside `I * 6 + 2` in a loop was enough. x86_64 keeps the extensions and was not affected (issue #77).
 
 0170 makes strength reduction (`compiler/optloop.pas`) convert the start value of the loop counter to the type of the
 product before it multiplies. For `Int64(I) * 100000` it multiplied in 32 bits on i386 and arm, so a loop that starts

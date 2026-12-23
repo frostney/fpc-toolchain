@@ -9,9 +9,9 @@ try_make_mul32to64 takes the 32 to 64 bit extensions off the operands of a
 i386, ...). The node then has the same operands as the 32-bit product of the
 same values and differs from it only in its result type, which docompare did
 not look at. CSE (-O2) and loop strength reduction (-O3) replaced one with
-the other: AArch64 got a wrong value or an instruction
-the assembler refuses, ARM internal error 2005090901 and i386 an adc without
-its second operand.
+the other: AArch64 got a wrong value or an instruction the assembler
+refuses, ARM internal error 2005090901 and i386 an adc without its second
+operand.
 ---
  compiler/nadd.pas                |   6 +-
  tests/test/opt/tmul32to64cse1.pp | 105 +++++++++++++++++++++++++++++++
