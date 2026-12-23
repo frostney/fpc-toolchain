@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 23 Dec 2026 23:05:19 +0000
+Subject: [PATCH] optloop: start a reduced product in the product's type
+
+Strength reduction of a 64-bit product of a loop counter computed the
+product's first value from the 32-bit start value of the counter, in 32 bits
+where the CPU's registers are that wide: on i386 at -O3 Int64(I) * 100000
+started at 1410065408 instead of 10000000000 for I = 100000.
+---
+ compiler/optloop.pas             | 5 +++--
+ tests/test/opt/tmul32to64cse1.pp | 2 ++
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 0abae56f..e6428793 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -527,7 +527,8 @@       treplaceinfo = record
+                           ccallparanode.create(ctemprefnode.create(tempnode),ccallparanode.create(taddnode(n).right.getcopy,nil))));
+ 
+                       addstatement(initcodestatements,tempnode);
+-                      nn:=currforloop.right.getcopy;
++                      { the product may be wider than the counter }
++                      nn:=ctypeconvnode.create_internal(currforloop.right.getcopy,n.resultdef);
+                       { If the calculation is not performed at the end
+                         it is needed to adjust the starting value }
+                       if not docalcatend then
+@@ -537,7 +538,7 @@       treplaceinfo = record
+                           else
+                             nt:=subn;
+                           nn:=caddnode.create_internal(nt,nn,
+-                             cordconstnode.create(1,nn.resultdef,false));
++                             cordconstnode.create(1,n.resultdef,false));
+                         end;
+                       addstatement(initcodestatements,cassignmentnode.create(ctemprefnode.create(tempnode),
+                           caddnode.create(muln,nn,
+diff --git a/tests/test/opt/tmul32to64cse1.pp b/tests/test/opt/tmul32to64cse1.pp
+index 50c7d1dc..a37b33d7 100644
+--- a/tests/test/opt/tmul32to64cse1.pp
++++ b/tests/test/opt/tmul32to64cse1.pp
+@@ -95,5 +95,7 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
+   Check(IndexLast(Bytes), 80, 7);
+   Check(LoopNarrowFirst(-7, -6), -2600000, 8);
+   Check(LoopWideFirst(-7, -6), -2600000, 9);
++  Check(LoopNarrowFirst(Big, Big), 11410065408, 10);
++  Check(LoopWideFirst(Big, Big), 11410065408, 11);
+   WriteLn('ok');
+ end.
