@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 23 Dec 2026 23:05:19 +0000
+Date: Wed, 23 Dec 2026 23:27:02 +0000
 Subject: [PATCH] nadd: a 64-bit product is not the 32-bit product of the same
  operands
 
@@ -9,13 +9,13 @@ try_make_mul32to64 takes the 32 to 64 bit extensions off the operands of a
 i386, ...). The node then has the same operands as the 32-bit product of the
 same values and differs from it only in its result type, which docompare did
 not look at. CSE (-O2) and loop strength reduction (-O3) replaced one with
-the other: AArch64 got a wrong value or an instruction the
-assembler refuses, ARM internal error 2005090901 and i386 an adc without its
-second operand.
+the other: AArch64 got a wrong value or an instruction
+the assembler refuses, ARM internal error 2005090901 and i386 an adc without
+its second operand.
 ---
- compiler/nadd.pas                |  6 +-
- tests/test/opt/tmul32to64cse1.pp | 99 ++++++++++++++++++++++++++++++++
- 2 files changed, 104 insertions(+), 1 deletion(-)
+ compiler/nadd.pas                |   6 +-
+ tests/test/opt/tmul32to64cse1.pp | 105 +++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+), 1 deletion(-)
  create mode 100644 tests/test/opt/tmul32to64cse1.pp
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
@@ -37,10 +37,10 @@ index 2e459956..5a1aced8 100644
  
 diff --git a/tests/test/opt/tmul32to64cse1.pp b/tests/test/opt/tmul32to64cse1.pp
 new file mode 100644
-index 00000000..50c7d1dc
+index 00000000..b1178c66
 --- /dev/null
 +++ b/tests/test/opt/tmul32to64cse1.pp
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,105 @@
 +{ %OPT=-O3 }
 +{ Where the CPU multiplies 32 by 32 bits to 64 (AArch64, ARM, i386, ...), a 64-bit
 +  product loses the extensions of its operands and then has the same operands as
@@ -83,6 +83,11 @@ index 00000000..50c7d1dc
 +function UnsignedWideFirst(A, B: LongWord): QWord; noinline;
 +begin
 +  Result := QWord(A) * B + LongWord(A * B);
++end;
++
++function UnsignedNarrowFirst(A, B: LongWord): QWord; noinline;
++begin
++  Result := LongWord(A * B) + QWord(A) * B;
 +end;
 +
 +{ the index is a 64-bit product, the parameter a 32-bit one }
@@ -138,5 +143,6 @@ index 00000000..50c7d1dc
 +  Check(IndexLast(Bytes), 80, 7);
 +  Check(LoopNarrowFirst(-7, -6), -2600000, 8);
 +  Check(LoopWideFirst(-7, -6), -2600000, 9);
++  Check(UnsignedNarrowFirst(Big, Big), 11410065408, 10);
 +  WriteLn('ok');
 +end.

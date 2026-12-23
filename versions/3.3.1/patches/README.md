@@ -338,8 +338,8 @@ stopped at an `adc` without a second operand. An array index is such a 64-bit pr
 `I * 6 + 2` in a loop was enough. x86_64 keeps the extensions and was not affected (issue #77).
 
 0170 makes strength reduction (`compiler/optloop.pas`) convert the start value of the loop counter to the type of the
-product before it multiplies. For `Int64(I) * 100000` it multiplied in 32 bits on i386, so a loop that starts at
-100000 started its product at 1410065408 instead of 10000000000 at `-O3` (issue #78).
+product before it multiplies. For `Int64(I) * 100000` it multiplied in 32 bits on i386 and arm, so a loop that starts
+at 100000 started its product at 1410065408 instead of 10000000000 at `-O3` (issue #78).
 
 `tests/test/opt/tmul32to64cse1.pp` covers both, and the smoke row `<target>:mul32to64` (`SMOKE_MUL32TO64`) runs the
 same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Linux and Windows.

@@ -1,16 +1,17 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 23 Dec 2026 23:05:19 +0000
+Date: Wed, 23 Dec 2026 23:27:02 +0000
 Subject: [PATCH] optloop: start a reduced product in the product's type
 
 Strength reduction of a 64-bit product of a loop counter computed the
 product's first value from the 32-bit start value of the counter, in 32 bits
-where the CPU's registers are that wide: on i386 at -O3 Int64(I) * 100000
-started at 1410065408 instead of 10000000000 for I = 100000.
+where the CPU's registers are that wide: on i386 and ARM at -O3
+Int64(I) * 100000 started at 1410065408 instead of 10000000000 for
+I = 100000.
 ---
- compiler/optloop.pas             | 5 +++--
- tests/test/opt/tmul32to64cse1.pp | 2 ++
- 2 files changed, 5 insertions(+), 2 deletions(-)
+ compiler/optloop.pas             |  5 +--
+ tests/test/opt/tmul32to64cse1.pp | 54 ++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
 index 0abae56f..e6428793 100644
@@ -36,14 +37,73 @@ index 0abae56f..e6428793 100644
                        addstatement(initcodestatements,cassignmentnode.create(ctemprefnode.create(tempnode),
                            caddnode.create(muln,nn,
 diff --git a/tests/test/opt/tmul32to64cse1.pp b/tests/test/opt/tmul32to64cse1.pp
-index 50c7d1dc..a37b33d7 100644
+index b1178c66..fac06aed 100644
 --- a/tests/test/opt/tmul32to64cse1.pp
 +++ b/tests/test/opt/tmul32to64cse1.pp
-@@ -95,5 +95,7 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
-   Check(IndexLast(Bytes), 80, 7);
+@@ -84,6 +84,52 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
+     Result := Result + Int64(I) * Big + Same(LongInt(I * Big));
+ end;
+ 
++function UnsignedLoopNarrowFirst(AFirst, ALast: LongWord): Int64; noinline;
++var
++  I: LongWord;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + LongWord(Same(LongInt(I * Big))) + Int64(QWord(I) * Big);
++end;
++
++function UnsignedLoopWideFirst(AFirst, ALast: LongWord): Int64; noinline;
++var
++  I: LongWord;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + Int64(QWord(I) * Big) + LongWord(Same(LongInt(I * Big)));
++end;
++
++{ a continue makes strength reduction step the product before the body, so it
++  starts from the counter's first value plus or minus one }
++function LoopDown(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst downto ALast do
++    begin
++      if Same(I) = 0 then
++        continue;
++      Result := Result + Int64(I) * Big;
++    end;
++end;
++
++function LoopUp(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    begin
++      if Same(I) = 0 then
++        continue;
++      Result := Result + Int64(I) * Big;
++    end;
++end;
++
+ var
+   Bytes: TBytes;
+   I: LongInt;
+@@ -101,5 +147,13 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
    Check(LoopNarrowFirst(-7, -6), -2600000, 8);
    Check(LoopWideFirst(-7, -6), -2600000, 9);
-+  Check(LoopNarrowFirst(Big, Big), 11410065408, 10);
-+  Check(LoopWideFirst(Big, Big), 11410065408, 11);
+   Check(UnsignedNarrowFirst(Big, Big), 11410065408, 10);
++  Check(LoopNarrowFirst(Big, Big), 11410065408, 11);
++  Check(LoopWideFirst(Big, Big), 11410065408, 12);
++  Check(UnsignedLoopNarrowFirst(Big, Big), 11410065408, 13);
++  Check(UnsignedLoopWideFirst(Big, Big), 11410065408, 14);
++  Check(LoopDown(Big, Big - 1), 19999900000, 15);
++  Check(LoopUp(Big, Big + 1), 20000100000, 16);
++  Check(LoopDown(High(LongInt), High(LongInt)), 214748364700000, 17);
++  Check(LoopUp(Low(LongInt), Low(LongInt)), -214748364800000, 18);
    WriteLn('ok');
  end.
