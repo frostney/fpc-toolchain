@@ -23,18 +23,18 @@ other than its own variables. So a getter gets none, and neither does a routine
 that only reads its parameter through its address, whose varstate looks the same
 as if the parameter was changed.
 ---
- compiler/ncal.pas              | 137 +++++++++++++++-
- tests/test/opt/tinlinepara1.pp | 284 +++++++++++++++++++++++++++++++++
- tests/test/opt/uinlinepara1.pp |  21 +++
- 3 files changed, 438 insertions(+), 4 deletions(-)
+ compiler/ncal.pas              | 145 ++++++++++++-
+ tests/test/opt/tinlinepara1.pp | 366 +++++++++++++++++++++++++++++++++
+ tests/test/opt/uinlinepara1.pp |  21 ++
+ 3 files changed, 528 insertions(+), 4 deletions(-)
  create mode 100644 tests/test/opt/tinlinepara1.pp
  create mode 100644 tests/test/opt/uinlinepara1.pp
 
 diff --git a/compiler/ncal.pas b/compiler/ncal.pas
-index 5c3143e1..0785eb18 100644
+index 5c3143e1..73764905 100644
 --- a/compiler/ncal.pas
 +++ b/compiler/ncal.pas
-@@ -5437,7 +5437,130 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5437,7 +5437,138 @@                    (methodpointer.resultdef.typ=recorddef)
        end;
  
  
@@ -63,8 +63,7 @@ index 5c3143e1..0785eb18 100644
 +              reference }
 +            if (tloadnode(n).symtableentry.typ in [localvarsym,paravarsym,staticvarsym]) and
 +               ((vsa_different_scope in tabstractvarsym(tloadnode(n).symtableentry).varsymaccess) or
-+                ((tloadnode(n).symtableentry.typ=paravarsym) and
-+                 (tparavarsym(tloadnode(n).symtableentry).varspez in [vs_var,vs_out,vs_constref]))) then
++                tloadnode(n).is_addr_param_load) then
 +              result:=fen_norecurse_true;
 +          else
 +            ;
@@ -128,6 +127,10 @@ index 5c3143e1..0785eb18 100644
 +    function maywriteargument(var n: tnode; arg: pointer): foreachnoderesult;
 +      begin
 +        result:=fen_false;
++        { the operations of a custom variant type are any code }
++        if assigned(n.resultdef) and
++           (n.resultdef.typ=variantdef) then
++          exit(fen_norecurse_true);
 +        case n.nodetype of
 +          assignn:
 +            if not writesonlyownvariable(tassignmentnode(n).left,tparavarsym(arg)) then
@@ -142,9 +145,14 @@ index 5c3143e1..0785eb18 100644
 +                in_ror_x,in_ror_x_y,in_rol_x,in_rol_x_y,in_sar_x_y,in_sar_x,in_bsf_x,in_bsr_x,
 +                in_popcnt_x,in_unaligned_x,in_aligned_x]) then
 +              result:=fen_norecurse_true;
++          typeconvn:
++            { a class may get its interface from a method }
++            if is_interface(ttypeconvnode(n).resultdef) and
++               not is_interface(ttypeconvnode(n).left.resultdef) then
++              result:=fen_norecurse_true;
 +          addn,muln,subn,divn,symdifn,modn,slashn,unaryminusn,unaryplusn,notn,
-+          andn,orn,xorn,shrn,shln,ltn,lten,gtn,gten,equaln,unequaln,inn,isn,
-+          loadn,subscriptn,vecn,derefn,addrn,typeconvn,rangen,setelementn,callparan,
++          andn,orn,xorn,shrn,shln,ltn,lten,gtn,gten,equaln,unequaln,inn,
++          loadn,subscriptn,vecn,derefn,addrn,rangen,setelementn,callparan,
 +          ordconstn,realconstn,pointerconstn,stringconstn,setconstn,niln,typen,
 +          loadvmtaddrn,
 +          blockn,statementn,ifn,casen,whilerepeatn,breakn,continuen,exitn,nothingn:
@@ -165,7 +173,7 @@ index 5c3143e1..0785eb18 100644
        begin
          { if it's an assignable call-by-reference parameter, we cannot pass a
            temp since then the modified valua will be lost }
-@@ -5451,12 +5574,16 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5451,12 +5582,16 @@                    (methodpointer.resultdef.typ=recorddef)
          { We don't need temps for parameters that are already temps, except if
            the passed temp could be put in a regvar while the parameter inside
            the routine cannot be (e.g., because its address is taken in the
@@ -185,7 +193,7 @@ index 5c3143e1..0785eb18 100644
            exit(false);
  
          { We need a temp if the passed value will not be in memory, while
-@@ -5497,7 +5624,9 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5497,7 +5632,9 @@                    (methodpointer.resultdef.typ=recorddef)
               (para.parasym.varstate in [vs_initialised,vs_declared,vs_read])) or
              ((para.parasym.varspez=vs_const) and
               not pushconstaddr)) and
@@ -198,10 +206,10 @@ index 5c3143e1..0785eb18 100644
          { Value parameters of which we know they are modified by definition
 diff --git a/tests/test/opt/tinlinepara1.pp b/tests/test/opt/tinlinepara1.pp
 new file mode 100644
-index 00000000..5571da7d
+index 00000000..d3436fbc
 --- /dev/null
 +++ b/tests/test/opt/tinlinepara1.pp
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,366 @@
 +{ %OPT=-O2 }
 +{ A value parameter of an inlined routine is a copy. The argument was used in
 +  its place although the routine changes the variable that it names. }
@@ -216,10 +224,25 @@ index 00000000..5571da7d
 +    X, Y: LongInt;
 +  end;
 +  PRec = ^TRec;
++  TBig = record
++    X, Y: LongInt;
++    Rest: array[0..15] of LongInt;
++  end;
 +  TDyn = array of LongInt;
 +  TObj = class
 +    Items: TDyn;
 +    Value: LongInt;
++  end;
++  IOther = interface
++    ['{5F0D5E0B-7C5A-4E43-9C3E-0D6C9B1A7E11}']
++  end;
++  { its interface queries and its getter change the target }
++  TAsks = class(TObject, IUnknown, IOther)
++    function QueryInterface(constref AIID: TGUID; out AObj): LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++    function _AddRef: LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++    function _Release: LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++    function GetOther: IOther;
++    property Other: IOther read GetOther implements IOther;
 +  end;
 +
 +var
@@ -242,6 +265,29 @@ index 00000000..5571da7d
 +      Halt(Code);
 +    end;
 +  Target^ := 1;
++end;
++
++function TAsks.QueryInterface(constref AIID: TGUID; out AObj): LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++begin
++  Change;
++  Pointer(AObj) := nil;
++  Result := LongInt($80004002);
++end;
++
++function TAsks._AddRef: LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++begin
++  Result := -1;
++end;
++
++function TAsks._Release: LongInt; {$ifdef windows}stdcall{$else}cdecl{$endif};
++begin
++  Result := -1;
++end;
++
++function TAsks.GetOther: IOther;
++begin
++  Change;
++  Result := nil;
 +end;
 +
 +procedure Show(AValue: LongInt); inline;
@@ -301,6 +347,40 @@ index 00000000..5571da7d
 +procedure ConstRefParameter(constref AValue: LongInt); noinline;
 +begin
 +  Show(AValue);
++end;
++
++procedure ShowBig(ABig: TBig); inline;
++begin
++  Change;
++  Check(ABig.Y);
++end;
++
++procedure ConstRecord(const ABig: TBig); noinline;
++begin
++  Show(ABig.Y);
++  ShowBig(ABig);
++end;
++
++function AfterIs(AValue: LongInt; const AIntf: IUnknown): LongInt; inline;
++begin
++  if AIntf is TObj then
++    Result := 0
++  else
++    Result := AValue;
++end;
++
++function AfterGetter(AValue: LongInt; AObj: TAsks): LongInt; inline;
++begin
++  if Assigned(IOther(AObj)) then
++    Result := 0
++  else
++    Result := AValue;
++end;
++
++procedure InterfaceQueries(AItems: PLongInt; AObj: TAsks; const AIntf: IUnknown); noinline;
++begin
++  Check(AfterIs(AItems[2], AIntf));
++  Check(AfterGetter(AItems[2], AObj));
 +end;
 +
 +procedure VarRecord(var ARec: TRec); noinline;
@@ -451,7 +531,9 @@ index 00000000..5571da7d
 +  Items: array[0..3] of LongInt;
 +  Dyn: TDyn;
 +  Rec: TRec;
++  Big: TBig;
 +  Obj: TObj;
++  Asks: TAsks;
 +
 +begin
 +  Target := @Items[2];
@@ -483,6 +565,14 @@ index 00000000..5571da7d
 +  Target := @Items[3];
 +  ParameterChanged(1);
 +  SameArgument(1);
++  Target := @Big.Y;
++  Target^ := 1;
++  ConstRecord(Big);
++  Asks := TAsks.Create;
++  Target := @Items[2];
++  Target^ := 1;
++  InterfaceQueries(@Items[0], Asks, Asks);
++  Asks.Free;
 +  Obj.Free;
 +  WriteLn('ok');
 +end.

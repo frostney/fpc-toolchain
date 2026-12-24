@@ -419,9 +419,9 @@ These came up while random programs were compared at `-O1` to `-O4` for the two 
   writes in a register and writes it back after every assignment. `Inc` and `Dec` of it changed the register only: after
   `R.F := I * S; Inc(R.F, S)` in a loop, memory had the value of the assignment (issue #92).
 
-`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tnotconst1.pp`, `tmovmov1.pp` and `tloopstore2.pp` cover them. The
-smoke row `<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all five at `-O3` on all six hosts, i386 Linux and
-Windows, and arm Linux.
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tlealea2.pp` (i386 needs `-O4`), `tnotconst1.pp`, `tmovmov1.pp` and
+`tloopstore2.pp` cover them. The smoke row `<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all five at `-O3` on
+all six hosts, i386 Linux and Windows, and arm Linux.
 
 ## Updating the series
 

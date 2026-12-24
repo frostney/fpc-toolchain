@@ -13,8 +13,10 @@ second LEA and dropped the load that fills it.
 ---
  compiler/x86/aoptx86.pas   | 26 +++++++++--------
  tests/test/opt/tlealea1.pp | 58 ++++++++++++++++++++++++++++++++++++++
- 2 files changed, 72 insertions(+), 12 deletions(-)
+ tests/test/opt/tlealea2.pp |  4 +++
+ 3 files changed, 76 insertions(+), 12 deletions(-)
  create mode 100644 tests/test/opt/tlealea1.pp
+ create mode 100644 tests/test/opt/tlealea2.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
 index 2fdc9b7b..41860168 100644
@@ -124,3 +126,13 @@ index 00000000..ea9c37a4
 +  Check(R, 232, 2);
 +  WriteLn('ok');
 +end.
+diff --git a/tests/test/opt/tlealea2.pp b/tests/test/opt/tlealea2.pp
+new file mode 100644
+index 00000000..676910eb
+--- /dev/null
++++ b/tests/test/opt/tlealea2.pp
+@@ -0,0 +1,4 @@
++{ %OPT=-O4 }
++{ %CPU=i386 }
++{ tlealea1 at the level where i386 dropped the load. }
++{$i tlealea1.pp}
