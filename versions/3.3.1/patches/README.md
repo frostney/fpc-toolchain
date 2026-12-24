@@ -456,6 +456,13 @@ Review of these found two more, at every level from `-O1` on and on every CPU:
 `tloopstore2.pp`, `tfuncretalias1.pp` and `tests/test/tmoperator14.pp` cover them. The smoke row `<target>:optvalue`
 (`SMOKE_OPTVALUE`) runs checks of all seven at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
 
+0202, `_optimize_loop_stores` in `compiler/optloop.pas`, is another fix for 0085. The element is loaded into its register
+only if the loop's condition holds, because a loop that does not run may not read it. Where the condition reads that
+element too, both the test that guards the load and the loop's own read the register, before anything was in it.
+`while (FCount > 0) and (FItems[FCount - 1] = X) do Dec(FCount)` stopped too early, ran on or raised a range check error
+(issue #115). The guard reads the element itself now, and the loop is behind the guard as well. The pass runs on x86_64
+only. `tests/test/opt/tloopstore3.pp` and three checks in the `optvalue` row cover it.
+
 ## Peephole rules and 64-bit operations that random programs found wrong
 
 The same comparison of random programs, now also with the peephole optimizer switched off, on x86_64, i386, aarch64 and

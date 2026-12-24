@@ -7,7 +7,9 @@
   lost, or the write was (checks 11 and 12; patch 0184, issue 90). On x86_64 an Inc of a field that the loop had just
   set did not reach memory (check 13; patch 0185, issue 92). A function wrote its result over an argument that is the
   assigned variable under another name (check 14; patch 0186, issue 94). A variable with an Initialize operator in an
-  inlined routine kept its value from one call to the next (check 15; patch 0187, issue 95). Prints "optvalue ok". }
+  inlined routine kept its value from one call to the next (check 15; patch 0187, issue 95). On x86_64 a while loop that
+  counts a field down tested the register for that field before it was loaded (checks 16 to 18; patch 0202, issue 115).
+  Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
 
@@ -23,6 +25,11 @@ type
   TCounter = record
     Count: LongInt;
     class operator Initialize(var ACounter: TCounter);
+  end;
+  TStack = class
+    Scopes: TDyn;
+    Count: LongInt;
+    procedure Drop(AScope: LongInt);
   end;
 
 var
@@ -237,6 +244,31 @@ begin
     Check(CountOne, 1, 15);
 end;
 
+procedure TStack.Drop(AScope: LongInt);
+begin
+  while (Count > 0) and (Scopes[Count - 1] = AScope) do
+    Count := Count - 1;
+end;
+
+procedure CountDown; noinline;
+var
+  Stack: TStack;
+  I: LongInt;
+begin
+  Stack := TStack.Create;
+  Stack.Drop(1);
+  Check(Stack.Count, 0, 16);
+  SetLength(Stack.Scopes, 6);
+  for I := 3 to 5 do
+    Stack.Scopes[I] := 1;
+  Stack.Count := 6;
+  Stack.Drop(1);
+  Check(Stack.Count, 3, 17);
+  Stack.Drop(1);
+  Check(Stack.Count, 3, 18);
+  Stack.Free;
+end;
+
 var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
@@ -272,5 +304,6 @@ begin
   Check(Pair.Sum, 42, 13);
   ResultOverArgument;
   InitializedAtEveryCall;
+  CountDown;
   WriteLn('optvalue ok');
 end.
