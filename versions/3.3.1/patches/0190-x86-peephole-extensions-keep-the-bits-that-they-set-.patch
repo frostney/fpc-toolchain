@@ -13,13 +13,13 @@ redundant if that half is zero already, and a load of 32 bits that goes to a
 64-bit register stays one of 32 bits: it read the 32 bits behind them too.
 So does a MOV or LEA of a 32-bit register to itself, unless that half is zero.
 ---
- compiler/x86/aoptx86.pas    | 221 +++++++++++++++++++++++++++++++++---
- tests/test/opt/tpeepext1.pp |  34 ++++++
- 2 files changed, 241 insertions(+), 14 deletions(-)
+ compiler/x86/aoptx86.pas    | 240 +++++++++++++++++++++++++++++++++---
+ tests/test/opt/tpeepext1.pp |  34 +++++
+ 2 files changed, 259 insertions(+), 15 deletions(-)
  create mode 100644 tests/test/opt/tpeepext1.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index d5674e3fc7..89e238f271 100644
+index d5674e3fc7..8026f4c515 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -163,6 +163,9 @@       TX86AsmOptimizer = class(TAsmOptimizer)
@@ -32,7 +32,18 @@ index d5674e3fc7..89e238f271 100644
  
          { If p is to be deleted and a reference from it has been loaded into hp1, make
            sure register tracking and symbol reference counts have been corrected.
-@@ -3473,7 +3476,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -1060,6 +1063,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     exit;
+                   end;
+                 if (Ch_NoReadIfEqualRegs in Ch) and (p.ops=2) and
++{$ifdef x86_64}
++                   { "movl %reg,%reg" clears the upper half of the register that it reads }
++                   not((p.opcode=A_MOV) and (p.opsize=S_L)) and
++{$endif x86_64}
+                    (p.oper[0]^.typ=top_reg) and (p.oper[1]^.typ=top_reg) and
+                    (p.oper[0]^.reg=p.oper[1]^.reg) then
+                   exit;
+@@ -3473,7 +3480,13 @@       TJumpTrackingItem = class(TLinkedListItem)
                          "mov %reg,%reg" that doesn't get removed in Pass 2
                          otherwise, so deal with it here (also do something
                          similar with lea (%reg),%reg}
@@ -47,7 +58,7 @@ index d5674e3fc7..89e238f271 100644
                          begin
                            DebugMsg(SPeepholeOptimization + 'Mov2Nop 1a done', hp2);
  
-@@ -3542,6 +3551,51 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -3542,6 +3555,51 @@       TJumpTrackingItem = class(TLinkedListItem)
        end;
  
  
@@ -99,7 +110,7 @@ index d5674e3fc7..89e238f271 100644
      function TX86AsmOptimizer.OptPass1MOV(var p : tai) : boolean;
      var
        hp1, hp2, hp3, hp4, last_hp1: tai;
-@@ -3670,6 +3724,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -3670,6 +3728,13 @@       TJumpTrackingItem = class(TLinkedListItem)
          if MatchOperand(taicpu(p).oper[0]^,taicpu(p).oper[1]^)
          then
            begin
@@ -113,7 +124,7 @@ index d5674e3fc7..89e238f271 100644
              DebugMsg(SPeepholeOptimization + 'Mov2Nop 1 done',p);
              { take care of the register (de)allocs following p }
              RemoveCurrentP(p);
-@@ -4118,6 +4179,11 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -4118,6 +4183,11 @@       TJumpTrackingItem = class(TLinkedListItem)
                                    setsubreg(taicpu(hp1).oper[1]^.reg, R_SUBD);
                                  end
                                else
@@ -125,7 +136,36 @@ index d5674e3fc7..89e238f271 100644
                                  begin
                                    GetNextInstruction_p := GetNextInstruction(hp1, hp2);
                                    DebugMsg(SPeepholeOptimization + 'Mov2Nop 4 done',hp1);
-@@ -4658,7 +4724,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -4489,7 +4559,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     begin
+                       if RegInOp(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[0]^) then
+                         begin
+-                          if (taicpu(hp1).oper[0]^.typ = top_reg) then
++                          if (taicpu(hp1).oper[0]^.typ = top_reg)
++{$ifdef x86_64}
++                            { "movl %eax,%eax" stays if it clears the upper half
++                              of %rax; it reads all 32 bits of p's register }
++                            and ((taicpu(hp1).opcode <> A_MOV) or
++                              ((taicpu(hp1).opsize = S_L) and (taicpu(p).opsize in [S_L, S_Q])))
++{$endif x86_64}
++                            then
+                             case taicpu(p).oper[0]^.typ of
+                               top_const:
+                                 { We have something like:
+@@ -4522,6 +4599,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                         taicpu(p).opsize := S_L;
+                                       end;
+ {$ifdef x86_64}
++                                    S_L:
++                                      begin
++                                        taicpu(p).oper[0]^.val := taicpu(p).oper[0]^.val and $FFFFFFFF;
++                                        setsubreg(taicpu(p).oper[1]^.reg, R_SUBD);
++                                        taicpu(p).opsize := S_L;
++                                      end;
+                                     S_BQ:
+                                       begin
+                                         convert_mov_value(A_MOVSX, $FF);
+@@ -4658,7 +4741,13 @@       TJumpTrackingItem = class(TLinkedListItem)
                                    ) then
  {$endif x86_64}
                                    begin
@@ -140,7 +180,7 @@ index d5674e3fc7..89e238f271 100644
                                      DebugMsg(SPeepholeOptimization + 'MovMov2Mov 5 done', hp1);
                                      RemoveCurrentP(p);
                                      Result := True;
-@@ -4703,6 +4775,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -4703,6 +4792,15 @@       TJumpTrackingItem = class(TLinkedListItem)
                                          AllocRegBetween(taicpu(p).oper[0]^.ref^.index, p, hp1, UsedRegs);
  
                                        taicpu(hp1).loadref(0, taicpu(p).oper[0]^.ref^);
@@ -156,7 +196,7 @@ index d5674e3fc7..89e238f271 100644
  
                                        if Assigned(taicpu(p).oper[0]^.ref^.symbol) then
                                          taicpu(p).oper[0]^.ref^.symbol.decrefs;
-@@ -5110,7 +5191,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5110,7 +5208,14 @@       TJumpTrackingItem = class(TLinkedListItem)
                        { not for "mov (reg2),reg2; mov reg2,(reg2)": the second
                          one writes to the address that the first one loaded }
                        ((taicpu(p).oper[0]^.typ<>top_ref) or
@@ -172,7 +212,7 @@ index d5674e3fc7..89e238f271 100644
                        { Removes the second statement from
                          mov reg1, mem1/reg2
                          mov mem1/reg2, reg1 }
-@@ -5369,7 +5457,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5369,7 +5474,13 @@       TJumpTrackingItem = class(TLinkedListItem)
                                }
                                p_SourceReg := taicpu(p).oper[0]^.reg; { Saves on a handful of pointer dereferences }
                                RegName1 := debug_regname(taicpu(hp2).oper[0]^.reg);
@@ -187,7 +227,7 @@ index d5674e3fc7..89e238f271 100644
                                  begin
                                    { %reg = y - remove hp2 completely (doing it here instead of relying on
                                      the "mov %reg,%reg" optimisation might cut down on a pass iteration) }
-@@ -5621,7 +5715,33 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5621,7 +5732,33 @@       TJumpTrackingItem = class(TLinkedListItem)
  
                          { Keep the first instruction as mov if ### is a constant }
                          if taicpu(p).oper[0]^.typ = top_const then
@@ -222,7 +262,7 @@ index d5674e3fc7..89e238f271 100644
                          else
                            begin
                              taicpu(p).opcode := taicpu(hp2).opcode;
-@@ -7167,7 +7287,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -7167,7 +7304,12 @@       TJumpTrackingItem = class(TLinkedListItem)
            begin
              if (taicpu(p).oper[0]^.ref^.offset = 0) then
                begin
@@ -236,7 +276,7 @@ index d5674e3fc7..89e238f271 100644
                    begin
                      taicpu(p).opcode := A_MOV;
                      taicpu(p).loadreg(0, taicpu(p).oper[0]^.ref^.base);
-@@ -12426,7 +12551,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12426,7 +12568,7 @@       TJumpTrackingItem = class(TLinkedListItem)
  
          { Data flow analysis }
          TestValMin, TestValMax, TestValSignedMax: TCgInt;
@@ -245,7 +285,7 @@ index d5674e3fc7..89e238f271 100644
          ShiftDownOverflow, UpperSignedOverflow, UpperUnsignedOverflow, LowerSignedOverflow, LowerUnsignedOverflow: Boolean;
  
          function CheckOverflowConditions: Boolean;
-@@ -12460,6 +12585,20 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12460,6 +12602,20 @@       TJumpTrackingItem = class(TLinkedListItem)
                end;
            end;
  
@@ -266,7 +306,7 @@ index d5674e3fc7..89e238f271 100644
          function AdjustInitialLoadAndSize: Boolean;
            begin
              Result := False;
-@@ -12516,7 +12655,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12516,7 +12672,7 @@       TJumpTrackingItem = class(TLinkedListItem)
                          ;
                      end;
                    end
@@ -275,7 +315,7 @@ index d5674e3fc7..89e238f271 100644
                    begin
                      { If we have something like:
                          movzbl (oper),%regd
-@@ -12524,7 +12663,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12524,7 +12680,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                          movzbl %regb, %regd
  
                        We can reduce the register size to the input of the final
@@ -285,7 +325,7 @@ index d5674e3fc7..89e238f271 100644
                      }
                      if (taicpu(p).opsize in [S_BW, S_BL]) and
                        (taicpu(hp1).opsize in [S_BW, S_BL{$ifdef x86_64}, S_BQ{$endif x86_64}]) then
-@@ -12564,6 +12704,18 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12564,6 +12721,18 @@       TJumpTrackingItem = class(TLinkedListItem)
                end;
            end;
  
@@ -304,13 +344,13 @@ index d5674e3fc7..89e238f271 100644
          procedure AdjustFinalLoad;
            begin
              if not LowerUnsignedOverflow then
-@@ -12595,7 +12747,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12595,7 +12764,12 @@       TJumpTrackingItem = class(TLinkedListItem)
                              hp1_removed := True;
                            end;
                        end
 -                    else
-+                    { The register can hold more than the byte or word that the
-+                      final MOVZX reads }
++                    { Only if the register holds no more than the byte or word that
++                      the final MOVZX reads }
 +                    else if (taicpu(hp1).opsize = S_L) or
 +                      (MinSize = S_B) or
 +                      (not ShiftDownOverflow and (TryShiftDown = S_B)) or
@@ -318,7 +358,7 @@ index d5674e3fc7..89e238f271 100644
                        begin
                          DebugMsg(SPeepholeOptimization + 'Movzx2Mov 2', hp1);
                          taicpu(hp1).opcode := A_MOV;
-@@ -12636,6 +12793,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12636,6 +12810,12 @@       TJumpTrackingItem = class(TLinkedListItem)
            begin
              Result := False;
  
@@ -331,7 +371,7 @@ index d5674e3fc7..89e238f271 100644
              { The objective here is to try to find a combination that
                removes one of the MOV/Z instructions. }
  
-@@ -12744,10 +12907,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12744,10 +12924,10 @@       TJumpTrackingItem = class(TLinkedListItem)
                        RegLoadedWithNewValue(ThisReg, hp2)
                      );
  
@@ -344,7 +384,7 @@ index d5674e3fc7..89e238f271 100644
                        begin
                          TargetSize := S_L;
                          TargetSubReg := R_SUBD;
-@@ -12798,7 +12961,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12798,7 +12978,7 @@       TJumpTrackingItem = class(TLinkedListItem)
                    end
                  else
                    begin
@@ -353,7 +393,7 @@ index d5674e3fc7..89e238f271 100644
                        begin
                          { Since the register is in use, we have to force it to
                            MaxSize otherwise part of it may become undefined later on }
-@@ -13030,6 +13193,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -13030,6 +13210,7 @@       TJumpTrackingItem = class(TLinkedListItem)
          RegChanged := False;
          BitwiseOnly := True;
          OrXorUsed := False;
@@ -361,7 +401,7 @@ index d5674e3fc7..89e238f271 100644
          UpperSignedOverflow := False;
          LowerSignedOverflow := False;
          UpperUnsignedOverflow := False;
-@@ -13104,6 +13268,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -13104,6 +13285,15 @@       TJumpTrackingItem = class(TLinkedListItem)
                          (taicpu(hp1).oper[0]^.val >= SignedLowerLimitBottom)
                        )
                      ) or
@@ -377,7 +417,7 @@ index d5674e3fc7..89e238f271 100644
                      (
                        { A signed condition reads SF/OF, which the narrowed
                          comparison computes from the smaller operand size, so the
-@@ -13490,7 +13663,11 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -13490,7 +13680,11 @@       TJumpTrackingItem = class(TLinkedListItem)
                A_MOVSX{$ifdef x86_64}, A_MOVSXD{$endif x86_64}:
                  begin
                    { If there are no instructions in between, then we might be able to make a saving }
@@ -390,7 +430,7 @@ index d5674e3fc7..89e238f271 100644
                      Break;
  
                    { We have something like:
-@@ -13557,6 +13734,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -13557,6 +13751,13 @@       TJumpTrackingItem = class(TLinkedListItem)
                    if UpperUnsignedOverflow or (taicpu(hp1).oper[0]^.typ <> top_reg) then
                      Break;
  
@@ -404,7 +444,7 @@ index d5674e3fc7..89e238f271 100644
                    if (InstrMax = -1) then
                      begin
                        if SuperRegistersEqual(taicpu(hp1).oper[0]^.reg, ThisReg) then
-@@ -13623,6 +13807,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -13623,6 +13824,15 @@       TJumpTrackingItem = class(TLinkedListItem)
                  Break;
              end;
  

@@ -14,18 +14,18 @@ Subject: [PATCH] x86 peephole: five rules check a later instruction
   second TEST went too although another jump reads its flags.
 
 The test has 29 functions of random programs that these and the three patches
-before got wrong, and four more for the extensions.
+before got wrong, and five more for the extensions.
 ---
  compiler/x86/aoptx86.pas     |  34 +-
- tests/test/opt/tpeeprand1.pp | 758 +++++++++++++++++++++++++++++++++++
- 2 files changed, 788 insertions(+), 4 deletions(-)
+ tests/test/opt/tpeeprand1.pp | 788 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 818 insertions(+), 4 deletions(-)
  create mode 100644 tests/test/opt/tpeeprand1.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 89e238f271..84d20fbdea 100644
+index 8026f4c515..2ff5404113 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
-@@ -2177,6 +2177,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -2181,6 +2181,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                    if (
                      { xor %reg,%reg etc. is classed as a new value }
                      (([Ch_NoReadIfEqualRegs]*Ch)<>[]) and
@@ -35,7 +35,7 @@ index 89e238f271..84d20fbdea 100644
                      MatchOpType(p, top_reg, top_reg) and
                      (p.oper[0]^.reg = p.oper[1]^.reg) and
                      Reg1WriteOverwritesReg2Entirely(p.oper[1]^.reg,reg)
-@@ -4431,7 +4434,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -4435,7 +4438,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                                 (Taicpu(hp1).oper[0]^.ref^.index<>Taicpu(p).oper[1]^.reg)
                                )
                               ) and
@@ -46,7 +46,7 @@ index 89e238f271..84d20fbdea 100644
                               { mov ref,reg1
                                 lea (reg1,reg2),reg2
  
-@@ -5013,7 +5018,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5030,7 +5035,7 @@       TJumpTrackingItem = class(TLinkedListItem)
                          movl %reg1,%reg2
                          ...
                          movl x(%reg1),%reg1  (If something other than %reg1 is written to, DeepMOVOpt would have caught it)
@@ -55,7 +55,7 @@ index 89e238f271..84d20fbdea 100644
                          movl x(%reg2),%regX  (%regX can be %reg2 or something else)
                        To:
                          movl %reg1,%reg2 (if %regX = %reg2, then remove this instruction)
-@@ -5046,7 +5051,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5063,7 +5068,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                                SourceRef.index := p_SourceReg;
  
                              { RefsEqual also checks to ensure both references are non-volatile }
@@ -66,7 +66,7 @@ index 89e238f271..84d20fbdea 100644
                                begin
                                  taicpu(hp2).loadreg(0, p_SourceReg);
  
-@@ -6639,6 +6646,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -6656,6 +6663,7 @@       TJumpTrackingItem = class(TLinkedListItem)
          hp1, p_label, p_dist, hp1_dist, hp1_last: tai;
          JumpLabel, JumpLabel_dist: TAsmLabel;
          FirstValue, SecondValue: TCGInt;
@@ -74,7 +74,7 @@ index 89e238f271..84d20fbdea 100644
  
          function OptimizeJump(var InputP: tai): Boolean;
            var
-@@ -6868,9 +6876,23 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -6885,9 +6893,23 @@       TJumpTrackingItem = class(TLinkedListItem)
                              if IsJumpToLabel(taicpu(hp1_dist)) then
                                TAsmLabel(taicpu(hp1_dist).oper[0]^.ref^.symbol).DecRefs;
  
@@ -98,7 +98,7 @@ index 89e238f271..84d20fbdea 100644
                            end
                          else if condition_in(inverse_cond(taicpu(hp1).condition), taicpu(hp1_dist).condition) then
                            begin
-@@ -7626,6 +7648,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -7643,6 +7665,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                            (taicpu(p).oper[0]^.ref^.index = NR_NO)
                          ) or (
                            (taicpu(hp1).oper[0]^.ref^.base = taicpu(p).oper[1]^.reg) and
@@ -108,7 +108,7 @@ index 89e238f271..84d20fbdea 100644
                            (taicpu(hp1).oper[0]^.ref^.scalefactor <= 1) and
                            (
                              (
-@@ -16600,7 +16625,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -16617,7 +16642,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                    end;
                end;
  
@@ -120,10 +120,10 @@ index 89e238f271..84d20fbdea 100644
                MatchInstruction(hp2, [A_AND, A_OR, A_XOR, A_TEST], []) and
 diff --git a/tests/test/opt/tpeeprand1.pp b/tests/test/opt/tpeeprand1.pp
 new file mode 100644
-index 0000000000..08046a9520
+index 0000000000..63153855ba
 --- /dev/null
 +++ b/tests/test/opt/tpeeprand1.pp
-@@ -0,0 +1,758 @@
+@@ -0,0 +1,788 @@
 +{ %OPT=-O4 }
 +{ Functions of one to ten statements that the peephole optimizer of x86 turned into a wrong
 +  result: a register was given to another value while an instruction still read it, a zero or
@@ -757,6 +757,34 @@ index 0000000000..08046a9520
 +  Result := 1;
 +end;
 +
++{ A 32-bit copy of a register to itself behind the constant that is loaded }
++
++type
++  PLongWord34 = ^LongWord;
++
++var
++  H34: LongWord;
++  K34: array[0..3] of LongWord;
++
++function F34(a: LongWord; b: LongWord; Q: PLongWord34): LongWord; noinline;
++var
++  u: LongWord;
++  v: LongWord;
++  w: LongWord;
++begin
++  u := 41;
++  v := 27;
++  w := 25;
++  a := u;
++  K34[a and 3] := v;
++  Q^ := b;
++  u := Q[1];
++  Q[1] := w;
++  K34[a and 3] := v;
++  H34 := w;
++  Result := (H34 * H34);
++end;
++
 +begin
 +  G1 := 24; H1 := 49; K1[0] := 9; K1[1] := 22; K1[2] := 51; K1[3] := 5; V1 := 48;
 +  WriteStr(S, F1(3, 3, 30, 100, @V1, @K1[1]), ' ', G1, ' ', H1, ' ', K1[0], ' ', K1[1], ' ', K1[2], ' ',
@@ -879,6 +907,8 @@ index 0000000000..08046a9520
 +  K33 := 9;
 +  WriteStr(S, F33(7, @K33), ' ', K33);
 +  Check(33, S, '1 1');
++  WriteStr(S, F34(100, 30, @K34[2]), ' ', K34[1], ' ', K34[2], ' ', K34[3], ' ', H34);
++  Check(34, S, '625 27 30 25 25');
 +  if Failed then
 +    Halt(1);
 +end.

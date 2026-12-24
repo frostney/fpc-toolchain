@@ -11,9 +11,11 @@ counts modulo 32, so the value stayed as it was instead of becoming 0. It is
 done now if the count is a constant from 0 to 31. An arithmetic shift to the
 right also needs the size of the value that is stored.
 ---
- compiler/optloadmodifystore.pas |  7 +++++++
- compiler/x86/aoptx86.pas        | 27 ++++++++++++++++++++++++++-
- 2 files changed, 33 insertions(+), 1 deletion(-)
+ compiler/optloadmodifystore.pas |  7 ++++
+ compiler/x86/aoptx86.pas        | 27 ++++++++++++++-
+ tests/test/opt/tshift32low1.pp  | 59 +++++++++++++++++++++++++++++++++
+ 3 files changed, 92 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tshift32low1.pp
 
 diff --git a/compiler/optloadmodifystore.pas b/compiler/optloadmodifystore.pas
 index e8ac518bfe..8c75b9755c 100644
@@ -34,7 +36,7 @@ index e8ac518bfe..8c75b9755c 100644
                 ((right.localswitches*[cs_check_overflow,cs_check_range])=[]) and
                 valid_for_var(ttypeconvnode(tshlshrnode(ttypeconvnode(right).left).left).left,false) and
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 84d20fbdea..fa7610232f 100644
+index 2ff5404113..e9ac7efcbe 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -183,6 +183,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
@@ -45,7 +47,7 @@ index 84d20fbdea..fa7610232f 100644
          class function IsShrMovZFoldable(shr_size, movz_size: topsize; Shift: TCGInt): Boolean; static;
          procedure RemoveLastDeallocForFuncRes(p : tai);
  
-@@ -2428,6 +2429,23 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -2432,6 +2433,23 @@       TJumpTrackingItem = class(TLinkedListItem)
        end;
  
  
@@ -69,7 +71,7 @@ index 84d20fbdea..fa7610232f 100644
      class function TX86AsmOptimizer.isFoldableArithOp(hp1: taicpu; reg: tregister): boolean;
        begin
          isFoldableArithOp := False;
-@@ -6015,7 +6033,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -6032,7 +6050,14 @@       TJumpTrackingItem = class(TLinkedListItem)
            ) then
            begin
              if OpsEqual(taicpu(hp2).oper[1]^, taicpu(p).oper[0]^) and
@@ -85,3 +87,68 @@ index 84d20fbdea..fa7610232f 100644
                { change   movsX/movzX    reg/ref, reg2
                           add/sub/or/... reg3/$const, reg2
                           mov            reg2 reg/ref
+diff --git a/tests/test/opt/tshift32low1.pp b/tests/test/opt/tshift32low1.pp
+new file mode 100644
+index 0000000000..bf7a32f82f
+--- /dev/null
++++ b/tests/test/opt/tshift32low1.pp
+@@ -0,0 +1,59 @@
++{ %OPT=-O2 }
++{ A variable of 32 bits or less that is shifted right by 32 as a QWord is 0: the peephole
++  optimizer of x86_64 did the shift in the size of the variable, where a count of 32 is a count
++  of 0. -O3 does this in another place, which tint64width1 tests. }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++procedure High32(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 32);
++end;
++
++procedure High16(var A: Word); noinline;
++begin
++  A := Word(QWord(A) shr 33);
++end;
++
++procedure High8(var A: Byte); noinline;
++begin
++  A := Byte(QWord(A) shr 32);
++end;
++
++procedure Low32(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shl 32);
++end;
++
++procedure Shift31(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 31);
++end;
++
++var
++  L: LongWord;
++  W: Word;
++  B: Byte;
++begin
++  L := 217;
++  High32(L);
++  if L <> 0 then
++    Halt(1);
++  W := 217;
++  High16(W);
++  if W <> 0 then
++    Halt(2);
++  B := 217;
++  High8(B);
++  if B <> 0 then
++    Halt(3);
++  L := 217;
++  Low32(L);
++  if L <> 0 then
++    Halt(4);
++  L := $80000000;
++  Shift31(L);
++  if L <> 1 then
++    Halt(5);
++end.

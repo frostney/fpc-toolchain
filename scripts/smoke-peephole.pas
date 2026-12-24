@@ -191,9 +191,11 @@ begin
   Inc(Q^, V);
 end;
 
-procedure HighOfWord(B: SmallInt; P: PShortInt); noinline;
+function HighOfWord(A: LongInt; B: SmallInt; C: LongWord; D: Int64; P: PShortInt): ShortInt; noinline;
 begin
+  D := High32;
   P^ := QWord(B shr 5) shr 32;
+  Result := 1;
 end;
 
 function LoadTwice(A: SmallInt; Q: PWord): ShortInt; noinline;
@@ -310,6 +312,22 @@ begin
   if Run then
     Result := T;
 end;
+
+procedure StoreDown(P: PLongInt; A, B: LongInt); noinline;
+begin
+  P[0] := A;
+  P[-1] := B;
+end;
+
+function NotDivided(Run: Boolean; X: LongInt): LongInt; noinline;
+var
+  D: LongInt;
+begin
+  Result := 7;
+  D := 0;
+  if Run then
+    Result := X div D;
+end;
 {$pop}
 
 var
@@ -356,7 +374,9 @@ begin
   Check(Small[2], 8, 20);
   SumOfSquares(30, @Longs[1]);
   Check(Longs[1], 1830, 21);
-  HighOfWord(0, @P);
+  P := 5;
+  High32 := 91;
+  HighOfWord(0, 0, 100, 3, @P);
   Check(P, 0, 22);
   Words[2] := 57;
   Check(LoadTwice(0, @Words[1]), 1, 23);
@@ -388,6 +408,10 @@ begin
   Longs[2] := 105;
   Check(ZeroProduct(100, @Longs[1], @Longs[1]), 0, 35);
   Check(NotStored(False), 7, 36);
+  StoreDown(@Longs[2], 11, 22);
+  Check(Longs[1], 22, 37);
+  Check(Longs[2], 11, 38);
+  Check(NotDivided(False, 5), 7, 39);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');

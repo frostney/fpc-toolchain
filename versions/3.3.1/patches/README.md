@@ -477,7 +477,8 @@ arm. Most of the rules below are upstream's.
   from 0 to 31. 3.2.4 has this too.
 - 0193 (`compiler/armgen/aoptarm.pas` and `compiler/aarch64/aoptcpu.pas`) and 0194 (`compiler/arm/aoptcpu.pas`), issue
   #105: the same kinds of faults in the rules for AArch64 and ARM. Two stores also became one `stp` or `stm`
-  although a store between them may write the same memory.
+  although a store between them may write the same memory, and `P[0] := A; P[-1] := B` became an `stmda` that stored
+  the two the other way round.
 - 0195, `taddnode.simplify` in `compiler/nadd.pas` (issue #106): `Int64(A) * B` keeps 32-bit operands. With `B` known to
   be -1 it became the negation of the 32-bit `A`: a wrong value on aarch64, internal errors on i386 and arm.
 - 0196, the same function (issues #107 and #111): `0 - A` became `-A`, which has no overflow check for an unsigned `A`.
@@ -491,12 +492,15 @@ arm. Most of the rules below are upstream's.
   code that reads the register as a `SmallInt`.
 - 0199, the peephole rules of ARM, AArch64 and x86 (issue #110): six rules removed or moved an instruction by hand and
   lost count of the registers that are allocated behind it. A later rule then took such a register for unused.
-- 0200, `ttypeconvnode.simplify` in `compiler/ncnv.pas` (issue #111): a known value that does not fit the type it is
-  assigned to stopped the compiler under `{$R+}`. It calls `fpc_rangeerror` now when it runs. 3.2.4 has this too.
+- 0200, `compiler/ncnv.pas`, `nmat.pas` and `ninl.pas` (issue #111): a known value that does not fit the type it is
+  assigned to stopped the compiler under `{$R+}`, and so did a division by a known 0, `-Low(Int64)` under `{$Q+}`,
+  `Succ` of the last value of an enumeration and `Trunc(1e30)`. `Ln(0)` and `Sqrt(-1)` gave `-Inf` and `NaN` on x86
+  without their exception. Each raises its error now when it runs. 3.2.4 stops at a known value too.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
-and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tint64width2.pp` (0195 and 0196),
-`opt/tconstrange1.pp` (0200), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
+and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),
+`opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194), `opt/tconstrange1.pp` and
+`opt/tconstrange2.pp` (0200), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
 (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
 `-O1` case of 0190 is in the row `testsize`.
 

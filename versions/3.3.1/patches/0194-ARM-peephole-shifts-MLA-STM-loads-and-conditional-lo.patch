@@ -13,21 +13,29 @@ Subject: [PATCH] ARM peephole: shifts, MLA, STM, loads and conditional loads
 - "str r0,m; ldr r0,m" and two loads of the same address became a move or
   nothing, without keeping the register in use up to the second instruction.
 - STM was formed over a store that may write the same memory, as on AArch64.
+  Two stores became an STMDA where the lower register goes to the higher
+  address, which stores them the other way round: no STMDA is formed now.
+- A shift that belongs to the first operand of "tst", "teq" or "cmn" gave an
+  instruction that reads the shifted register twice.
 - "cmpeq; ldreq; ldreq": a conditional load moved in front of the comparison
   that its condition depends on.
 - A MOV was removed because an earlier change of it was taken for the one that
   makes it redundant.
 
-The test has 30 functions of random programs that these and the patch before
-got wrong on ARM or AArch64.
+opt/tpeeprand2.pp has 32 functions of random programs that these and the patch
+before got wrong on ARM or AArch64.
 ---
- compiler/arm/aoptcpu.pas     |  90 ++++-
- tests/test/opt/tpeeprand2.pp | 665 +++++++++++++++++++++++++++++++++++
- 2 files changed, 746 insertions(+), 9 deletions(-)
+ compiler/arm/aoptcpu.pas      | 134 ++++---
+ tests/test/opt/tpeeprand2.pp  | 724 ++++++++++++++++++++++++++++++++++
+ tests/test/opt/tstorepair1.pp |  80 ++++
+ tests/test/opt/tthumbtst1.pp  |  24 ++
+ 4 files changed, 916 insertions(+), 46 deletions(-)
  create mode 100644 tests/test/opt/tpeeprand2.pp
+ create mode 100644 tests/test/opt/tstorepair1.pp
+ create mode 100644 tests/test/opt/tthumbtst1.pp
 
 diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
-index 37d323d78e..771842e059 100644
+index 37d323d78e..90ba53c8dd 100644
 --- a/compiler/arm/aoptcpu.pas
 +++ b/compiler/arm/aoptcpu.pas
 @@ -746,6 +746,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
@@ -151,7 +159,18 @@ index 37d323d78e..771842e059 100644
                 RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hpfar1)) and
                 (taicpu(hpfar1).ops >= 2) and
                 {Currently we can't fold into another shifterop}
-@@ -2239,6 +2262,37 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1731,8 +1754,9 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+                                  taicpu(hpfar1).oper[0]^.reg, taicpu(hpfar1).oper[2]^.reg,
+                                  taicpu(p).oper[1]^.reg, taicpu(p).oper[2]^.shifterop^)
+                           else
++                            { TST, TEQ and CMN: the other operand is the second one }
+                             hp2:=taicpu.op_reg_reg_shifterop(tempop,
+-                                 taicpu(hpfar1).oper[0]^.reg, taicpu(p).oper[1]^.reg,
++                                 taicpu(hpfar1).oper[1]^.reg, taicpu(p).oper[1]^.reg,
+                                  taicpu(p).oper[2]^.shifterop^);
+                         end
+                       else
+@@ -2239,15 +2263,45 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
      end;
  
  
@@ -189,8 +208,54 @@ index 37d323d78e..771842e059 100644
    function TCpuAsmOptimizer.OptPass2STR(var p: tai): Boolean;
      var
        hp1: tai;
-@@ -2305,7 +2359,14 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
-                 DebugMsg(SPeepholeOptimization + 'Merging stores: STR/STR -> STM' + OpcodeStr, p);
+-      Postfix: TOpPostfix;
+-      OpcodeStr: shortstring;
+     begin
+       Result := False;
+ 
+-      { Try to merge two STRs into an STM instruction }
++      { Try to merge two STRs into an STM instruction: a STM stores the lower
++        register at the lower address }
+       if not(GenerateThumbCode) and (taicpu(p).oper[1]^.typ = top_ref) and
+         (taicpu(p).oper[1]^.ref^.addressmode = AM_OFFSET) and
+         (
+@@ -2270,26 +2324,14 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+                 (
+                   (taicpu(p).oper[1]^.ref^.offset = 0) and
+                   (getsupreg(taicpu(hp1).oper[0]^.reg) > getsupreg(taicpu(p).oper[0]^.reg)) and
+-                  (abs(taicpu(hp1).oper[1]^.ref^.offset) = 4)
++                  (taicpu(hp1).oper[1]^.ref^.offset = 4)
+                 ) or (
+                   (taicpu(hp1).oper[1]^.ref^.offset = 0) and
+                   (getsupreg(taicpu(hp1).oper[0]^.reg) < getsupreg(taicpu(p).oper[0]^.reg)) and
+-                  (abs(taicpu(p).oper[1]^.ref^.offset) = 4)
++                  (taicpu(p).oper[1]^.ref^.offset = 4)
+                 )
+               ) then
+               begin
+-                if (getsupreg(taicpu(hp1).oper[0]^.reg) < getsupreg(taicpu(p).oper[0]^.reg)) xor
+-                  (taicpu(hp1).oper[1]^.ref^.offset < taicpu(p).oper[1]^.ref^.offset) then
+-                  begin
+-                    Postfix := PF_DA;
+-                    OpcodeStr := 'DA';
+-                  end
+-                else
+-                  begin
+-                    Postfix := PF_None;
+-                    OpcodeStr := '';
+-                  end;
+-
+                 taicpu(hp1).oper[1]^.ref^.offset := 0;
+                 if taicpu(hp1).oper[1]^.ref^.index = NR_NO then
+                   begin
+@@ -2300,12 +2342,18 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+                 taicpu(p).opcode := A_STM;
+                 taicpu(p).loadregset(1, R_INTREGISTER, R_SUBWHOLE, [getsupreg(taicpu(p).oper[0]^.reg), getsupreg(taicpu(hp1).oper[0]^.reg)]);
+                 taicpu(p).loadref(0, taicpu(hp1).oper[1]^.ref^);
+-                taicpu(p).oppostfix := Postfix;
+                 RemoveInstruction(hp1);
+-                DebugMsg(SPeepholeOptimization + 'Merging stores: STR/STR -> STM' + OpcodeStr, p);
++                DebugMsg(SPeepholeOptimization + 'Merging stores: STR/STR -> STM', p);
                  Result := True;
                  Exit;
 -              end;
@@ -205,22 +270,58 @@ index 37d323d78e..771842e059 100644
          end;
      end;
  
-@@ -2392,7 +2453,13 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2315,8 +2363,6 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+       hp1: tai;
+       CorrectOffset:ASizeInt;
+       i, LastReg: TSuperRegister;
+-      Postfix: TOpPostfix;
+-      OpcodeStr: shortstring;
+       basereg : tregister;
+     begin
+       Result := False;
+@@ -2365,34 +2411,25 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+               ) and
+               { Next register must be later in the set }
+               (getsupreg(taicpu(hp1).oper[0]^.reg) > LastReg) and
+-              (
+-                (
+-                  (taicpu(p).oppostfix = PF_None) and
+-                  (taicpu(hp1).oper[1]^.ref^.offset = CorrectOffset)
+-                ) or (
+-                  (taicpu(p).oppostfix = PF_DA) and
+-                  (taicpu(hp1).oper[1]^.ref^.offset = -CorrectOffset)
+-                )
+-              ) then
++              (taicpu(p).oppostfix = PF_None) and
++              (taicpu(hp1).oper[1]^.ref^.offset = CorrectOffset) then
+               begin
+                 { Increment the reference values ready for the next STR instruction to find }
+                 LastReg := getsupreg(taicpu(hp1).oper[0]^.reg);
+                 Inc(CorrectOffset, 4);
+ 
+-                if (taicpu(p).oppostfix = PF_DA) then
+-                  OpcodeStr := 'DA'
+-                else
+-                  OpcodeStr := '';
+-
+                 Include(taicpu(p).oper[1]^.regset^, LastReg);
+-                DebugMsg(SPeepholeOptimization + 'Merging stores: STM' + OpcodeStr + '/STR -> STM' + OpcodeStr, hp1);
++                DebugMsg(SPeepholeOptimization + 'Merging stores: STM/STR -> STM', hp1);
+                 RemoveInstruction(hp1);
+                 Result := True;
+ 
                  { See if we can find another one to merge }
                  hp1 := p;
                  Continue;
 -              end;
 +              end
 +            { The same goes for a store that would become part of the STM }
-+            else if ((taicpu(p).oppostfix = PF_DA) and
-+                not StoreIsApart(taicpu(hp1), basereg, NR_NO, -CorrectOffset)) or
-+              ((taicpu(p).oppostfix <> PF_DA) and
-+                not StoreIsApart(taicpu(hp1), basereg, NR_NO, CorrectOffset)) then
++            else if not StoreIsApart(taicpu(hp1), basereg, NR_NO, CorrectOffset) then
 +              Break;
          end;
      end;
  
-@@ -2707,6 +2774,11 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2707,6 +2744,11 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
              not(RegInInstruction(taicpu(hp1).oper[0]^.reg,p)) and
              { same condition? }
              (taicpu(p).condition=taicpu(hp1).condition) and
@@ -234,10 +335,10 @@ index 37d323d78e..771842e059 100644
               not(RegModifiedByInstruction(taicpu(hp1).oper[1]^.ref^.base,p))
 diff --git a/tests/test/opt/tpeeprand2.pp b/tests/test/opt/tpeeprand2.pp
 new file mode 100644
-index 0000000000..4edfc67d46
+index 0000000000..65b5bd46fc
 --- /dev/null
 +++ b/tests/test/opt/tpeeprand2.pp
-@@ -0,0 +1,665 @@
+@@ -0,0 +1,724 @@
 +{ %OPT=-O4 }
 +{ Functions of one to ten statements that the peephole optimizer of ARM or AArch64 turned into
 +  a wrong result: a register was given to another value while an instruction still read it, an
@@ -780,6 +881,56 @@ index 0000000000..4edfc67d46
 +  Result := t * u;
 +end;
 +
++{ AArch64: a load that reads a register that another load has read before }
++
++type
++  PQWord31 = ^QWord;
++
++var
++  K31: array[0..3] of QWord;
++
++function F31(a: QWord; b: QWord; c: QWord; Q: PQWord31): QWord; noinline;
++begin
++  c := Q^;
++  a := c;
++  K31[2] := c;
++  a := K31[2];
++  K31[2] := b;
++  K31[a and 3] := 1;
++  Result := 1;
++end;
++
++{ ARM: a value of 64 bits that a loop stores and reads back in 32 bits }
++
++type
++  PLongWord32 = ^LongWord;
++  PWord32 = ^Word;
++
++var
++  K32: array[0..3] of Word;
++
++function F32(a: LongWord; b: QWord; P: PLongWord32; Q: PWord32): Byte; noinline;
++var
++  t: Int64;
++  u: SmallInt;
++  v: QWord;
++  i: LongInt;
++begin
++  begin
++    t := 1;
++    a := a;
++  end;
++  for i := 2 to 4 do
++  begin
++    P^ := t;
++    t := P^;
++  end;
++  Result := 1;
++end;
++
++var
++  V32: LongWord;
++
 +begin
 +  G1 := 60; H1 := 14; K1[0] := 9; K1[1] := 31; K1[2] := 25; K1[3] := 5; V1 := 93;
 +  WriteStr(S, F1(3, 100, @V1, @K1[1]), ' ', G1, ' ', H1, ' ', K1[0], ' ', K1[1], ' ', K1[2], ' ', K1[3], ' ',
@@ -900,6 +1051,131 @@ index 0000000000..4edfc67d46
 +  K30[2] := 105;
 +  WriteStr(S, F30(100, @K30[1], @K30[1]));
 +  Check(30, S, '0');
++  K31[0] := 9;
++  K31[1] := 82;
++  K31[2] := 19;
++  K31[3] := 5;
++  WriteStr(S, F31(100, 100, 0, @K31[1]), ' ', K31[0], ' ', K31[1], ' ', K31[2], ' ', K31[3]);
++  Check(31, S, '1 9 82 1 5');
++  V32 := 9;
++  WriteStr(S, F32(7, 0, @V32, @K32[1]), ' ', V32);
++  Check(32, S, '1 1');
 +  if Failed then
 +    Halt(1);
++end.
+diff --git a/tests/test/opt/tstorepair1.pp b/tests/test/opt/tstorepair1.pp
+new file mode 100644
+index 0000000000..2838b45447
+--- /dev/null
++++ b/tests/test/opt/tstorepair1.pp
+@@ -0,0 +1,80 @@
++{ %OPT=-O2 }
++{ ARM: two stores that become one STM store the lower register at the lower address. An STMDA
++  does so too, but it was used for the opposite order, so that each address got the value of the
++  other one. }
++
++{$mode objfpc}
++
++procedure Down(P: PLongInt; A, B: LongInt); noinline;
++begin
++  P[0] := A;
++  P[-1] := B;
++end;
++
++procedure DownFirst(P: PLongInt; A, B: LongInt); noinline;
++begin
++  P[-1] := B;
++  P[0] := A;
++end;
++
++procedure Up(P: PLongInt; A, B: LongInt); noinline;
++begin
++  P[0] := A;
++  P[1] := B;
++end;
++
++procedure UpLast(P: PLongInt; A, B: LongInt); noinline;
++begin
++  P[1] := B;
++  P[0] := A;
++end;
++
++procedure UpSwapped(P: PLongInt; A, B: LongInt); noinline;
++begin
++  P[0] := B;
++  P[1] := A;
++end;
++
++procedure DownThree(P: PLongInt; A, B, C: LongInt); noinline;
++begin
++  P[0] := A;
++  P[-1] := B;
++  P[-2] := C;
++end;
++
++procedure UpThree(P: PLongInt; A, B, C: LongInt); noinline;
++begin
++  P[0] := A;
++  P[1] := B;
++  P[2] := C;
++end;
++
++var
++  A: array[0..4] of LongInt;
++
++procedure Check(Number, First, Second, Third: LongInt);
++begin
++  if (A[1] <> First) or (A[2] <> Second) or (A[3] <> Third) or (A[0] <> 0) or (A[4] <> 0) then
++    begin
++      WriteLn('case ', Number, ': ', A[0], ' ', A[1], ' ', A[2], ' ', A[3], ' ', A[4]);
++      Halt(1);
++    end;
++  FillChar(A, SizeOf(A), 0);
++end;
++
++begin
++  Down(@A[2], 11, 22);
++  Check(1, 22, 11, 0);
++  DownFirst(@A[2], 11, 22);
++  Check(2, 22, 11, 0);
++  Up(@A[2], 11, 22);
++  Check(3, 0, 11, 22);
++  UpLast(@A[2], 11, 22);
++  Check(4, 0, 11, 22);
++  UpSwapped(@A[2], 11, 22);
++  Check(5, 0, 22, 11);
++  DownThree(@A[3], 11, 22, 33);
++  Check(6, 33, 22, 11);
++  UpThree(@A[1], 11, 22, 33);
++  Check(7, 11, 22, 33);
++end.
+diff --git a/tests/test/opt/tthumbtst1.pp b/tests/test/opt/tthumbtst1.pp
+new file mode 100644
+index 0000000000..6e8bfbe079
+--- /dev/null
++++ b/tests/test/opt/tthumbtst1.pp
+@@ -0,0 +1,24 @@
++{ %CPU=arm }
++{ %OPT=-O3 -Cparmv7a -CIthumb -Aas }
++{ Thumb-2: "tst mask,x lsr #4" became "tst x,x lsr #4", because the shift is only possible in the
++  last operand and the rule that swaps the two took the wrong one. }
++
++{$mode objfpc}
++
++type
++  TRange = 0..31;
++  TBits = set of TRange;
++
++function InShifted(A: LongWord; I: TRange): Boolean; noinline;
++begin
++  Result := I in TBits(A shr 4);
++end;
++
++begin
++  if not InShifted($10, 0) then
++    Halt(1);
++  if InShifted($20, 0) then
++    Halt(2);
++  if not InShifted($20, 1) then
++    Halt(3);
 +end.

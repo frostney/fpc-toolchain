@@ -16,12 +16,12 @@ Subject: [PATCH] ARM and AArch64 peephole: extensions, shifts and stores that
 - AArch64: two stores were merged into an STP at the first one although a store
   in between may write the same memory.
 ---
- compiler/aarch64/aoptcpu.pas | 56 ++++++++++++++++++++++-------
- compiler/armgen/aoptarm.pas  | 69 +++++++++++++++++++++++-------------
- 2 files changed, 88 insertions(+), 37 deletions(-)
+ compiler/aarch64/aoptcpu.pas | 57 +++++++++++++++++++++++------
+ compiler/armgen/aoptarm.pas  | 71 +++++++++++++++++++++++-------------
+ 2 files changed, 91 insertions(+), 37 deletions(-)
 
 diff --git a/compiler/aarch64/aoptcpu.pas b/compiler/aarch64/aoptcpu.pas
-index ecc4344cdf..e9534608c8 100644
+index ecc4344cdf..25fd162930 100644
 --- a/compiler/aarch64/aoptcpu.pas
 +++ b/compiler/aarch64/aoptcpu.pas
 @@ -239,11 +239,10 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
@@ -65,7 +65,7 @@ index ecc4344cdf..e9534608c8 100644
  
                  taicpu(hp2).fileinfo:=taicpu(hp1).fileinfo;
                  asml.insertbefore(hp2, hp1);
-@@ -650,8 +645,13 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -650,11 +645,17 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
         (hp1.typ=ait_instruction) and
         (taicpu(hp1).ops=3) and
         MatchInstruction(hp1,[A_ADD,A_SUB],[taicpu(p).condition], [PF_None,PF_S]) and
@@ -79,7 +79,11 @@ index ecc4344cdf..e9534608c8 100644
         RegEndOfLife(taicpu(hp1).oper[2]^.reg,taicpu(hp1)) then
         begin
           DebugMsg(SPeepholeOptimization + 'MovOp2AddUtxw 1 done', p);
-@@ -896,6 +896,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
++         AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+          shifterop_reset(so);
+          so.shiftmode:=SM_UXTW;
+          taicpu(hp1).ops:=4;
+@@ -896,6 +897,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
              not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
              begin
                DebugMsg('Peephole SXTHStr2Str done', p);
@@ -87,7 +91,7 @@ index ecc4344cdf..e9534608c8 100644
                taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
                result:=RemoveCurrentP(p);
              end
-@@ -1170,6 +1171,31 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -1170,6 +1172,31 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
        ThisRegister: TRegister;
        OffsetVal, ValidOffset, MinOffset, MaxOffset: asizeint;
        TargetOpcode: TAsmOp;
@@ -119,7 +123,7 @@ index ecc4344cdf..e9534608c8 100644
      begin
        Result := False;
        ThisRegister := taicpu(p).oper[0]^.reg;
-@@ -1308,6 +1334,12 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -1308,6 +1335,12 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
                  else
                    Break;
  
@@ -133,7 +137,7 @@ index ecc4344cdf..e9534608c8 100644
                    gets modified }
                  if RegModifiedByInstruction(taicpu(p).oper[1]^.ref^.base, hp1) then
 diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
-index 8bd0434b43..f132ba0144 100644
+index 8bd0434b43..27daa89e66 100644
 --- a/compiler/armgen/aoptarm.pas
 +++ b/compiler/armgen/aoptarm.pas
 @@ -270,7 +270,9 @@   TARMAsmOptimizer = class(TAsmOptimizer)
@@ -315,7 +319,23 @@ index 8bd0434b43..f132ba0144 100644
                    taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
                    result:=RemoveCurrentP(p);
                  end
-@@ -1575,7 +1590,8 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+@@ -1379,6 +1394,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               if taicpu(p).oper[0]^.reg = taicpu(hp1).oper[0]^.reg then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'Removed duplicate load instruction (load/load -> load/nop)', hp1);
++                  AllocRegBetween(taicpu(p).oper[0]^.reg, p, hp1, UsedRegs);
+                   RemoveInstruction(hp1);
+                   Result := True;
+                   Exit;
+@@ -1452,6 +1468,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   (taicpu(p).oppostfix=PF_None) then
+                   begin
+                     DebugMsg(SPeepholeOptimization + 'Removed redundant load instruction (store/load -> store/nop)', hp1);
++                    AllocRegBetween(SrcReg, p, hp1, UsedRegs);
+                     RemoveInstruction(hp1);
+                     Result := True;
+                     Exit;
+@@ -1575,7 +1592,8 @@   TARMAsmOptimizer = class(TAsmOptimizer)
              to
              and reg3,reg1,(const1 and const2)
            }
@@ -325,7 +345,7 @@ index 8bd0434b43..f132ba0144 100644
            MatchInstruction(hp1, A_AND, [taicpu(p).condition], [PF_None]) and
            RegEndOfLife(taicpu(p).oper[0]^.reg,taicpu(hp1)) and
            MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
-@@ -1599,6 +1615,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+@@ -1599,6 +1617,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
                        taicpu(p).ops:=2;
                        taicpu(p).loadConst(1,0);
                        taicpu(p).oppostfix:=taicpu(hp1).oppostfix;
@@ -333,7 +353,7 @@ index 8bd0434b43..f132ba0144 100644
                      end
                    else
                      begin
-@@ -1687,6 +1704,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+@@ -1687,6 +1706,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
                DebugMsg('Peephole AndUxt2And done', p);
                taicpu(hp1).opcode:=A_AND;
                taicpu(hp1).ops:=3;
@@ -341,7 +361,7 @@ index 8bd0434b43..f132ba0144 100644
                taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
                taicpu(hp1).loadconst(2,taicpu(p).oper[2]^.val);
                GetNextInstruction(p,hp1);
-@@ -1709,6 +1727,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+@@ -1709,6 +1729,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
                DebugMsg('Peephole AndSxt2And done', p);
                taicpu(hp1).opcode:=A_AND;
                taicpu(hp1).ops:=3;

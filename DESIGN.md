@@ -267,7 +267,7 @@ Notes:
   that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0181 to 0187,
   issues #87 to #90, #92, #94 and #95). `peephole` runs short functions whose registers, extensions, carries and stores
   the peephole optimizers got wrong, shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned
-  0, compares `A and constant` with 0 and leaves known values that do not fit to run time (patches 0188 to 0200, issues
+  0, compares `A and constant` with 0 and leaves the errors of known values to run time (patches 0188 to 0200, issues
   #102 to #111).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
