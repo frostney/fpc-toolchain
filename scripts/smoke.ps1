@@ -54,6 +54,8 @@ function Limit([int]$Secs, [string]$Log, [string]$Exe, [string[]]$Arguments) {
   Set-Content -Path $Log -Value ($so.Result + $se.Result) -NoNewline
   if ($done) { $p.ExitCode } else { 124 }
 }
+# how wasmtime runs a program: it finds the directory it runs in under names with a drive, as a host on Windows gives them
+$wasmRun = @('run', '--dir', '.::C:/smoke', '--dir', '.::E:\smoke\', '--dir', '.::D:')
 # the check programs and their targets
 $checks = [ordered]@{}
 foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {
@@ -96,7 +98,9 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $runs = ($t -eq $HostId) -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64') -or ($t -eq 'x86_64-win64' -and $HostId -eq 'aarch64-win64')
     # wasmtime 49 dropped wasi-threads, so wasip1threads binaries are linked, not run
     if ($exe -and $exe.Extension -eq '.wasm' -and $os -eq 'wasip1' -and (Get-Command wasmtime -ErrorAction SilentlyContinue)) {
-      $ec = Limit 120 (Join-Path $o 'run.log') (Get-Command wasmtime).Source @('run', $exe.FullName)
+      Push-Location $o
+      $ec = Limit 120 (Join-Path $o 'run.log') (Get-Command wasmtime).Source ($wasmRun + $exe.FullName)
+      Pop-Location
       $txt = (Get-Content (Join-Path $o 'run.log')) -join ' '; $r = if ($txt -match 'hello from') { 'ok' } else { 'FAIL' }; $detail = $txt
       if ($ec -eq 124) { $detail = 'the program did not finish in 120 s' }
     } elseif ($exe -and $runs) {
@@ -137,7 +141,7 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
       if ($r -eq 'ok') {
         # run as the hello world ran: wasm32 under wasmtime
         $runlog = Join-Path $o "$n.run.log"
-        if ($os -eq 'wasip1') { $ec = Limit 120 $runlog (Get-Command wasmtime).Source @('run', (Join-Path $o "$n.wasm")) }
+        if ($os -eq 'wasip1') { $ec = Limit 120 $runlog (Get-Command wasmtime).Source ($wasmRun + (Join-Path $o "$n.wasm")) }
         else { $ec = Limit 120 $runlog (Join-Path $o "$n.exe") @() }
         $nd = (Get-Content $runlog) -join ' '
         $nr = if ($ec -eq 0 -and $nd -match "$n ok") { 'ok' } else { 'FAIL' }

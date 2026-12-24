@@ -318,6 +318,17 @@ directory `.`; it stays as it is, and a name whose `..` leads out of it is not n
 would name another file. The Dos unit's `FExpand`, which defines no drives on WASI, is unchanged.
 `tests/test/units/sysutils/texpfnwasi1.pp` and the smoke row `wasm32-wasip1:wasipath` (`SMOKE_WASIPATH`) check it
 (GocciaScript issue 3281).
+0180 finds files in a directory that the host names with a drive, as `C:/dir` or `C:\dir`, which Wasmtime on Windows
+does for `--dir C:\dir` (issue #85). `Setup_PreopenedDirs` (`rtl/wasicommon/system.pp`) kept `:/di` of `C:/dir`, which
+no path matches, and it gave the current directory its drive twice. It now keeps `/dir`, also for a name with
+backslashes, and drops a separator at the end of any name, below which nothing was found either. It clears the entries
+it adds when its lists grow, which hold strings. A path that is resolved on a drive may be written with backslashes;
+without a drive, a backslash inside a path is not converted, as it can be part of a name. `FExpand` compared a path's
+second character with the empty `DriveSeparator`, so `C:/dir/x/../b` had no drive and was joined to the base path.
+With `FPC_FEXPAND_OPTIONAL_DRIVE` one test, `HasDrive`, now decides that for a path and for its base path: a letter,
+`:` and a separator. It takes `c:name` for a name, as in 0171, while opening a file still reads it as `name` on drive
+C. `tests/test/units/sysutils/texpfnwasi1.pp` checks the paths, and the smoke row `wasm32-wasip1:wasidrive`
+(`SMOKE_WASIDRIVE`) checks them too and reads a file below three such directories.
 
 ## Custom attributes
 
