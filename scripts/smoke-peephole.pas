@@ -6,10 +6,11 @@
   AArch64, patch 0199, issue 110), or although an adc read its carry (checks 3 and 4 on i386, patch 0189, issue 102). A
   64-bit shift by 32 was done in 32 bits (checks 11 and 12 on x86, patch 0192, issue 104). A 64-bit product by -1 was a
   32-bit negation, or an internal error (checks 24 and 25, patch 0195, issue 106), and "0 - A" of a QWord had no
-  overflow check (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always on the right and
-  the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as for a byte (check
-  6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the compiler, although
-  the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). Prints "peephole ok". }
+  overflow check (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always
+  on the right and the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as
+  for a byte (check 6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the
+  compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). Prints "peephole
+  ok". }
 {$mode objfpc}{$R-}{$Q-}
 program peephole;
 
