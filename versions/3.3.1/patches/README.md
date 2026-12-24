@@ -415,10 +415,13 @@ These came up while random programs were compared at `-O1` to `-O4` for the two 
   if the register is not used later. That was asked for the first one, which loads the register, so it always went:
   `L := G; G := L` left `L` without a value. And if `x` is addressed through `%reg`, the second one writes to another
   address: `P := P^.Next; P^.Next := P` in a loop did not write (issue #90). 3.2.4 has the second of these.
+- 0180, `loopstore_replace` in `compiler/optloop.pas`: a fix for 0085, which keeps an element that a loop reads and
+  writes in a register and writes it back after every assignment. `Inc` and `Dec` of it changed the register only: after
+  `R.F := I * S; Inc(R.F, S)` in a loop, memory had the value of the assignment (issue #92).
 
-`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tnotconst1.pp` and `tmovmov1.pp` cover them. The smoke row
-`<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all four at `-O3` on all six hosts, i386 Linux and Windows, and
-arm Linux.
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tnotconst1.pp`, `tmovmov1.pp` and `tloopstore2.pp` cover them. The
+smoke row `<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all five at `-O3` on all six hosts, i386 Linux and
+Windows, and arm Linux.
 
 ## Updating the series
 

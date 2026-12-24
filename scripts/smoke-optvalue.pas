@@ -4,7 +4,8 @@
   or that variable with the parameter (check 6; patch 0176, issue 87). On x86 the load of a variable was dropped when
   two address computations were merged (checks 7 and 8; patch 0177, issue 88). A folded "not" had the wrong size, an
   internal error on x86_64 (checks 9 and 10; patch 0178, issue 89). On x86 a value that is loaded and written back was
-  lost, or the write was (checks 11 and 12; patch 0179, issue 90). Prints "optvalue ok". }
+  lost, or the write was (checks 11 and 12; patch 0179, issue 90). On x86_64 an Inc of a field that the loop had just
+  set did not reach memory (check 13; patch 0180, issue 92). Prints "optvalue ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program optvalue;
 
@@ -17,6 +18,9 @@ type
 
 var
   G, R, S: LongInt;
+  Pair: record
+    Count, Sum: LongInt;
+  end;
   Target: PLongInt;
 
 procedure Check(AActual, AExpected: LongInt; ACode: Integer);
@@ -169,6 +173,17 @@ begin
     end;
 end;
 
+procedure FillPair(Last, Step: LongInt); noinline;
+var
+  I: LongInt;
+begin
+  for I := 1 to Last do
+    begin
+      Pair.Sum := I * Step;
+      Inc(Pair.Sum, Step);
+    end;
+end;
+
 var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
@@ -200,5 +215,7 @@ begin
   C.Next := nil;
   LinkToItself(@A, 1);
   Check(Ord(B.Next = @B), 1, 12);
+  FillPair(5, 7);
+  Check(Pair.Sum, 42, 13);
   WriteLn('optvalue ok');
 end.
