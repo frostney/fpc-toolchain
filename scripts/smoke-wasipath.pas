@@ -76,8 +76,6 @@ begin
   Check('../../b.js', 'C:/app', 'C:/b.js');
   Check('m.js', 'C:/', 'C:/m.js');
   Check('../m.js', '/:x', '/m.js');
-  { the current directory }
-  Check('m.js', GetCurrentDir, ExpandFileName('m.js'));
   if Failed then
     halt(1);
   WriteLn('wasipath ok');

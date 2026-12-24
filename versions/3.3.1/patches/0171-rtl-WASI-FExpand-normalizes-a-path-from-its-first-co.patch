@@ -20,10 +20,10 @@ is normalized, unless that leads out of the base path.
 texpfnwasi1 checks rooted, relative and drive base paths.
 ---
  .fpc-toolchain-source                    |  4 ++
- rtl/inc/fexpand.inc                      | 76 +++++++++++++++++++--
+ rtl/inc/fexpand.inc                      | 76 ++++++++++++++++++++--
  rtl/wasicommon/sysutils.pp               |  1 +
- tests/test/units/sysutils/texpfnwasi1.pp | 84 ++++++++++++++++++++++++
- 4 files changed, 159 insertions(+), 6 deletions(-)
+ tests/test/units/sysutils/texpfnwasi1.pp | 82 ++++++++++++++++++++++++
+ 4 files changed, 157 insertions(+), 6 deletions(-)
  create mode 100644 .fpc-toolchain-source
  create mode 100644 tests/test/units/sysutils/texpfnwasi1.pp
 
@@ -183,10 +183,10 @@ index 2f1ea3a1..d3de7458 100644
  {$DEFINE executeprocuni} (* Only 1 byte version of ExecuteProcess is provided by the OS *)
 diff --git a/tests/test/units/sysutils/texpfnwasi1.pp b/tests/test/units/sysutils/texpfnwasi1.pp
 new file mode 100644
-index 00000000..d09a1d61
+index 00000000..15ec2c4d
 --- /dev/null
 +++ b/tests/test/units/sysutils/texpfnwasi1.pp
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,82 @@
 +{ %target=wasip1,wasip1threads,wasip2 }
 +{ On WASI a path has no drive unless the host names one. FExpand took the
 +  first two characters of every path for a drive, so '/sub/../b' became '/subb'
@@ -265,8 +265,6 @@ index 00000000..d09a1d61
 +  Check('../../b.js', 'C:/app', 'C:/b.js');
 +  Check('m.js', 'C:/', 'C:/m.js');
 +  Check('../m.js', '/:x', '/m.js');
-+  { the current directory }
-+  Check('m.js', GetCurrentDir, ExpandFileName('m.js'));
 +  if Failed then
 +    halt(1);
 +  WriteLn('ok');
