@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 23 Dec 2026 23:57:07 +0000
+Subject: [PATCH] optloop: start a reduced product in the product's type, and
+ let it wrap
+
+Strength reduction of a 64-bit product of a loop counter computed the
+product's first value from the 32-bit start value of the counter, in 32 bits
+where the CPU's registers are that wide: on i386 and ARM at -O3
+Int64(I) * 100000 started at 1410065408 instead of 10000000000 for
+I = 100000.
+
+A start value and a factor that are both constant were folded like a constant
+expression of the source, so where the first product does not fit 64 bits the
+loop was refused with "Overflow in arithmetic operation". That product is now
+computed with wrapping arithmetic, like the products in the loop.
+---
+ compiler/optloop.pas             |  51 +++++++++----
+ tests/test/opt/tmul32to64cse1.pp | 118 +++++++++++++++++++++++++++++++
+ 2 files changed, 154 insertions(+), 15 deletions(-)
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 0abae56f..5e48c057 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -476,6 +476,7 @@       treplaceinfo = record
+       var
+         tempnode,startvaltemp : ttempcreatenode;
+         dummy,sign : longint;
++        startval : int64;
+         nn : tnode;
+         nt : tnodetype;
+         nflags : tnodeflags;
+@@ -527,23 +528,43 @@       treplaceinfo = record
+                           ccallparanode.create(ctemprefnode.create(tempnode),ccallparanode.create(taddnode(n).right.getcopy,nil))));
+ 
+                       addstatement(initcodestatements,tempnode);
+-                      nn:=currforloop.right.getcopy;
+-                      { If the calculation is not performed at the end
+-                        it is needed to adjust the starting value }
+-                      if not docalcatend then
++                      { the first product: it may be wider than the counter. If the
++                        calculation is not performed at the end it is needed to
++                        adjust the starting value. A constant is computed here, as
++                        the product wraps where a constant expression may not }
++                      if currforloop.right.nodetype=ordconstn then
+                         begin
+-                          if lnf_backward in currforloop.loopflags then
+-                            nt:=addn
+-                          else
+-                            nt:=subn;
+-                          nn:=caddnode.create_internal(nt,nn,
+-                             cordconstnode.create(1,nn.resultdef,false));
++{$push}{$q-}{$r-}
++                          startval:=tordconstnode(currforloop.right).value.svalue;
++                          if not docalcatend then
++                            begin
++                              if lnf_backward in currforloop.loopflags then
++                                inc(startval)
++                              else
++                                dec(startval);
++                            end;
++                          if taddnode(n).right.nodetype=ordconstn then
++                            startval:=startval*tordconstnode(taddnode(n).right).value.svalue;
++{$pop}
++                          nn:=ctypeconvnode.create_internal(cordconstnode.create(startval,s64inttype,false),n.resultdef);
++                        end
++                      else
++                        begin
++                          nn:=ctypeconvnode.create_internal(currforloop.right.getcopy,n.resultdef);
++                          if not docalcatend then
++                            begin
++                              if lnf_backward in currforloop.loopflags then
++                                nt:=addn
++                              else
++                                nt:=subn;
++                              nn:=caddnode.create_internal(nt,nn,
++                                 cordconstnode.create(1,n.resultdef,false));
++                            end;
+                         end;
+-                      addstatement(initcodestatements,cassignmentnode.create(ctemprefnode.create(tempnode),
+-                          caddnode.create(muln,nn,
+-                            taddnode(n).right.getcopy)
+-                          )
+-                        );
++                      if (currforloop.right.nodetype<>ordconstn) or
++                         (taddnode(n).right.nodetype<>ordconstn) then
++                        nn:=caddnode.create(muln,nn,taddnode(n).right.getcopy);
++                      addstatement(initcodestatements,cassignmentnode.create(ctemprefnode.create(tempnode),nn));
+ 
+                       { finally replace the node by a temp. ref }
+                       n:=ctemprefnode.create(tempnode);
+diff --git a/tests/test/opt/tmul32to64cse1.pp b/tests/test/opt/tmul32to64cse1.pp
+index b1178c66..5ca4e7fe 100644
+--- a/tests/test/opt/tmul32to64cse1.pp
++++ b/tests/test/opt/tmul32to64cse1.pp
+@@ -84,6 +84,111 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
+     Result := Result + Int64(I) * Big + Same(LongInt(I * Big));
+ end;
+ 
++function UnsignedLoopNarrowFirst(AFirst, ALast: LongWord): Int64; noinline;
++var
++  I: LongWord;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + LongWord(Same(LongInt(I * Big))) + Int64(QWord(I) * Big);
++end;
++
++function UnsignedLoopWideFirst(AFirst, ALast: LongWord): Int64; noinline;
++var
++  I: LongWord;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + Int64(QWord(I) * Big) + LongWord(Same(LongInt(I * Big)));
++end;
++
++{ a continue makes strength reduction step the product before the body, so it
++  starts from the counter's first value plus or minus one }
++function LoopDown(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst downto ALast do
++    begin
++      if Same(I) = 0 then
++        continue;
++      Result := Result + Int64(I) * Big;
++    end;
++end;
++
++function LoopUp(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    begin
++      if Same(I) = 0 then
++        continue;
++      Result := Result + Int64(I) * Big;
++    end;
++end;
++
++{ the compiler computes the first product of a loop that starts at a constant;
++  it wraps like the products in the loop }
++function ConstantStart(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := -5 to ALast do
++    Result := Result + Int64(QWord(I) * 7);
++end;
++
++function ConstantStartUp(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := -5 to ALast do
++    begin
++      if Same(I) = 2 then
++        continue;
++      Result := Result + Int64(QWord(I) * 7);
++    end;
++end;
++
++function ConstantStartDown(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := -5 downto ALast do
++    begin
++      if Same(I) = 2 then
++        continue;
++      Result := Result + Int64(QWord(I) * 7);
++    end;
++end;
++
++function UnsignedConstantStartUp(ALast: LongWord): Int64; noinline;
++var
++  I: LongWord;
++begin
++  Result := 0;
++  for I := 0 to ALast do
++    begin
++      if Same(I) = 2 then
++        continue;
++      Result := Result + Int64(QWord(I) * 7);
++    end;
++end;
++
++function WrappingStart(ALast: SizeUInt): Int64; noinline;
++var
++  I: SizeUInt;
++begin
++  Result := 0;
++  for I := 2 to ALast do
++    Result := Result + Int64(I * QWord(10000000000000000000));
++end;
++
+ var
+   Bytes: TBytes;
+   I: LongInt;
+@@ -101,5 +206,18 @@ function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
+   Check(LoopNarrowFirst(-7, -6), -2600000, 8);
+   Check(LoopWideFirst(-7, -6), -2600000, 9);
+   Check(UnsignedNarrowFirst(Big, Big), 11410065408, 10);
++  Check(LoopNarrowFirst(Big, Big), 11410065408, 11);
++  Check(LoopWideFirst(Big, Big), 11410065408, 12);
++  Check(UnsignedLoopNarrowFirst(Big, Big), 11410065408, 13);
++  Check(UnsignedLoopWideFirst(Big, Big), 11410065408, 14);
++  Check(LoopDown(Big, Big - 1), 19999900000, 15);
++  Check(LoopUp(Big, Big + 1), 20000100000, 16);
++  Check(LoopDown(High(LongInt), High(LongInt)), 214748364700000, 17);
++  Check(LoopUp(Low(LongInt), Low(LongInt)), -214748364800000, 18);
++  Check(ConstantStart(10), 280, 19);
++  Check(ConstantStartUp(10), 266, 20);
++  Check(ConstantStartDown(-7), -126, 21);
++  Check(UnsignedConstantStartUp(10), 371, 22);
++  Check(WrappingStart(5), -7573952589676412928, 23);
+   WriteLn('ok');
+ end.
