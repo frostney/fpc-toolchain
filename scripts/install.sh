@@ -110,6 +110,19 @@ download() {
   done
 }
 
+# macOS has no xz, but its tar (bsdtar with liblzma) reads .tar.xz itself; GNU tar runs xz.
+if command -v xz >/dev/null 2>&1; then
+  unpack() { xz -dc "$1" | (cd "$2" && tar -xf - ${3:+"$3"}); } # unpack ARCHIVE.tar.xz DIR [TAR OPTION]
+else
+  unpack() { tar -xf "$1" -C "$2" ${3:+"$3"}; }
+  if [ -z "$fromdir" ]; then
+    case $(tar --version 2>/dev/null) in
+      *liblzma*) ;;
+      *) die "needs xz to unpack the build: install it first (package xz-utils on Debian and Ubuntu, xz elsewhere)" ;;
+    esac
+  fi
+fi
+
 assetid=; base=; sums=
 fetch() { # fetch ASSET -> $tmp/ASSET, verified against SHA256SUMS
   [ -f "$tmp/$1" ] && return 0
@@ -151,7 +164,7 @@ if [ -n "$from" ]; then
     want=$(awk -v a="$(basename "$from")" '$2==a {print $1}' "$sums")
     [ -z "$want" ] || [ "$(sha256 "$from")" = "$want" ] || die "sha256 mismatch for $from"
   fi
-  mkdir "$tmp/x"; xz -dc "$from" | (cd "$tmp/x" && tar -xf -)
+  mkdir "$tmp/x"; unpack "$from" "$tmp/x"
   fromdir=$(find "$tmp/x" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 fi
 [ -f "$fromdir/share/fpc-toolchain/BUILDINFO" ] || die "$fromdir is not an fpc-toolchain tree (no share/fpc-toolchain/BUILDINFO)"
@@ -183,7 +196,7 @@ if [ -n "$targets" ] && [ "$targets" != none ]; then
       echo "  - units $t: not in this release, skipped" >&2; continue
     fi
     fetch "$assetid-units-$t.tar.xz"
-    xz -dc "$tmp/$assetid-units-$t.tar.xz" | (cd "$dest.new/lib/fpc/$ver/units" && tar -xf -)
+    unpack "$tmp/$assetid-units-$t.tar.xz" "$dest.new/lib/fpc/$ver/units"
     rm -f "$tmp/$assetid-units-$t.tar.xz"
     echo "  + units $t" >&2
   done
@@ -195,7 +208,7 @@ if [ "$host" = aarch64-darwin ] && [ -n "$x86" ] && grep -q '^ROSETTA_X86=1' "$d
   [ -n "$assetid" ] || die "x86 targets on Apple Silicon need the x86_64-darwin archive next to $from"
   fetch "$assetid-x86_64-darwin.tar.xz"
   mkdir -p "$dest.new/rosetta"
-  xz -dc "$tmp/$assetid-x86_64-darwin.tar.xz" | (cd "$dest.new/rosetta" && tar -xf - --strip-components=1)
+  unpack "$tmp/$assetid-x86_64-darwin.tar.xz" "$dest.new/rosetta" --strip-components=1
   rm -f "$tmp/$assetid-x86_64-darwin.tar.xz"
   # named ppc<cpu>: on macOS the fpc driver runs ppc<cpu> for cross targets too (compiler/utils/fpc.pp)
   for c in ppcx64:ppcx64 ppc386:ppcross386 ppc8086:ppcross8086; do
