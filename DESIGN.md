@@ -273,11 +273,10 @@ Notes:
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
   3.2.4's patch 0005, issue #70).
-  The host row `<host>:repeatable`, on the hosts a build lists in `SMOKE_REPEATABLE` (3.3.1: `x86_64-linux`), builds an
-  x86 unit normally and under a `ptrace` helper that places the compiler's anonymous `mmap` allocations in the
-  `0x101XXXXXX` band (whose low 32 bits match `R_INTREGISTER` when a `TOper.ref` pointer is misread as `TOper.reg`),
-  checks that the object files are identical for each installed x86 target (`x86_64-linux`, `x86_64-win64`,
-  `i386-win32`), and runs the native binary (3.3.1's patch 0201, issue #97).
+  The host row `<host>:repeatable`, on the hosts a build lists in `SMOKE_REPEATABLE` (3.3.1: `x86_64-linux`), compiles
+  a unit for `x86_64-linux`, `x86_64-win64` and `i386-win32`, as far as they are installed. It does so normally and
+  under a `ptrace` helper that places the compiler's memory at addresses whose low half looks like a register number.
+  The object files must be identical, and the host's program must run (3.3.1's patch 0201, issue #97).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

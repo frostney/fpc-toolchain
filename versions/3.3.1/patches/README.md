@@ -504,24 +504,40 @@ and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `o
 (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
 `-O1` case of 0190 is in the row `testsize`.
 
-## Heap-address-dependent code generation on x86
+## x86 rules that read an address as a register
 
-- 0201, `compiler/x86/aoptx86.pas` (issue #97): `TOper` is a variant record whose `reg` field (32-bit `TRegister`)
-  overlays the low 32 bits of its `ref` pointer (`PReference`). Several x86 peephole rules read `oper[k]^.reg` without
-  checking `oper[k]^.typ = top_reg`, so when a `TReference` landed at an address whose low 32 bits matched a register
-  encoding (`$01XX0000` for `RAX`/`EAX` in `SuperRegistersEqual`, or exact `$01040000`/`$01050000`/`$01010000` for
-  `NR_EAX`/`NR_RAX`/`NR_AL`), the optimizer took a memory operand for a register. `OptPass1Movx` (`MovzAnd2And1/2/3`)
-  dropped `movzx (mem), %reg` before `and $mask, %reg`; `GetRMReadIndex` and `OptPass1MOV` (`MovOp2Op`) folded or
-  corrupted a memory operand of `movzx`, `movsx`, `movsxd`, `imul` and similar instructions; `OptPass2SETcc` read
-  `hp1.oper[0]^.reg` on a memory load; and `OptPass2MOV` (`i386` `abs()` optimization) read `getsupreg(reg)` inside the
-  `top_ref` branch instead of `ref^.base` and `ref^.index`. `OptPass1MOV` (`MovOpMov2Op`), `OptPass1Movx` (i386 byte
-  register check and a redundant `SuperRegistersEqual`) and `ReplaceRegisterInInstruction` (`NR_CL` guard) are guarded
-  the same way. 3.2.4 does not have these address-dependent rules.
+0201 (issue #97) changes `compiler/x86/aoptx86.pas`. An instruction's operand, `TOper`, holds a register number (`reg`),
+a pointer to a memory reference (`ref`) or a constant (`val`) in the same bytes. Several peephole rules read `reg`
+without checking that the operand is a register (`typ = top_reg`).
 
-`tests/test/opt/toperreg1.pp` covers the runtime cases at `-O4`. On `x86_64-linux`, the host smoke row
-`x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) runs the shipped compiler both normally and under a `ptrace` helper that
-places anonymous `mmap` allocations in the `0x101XXXXXX` band, checking that the object files match for each installed
-x86 target (`x86_64-linux`, `x86_64-win64`, `i386-win32`) and that the native binary produces the right values.
+For a memory operand such a rule read the low 32 bits of an address. When these were a register number, the rule took
+the memory operand for that register: `$01040000` is `EAX` and `$01050000` is `RAX`, and `SuperRegistersEqual` takes any
+`$01xx0000` for that register. So the same source gave other code from run to run, and the code was then wrong.
+
+- `OptPass1Movx` (`MovzAnd2And1/2/3`) deleted the load in `movzx (mem), %reg; and $mask, %reg`.
+- `OptPass1MOV` (`MovOp2Op`) replaced the memory reference of `movzx`, `movsx`, `movsxd`, `imul` and similar instructions.
+- `OptPass1Add` and `OptPass1Sub` merged an addition to memory into the addition to a register in front of it, or
+  changed the order of the two.
+- `OptPass2SETcc`, and the rule in `OptPass2MOV` that turns `add; shr $1` into `add; rcr $1`, matched a memory operand.
+- `OptPass1MOV` (`MovOpMov2Op`), `OptPass1Movx` and `ReplaceRegisterInInstruction` made the same read where it only
+  decided whether a rule may run. Constants were misread there too, so on i386 some byte-size rules now also run for
+  constants that they refused.
+
+Each of these rules now checks the kind of the operand first. The list was checked with a compiler in which `reg` is a
+property that reports every read of an operand of another kind. Before the patch it reports these rules. With it, the
+RTL, the compiler and 4,000 programs of the testsuite, compiled at `-O1` and `-O4` for x86_64 and i386, give one report,
+in a routine that prints an instruction.
+
+`OptPass2MOV` had a related fault that did not depend on addresses. On i386 for a processor without `CMOV`
+(`-CpPENTIUM` and below), the rule for the absolute value leaves the sign in `EDX`, but it looked for `EDX` in the wrong
+fields of a memory operand. `Tab[Abs(I)]` then read through the sign.
+
+`tests/test/opt/absidx1.pp` covers that last fault. `toperreg1.pp` runs the code of the other rules, but cannot fail
+without the patch, because that needs the compiler's memory at such an address. The host smoke row
+`x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) does that: it runs the compiler under a `ptrace` helper that places its
+memory there, and compares the object files with those of a normal run.
+
+3.2.4 has one such rule, `add; shr $1`: its patch 0006.
 
 ## Updating the series
 

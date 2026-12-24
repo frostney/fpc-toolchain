@@ -19,9 +19,9 @@
 # On a host its build lists in SMOKE_QUOTEDPATH, the row <host>:quotedpath (selectable with --targets) builds a unit
 # and a program into a directory whose name holds a single quote and a space, three ways (default, -ap, -s and its
 # ppas.sh), and runs the program: the compiler must quote such paths for /bin/sh.
-# On a host its build lists in SMOKE_REPEATABLE, the row <host>:repeatable (selectable with --targets) compiles an x86
-# unit normally and with anonymous mmap hints in 0x101XXXXXX, checking identical object output across installed x86
-# targets and running the native binary (patch 0201, issue #97).
+# On a host its build lists in SMOKE_REPEATABLE, the row <host>:repeatable (selectable with --targets) compiles a unit
+# for x86_64-linux, x86_64-win64 and i386-win32, as far as they are installed, with the compiler's memory at chosen
+# addresses, compares each object file with the one it writes otherwise, and runs the host's program (patch 0201, #97).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
 # options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
@@ -385,21 +385,27 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# repeatable x86 code generation under register-matching heap addresses (patch 0201, issue #97): compiles a unit with
-# many movzx-mem + and-$7f sites both normally and with the compiler's anonymous mmap allocations steered into the
-# 0x101XXXXXX band (where (PtrUInt(ref) and $ff00ffff) = $01000000 matches R_INTREGISTER/RS_RAX). Without patch 0201,
-# OptPass1Movx drops the movzx load on every run. Runs on hosts listed in SMOKE_REPEATABLE; --targets selects it by
-# its row name, <host>:repeatable.
+# repeatable x86 code generation (patch 0201, issue #97): the compiler must write the same object file wherever its own
+# memory lies. An operand holds a register number or a pointer to a memory reference in the same bytes, so a peephole
+# rule that reads the number without asking which of the two it is takes a reference at an unlucky address for a
+# register: one at $xx01040000 or $xx01050000 for %eax or %rax, for example. probe.pas runs the compiler with the
+# memory it asks the kernel for placed around such addresses. Only a reference that begins exactly there is taken for a
+# register, so each target's unit is compiled at 16 page offsets, which together put every page of the compiler's heap
+# there once. The program is run once, from the unmoved compiler's object file, which all the others equal. Runs on
+# the hosts listed in SMOKE_REPEATABLE; --targets selects it by its row name, <host>:repeatable.
 rp="$hostcpu-$hostos:repeatable"
 rphosts=$(sed -n 's/^SMOKE_REPEATABLE=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$rphosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
    { [ -z "$only" ] || case ",$only," in *",$rp,"*) true ;; *) false ;; esac; }; then
-  d=$out/repeatable; rm -rf "$d"; mkdir -p "$d" "$d/prog"
+  d=$out/repeatable; rm -rf "$d"; mkdir -p "$d"
   cat > "$d/probe.pas" <<'PAS'
 program probe;
+{ probe OFFSET COMMAND ARGS...: runs the command under ptrace and asks the kernel to place each of its anonymous
+  mappings at $n01xx0000 + OFFSET. Exits as the command does, with 125 when tracing is refused and 124 when no mapping
+  was placed. }
 {$mode objfpc}
 uses
-  BaseUnix, Linux, SysUtils, Syscall;
+  BaseUnix, Linux, SysUtils, Syscall, Unix;
 
 type
   TUserRegsStruct = record
@@ -424,91 +430,105 @@ var
   Status: cInt;
   Regs: TUserRegsStruct;
   InSyscall: Boolean;
-  NextHint, Step: QWord;
+  NextHint, Hint, Offset: QWord;
+  Placed: Integer;
   Args: array of AnsiString;
   Argv: array of PChar;
   I, Sig: Integer;
+
+procedure Stop(Code: Integer; const Msg: string);
 begin
-  if ParamCount < 1 then
-    Halt(2);
-  SetLength(Args, ParamCount);
-  SetLength(Argv, ParamCount + 1);
-  for I := 1 to ParamCount do
+  WriteLn(StdErr, 'Error: probe: ', Msg);
+  if Pid > 0 then
+    fpKill(Pid, SIGKILL);
+  Halt(Code);
+end;
+
+function Trace(Request: TSysParam; Data: Pointer): TSysResult;
+begin
+  Result := do_syscall(syscall_nr_ptrace, Request, Pid, 0, TSysParam(Data));
+end;
+
+begin
+  if ParamCount < 2 then
+    Halt(125);
+  Offset := StrToInt(ParamStr(1));
+  SetLength(Args, ParamCount - 1);
+  SetLength(Argv, ParamCount);
+  for I := 2 to ParamCount do
   begin
-    Args[I - 1] := ParamStr(I);
-    Argv[I - 1] := PChar(Args[I - 1]);
+    Args[I - 2] := ParamStr(I);
+    Argv[I - 2] := PChar(Args[I - 2]);
   end;
-  Argv[ParamCount] := nil;
+  Argv[ParamCount - 1] := nil;
 
   Pid := fpFork;
   if Pid < 0 then
-    Halt(2);
+    Halt(125);
   if Pid = 0 then
   begin
     if do_syscall(syscall_nr_ptrace, PTRACE_TRACEME, 0, 0, 0) < 0 then
-      fpExit(126);
+      fpExit(125);
     fpKill(fpGetPid, SIGSTOP);
     fpExecVE(Argv[0], PPChar(@Argv[0]), envp);
     fpExit(127);
   end;
 
-  if fpWaitPid(Pid, @Status, 0) < 0 then
-    Halt(2);
-  do_syscall(syscall_nr_ptrace, PTRACE_SETOPTIONS, Pid, 0, PTRACE_O_TRACESYSGOOD);
+  if (fpWaitPid(Pid, @Status, 0) < 0) or not wifstopped(Status) or
+     (Trace(PTRACE_SETOPTIONS, Pointer(PTRACE_O_TRACESYSGOOD)) < 0) then
+    Stop(125, 'ptrace is refused here');
   InSyscall := False;
-  NextHint := QWord($0000000101000000);
+  NextHint := QWord($101000000) + Offset;
+  Hint := 0;
+  Placed := 0;
+  Sig := 0;
 
   while True do
   begin
-    if do_syscall(syscall_nr_ptrace, PTRACE_SYSCALL, Pid, 0, 0) < 0 then
-      Break;
-    if fpWaitPid(Pid, @Status, 0) < 0 then
-      Break;
-    if wifexited(Status) then
-      Halt(wexitstatus(Status));
+    if (Trace(PTRACE_SYSCALL, Pointer(PtrInt(Sig))) < 0) or (fpWaitPid(Pid, @Status, 0) < 0) then
+      Stop(125, 'lost the traced process');
+    Sig := 0;
     if wifsignaled(Status) then
       Halt(128 + wtermsig(Status));
-    if (Status and $FF) = $7F then
+    if wifexited(Status) then
     begin
-      Sig := (Status shr 8) and $FF;
-      if Sig = (SIGTRAP or $80) then
+      if (wexitstatus(Status) = 0) and (Placed = 0) then
       begin
-        if not InSyscall then
-        begin
-          if do_syscall(syscall_nr_ptrace, PTRACE_GETREGS, Pid, 0, PtrInt(@Regs)) = 0 then
-          begin
-            if (Regs.orig_rax = SYS_MMAP_NR) and (Regs.rdi = 0) and
-               ((Regs.r10 and MAP_FIXED_FLAG) = 0) and (Regs.r8 = QWord(-1)) then
-            begin
-              Regs.rdi := NextHint;
-              Step := (Regs.rsi + $FFFF) and not QWord($FFFF);
-              if Step < $10000 then
-                Step := $10000;
-              Inc(NextHint, Step);
-              if (NextHint and QWord($00000000FF000000)) <> QWord($01000000) then
-                NextHint := (((NextHint shr 32) + 1) shl 32) or QWord($01000000);
-              do_syscall(syscall_nr_ptrace, PTRACE_SETREGS, Pid, 0, PtrInt(@Regs));
-            end;
-          end;
-          InSyscall := True;
-        end
-        else
-          InSyscall := False;
-      end
-      else if Sig <> SIGTRAP then
-      begin
-        if do_syscall(syscall_nr_ptrace, PTRACE_SYSCALL, Pid, 0, Sig) < 0 then
-          Break;
-        if fpWaitPid(Pid, @Status, 0) < 0 then
-          Break;
-        if wifexited(Status) then
-          Halt(wexitstatus(Status));
-        if wifsignaled(Status) then
-          Halt(128 + wtermsig(Status));
+        WriteLn(StdErr, 'Error: probe: the kernel placed no mapping where it was asked to');
+        Halt(124);
       end;
+      Halt(wexitstatus(Status));
     end;
+    if not wifstopped(Status) then
+      Continue;
+    if wstopsig(Status) = (SIGTRAP or $80) then
+    begin
+      InSyscall := not InSyscall;
+      if Trace(PTRACE_GETREGS, @Regs) < 0 then
+        Stop(125, 'cannot read registers');
+      if not InSyscall then
+      begin
+        if (Hint <> 0) and (Regs.rax = Hint) then
+          Inc(Placed);
+        Hint := 0;
+      end
+      else if (Regs.orig_rax = SYS_MMAP_NR) and (Regs.rdi = 0) and
+        ((Regs.r10 and MAP_FIXED_FLAG) = 0) and (Regs.r8 = QWord(-1)) then
+      begin
+        Hint := NextHint;
+        Regs.rdi := Hint;
+        { the next one 64 KiB or more further, and past 16 MiB at the same place in the next 4 GiB }
+        Inc(NextHint, (Regs.rsi + $FFFF) and not QWord($FFFF));
+        if (NextHint and QWord($FF000000)) <> QWord($01000000) then
+          NextHint := (((NextHint shr 32) + 1) shl 32) + QWord($01000000) + Offset;
+        if Trace(PTRACE_SETREGS, @Regs) < 0 then
+          Stop(125, 'cannot write registers');
+      end;
+    end
+    { the stop after exec is not a signal of the program's own }
+    else if wstopsig(Status) <> SIGTRAP then
+      Sig := wstopsig(Status);
   end;
-  Halt(1);
 end.
 PAS
   {
@@ -522,6 +542,7 @@ type
     Pad: array[0..15] of LongWord;
   end;
 procedure FillRealms(O: PObj; var OutArr: array of LongInt);
+procedure CountUp(P: PPtrInt; N: PtrInt);
 implementation
 procedure FillRealms(O: PObj; var OutArr: array of LongInt);
 begin
@@ -531,10 +552,13 @@ PAS
       printf '  OutArr[%d] := LongInt((O^.Pad[%d] shr 24) and $7F);\n' "$i" "$((i % 16))"
       i=$((i + 1))
     done
-    cat <<'PAS'
-end;
-end.
-PAS
+    printf 'end;\nprocedure CountUp(P: PPtrInt; N: PtrInt);\nbegin\n'
+    i=0
+    while [ "$i" -lt 1500 ]; do
+      printf '  Inc(N);\n  Inc(P[N], %d);\n  Dec(N, 2);\n  Dec(P[N], %d);\n  Inc(N);\n' "$((i % 7 + 2))" "$((i % 5 + 2))"
+      i=$((i + 1))
+    done
+    printf 'end;\nend.\n'
   } > "$d/repunit.pas"
   cat > "$d/repprog.pas" <<'PAS'
 program repprog;
@@ -543,10 +567,11 @@ uses repunit;
 var
   O: TObj;
   OutArr: array[0..1499] of LongInt;
+  Counts: array[0..2] of PtrInt;
   I: Integer;
 begin
   FillChar(O, SizeOf(O), 0);
-  { neighbouring sites read different values, so a site without its load gives the one before it }
+  { neighbouring sites read different values }
   for I := 0 to High(O.Pad) do
     O.Pad[I] := LongWord($80 + I * 5 + 1) shl 24;
   FillRealms(@O, OutArr);
@@ -556,6 +581,14 @@ begin
       WriteLn('repeatable FAIL at ', I, ': got ', OutArr[I]);
       Halt(1);
     end;
+  FillChar(Counts, SizeOf(Counts), 0);
+  CountUp(@Counts, 1);
+  { 1,500 sites: 214 times 2..8 and 2 + 3, 300 times 2..6 }
+  if (Counts[2] <> 214 * 35 + 5) or (Counts[1] <> 0) or (Counts[0] <> -300 * 20) then
+  begin
+    WriteLn('repeatable FAIL: counts ', Counts[0], ' ', Counts[1], ' ', Counts[2]);
+    Halt(1);
+  end;
   WriteLn('repeatable ok');
 end.
 PAS
@@ -569,6 +602,7 @@ PAS
       [ -d "$units/$rt/rtl" ] || continue
       rcpu=${rt%-*}; ros=${rt#*-}
       case $rt in
+        # -O1 and -O4 take different rules; one target is enough for the first
         i386-win32) ropts=(-O1) ;;
         *) ropts=(-O4) ;;
       esac
@@ -577,22 +611,28 @@ PAS
       if [ -z "$rppc" ] || [ ! -x "$rppc" ]; then
         c=FAIL; l=-; r=-; detail="$rt: compiler not found"; break
       fi
-      mkdir -p "$d/$rt/normal" "$d/$rt/probed"
+      mkdir -p "$d/$rt/normal" "$d/$rt/placed"
       if ! (cd "$d" && limit 300 "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/normal" repunit.pas > "$d/$rt/normal.log" 2>&1); then
         c=FAIL; l=-; r=-; detail="$rt normal: $(grep -m1 -iE 'error|fatal' "$d/$rt/normal.log" | cut -c1-120)"; break
       fi
-      if ! (cd "$d" && limit 300 "$d/probe" "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/probed" repunit.pas > "$d/$rt/probed.log" 2>&1); then
-        c=FAIL; l=-; r=-; detail="$rt probed: $(grep -m1 -iE 'error|fatal' "$d/$rt/probed.log" | cut -c1-120)"; break
-      fi
-      if ! cmp -s "$d/$rt/normal/repunit.o" "$d/$rt/probed/repunit.o"; then
-        r=FAIL; detail="$rt: object file changed under 0x101XXXXXX heap layout"; break
-      fi
+      off=0
+      while [ "$off" -lt 65536 ]; do
+        rc=0
+        (cd "$d" && limit 300 "$d/probe" "$off" "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/placed" repunit.pas > "$d/$rt/placed.log" 2>&1) || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          c=FAIL; l=-; r=-; detail="$rt placed: exit $rc: $(grep -m1 -iE 'error|fatal' "$d/$rt/placed.log" | cut -c1-120)"; break 2
+        fi
+        if ! cmp -s "$d/$rt/normal/repunit.o" "$d/$rt/placed/repunit.o"; then
+          r=FAIL; detail="$rt: another object file with the compiler's memory at 0x101000000 + $off"; break 2
+        fi
+        off=$((off + 4096))
+      done
       checked+=("$rt")
     done
     if [ "$c" = ok ] && [ "$r" = ok ]; then
       # $fpc is a command and its options: split it on purpose
       # shellcheck disable=SC2086
-      if ! (cd "$d" && limit 300 $fpc -O4 -Fu"$d/$hostcpu-$hostos/probed" -FU"$d/prog" -FE"$d" repprog.pas > repprog.log 2>&1); then
+      if ! (cd "$d" && limit 300 $fpc -O4 -FU"$d" -FE"$d" repprog.pas > repprog.log 2>&1); then
         l=FAIL; r=-; detail="repprog: $(grep -m1 -iE 'error|fatal' "$d/repprog.log" | cut -c1-120)"
       elif ! { txt=$(cd "$d" && limit 120 ./repprog 2>&1) && grep -q "repeatable ok" <<< "$txt"; }; then
         r=FAIL; detail="repprog: $(echo "$txt" | tail -n 1 | cut -c1-120)"

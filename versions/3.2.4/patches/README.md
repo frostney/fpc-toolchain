@@ -1,7 +1,7 @@
 # Patches
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
-from `fixes_3_2`; 0003 to 0005 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144 and 0165.
+from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165 and 0201.
 
 | patch | upstream | why |
 |---|---|---|
@@ -10,6 +10,7 @@ from `fixes_3_2`; 0003 to 0005 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0003 | none | At `-O2` an `Exit` taken before the function result moves to another register returned that register's stale value ([#24](https://github.com/frostney/fpc-toolchain/issues/24), FPC issue #41558). GocciaScript hit it with 3.3.1. All targets. |
 | 0004 | none | On aarch64 and mips a nested `inline` routine, inlined into its parent, read the parent's stack-passed parameters from other slots of the frame ([#25](https://github.com/frostney/fpc-toolchain/issues/25)). GocciaScript hit it with 3.3.1. aarch64 and mips. |
 | 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
+| 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
