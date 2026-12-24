@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 19:58:29 +0000
+Subject: [PATCH] loop store promotion: load the element before the loop's
+ condition reads it
+
+The element that a loop reads and writes is kept in a temp. The temp is loaded
+before the loop, and only if the loop's condition holds, since a loop that
+does not run may not access the element. Where the condition reads the element
+too, the copy of it that guards the load was made after the element had been
+replaced by the temp, and the loop's own condition is tested even if the guard
+fails. Both read the temp before it had a value: "while (count>0) and
+(items[count-1]=x) do dec(count)" stopped too early, ran on or raised a range
+check error. The guard reads the element itself now, and the loop is behind it.
+---
+ compiler/optloop.pas          |  50 ++++++++----
+ tests/test/opt/tloopstore3.pp | 143 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 177 insertions(+), 16 deletions(-)
+ create mode 100644 tests/test/opt/tloopstore3.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 5bc260f5f8..7e88d871ab 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -1308,13 +1308,18 @@         result:=recordloopfindrefs(n, arg);
+ ****************************************************************************}
+ 
+     {
+-      while c do                          if c then t:=e;
+-        begin                             while c do
+-          e:=f(e,...);           ===>       begin
+-          ...                                 t:=f(t,...); e:=t;
+-        end;                                  ...
++      while c do                          if c then
++        begin                               begin
++          e:=f(e,...);           ===>         t:=e;
++          ...                                 while c' do
++        end;                                    begin
++                                                  t:=f(t,...); e:=t;
++                                                  ...
++                                                end;
+                                             end;
+ 
++      where c' is c with t in the place of e. A repeat loop needs no c.
++
+       e is a scalar element or field (a[i], p^.f, r.f[i]) whose address the
+       loop does not change. The loop keeps e in a register temp, so the
+       next iteration does not reload what it just stored (a store-to-load
+@@ -1640,8 +1645,8 @@       tloopstoreinfo = record
+         i: longint;
+         ok: boolean;
+         newblock: tblocknode;
+-        newstat: tstatementnode;
+-        init: tnode;
++        newstat, loopstat: tstatementnode;
++        init, entrycond: tnode;
+       begin
+         result:=fen_false;
+         if (n.nodetype<>whilerepeatn) or
+@@ -1705,6 +1710,16 @@       tloopstoreinfo = record
+           info.cand:=info.cand.getcopy;
+           info.temp:=ctempcreatenode.create(info.cand.resultdef,info.cand.resultdef.size,tt_persistent,true);
+           init:=cassignmentnode.create_internal(ctemprefnode.create(info.temp),info.cand.getcopy);
++          { a condition that decides whether the loop runs at all: it reads e
++            itself, because t has no value yet, so copy it before e is replaced }
++          entrycond:=nil;
++          if lnf_testatbegin in twhilerepeatnode(n).loopflags then
++            begin
++              entrycond:=twhilerepeatnode(n).left.getcopy;
++              node_reset_flags(entrycond,[],[tnf_pass1_done]);
++              if lnf_checknegate in twhilerepeatnode(n).loopflags then
++                entrycond:=cnotnode.create(entrycond);
++            end;
+           { the loop, with e replaced }
+           foreachnodestatic(pm_postprocess,twhilerepeatnode(n).left,@loopstore_replace,@info);
+           foreachnodestatic(pm_postprocess,twhilerepeatnode(n).right,@loopstore_replace,@info);
+@@ -1713,18 +1728,21 @@       tloopstoreinfo = record
+ 
+           newblock:=internalstatements(newstat);
+           addstatement(newstat,info.temp);
+-          if lnf_testatbegin in twhilerepeatnode(n).loopflags then
++          if assigned(entrycond) then
+             begin
+-              { the loop may run zero times: load e only if it runs at all }
+-              hp:=twhilerepeatnode(n).left.getcopy;
+-              node_reset_flags(hp,[],[tnf_pass1_done]);
+-              if lnf_checknegate in twhilerepeatnode(n).loopflags then
+-                hp:=cnotnode.create(hp);
+-              addstatement(newstat,cifnode.create(hp,init,nil));
++              { the loop may run zero times: load e only if it runs at all, and
++                do not test the loop's own condition, which can read t, without
++                that load }
++              hp:=internalstatements(loopstat);
++              addstatement(loopstat,init);
++              addstatement(loopstat,n);
++              addstatement(newstat,cifnode.create(entrycond,hp,nil));
+             end
+           else
+-            addstatement(newstat,init);
+-          addstatement(newstat,n);
++            begin
++              addstatement(newstat,init);
++              addstatement(newstat,n);
++            end;
+           addstatement(newstat,ctempdeletenode.create(info.temp));
+           newblock.fileinfo:=n.fileinfo;
+           n:=newblock;
+diff --git a/tests/test/opt/tloopstore3.pp b/tests/test/opt/tloopstore3.pp
+new file mode 100644
+index 0000000000..7d336e41c4
+--- /dev/null
++++ b/tests/test/opt/tloopstore3.pp
+@@ -0,0 +1,143 @@
++{ %OPT=-O3 }
++{ A loop keeps a field or element that it reads and writes in a register. Its
++  condition can read that field too, before the loop has loaded it. }
++{$mode objfpc}
++type
++  TItem = record
++    Scope, Value: longint;
++  end;
++  TList = class
++    Items: array of TItem;
++    Count: longint;
++    procedure Drop(Scope: longint);
++    procedure DropWhilePositive;
++    function Skip(Limit: longint): longint;
++  end;
++  PLongintRec = ^TLongintRec;
++  TLongintRec = record
++    F: longint;
++  end;
++
++procedure check(ok: boolean; n: longint);
++  begin
++    if not ok then
++      begin
++        writeln('error ', n);
++        halt(n);
++      end;
++  end;
++
++{ the first operand of the condition reads the field }
++procedure TList.Drop(Scope: longint);
++  begin
++    while (Count>0) and (Items[Count-1].Scope=Scope) do
++      Count:=Count-1;
++  end;
++
++{ the condition reads nothing else }
++procedure TList.DropWhilePositive;
++  begin
++    while Count>0 do
++      Count:=Count-3;
++  end;
++
++{ the loop does more after the store }
++function TList.Skip(Limit: longint): longint;
++  begin
++    result:=0;
++    while Count<Limit do
++      begin
++        Count:=Count+2;
++        result:=result+Count;
++      end;
++  end;
++
++{ "until" tests after the body }
++procedure repeated(p: PLongintRec; n: longint); noinline;
++  begin
++    repeat
++      p^.F:=p^.F+1;
++    until p^.F>=n;
++  end;
++
++{ an element of an array behind a pointer, and a negated condition }
++procedure element(p: PLongint; k, n: longint); noinline;
++  begin
++    while not (p[k]>=n) do
++      p[k]:=p[k]*2;
++  end;
++
++{ a floating point field }
++procedure halve(var d: double; limit: double); noinline;
++  begin
++    while d>limit do
++      d:=d/2;
++  end;
++
++{ other values in the registers before a call }
++procedure spoil(a, b, c, d, e, f: longint); noinline;
++  begin
++    check(a+b+c+d+e+f<>1, 100);
++  end;
++
++var
++  L: TList;
++  R: TLongintRec;
++  A: array[0..3] of longint;
++  D: double;
++  i: longint;
++begin
++  L:=TList.Create;
++  L.Drop(1);
++  check(L.Count=0,1);
++  SetLength(L.Items,4);
++  for i:=0 to 3 do
++    L.Items[i].Scope:=ord(i>=2);
++  L.Count:=4;
++  spoil(0,0,0,0,0,0);
++  L.Drop(1);
++  check(L.Count=2,2);
++  spoil(-7,-7,-7,-7,-7,-7);
++  L.Drop(1);
++  check(L.Count=2,3);
++  L.Drop(0);
++  check(L.Count=0,4);
++  spoil(9,9,9,9,9,9);
++  L.Drop(0);
++  check(L.Count=0,5);
++
++  L.Count:=7;
++  spoil(-1,-1,-1,-1,-1,-1);
++  L.DropWhilePositive;
++  check(L.Count=-2,6);
++  spoil(5,5,5,5,5,5);
++  L.DropWhilePositive;
++  check(L.Count=-2,7);
++
++  L.Count:=1;
++  spoil(50,50,50,50,50,50);
++  check(L.Skip(6)=15,8);
++  check(L.Count=7,9);
++  spoil(-50,-50,-50,-50,-50,-50);
++  check(L.Skip(6)=0,10);
++  check(L.Count=7,11);
++
++  R.F:=3;
++  repeated(@R,6);
++  check(R.F=6,12);
++  repeated(@R,6);
++  check(R.F=7,13);
++
++  A[2]:=3;
++  element(@A[0],2,20);
++  check(A[2]=24,14);
++  element(@A[0],2,20);
++  check(A[2]=24,15);
++
++  D:=10;
++  halve(D,3);
++  check(D=2.5,16);
++  halve(D,3);
++  check(D=2.5,17);
++  L.Free;
++end.

@@ -265,11 +265,11 @@ Notes:
   in a routine that a loop calls (patches 0175 and 0176, issue #84). `optvalue` changes what was passed to an inlined
   routine's value parameter and the parameter itself, adds values that a loop left in registers, folds a `not`,
   writes loaded values back, increments a field that a loop has just set, assigns a function's result to a variable
-  that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0181 to 0187,
-  issues #87 to #90, #92, #94 and #95). `peephole` runs short functions whose registers, extensions, carries and stores
-  the peephole optimizers got wrong, shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned
-  0, compares `A and constant` with 0 and leaves the errors of known values to run time (patches 0188 to 0200, issues
-  #102 to #111).
+  that is its argument too, counts in an inlined routine's local with an `Initialize` operator and counts a field down
+  in a loop whose condition reads it (patches 0181 to 0187 and 0202, issues #87 to #90, #92, #94, #95 and #115).
+  `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
+  shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
+  0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
