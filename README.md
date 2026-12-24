@@ -56,7 +56,7 @@ Run it again with another build to add it. Each build has its own directory. On 
 
 - `fpc-3.2.4 hello.pas` uses that build and only its own `fpc.cfg`.
 - `fpc -V3.3.1 hello.pas` is FPC's own switch. It works with any `fpc` once the install `bin/` is on PATH (not on Windows).
-- `eval "$(fpc-toolchain env 3.2.4)"` puts that build first on PATH, for build scripts and `instantfpc`.
+- `eval "$(fpc-toolchain env 3.2.4)"` puts that build first on PATH, for build scripts and `instantfpc`. In PowerShell: `Invoke-Expression (& fpc-toolchain.ps1 env 3.2.4)`. The Windows builds up to 3.2.4-rc2-b4 and 3.3.1-b19 lack this helper.
 
 ## Targets
 

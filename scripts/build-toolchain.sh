@@ -458,12 +458,12 @@ step_finish() {
     echo "unit_targets=$(cd "$l/units" && ls | tr '\n' ' ')"
   } > "$stage/share/fpc-toolchain/BUILDINFO"
   [ -f "$work/cross-status.tsv" ] && cp "$work/cross-status.tsv" "$stage/share/fpc-toolchain/"
-  # Windows-hosted roots get the same provenance
+  # Windows-hosted roots get the same provenance, and the helper for install.ps1 to install
   for r in "$work"/stage-*; do
     [ -d "$r" ] || continue
     mkdir -p "$r/share/fpc-toolchain"
     cp "$vdir/toolchain.conf" "$tsv" "$r/share/fpc-toolchain/"
-    cp "$here/scripts/install.ps1" "$r/share/fpc-toolchain/" 2>/dev/null || true
+    cp "$here/scripts/install.ps1" "$here/scripts/fpc-toolchain.ps1" "$r/share/fpc-toolchain/"
     sed -e "s/^host=.*/host=${r##*/stage-}/" -e "s/^unit_targets=.*/unit_targets=$(cd "$r/units" && ls | tr '\n' ' ')/" \
       "$stage/share/fpc-toolchain/BUILDINFO" > "$r/share/fpc-toolchain/BUILDINFO"
   done

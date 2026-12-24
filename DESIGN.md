@@ -176,7 +176,8 @@ a program with a resource, with an `fpcres` that fails first on `PATH`, both way
 build without the links and the `ln -s` that adds each.
 
 Windows, under `%LOCALAPPDATA%\fpc-toolchains`, uses FPC's Windows layout per build (`bin\<host>\`,
-`units\`), a junction per version and `bin\fpc-<version>.cmd`. `fpc -V` isn't offered there: it needs symlinks.
+`units\`), a junction per version, `bin\fpc-<version>.cmd` and the helper `bin\fpc-toolchain.ps1`. `fpc -V` isn't
+offered there: it needs symlinks.
 
 ## Pipeline
 
@@ -188,7 +189,7 @@ Windows, under `%LOCALAPPDATA%\fpc-toolchains`, uses FPC's Windows layout per bu
 | binutils | Linux and macOS runners | GNU binutils for each of the six hosts (Windows ones on Linux), cached; wasm-ld from wasi-sdk |
 | linux-x86_64 | ubuntu-24.04 | native, every cross target with its units archive, the Windows hosts |
 | native | ubuntu-24.04-arm, macos-15, macos-15-intel | native toolchain and its cross compilers |
-| verify-posix, verify-windows | all six | install the archives, hello world for every shipped target, with only the shipped binutils |
+| verify-posix, verify-windows | all six | install the archives, hello world for every shipped target, with only the shipped binutils; on Windows, the installed `fpc-toolchain.ps1` puts the build on PATH |
 | release | ubuntu-24.04 | `check-release.sh`: every host archive, every units archive, sources, sums; on a tag, a draft release |
 | action-test | all six | the action from the checkout: install, run, cross-compile, the other version next to it, cache hit; an entry from a workspace on another drive (windows-latest) |
 | publish | ubuntu-24.04 | on a tag: publish the draft |
