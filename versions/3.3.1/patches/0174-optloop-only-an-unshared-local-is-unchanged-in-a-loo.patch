@@ -1,0 +1,352 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 00:07:40 +0000
+Subject: [PATCH] optloop: only an unshared local is unchanged in a loop
+
+Strength reduction replaces I * M by a value that steps with the counter if
+M does not change in the loop. DFA tells it which variables the loop
+assigns or passes to a var parameter, but not what else a called routine
+writes, nor a write through a reference, and is_loop_invariant did not ask at
+all for an array element. At -O3 a loop went on with the old value of a
+global, a threadvar, a var parameter, a local of a nested routine's parent or
+an array element. It also missed what the loop's bound changes, which is
+evaluated after the first product.
+
+A variable now has to be a local, or a value or const parameter, whose address
+is not taken and that no other routine uses, the rule that A[X + I] already
+had. Neither the loop nor its bounds may write it, and an array element is
+never taken for unchanged.
+---
+ compiler/optloop.pas         |  39 +++---
+ tests/test/opt/tstrength1.pp |   6 +-
+ tests/test/opt/tstrength3.pp | 224 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 247 insertions(+), 22 deletions(-)
+ create mode 100644 tests/test/opt/tstrength3.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index d52b5c47..9a7e671e 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -293,16 +293,23 @@       treplaceinfo = record
+                 assigned(loop.optinfo) and
+                 assigned(expr.optinfo) and
+                 not(expr.isequal(tfornode(loop).left)) then
+-                { no aliasing? }
+-                result:=(([nf_write,nf_modify]*expr.flags)=[]) and not(tabstractvarsym(tloadnode(expr).symtableentry).addr_taken) and
+-                { no definition in the loop? }
++                { only a variable that no other name or routine reaches: DFA
++                  sees what a call writes through its arguments, but neither
++                  what else it writes nor writes through a reference }
++                result:=(([nf_write,nf_modify]*expr.flags)=[]) and
++                  not assigned(tloadnode(expr).left) and
++                  ((tloadnode(expr).symtableentry.typ=localvarsym) or
++                   ((tloadnode(expr).symtableentry.typ=paravarsym) and
++                    (tparavarsym(tloadnode(expr).symtableentry).varspez in [vs_value,vs_const]))) and
++                  not(vo_volatile in tabstractvarsym(tloadnode(expr).symtableentry).varoptions) and
++                  (tabstractvarsym(tloadnode(expr).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope]=[]) and
++                { no definition by the start value or by the bound, which is
++                  evaluated after the first product, ... }
++                  not(DynSetIn(loop.optinfo^.def,expr.optinfo^.index)) and
++                { ... or in the loop? }
+                   not(DynSetIn(tfornode(loop).t2.optinfo^.defsum,expr.optinfo^.index));
+             end;
+-          vecn:
+-            begin
+-              result:=((tvecnode(expr).left.nodetype=loadn) or is_loop_invariant(loop,tvecnode(expr).left)) and
+-                is_loop_invariant(loop,tvecnode(expr).right);
+-            end;
++          { an array element is not: DFA does not track writes of elements }
+           typeconvn:
+             result:=is_loop_invariant(loop,ttypeconvnode(expr).left);
+           addn,subn:
+@@ -381,9 +388,9 @@       treplaceinfo = record
+       end;
+ 
+ 
+-    { constants and reads of local variables and value parameters that the
+-      loop does not change, through integer conversions, additions and
+-      subtractions (no call in the loop can change such a variable) }
++    { constants and reads of local variables and value or const parameters
++      that nothing in the loop or in its bounds changes, through integer
++      conversions, additions and subtractions }
+     function toptimizeinductionvariablescontext.is_simple_invariant(n: tnode): boolean;
+       begin
+         result:=false;
+@@ -391,14 +398,8 @@       treplaceinfo = record
+           ordconstn:
+             result:=true;
+           loadn:
+-            result:=(tloadnode(n).symtableentry.typ in [localvarsym,paravarsym]) and
+-              not assigned(tloadnode(n).left) and
+-              ((tloadnode(n).symtableentry.typ=localvarsym) or
+-               (tparavarsym(tloadnode(n).symtableentry).varspez in [vs_value,vs_const])) and
+-              (tabstractvarsym(tloadnode(n).symtableentry).vardef.typ in [orddef,enumdef]) and
+-              not(vo_volatile in tabstractvarsym(tloadnode(n).symtableentry).varoptions) and
+-              (tabstractvarsym(tloadnode(n).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope]=[]) and
+-              is_loop_invariant(currforloop,n);
++            result:=is_loop_invariant(currforloop,n) and
++              (tabstractvarsym(tloadnode(n).symtableentry).vardef.typ in [orddef,enumdef]);
+           typeconvn:
+             result:=(ttypeconvnode(n).convtype in [tc_int_2_int,tc_equal]) and
+               is_simple_invariant(ttypeconvnode(n).left);
+diff --git a/tests/test/opt/tstrength1.pp b/tests/test/opt/tstrength1.pp
+index d7367354..9dc18fa3 100644
+--- a/tests/test/opt/tstrength1.pp
++++ b/tests/test/opt/tstrength1.pp
+@@ -1,7 +1,7 @@
+ { %OPT=-O3 }
+ { Strength reduction of a multiplication by the loop counter copied the start
+   value of the loop, which the loop then evaluated a second time. }
+-{$mode objfpc}
++{$mode objfpc}{$R-}{$Q-}
+ program tstrength1;
+ 
+ var
+@@ -67,7 +67,7 @@ function Down(AFactor: LongInt): Int64; noinline;
+   I: LongInt;
+ begin
+   Result := 0;
+-  for I := Next('a') + 3 downto Next('b') do
++  for I := 4 - Next('a') downto Next('b') - 1 do
+     Result := Result + Same(I * AFactor);
+ end;
+ 
+@@ -82,7 +82,7 @@ function Down(AFactor: LongInt): Int64; noinline;
+   Check(Calls, 1, 6);
+   Calls := 0;
+   Trace := '';
+-  Check(Down(7), 63, 7);
++  Check(Down(7), 42, 7);
+   Check(Calls, 2, 8);
+   if Trace <> 'ab' then
+     begin
+diff --git a/tests/test/opt/tstrength3.pp b/tests/test/opt/tstrength3.pp
+new file mode 100644
+index 00000000..b0de42b9
+--- /dev/null
++++ b/tests/test/opt/tstrength3.pp
+@@ -0,0 +1,224 @@
++{ %OPT=-O3 }
++{ Strength reduction replaces I * M in a for loop by a value that steps with the
++  counter if M does not change in the loop. It took M for unchanged although a
++  call in the loop or in its bound, or a write through another name, changed it,
++  and it took every array element for unchanged. }
++{$mode objfpc}{$R-}{$Q-}
++program tstrength3;
++
++type
++  TNumbers = array[0..3] of LongInt;
++
++var
++  Factor: LongInt;
++  Numbers: TNumbers;
++  Squares: array[0..5] of LongInt = (0, 1, 4, 9, 16, 25);
++threadvar
++  ThreadFactor: LongInt;
++
++procedure Check(AActual, AExpected: Int64; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++function Same(AValue: LongInt): LongInt; noinline;
++begin
++  Result := AValue;
++end;
++
++procedure Bump; noinline;
++begin
++  Inc(Factor);
++  Inc(ThreadFactor);
++  Inc(Numbers[2]);
++end;
++
++function Last(AValue: LongInt): LongInt; noinline;
++begin
++  Factor := 10;
++  Result := AValue;
++end;
++
++function GlobalFactor(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * Factor);
++      Bump;
++    end;
++end;
++
++function ThreadvarFactor(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * ThreadFactor);
++      Bump;
++    end;
++end;
++
++function NestedFactor(ALast: LongInt): Int64; noinline;
++var
++  I, M: LongInt;
++
++  procedure Next;
++  begin
++    Inc(M);
++  end;
++
++begin
++  M := 7;
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * M);
++      Next;
++    end;
++end;
++
++function ReferenceFactor(var AFactor: LongInt; ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * AFactor);
++      Factor := Factor + 1;
++    end;
++end;
++
++function BoundChangesFactor: Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to Last(3) do
++    Result := Result * 1000 + Same(I * Factor);
++end;
++
++function ElementFactor(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * Numbers[2]);
++      Numbers[2] := Numbers[2] + 1;
++    end;
++end;
++
++function LocalElementFactor(AIndex, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++  Local: TNumbers;
++begin
++  Local := Numbers;
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * Local[AIndex]);
++      Local[2] := Local[2] + 1;
++    end;
++end;
++
++function DynamicElementFactor(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++  First, Second: array of LongInt;
++begin
++  SetLength(First, 3);
++  First[2] := 7;
++  Second := First;
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * First[2]);
++      Second[2] := Second[2] + 1;
++    end;
++end;
++
++{ increments its argument and returns the bound 3 }
++function Grow(var AValue: LongInt): LongInt; noinline;
++begin
++  Inc(AValue);
++  Result := 3;
++end;
++
++function BoundChangesParameter(AFactor: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to Grow(AFactor) do
++    Result := Result * 1000 + Same(I * AFactor);
++end;
++
++{ the bound of the inner loop changes the factor of both }
++function InnerBoundChangesFactor(AFactor, ALast: LongInt): Int64; noinline;
++var
++  I, J: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * AFactor);
++      for J := 3 to Grow(AFactor) do
++        Result := Result * 1000 + Same(J * AFactor) + Same(J * 5);
++    end;
++end;
++
++function BoundChangesOffset(AOffset: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to Grow(AOffset) do
++    Result := Result * 1000 + Same(Squares[AOffset + I]);
++end;
++
++{ still reduced }
++function LocalFactor(AFactor, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * AFactor);
++      Bump;
++    end;
++end;
++
++begin
++  Factor := 7;
++  Check(GlobalFactor(3), 7016027, 1);
++  ThreadFactor := 7;
++  Check(ThreadvarFactor(3), 7016027, 2);
++  Check(NestedFactor(3), 7016027, 3);
++  Factor := 7;
++  Check(ReferenceFactor(Factor, 3), 7016027, 4);
++  Factor := 7;
++  Check(BoundChangesFactor, 10020030, 5);
++  Numbers[2] := 7;
++  Check(ElementFactor(3), 7016027, 6);
++  Numbers[2] := 7;
++  Check(LocalElementFactor(2, 3), 7016027, 7);
++  Check(DynamicElementFactor(3), 7016027, 8);
++  Check(LocalFactor(7, 3), 7014021, 9);
++  Check(BoundChangesParameter(7), 8016024, 10);
++  Check(InnerBoundChangesFactor(7, 2), 7039016042, 11);
++  Check(BoundChangesOffset(1), 9016025, 12);
++  WriteLn('ok');
++end.

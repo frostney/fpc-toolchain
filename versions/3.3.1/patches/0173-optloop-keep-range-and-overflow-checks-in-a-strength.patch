@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 00:00:43 +0000
+Subject: [PATCH] optloop: keep range and overflow checks in a strength reduced
+ loop
+
+At -O3 a pointer that steps through the array replaced A[I] and, on x86_64,
+A[X + I], and a value that steps with the counter replaced I * M, also where
+range or overflow checks are on. The steps are not checked: a loop read past
+the end of an array, or a product wrapped without an error. The first product
+was checked although the loop may never run, or starts one step early where it
+has a continue, so it could report an overflow of a value the loop never uses.
+Such expressions now stay as they are.
+
+The nodes that replace the others, and the loop itself, took the switches in
+force at the end of the routine, so {$Q-} code could raise an overflow error.
+They now take those of what they replace.
+---
+ compiler/optloop.pas         |  19 ++++-
+ tests/test/opt/tstrength2.pp | 144 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 159 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/tstrength2.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 6811b645..d52b5c47 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -412,14 +412,14 @@       treplaceinfo = record
+ 
+ 
+     { a[X+i], a[i+X] (sign 1) or a[X-i] (sign -1) with X loop invariant
+-      and a a static array variable, without range checks }
++      and a a static array variable, without range and overflow checks }
+     function toptimizeinductionvariablescontext.is_linear_index_access(n: tnode; out sign: longint): boolean;
+       var
+         idx: tnode;
+       begin
+         result:=false;
+         sign:=0;
+-        if (cs_check_range in n.localswitches) or
++        if ([cs_check_range,cs_check_overflow]*n.localswitches<>[]) or
+            (tvecnode(n).left.nodetype<>loadn) or
+            assigned(tloadnode(tvecnode(n).left).left) or
+            (tvecnode(n).left.resultdef.typ<>arraydef) or
+@@ -480,14 +480,21 @@       treplaceinfo = record
+         nn : tnode;
+         nt : tnodetype;
+         nflags : tnodeflags;
++        oldlocalswitches : tlocalswitches;
+       begin
+         result:=fen_false;
+         nflags:=n.flags;
++        { the new nodes check what n does, not what the end of the routine does }
++        oldlocalswitches:=current_settings.localswitches;
++        current_settings.localswitches:=n.localswitches;
+         case n.nodetype of
+           forn:
+             { inform for loop search routine, that it needs to search more deeply }
+             containsnestedforloop:=true;
+           muln:
++            { a product that steps with the counter does not report the
++              overflows of the multiplication }
++            if not(cs_check_overflow in n.localswitches) then
+             begin
+               if (taddnode(n).right.nodetype=loadn) and
+                 taddnode(n).right.isequal(currforloop.left) and
+@@ -643,8 +650,10 @@       treplaceinfo = record
+             else
+ {$endif x86_64}
+             begin
+-              { is the index the counter variable? }
+-              if not(is_special_array(tvecnode(n).left.resultdef)) and
++              { is the index the counter variable? A pointer that steps
++                through the array is not range checked }
++              if not(cs_check_range in n.localswitches) and
++                not(is_special_array(tvecnode(n).left.resultdef)) and
+                 not(is_packed_array(tvecnode(n).left.resultdef)) and
+                 (tvecnode(n).right.isequal(currforloop.left) or
+                  { fpc usually creates a type cast to access an array }
+@@ -734,6 +743,7 @@       treplaceinfo = record
+           else
+             ;
+         end;
++        current_settings.localswitches:=oldlocalswitches;
+       end;
+ 
+ 
+@@ -795,6 +805,7 @@       treplaceinfo = record
+             { create a new for node, the old one will be released by the compiler }
+             oldn:=n;
+             newfor:=cfornode.create(tfornode(oldn).left,tfornode(oldn).right,tfornode(oldn).t1,tfornode(oldn).t2,lnf_backward in tfornode(oldn).loopflags);
++            newfor.localswitches:=oldn.localswitches;
+             tfornode(oldn).left:=nil;
+             tfornode(oldn).right:=nil;
+             tfornode(oldn).t1:=nil;
+diff --git a/tests/test/opt/tstrength2.pp b/tests/test/opt/tstrength2.pp
+new file mode 100644
+index 00000000..83bb9f6d
+--- /dev/null
++++ b/tests/test/opt/tstrength2.pp
+@@ -0,0 +1,144 @@
++{ %OPT=-O3 }
++{ Strength reduction replaces A[I], A[X + I] and I * M in a for loop by a value
++  that steps with the counter and checks nothing. It did so under $R+ and $Q+
++  too, so a loop read past the end of an array or did not report an overflow. The
++  first product was checked, so a loop that never runs could report one. The new
++  nodes also took the switches at the end of the routine instead of those of the
++  expression. }
++{$mode objfpc}
++program tstrength2;
++
++uses
++  SysUtils;
++
++type
++  TItem = packed record
++    A, B, C: LongInt;
++  end;
++
++const
++  { nine of them fit the counter's type, twelve do not }
++  Ninth = High(SizeInt) div 9;
++
++var
++  Items: array[0..9] of TItem;
++  Numbers: array[0..9] of LongInt;
++
++function Same(AValue: Int64): Int64; noinline;
++begin
++  Result := AValue;
++end;
++
++{$R+}
++function Sum(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + Items[I].A;
++end;
++
++procedure Fill(AFirst, ALast: LongInt); noinline;
++var
++  I: LongInt;
++begin
++  for I := AFirst downto ALast do
++    Items[I].A := I;
++end;
++
++{$R-}{$Q+}
++function Last(AFirst, ALast, AFactor: SizeInt): Int64; noinline;
++var
++  I: SizeInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Same(I * AFactor);
++end;
++
++function SumFrom(AOffset, ALast: SizeInt): Int64; noinline;
++var
++  I: SizeInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    Result := Result + Numbers[AOffset + I];
++end;
++
++{ with a continue the product steps before the body and starts one step early }
++function LastStepped(AFirst, ALast, AFactor: SizeInt): Int64; noinline;
++var
++  I: SizeInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    begin
++      if Same(I) = 0 then
++        continue;
++      Result := Same(I * AFactor);
++    end;
++end;
++
++{$Q-}
++function Wrapping(AFirst, ALast, AFactor: SizeInt): Int64; noinline;
++var
++  I: SizeInt;
++begin
++  Result := 0;
++  for I := AFirst downto ALast do
++    Result := Same(I * AFactor);
++{$Q+}
++end;
++{$Q-}
++
++procedure Check(AActual, AExpected: Int64; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++procedure MissingError(ACode: Integer);
++begin
++  WriteLn('failed: ', ACode, ', no error');
++  Halt(ACode);
++end;
++
++begin
++  Fill(9, 0);
++  Check(Sum(0, 9), 45, 1);
++  Check(Sum(12, 3), 0, 2);
++  try
++    Sum(5, 10);
++    MissingError(3);
++  except
++    on ERangeError do ;
++  end;
++  try
++    Fill(3, -1);
++    MissingError(4);
++  except
++    on ERangeError do ;
++  end;
++  Check(Last(1, 9, Ninth), 9 * Ninth, 5);
++  Check(Last(5, 1, 4 * Ninth), 0, 6);
++  try
++    Last(1, 3, 4 * Ninth);
++    MissingError(7);
++  except
++    on EIntOverflow do ;
++  end;
++  Check(LastStepped(-9, -9, Ninth), -9 * Ninth, 8);
++  Check(Wrapping(5, 3, 4 * Ninth), SizeInt(SizeUInt(Ninth) * 12), 9);
++  try
++    SumFrom(High(SizeInt) - 1, 3);
++    MissingError(10);
++  except
++    on EIntOverflow do ;
++  end;
++  Check(SumFrom(High(SizeInt), 0), 0, 11);
++  WriteLn('ok');
++end.
