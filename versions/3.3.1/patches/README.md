@@ -307,6 +307,17 @@ where GocciaScript printed it (issue #64). The other messages of the table keep 
 macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
 `tests/test/units/sysutils/tsyserrmsg1.pp` checks both functions on Darwin targets, and the smoke row
 `<target>:errnostr` (`SMOKE_ERRNOSTR`) runs the same check on aarch64 and x86_64 macOS.
+0171 makes `ExpandFileName` on WASI normalize a path from its first component (`rtl/inc/fexpand.inc`,
+`rtl/wasicommon/sysutils.pp`). WASI defines `FPC_FEXPAND_DRIVES`, because a host can name a preopened directory
+`C:/dir`, but most paths there have no drive and `DriveSeparator` is empty. `FExpand` nevertheless began after two
+characters, as for a drive, so `/sub/../b.js` became `/sub.js`, `/a/../b.js` became `/a/b.js` and `/./b.js` stayed as
+it was. It also took a base path of three characters, such as `/js`, for the root of a drive and joined a name to it
+without a separator (`/jsm.js`). With the new `FPC_FEXPAND_OPTIONAL_DRIVE`, a path begins at its first character
+unless its base path has a drive. The base path may be relative, as the current directory is when the host names a
+directory `.`; it stays as it is, and a name whose `..` leads out of it is not normalized, since dropping the `..`
+would name another file. The Dos unit's `FExpand`, which defines no drives on WASI, is unchanged.
+`tests/test/units/sysutils/texpfnwasi1.pp` and the smoke row `wasm32-wasip1:wasipath` (`SMOKE_WASIPATH`) check it
+(GocciaScript issue 3281).
 
 ## Custom attributes
 
