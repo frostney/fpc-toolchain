@@ -241,7 +241,7 @@ Notes:
   elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
   `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171);
   `wasidrive` (wasm32-wasip1), files read by relative and full names below directories that the host names `C:/smoke`
-  and `E:\smoke` (patch 0172, issue #85); `recpromo`
+  and `E:\smoke\`, and `ExpandFileName` of paths with a drive (patch 0172, issue #85); `recpromo`
   (x86_64 and aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record
   field promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL

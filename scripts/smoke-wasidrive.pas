@@ -1,7 +1,7 @@
 { smoke-wasidrive.pas: the smoke row <target>:wasidrive (SMOKE_WASIDRIVE in toolchain.conf). A host on Windows can name
   a preopened directory with a drive, 'C:\dir' or 'C:/dir', but no file below it was found: the run-time library kept
-  its name as ':/dir', and ExpandFileName took no drive of a path for one (patch 0172, issue 85). smoke.sh and smoke.ps1
-  give the directory this program is built in as C:/smoke and as E:\smoke. Prints "wasidrive ok". }
+  its name as ':/di', and ExpandFileName did not see the drive of a path (patch 0172, issue 85). smoke.sh and smoke.ps1
+  give the directory this program is built in as C:/smoke and as E:\smoke\. Prints "wasidrive ok". }
 program wasidrive;
 
 {$mode objfpc}{$h+}
@@ -18,6 +18,13 @@ begin
     exit;
   Failed := true;
   WriteLn(AWhat, ' is ''', AActual, ''', not ''', AExpected, '''');
+end;
+
+procedure CheckPath(const APath, ABase, AExpected: string);
+begin
+  Check('ExpandFileName(''' + APath + ''', ''' + ABase + ''')', ExpandFileName(APath, ABase), AExpected);
+  Check('the Unicode ExpandFileName(''' + APath + ''', ''' + ABase + ''')',
+    string(ExpandFileName(unicodestring(APath), unicodestring(ABase))), AExpected);
 end;
 
 procedure CheckFile(const AName, AExpanded: string);
@@ -44,11 +51,21 @@ begin
   CheckFile('C:/smoke/wasidrive.pas', 'C:/smoke/wasidrive.pas');
   CheckFile('c:/smoke/./wasidrive.pas', 'C:/smoke/wasidrive.pas');
   CheckFile('E:/smoke/wasidrive.pas', 'E:/smoke/wasidrive.pas');
-  Check('ExpandFileName(''E:\smoke\x\..\wasidrive.pas'')', ExpandFileName('E:\smoke\x\..\wasidrive.pas'),
-    'E:/smoke/wasidrive.pas');
+  CheckFile('E:\smoke\wasidrive.pas', 'E:/smoke/wasidrive.pas');
   Check('FileExists(''/wasidrive.pas'')', BoolToStr(FileExists('/wasidrive.pas'), true), 'False');
   Check('FileExists(''C:/wasidrive.pas'')', BoolToStr(FileExists('C:/wasidrive.pas'), true), 'False');
   Check('FileExists(''D:/smoke/wasidrive.pas'')', BoolToStr(FileExists('D:/smoke/wasidrive.pas'), true), 'False');
+  { the cases of FreePascal's test texpfnwasi1 with a drive in the path, and a name that is none }
+  CheckPath('C:/d/x/../b', 'C:/d', 'C:/d/b');
+  CheckPath('C:/d/x/../b', '/app', 'C:/d/b');
+  CheckPath('C:/d/x/../b', '.', 'C:/d/b');
+  CheckPath('E:/../b', 'C:/d', 'E:/b');
+  CheckPath('E:/', 'C:/d', 'E:/');
+  CheckPath('c:\d\.\b', '/', 'C:/d/b');
+  CheckPath('b', 'c:/d', 'C:/d/b');
+  CheckPath('C:b', '/d', '/d/C:b');
+  CheckPath('C:', '/d', '/d/C:');
+  CheckPath('m.js', 'c:app', 'c:app/m.js');
   if Failed then
     halt(1);
   WriteLn('wasidrive ok');
