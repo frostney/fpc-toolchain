@@ -363,10 +363,12 @@ loop that never runs, or one with a `continue`, whose product starts one step ea
 for a value it never uses. `A[X + I]` had only the range test. The nodes that the routine creates, and the loop
 itself, now take the switches of what they replace, not those at the end of the routine (issue #80).
 
-0173 makes `is_loop_invariant` accept only a local or a value parameter whose address is not taken and that no other
-routine uses, the rule `A[X + I]` already had, and no array element. DFA does not record what a called routine writes,
-or a write through a reference, and nothing looked for writes of elements. So a loop went on with the old value of a
-global, a threadvar, a `var` parameter, a local that a nested routine changes, or an array element (issue #83).
+0173 makes `is_loop_invariant` accept only a local, or a value or const parameter, whose address is not taken and that
+no other routine uses, the rule `A[X + I]` already had, and no array element. DFA records what a called routine writes
+to its arguments, but not what else it writes, nor a write through a reference, and nothing looked for writes of
+elements. So a loop went on with the old value of a global, a threadvar, a `var` parameter, a local that a nested
+routine changes, or an array element. The loop's bound is evaluated after the first product, so a variable that the
+bound or the start value writes, as in `for I := 1 to Grow(M)`, is refused too (issue #83).
 
 `tests/test/opt/tstrength1.pp`, `tstrength2.pp` and `tstrength3.pp` cover 0171, 0172 and 0173. The smoke row
 `<target>:strength` (`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm

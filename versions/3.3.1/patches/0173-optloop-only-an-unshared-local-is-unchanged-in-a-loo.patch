@@ -5,33 +5,38 @@ Subject: [PATCH] optloop: only an unshared local is unchanged in a loop
 
 Strength reduction replaces I * M by a value that steps with the counter if
 M does not change in the loop. DFA tells it which variables the loop
-assigns, but not what a called routine writes, nor a write through a
-reference, and is_loop_invariant did not ask at all for an array element. At
--O3 a loop went on with the old value of a global, a threadvar, a var
-parameter, a local of a nested routine's parent or an array element.
+assigns or passes to a var parameter, but not what else a called routine
+writes, nor a write through a reference, and is_loop_invariant did not ask at
+all for an array element. At -O3 a loop went on with the old value of a
+global, a threadvar, a var parameter, a local of a nested routine's parent or
+an array element. It also missed what the loop's bound changes, which is
+evaluated after the first product.
 
-A variable now has to be a local or a value parameter whose address is not
-taken and that no other routine uses, the rule that A[X + I] already had, and
-an array element is never taken for unchanged.
+A variable now has to be a local, or a value or const parameter, whose address
+is not taken and that no other routine uses, the rule that A[X + I] already
+had. Neither the loop nor its bounds may write it, and an array element is
+never taken for unchanged.
 ---
- compiler/optloop.pas         |  28 +++---
- tests/test/opt/tstrength3.pp | 181 +++++++++++++++++++++++++++++++++++
- 2 files changed, 194 insertions(+), 15 deletions(-)
+ compiler/optloop.pas         |  39 +++---
+ tests/test/opt/tstrength1.pp |   6 +-
+ tests/test/opt/tstrength3.pp | 224 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 247 insertions(+), 22 deletions(-)
  create mode 100644 tests/test/opt/tstrength3.pp
 
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
-index d52b5c47..300f2149 100644
+index d52b5c47..9a7e671e 100644
 --- a/compiler/optloop.pas
 +++ b/compiler/optloop.pas
-@@ -293,16 +293,20 @@       treplaceinfo = record
+@@ -293,16 +293,23 @@       treplaceinfo = record
                  assigned(loop.optinfo) and
                  assigned(expr.optinfo) and
                  not(expr.isequal(tfornode(loop).left)) then
 -                { no aliasing? }
 -                result:=(([nf_write,nf_modify]*expr.flags)=[]) and not(tabstractvarsym(tloadnode(expr).symtableentry).addr_taken) and
+-                { no definition in the loop? }
 +                { only a variable that no other name or routine reaches: DFA
-+                  sees neither what a call writes nor writes through a
-+                  reference }
++                  sees what a call writes through its arguments, but neither
++                  what else it writes nor writes through a reference }
 +                result:=(([nf_write,nf_modify]*expr.flags)=[]) and
 +                  not assigned(tloadnode(expr).left) and
 +                  ((tloadnode(expr).symtableentry.typ=localvarsym) or
@@ -39,7 +44,10 @@ index d52b5c47..300f2149 100644
 +                    (tparavarsym(tloadnode(expr).symtableentry).varspez in [vs_value,vs_const]))) and
 +                  not(vo_volatile in tabstractvarsym(tloadnode(expr).symtableentry).varoptions) and
 +                  (tabstractvarsym(tloadnode(expr).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope]=[]) and
-                 { no definition in the loop? }
++                { no definition by the start value or by the bound, which is
++                  evaluated after the first product, ... }
++                  not(DynSetIn(loop.optinfo^.def,expr.optinfo^.index)) and
++                { ... or in the loop? }
                    not(DynSetIn(tfornode(loop).t2.optinfo^.defsum,expr.optinfo^.index));
              end;
 -          vecn:
@@ -51,7 +59,20 @@ index d52b5c47..300f2149 100644
            typeconvn:
              result:=is_loop_invariant(loop,ttypeconvnode(expr).left);
            addn,subn:
-@@ -391,14 +395,8 @@       treplaceinfo = record
+@@ -381,9 +388,9 @@       treplaceinfo = record
+       end;
+ 
+ 
+-    { constants and reads of local variables and value parameters that the
+-      loop does not change, through integer conversions, additions and
+-      subtractions (no call in the loop can change such a variable) }
++    { constants and reads of local variables and value or const parameters
++      that nothing in the loop or in its bounds changes, through integer
++      conversions, additions and subtractions }
+     function toptimizeinductionvariablescontext.is_simple_invariant(n: tnode): boolean;
+       begin
+         result:=false;
+@@ -391,14 +398,8 @@       treplaceinfo = record
            ordconstn:
              result:=true;
            loadn:
@@ -68,18 +89,49 @@ index d52b5c47..300f2149 100644
            typeconvn:
              result:=(ttypeconvnode(n).convtype in [tc_int_2_int,tc_equal]) and
                is_simple_invariant(ttypeconvnode(n).left);
+diff --git a/tests/test/opt/tstrength1.pp b/tests/test/opt/tstrength1.pp
+index d7367354..9dc18fa3 100644
+--- a/tests/test/opt/tstrength1.pp
++++ b/tests/test/opt/tstrength1.pp
+@@ -1,7 +1,7 @@
+ { %OPT=-O3 }
+ { Strength reduction of a multiplication by the loop counter copied the start
+   value of the loop, which the loop then evaluated a second time. }
+-{$mode objfpc}
++{$mode objfpc}{$R-}{$Q-}
+ program tstrength1;
+ 
+ var
+@@ -67,7 +67,7 @@ function Down(AFactor: LongInt): Int64; noinline;
+   I: LongInt;
+ begin
+   Result := 0;
+-  for I := Next('a') + 3 downto Next('b') do
++  for I := 4 - Next('a') downto Next('b') - 1 do
+     Result := Result + Same(I * AFactor);
+ end;
+ 
+@@ -82,7 +82,7 @@ function Down(AFactor: LongInt): Int64; noinline;
+   Check(Calls, 1, 6);
+   Calls := 0;
+   Trace := '';
+-  Check(Down(7), 63, 7);
++  Check(Down(7), 42, 7);
+   Check(Calls, 2, 8);
+   if Trace <> 'ab' then
+     begin
 diff --git a/tests/test/opt/tstrength3.pp b/tests/test/opt/tstrength3.pp
 new file mode 100644
-index 00000000..9d7bda6a
+index 00000000..b0de42b9
 --- /dev/null
 +++ b/tests/test/opt/tstrength3.pp
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,224 @@
 +{ %OPT=-O3 }
 +{ Strength reduction replaces I * M in a for loop by a value that steps with the
 +  counter if M does not change in the loop. It took M for unchanged although a
 +  call in the loop or in its bound, or a write through another name, changed it,
 +  and it took every array element for unchanged. }
-+{$mode objfpc}
++{$mode objfpc}{$R-}{$Q-}
 +program tstrength3;
 +
 +type
@@ -88,6 +140,7 @@ index 00000000..9d7bda6a
 +var
 +  Factor: LongInt;
 +  Numbers: TNumbers;
++  Squares: array[0..5] of LongInt = (0, 1, 4, 9, 16, 25);
 +threadvar
 +  ThreadFactor: LongInt;
 +
@@ -224,6 +277,45 @@ index 00000000..9d7bda6a
 +    end;
 +end;
 +
++{ increments its argument and returns the bound 3 }
++function Grow(var AValue: LongInt): LongInt; noinline;
++begin
++  Inc(AValue);
++  Result := 3;
++end;
++
++function BoundChangesParameter(AFactor: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to Grow(AFactor) do
++    Result := Result * 1000 + Same(I * AFactor);
++end;
++
++{ the bound of the inner loop changes the factor of both }
++function InnerBoundChangesFactor(AFactor, ALast: LongInt): Int64; noinline;
++var
++  I, J: LongInt;
++begin
++  Result := 0;
++  for I := 1 to ALast do
++    begin
++      Result := Result * 1000 + Same(I * AFactor);
++      for J := 3 to Grow(AFactor) do
++        Result := Result * 1000 + Same(J * AFactor) + Same(J * 5);
++    end;
++end;
++
++function BoundChangesOffset(AOffset: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 1 to Grow(AOffset) do
++    Result := Result * 1000 + Same(Squares[AOffset + I]);
++end;
++
 +{ still reduced }
 +function LocalFactor(AFactor, ALast: LongInt): Int64; noinline;
 +var
@@ -253,5 +345,8 @@ index 00000000..9d7bda6a
 +  Check(LocalElementFactor(2, 3), 7016027, 7);
 +  Check(DynamicElementFactor(3), 7016027, 8);
 +  Check(LocalFactor(7, 3), 7014021, 9);
++  Check(BoundChangesParameter(7), 8016024, 10);
++  Check(InnerBoundChangesFactor(7, 2), 7039016042, 11);
++  Check(BoundChangesOffset(1), 9016025, 12);
 +  WriteLn('ok');
 +end.

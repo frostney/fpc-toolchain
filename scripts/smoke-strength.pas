@@ -1,11 +1,11 @@
 { %OPT=-O3 }
 { smoke-strength.pas: the smoke row <target>:strength (SMOKE_STRENGTH in toolchain.conf), compiled with the options of
-  its first line. Loop strength reduction (from -O3) replaces I * M, A[I] and A[X + I] in a for loop by a value that
-  steps with the counter. It evaluated the start value of the loop twice (checks 1 to 9, patch 0171, issue 79). It also
-  dropped range and overflow checks, and reported overflows of values the loop never uses (checks 10 to 20, patch 0172,
-  issue 80), and went on with the old value of a factor that the loop changes (checks 21 to 28, patch 0173, issue 83).
-  Prints "strength ok". }
-{$mode objfpc}
+  its first line. Loop strength reduction (from -O3) replaces I * M, A[I] and, on x86_64, A[X + I] in a for loop by a
+  value that steps with the counter. It evaluated the start value of the loop twice (checks 1 to 9, patch 0171, issue
+  79). It also dropped range and overflow checks, and reported overflows of values the loop never uses (checks 10 to 20,
+  patch 0172, issue 80), and went on with the old value of a factor that the loop or its bound changes (checks 21 to 32,
+  patch 0173, issue 83; the factor in check 29 does not change). Prints "strength ok". }
+{$mode objfpc}{$R-}{$Q-}
 program strength;
 
 uses
@@ -27,6 +27,7 @@ var
   Trace: string;
   Items: array[0..9] of TItem;
   Numbers: TNumbers;
+  Squares: array[0..5] of LongInt = (0, 1, 4, 9, 16, 25);
   Factor: LongInt;
 
 threadvar
@@ -97,7 +98,7 @@ var
   I: LongInt;
 begin
   Result := 0;
-  for I := Next('a') + 3 downto Next('b') do
+  for I := 4 - Next('a') downto Next('b') - 1 do
     Result := Result + Same(I * AFactor);
 end;
 
@@ -288,6 +289,58 @@ begin
     end;
 end;
 
+{ increments its argument and returns the bound 3 }
+function Grow(var AValue: LongInt): LongInt; noinline;
+begin
+  Inc(AValue);
+  Result := 3;
+end;
+
+function BoundChangesParameter(AFactor: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := 1 to Grow(AFactor) do
+    Result := Result * 1000 + Same(I * AFactor);
+end;
+
+{ the bound of the inner loop changes the factor of both }
+function InnerBoundChangesFactor(AFactor, ALast: LongInt): Int64; noinline;
+var
+  I, J: LongInt;
+begin
+  Result := 0;
+  for I := 1 to ALast do
+    begin
+      Result := Result * 1000 + Same(I * AFactor);
+      for J := 3 to Grow(AFactor) do
+        Result := Result * 1000 + Same(J * AFactor) + Same(J * 5);
+    end;
+end;
+
+function BoundChangesOffset(AOffset: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := 1 to Grow(AOffset) do
+    Result := Result * 1000 + Same(Squares[AOffset + I]);
+end;
+
+{ still reduced }
+function LocalFactor(AFactor, ALast: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := 1 to ALast do
+    begin
+      Result := Result * 1000 + Same(I * AFactor);
+      Bump;
+    end;
+end;
+
 begin
   Check(ByVariable(3, 7), 42, 1);
   Check(Calls, 1, 2);
@@ -299,7 +352,7 @@ begin
   Check(Calls, 1, 6);
   Calls := 0;
   Trace := '';
-  Check(Down(7), 63, 7);
+  Check(Down(7), 42, 7);
   Check(Calls, 2, 8);
   if Trace <> 'ab' then
     begin
@@ -352,5 +405,9 @@ begin
   Numbers[2] := 7;
   Check(LocalElementFactor(2, 3), 7016027, 27);
   Check(DynamicElementFactor(3), 7016027, 28);
+  Check(LocalFactor(7, 3), 7014021, 29);
+  Check(BoundChangesParameter(7), 8016024, 30);
+  Check(InnerBoundChangesFactor(7, 2), 7039016042, 31);
+  Check(BoundChangesOffset(1), 9016025, 32);
   WriteLn('strength ok');
 end.
