@@ -1,14 +1,15 @@
 { %OPT=-O3 }
 { smoke-constprop.pas: the smoke row <target>:constprop (SMOKE_CONSTPROP in toolchain.conf), compiled with the options
   of its first line. Constant propagation (from -O3) went on using a constant after the variable was written under
-  another name (checks 1 to 5), or by a routine that a for loop calls (checks 6 to 9; patch 0174, issue 84). The
-  variable in check 10 does not change. Prints "constprop ok". }
-{$mode objfpc}{$R-}{$Q-}
+  another name (checks 1 to 5), or by a routine that a for loop calls (checks 6 to 11, 10 and 11 in an inlined
+  routine; patch 0174, issue 84). The variable in check 12 does not change. Prints "constprop ok". }
+{$mode objfpc}{$inline on}{$R-}{$Q-}
 program constprop;
 
 var
   G, Zero: LongInt;
   Items: array[0..3] of LongInt;
+  Target: PLongInt;
 
 threadvar
   T: LongInt;
@@ -143,7 +144,51 @@ begin
   Check(V, 567, 9);
 end;
 
-{ still propagated }
+{ an inlined routine's local and parameter, changed through their address }
+procedure BumpThrough; noinline;
+begin
+  Inc(Target^);
+end;
+
+procedure InlineLocal(ALast: LongInt); inline;
+var
+  I, V, L: LongInt;
+begin
+  Target := @L;
+  V := Zero;
+  L := 5;
+  for I := 1 to ALast do
+    begin
+      V := V * 10 + L;
+      BumpThrough;
+    end;
+  G := V;
+end;
+
+procedure InlineParameter(AValue, ALast: LongInt); inline;
+var
+  I, V: LongInt;
+begin
+  Target := @AValue;
+  V := Zero;
+  AValue := 5;
+  for I := 1 to ALast do
+    begin
+      V := V * 10 + AValue;
+      BumpThrough;
+    end;
+  G := V;
+end;
+
+procedure InlinedInLoop(ALast: LongInt); noinline;
+begin
+  InlineLocal(ALast);
+  Check(G, 567, 10);
+  InlineParameter(7, ALast);
+  Check(G, 567, 11);
+end;
+
+{ not changed }
 procedure LocalInLoop(ALast: LongInt); noinline;
 var
   I, V, L: LongInt;
@@ -155,7 +200,7 @@ begin
       V := V * 10 + L;
       Bump;
     end;
-  Check(V, 555, 10);
+  Check(V, 555, 12);
 end;
 
 begin
@@ -168,6 +213,7 @@ begin
   ParameterInLoop(G, 3);
   NestedInLoop(3);
   ThreadvarInLoop(3);
+  InlinedInLoop(3);
   LocalInLoop(3);
   WriteLn('constprop ok');
 end.

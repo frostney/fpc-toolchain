@@ -377,11 +377,13 @@ Linux.
 ## Constant propagation
 
 0174 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
-is not taken and that no other routine uses. From `-O3` it also followed implementation globals, threadvars, `var`
-parameters and locals that a nested routine uses. It stops where the variable is written, but it saw neither a write
-through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, a write by a called
-routine, so the code went on with the constant (issue #84). 3.2.4 has the first case too; its patches/README.md lists
-it as a candidate.
+is not taken and that no other routine uses; the temp that stands for one in an inlined routine counts the same. From
+`-O3` it also followed a program's or an implementation section's globals, threadvars, `var` parameters, locals that a
+nested routine uses, and temps whose address is taken. It stops where the variable is written, but it saw neither a
+write through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, what a called
+routine writes other than through its arguments, so the code went on with the constant (issue #84). A constant in a
+global is now read again in a program's main block too, where nothing else may write it. 3.2.4 has the first case; its
+patches/README.md lists it as a candidate.
 
 `tests/test/opt/tconstprop3.pp` covers it, and the smoke row `<target>:constprop` (`SMOKE_CONSTPROP`) runs the same
 checks at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
