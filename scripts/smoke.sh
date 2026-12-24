@@ -170,7 +170,8 @@ for td in "$units"/*/; do
     else
       case $os in
         win64|win32) command -v wine >/dev/null 2>&1 && runner="wine" ; [ "$cpu" = aarch64 ] && runner= ;;
-        wasip1) command -v wasmtime >/dev/null 2>&1 && runner="wasmtime run" ;;
+        # the programs find the directory they run in under names with a drive, as a host on Windows gives them
+        wasip1) command -v wasmtime >/dev/null 2>&1 && runner='wasmtime run --dir .::C:/smoke --dir .::E:\smoke' ;;
         # wasmtime 49 dropped wasi-threads (-S threads), so wasip1threads binaries are linked, not run
         darwin) [ "$hostos" = darwin ] && { [ "$cpu" = "$hostcpu" ] || [ "$cpu" = x86_64 ]; } && runner="env" ;;   # x86_64 via Rosetta 2
         linux)

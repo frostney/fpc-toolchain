@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 23 Dec 2026 22:50:36 -0400
+Subject: [PATCH] rtl: WASI finds files in a directory preopened under a name
+ with a drive
+
+A host on Windows can name a preopened directory 'C:\dir' or 'C:/dir'.
+Setup_PreopenedDirs cut the drive off one character too early and kept
+':/dir' as the name, which matches no path, and the current directory
+got the whole name as its directory, so GetDir gave its drive twice.
+Keep '/dir', also when the host writes '\', since paths are compared
+with DirectorySeparator. ReAllocMem does not clear what it adds, so clear
+the new entries before their string fields are assigned or tested.
+
+FExpand compared the second character of a path with DriveSeparator,
+which is empty on WASI, so ExpandFileName('C:/d/x/../b', 'C:/d') was
+'C:/d/C:/d/b'. With FPC_FEXPAND_OPTIONAL_DRIVE it now uses ':', and a
+path has a drive when a separator follows that, as a base path does.
+
+texpfnwasi1 checks paths with a drive.
+---
+ rtl/inc/fexpand.inc                      | 16 +++++++++-------
+ rtl/wasicommon/system.pp                 | 17 +++++++++++++----
+ tests/test/units/sysutils/texpfnwasi1.pp | 10 ++++++++++
+ 3 files changed, 32 insertions(+), 11 deletions(-)
+
+diff --git a/rtl/inc/fexpand.inc b/rtl/inc/fexpand.inc
+index 45510629..09b83c80 100644
+--- a/rtl/inc/fexpand.inc
++++ b/rtl/inc/fexpand.inc
+@@ -159,6 +159,8 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+ {$IFDEF FPC_FEXPAND_OPTIONAL_DRIVE}
+ var
+     BaseIsRelative: boolean = false;
++const
++    DriveSeparator = ':'; { the one of the System unit is empty }
+ {$ENDIF FPC_FEXPAND_OPTIONAL_DRIVE}
+ 
+ var S, Pa, Dirs, TmpS: {$IF defined(FPC_FEXPAND_SYSUTILS) and not defined(SYSUTILSUNICODE)}RawByteString{$else}PathStr{$endif};
+@@ -246,7 +248,12 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+     if PathStart > 1 then
+ {$ELSE FPC_FEXPAND_VOLUMES}
+     if (Length (Pa) > 1) and CharInSet(Pa [1], ['A'..'Z', 'a'..'z']) and
+-      (Pa [2] = DriveSeparator) and (DriveSeparator <> DirectorySeparator) then
++      (Pa [2] = DriveSeparator) and (DriveSeparator <> DirectorySeparator)
++ {$IFDEF FPC_FEXPAND_OPTIONAL_DRIVE}
++      { as in the base path below, 'c:name' has no drive }
++      and (Length (Pa) > 2) and (Pa [3] = DirectorySeparator)
++ {$ENDIF FPC_FEXPAND_OPTIONAL_DRIVE}
++      then
+ {$ENDIF FPC_FEXPAND_VOLUMES}
+         begin
+ 
+@@ -352,7 +359,7 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+ {$IFDEF FPC_FEXPAND_OPTIONAL_DRIVE}
+             { A path starts at its first character unless a drive precedes it,
+               and it has a drive only when the base path has one. }
+-            if (Length (S) < 2) or (S [2] <> ':') or
++            if (Length (S) < 2) or (S [2] <> DriveSeparator) or
+               not CharInSet (S [1], ['A'..'Z', 'a'..'z']) or
+               ((Length (S) > 2) and (S [3] <> DirectorySeparator)) then
+                 PathStart := 1;
+@@ -434,12 +441,7 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+                             if PathStart > 1 then
+    {$ENDIF FPC_FEXPAND_OPTIONAL_DRIVE}
+                             begin
+-   {$IFDEF FPC_FEXPAND_OPTIONAL_DRIVE}
+-                            { DriveSeparator is empty }
+-                            TmpS := S[1] + ':';
+-   {$ELSE FPC_FEXPAND_OPTIONAL_DRIVE}
+                             TmpS := S[1] + DriveSeparator;
+-   {$ENDIF FPC_FEXPAND_OPTIONAL_DRIVE}
+   {$IF defined(FPC_FEXPAND_SYSUTILS) and not defined(SYSUTILSUNICODE)}
+                             SetCodePage(TmpS, DefaultFileSystemCodePage, false);
+   {$ENDIF FPC_FEXPAND_SYSUTILS and not SYSUTILSUNICODE}
+diff --git a/rtl/wasicommon/system.pp b/rtl/wasicommon/system.pp
+index 6dab2e05..cf5a6f0f 100644
+--- a/rtl/wasicommon/system.pp
++++ b/rtl/wasicommon/system.pp
+@@ -387,13 +387,19 @@ procedure Setup_PreopenedDirs;
+           if preopened_dirs=nil then
+             preopened_dirs:=AllocMem(preopened_dirs_count*SizeOf(TPreopenedDir))
+           else
++          begin
+             ReAllocMem(preopened_dirs, preopened_dirs_count*SizeOf(TPreopenedDir));
++            FillChar(preopened_dirs[preopened_dirs_count-1],SizeOf(TPreopenedDir),0);
++          end;
+           preopened_dirs[preopened_dirs_count-1].fd:=fd;
+           if HasDriveLetter(prestat_dir_name) then
+           begin
+             drive_nr:=Ord(UpCase(prestat_dir_name[1]))-(Ord('A')-1);
+             preopened_dirs[preopened_dirs_count-1].drive_str:=Copy(prestat_dir_name,1,2);
+-            preopened_dirs[preopened_dirs_count-1].dir_name:=Copy(prestat_dir_name,2,Length(prestat_dir_name)-2);
++            Delete(prestat_dir_name,1,2);
++            { a name with a drive comes from Windows, which also writes 'C:\dir' }
++            DoDirSeparators(prestat_dir_name);
++            preopened_dirs[preopened_dirs_count-1].dir_name:=prestat_dir_name;
+           end
+           else
+           begin
+@@ -403,11 +409,14 @@ procedure Setup_PreopenedDirs;
+           end;
+           if (drive_nr+1)>drives_count then
+           begin
+-            drives_count:=drive_nr+1;
+             if current_dirs=nil then
+-              current_dirs:=AllocMem(drives_count*SizeOf(TCurrentDir))
++              current_dirs:=AllocMem((drive_nr+1)*SizeOf(TCurrentDir))
+             else
+-              ReAllocMem(current_dirs,drives_count*SizeOf(TCurrentDir));
++            begin
++              ReAllocMem(current_dirs,(drive_nr+1)*SizeOf(TCurrentDir));
++              FillChar(current_dirs[drives_count],(drive_nr+1-drives_count)*SizeOf(TCurrentDir),0);
++            end;
++            drives_count:=drive_nr+1;
+           end;
+           if current_dirs[drive_nr].dir_name='' then
+             current_dirs[drive_nr].dir_name:=prestat_dir_name;
+diff --git a/tests/test/units/sysutils/texpfnwasi1.pp b/tests/test/units/sysutils/texpfnwasi1.pp
+index 62243e24..3add78ce 100644
+--- a/tests/test/units/sysutils/texpfnwasi1.pp
++++ b/tests/test/units/sysutils/texpfnwasi1.pp
+@@ -79,6 +79,16 @@ procedure Check(const APath, ABase, AExpected: string);
+   Check('../m.js', '/:x', '/m.js');
+   Check('m.js', 'C:app', 'C:app/m.js');
+   Check('a/../m.js', 'C:app', 'C:app/m.js');
++  { a path with a drive, whatever the base; 'c:name' is a name }
++  Check('C:/d/x/../b', 'C:/d', 'C:/d/b');
++  Check('C:/d/x/../b', '/app', 'C:/d/b');
++  Check('C:/d/x/../b', '.', 'C:/d/b');
++  Check('E:/../b', 'C:/d', 'E:/b');
++  Check('E:/', 'C:/d', 'E:/');
++  Check('c:\d\.\b', '/', 'C:/d/b');
++  Check('b', 'c:/d', 'C:/d/b');
++  Check('C:b', '/d', '/d/C:b');
++  Check('C:', '/d', '/d/C:');
+   if Failed then
+     halt(1);
+   WriteLn('ok');
