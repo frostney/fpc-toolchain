@@ -19,7 +19,9 @@
 # <host>:fpcres row checks a real build with another fpcres first on PATH. With --default, the plain bin/fpc must
 # reach the default version's compiler, also after the default moves to another version, where the stand-in driver
 # looks for ppcx64 as macOS's does (its own directory, the path it was started by, then the one in STANDIN_PATH_PPC
-# for PATH); a bin/ppcx64 that is not install.sh's stays, with a warning. Needs no network.
+# for PATH); a bin/ppcx64 that is not install.sh's stays, with a warning. A .tar.xz with a build and its units
+# installs with xz, and without it where tar reads xz itself, as macOS's does; elsewhere install.sh says that it
+# needs xz. Needs xz for its test archives, and no network.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -100,7 +102,8 @@ install --no-activate --from-dir "$(standin 3.3.1+3)"; expect_active 3.3.1 3.3.1
 mkdir "$work/shim"
 printf '#!/bin/sh\ncase " $* " in *" -fT "*|*" -fh "*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$work/shim/mv"
 chmod +x "$work/shim/mv"
-PATH=$work/shim:$PATH install --from-dir "$work/src/3.3.1+2"; expect_active 3.3.1 3.3.1+2 'without mv -T or -h' relinked
+# (in a subshell: some shells keep an assignment before a function call)
+(PATH=$work/shim:$PATH; install --from-dir "$work/src/3.3.1+2"); expect_active 3.3.1 3.3.1+2 'without mv -T or -h' relinked
 
 # A build whose compiler reports another identity: install.sh fails and 3.3.1+2 stays active.
 bad=$(standin 3.3.1+4); printf '#!/bin/sh\necho 3.3.1+0\n' > "$bad/lib/fpc/3.3.1/ppcx64"
@@ -177,6 +180,40 @@ fi
 if grep -qF '#IFDEF FPC_WASM_EXNREF_EXCEPTIONS' "$root/toolchains/3.3.1+7/etc/fpc.cfg"; then
   echo "FAIL install.sh added exnref -Fu entries to a build without units/wasm32-wasip1/exnref"; fails=$((fails + 1))
 fi
+
+# --from FILE.tar.xz, with xz on PATH and then without: PATH is one directory that links every other program
+arc=$work/arc; host_arc=fpc-3.3.1-b9-test-host units_arc=fpc-3.3.1-b9-units-test-target
+mkdir -p "$arc/units/test-target/rtl"; : > "$arc/units/test-target/rtl/system.ppu"
+tar -cf - -C "$(dirname "$(standin 3.3.1+9)")" 3.3.1+9 | xz > "$arc/$host_arc.tar.xz"
+tar -cf - -C "$arc/units" test-target | xz > "$arc/$units_arc.tar.xz"
+mkdir "$work/noxz"
+echo "$PATH" | tr ':' '\n' | while read -r d; do
+  find "$d/" -maxdepth 1 ! -type d ! -name xz -exec ln -s {} "$work/noxz/" \; 2>/dev/null || true
+done
+ppu=$root/toolchains/3.3.1+9/lib/fpc/3.3.1/units/test-target/rtl/system.ppu
+install --from "$arc/$host_arc.tar.xz" --targets test-target; expect_active 3.3.1 3.3.1+9 'an archive, with xz'
+[ -f "$ppu" ] || { echo "FAIL an archive, with xz: no units"; fails=$((fails + 1)); }
+rm -rf "$root/toolchains/3.3.1+9"
+if (PATH=$work/noxz; command -v xz) >/dev/null; then echo "FAIL xz is still on the PATH without it"; fails=$((fails + 1)); fi
+case $(tar --version) in
+  *liblzma*)
+    (PATH=$work/noxz; install --from "$arc/$host_arc.tar.xz" --targets test-target)
+    expect_active 3.3.1 3.3.1+9 'an archive, without xz'
+    [ -f "$ppu" ] || { echo "FAIL an archive, without xz: no units"; fails=$((fails + 1)); } ;;
+  *)
+    if [ "$(uname -s)" = Darwin ]; then
+      echo "FAIL tar on this macOS has no liblzma, so nothing checks an install without xz"; fails=$((fails + 1))
+    fi
+    if ! PATH=$work/noxz sh "$here/install.sh" --root "$root" --host test-host --no-activate \
+      --from-dir "$(standin 3.3.1+10)" 3.3.1+10 > "$work/out.txt" 2>&1; then
+      echo "FAIL --from-dir, without xz:"; cat "$work/out.txt"; fails=$((fails + 1))
+    fi
+    if PATH=$work/noxz sh "$here/install.sh" --root "$root" --host test-host --from "$arc/$host_arc.tar.xz" > "$work/out.txt" 2>&1; then
+      echo "FAIL an archive, without xz: install.sh exited 0"; fails=$((fails + 1))
+    elif ! grep -q "install.sh: needs xz" "$work/out.txt"; then
+      echo "FAIL an archive, without xz: install.sh does not say what is missing:"; cat "$work/out.txt"; fails=$((fails + 1))
+    fi ;;
+esac
 
 if [ $fails -gt 0 ]; then echo "$fails activation check(s) failed"; exit 1; fi
 echo "install.sh activation checks passed"
