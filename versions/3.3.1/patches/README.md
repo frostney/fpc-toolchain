@@ -504,6 +504,47 @@ and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `o
 (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
 `-O1` case of 0190 is in the row `testsize`.
 
+## x86 rules that read an address as a register
+
+0201 (issue #97) changes `compiler/x86/aoptx86.pas`. An instruction's operand, `TOper`, holds a register number (`reg`),
+a pointer to a memory reference (`ref`) or a constant (`val`) in the same bytes. Several peephole rules read `reg`
+without checking that the operand is a register (`typ = top_reg`).
+
+For a memory operand such a rule read the low 32 bits of an address. When these were a register number, the rule took
+the memory operand for that register: `$01040000` is `EAX` and `$01050000` is `RAX`, and `SuperRegistersEqual` takes any
+`$01xx0000` for that register. So the same source gave other code from run to run, and the code was then wrong.
+
+- `OptPass1Movx` (`MovzAnd2And1/2/3`) deleted the load in `movzx (mem), %reg; and $mask, %reg`.
+- `OptPass1MOV` (`MovOp2Op`) replaced the memory reference of `movzx`, `movsx`, `movsxd`, `imul` and similar instructions.
+- `OptPass1Add` and `OptPass1Sub` merged an addition to memory into the addition to a register in front of it, or
+  changed the order of the two.
+- `OptPass2SETcc`, and the rule in `OptPass2MOV` that turns `add; shr $1` into `add; rcr $1`, matched a memory operand.
+- `OptPass1MOV` (`MovOpMov2Op`), `OptPass1Movx` and `ReplaceRegisterInInstruction` made the same read where it only
+  decided whether a rule may run. Constants were misread there too, so on i386 some byte-size rules now also run for
+  constants that they refused.
+
+Rules that look at the jump behind an instruction followed `ref` without that check, so a jump to an address in a
+register (`jmp *%rax`) would have sent the compiler to a wrong address. No source is known that reaches one of them.
+
+Each of these rules now checks the kind of the operand first. The first list was checked with a compiler in which `reg`
+is a property that reports every read of an operand of another kind. Before the patch it reports these rules. With it,
+the RTL, the compiler and 4,000 programs of the testsuite, compiled at `-O1` and `-O4` for x86_64 and i386, give one
+report, in a routine that prints an instruction.
+
+`OptPass2MOV` had a related fault that did not depend on addresses. On i386 for a processor without `CMOV`
+(`-CpPENTIUM` and below), the rule for the absolute value leaves the sign in `EDX`, but it looked for `EDX` in the wrong
+fields of a memory operand. `Tab[Abs(I)]` then read through the sign. It also took an MMX or XMM register with `EDX`'s
+number for `EDX`.
+
+`tests/test/opt/absidx1.pp` covers that last fault. `toperreg1.pp` runs the code of `MovzAnd2And1/2/3`, `MovOp2Op` and
+`OptPass2SETcc`, but cannot fail without the patch, because that needs the compiler's memory at such an address. The
+host smoke row `x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) does that: it runs the compiler under a `ptrace` helper
+that places its memory there, and compares the object files with those of a normal run. Its unit covers
+`MovzAnd2And1/2/3`, `OptPass1Add` and `OptPass1Sub`; 3.3.1+19, without the patch, fails it. The other rules have no test
+that fails without the patch.
+
+3.2.4 has one such rule, `add; shr $1`: its patch 0006.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

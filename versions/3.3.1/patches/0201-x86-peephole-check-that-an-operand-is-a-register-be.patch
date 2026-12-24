@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 11:20:00 +0000
+Subject: [PATCH] x86 peephole: check that an operand is a register before
+ reading its register field
+
+TOper is a variant record. Its reg field (a 32-bit TRegister) lies over the
+low 32 bits of the ref pointer (a PReference) and of the val constant.
+Several x86 peephole rules read oper[k]^.reg without checking that
+oper[k]^.typ is top_reg. For a memory operand they read an address: when a
+TReference was allocated where the low 32 bits are a register number
+($01040000 is EAX, $01050000 is RAX, and SuperRegistersEqual takes any
+$01xx0000 for that register), the rule took the memory operand for the
+register. The same source then gave other code from run to run, and wrong
+code when it happened:
+
+- OptPass1Movx (MovzAnd2And1/2/3) deleted the load in
+  "movzx (mem),%reg; and $mask,%reg".
+- OptPass1MOV (MovOp2Op) replaced the reference of movzx, movsx, movsxd,
+  cmovcc, imul, div and mul with another register or reference.
+- OptPass1Add and OptPass1Sub merged an addition to memory into the addition
+  to a register in front of it, or changed the order of the two.
+- OptPass2SETcc, and the rule in OptPass2MOV that turns "add; shr $1" into
+  "add; rcr $1", matched a memory operand.
+- OptPass1MOV (MovOpMov2Op), OptPass1Movx and ReplaceRegisterInInstruction
+  made the same read where it only decided whether a rule may run. On i386,
+  where constants were misread too, some byte-size rules now also run for
+  constants that they refused.
+
+Seven rules that look at the jump behind an instruction followed the ref
+pointer without the check, so "jmp *%reg" would have sent the compiler to a
+wrong address. No source is known that reaches one of them.
+
+Each of these now checks the kind of the operand first.
+
+OptPass2MOV had a related fault that did not depend on addresses. On i386
+without CMOV, the rule for the absolute value leaves the sign in EDX and moves
+the value to EAX, but it looked for EDX in the reg field of a memory operand
+instead of in the reference's base and index. Tab[Abs(I)] then read through
+the sign. It also took an MMX or XMM register with EDX's number for EDX.
+
+tests/test/opt/absidx1.pp fails without the last change. The others need a
+compiler whose heap lies at such an address, so toperreg1.pp only runs the
+code they produce.
+---
+ compiler/x86/aoptx86.pas    | 57 +++++++++++++++++-----------
+ tests/test/opt/absidx1.pp   | 46 ++++++++++++++++++++++
+ tests/test/opt/toperreg1.pp | 76 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 156 insertions(+), 23 deletions(-)
+ create mode 100644 tests/test/opt/absidx1.pp
+ create mode 100644 tests/test/opt/toperreg1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 4d53ed4c..739d3c62 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -3125,7 +3125,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   (OperIdx = 0) and
+                   { This second condition just helps to avoid unnecessarily
+                     calling MatchInstruction for 10 different opcodes }
+-                  (p.oper[0]^.reg = NR_CL) and
++                  MatchOperand(p.oper[0]^, NR_CL) and
+                   MatchInstruction(p, [A_RCL, A_RCR, A_ROL, A_ROR, A_SAL, A_SAR, A_SHL, A_SHLD, A_SHR, A_SHRD], [])
+                 ) then
+                   Result := ReplaceRegisterInOper(p, OperIdx, AOldReg, ANewReg) or Result;
+@@ -4505,7 +4505,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       }
+                       op_idx := -1; { Needed to prevent compiler warnings }
+                       if (SetAndPassThrough(GetRMReadIndex(hp1),op_idx)<>-1) and
+-                        (taicpu(hp1).oper[op_idx]^.reg = p_TargetReg) and
++                        MatchOperand(taicpu(hp1).oper[op_idx]^, p_TargetReg) and
+                         not RefModifiedBetween(taicpu(p).oper[0]^.ref^, topsize2memsize[taicpu(p).opsize] shr 3, p, hp1) then
+                         begin
+                           TransferUsedRegs(TmpUsedRegs);
+@@ -6036,6 +6036,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+           (hp1.typ = ait_instruction) and
+           GetNextInstruction(hp1, hp2) and
+           MatchInstruction(hp2,A_MOV,[]) and
++          (taicpu(hp2).oper[0]^.typ = top_reg) and
+           (SuperRegistersEqual(taicpu(hp2).oper[0]^.reg,taicpu(p).oper[1]^.reg)) and
+           (topsize2memsize[taicpu(hp1).opsize]>=topsize2memsize[taicpu(hp2).opsize]) and
+           (
+@@ -6120,7 +6121,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   end;
+               end;
+             if MatchOpType(taicpu(hp2),top_reg,top_reg) and
+-              not(SuperRegistersEqual(taicpu(hp1).oper[0]^.reg,taicpu(hp2).oper[1]^.reg)) and
++              ((taicpu(hp1).oper[0]^.typ<>top_reg) or not(SuperRegistersEqual(taicpu(hp1).oper[0]^.reg,taicpu(hp2).oper[1]^.reg))) and
+               ((topsize2memsize[taicpu(hp1).opsize]<= topsize2memsize[taicpu(hp2).opsize]) or
+                { opsize matters for these opcodes, we could probably work around this, but it is not worth the effort }
+                ((taicpu(hp1).opcode<>A_SHL) and (taicpu(hp1).opcode<>A_SHR) and (taicpu(hp1).opcode<>A_SAR))
+@@ -6131,8 +6132,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               )
+ {$ifdef i386}
+               { byte registers of esi, edi, ebp, esp are not available on i386 }
+-              and ((taicpu(hp2).opsize<>S_B) or not(getsupreg(taicpu(hp1).oper[0]^.reg) in [RS_ESI,RS_EDI,RS_EBP,RS_ESP]))
+-              and ((taicpu(hp2).opsize<>S_B) or not(getsupreg(taicpu(p).oper[0]^.reg) in [RS_ESI,RS_EDI,RS_EBP,RS_ESP]))
++              and ((taicpu(hp2).opsize<>S_B) or (taicpu(hp1).oper[0]^.typ<>top_reg) or not(getsupreg(taicpu(hp1).oper[0]^.reg) in [RS_ESI,RS_EDI,RS_EBP,RS_ESP]))
++              and ((taicpu(hp2).opsize<>S_B) or (taicpu(p).oper[0]^.typ<>top_reg) or not(getsupreg(taicpu(p).oper[0]^.reg) in [RS_ESI,RS_EDI,RS_EBP,RS_ESP]))
+ {$endif i386}
+               then
+               { change   movsX/movzX    reg/ref, reg2
+@@ -7241,7 +7242,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 GetNextInstructionUsingReg(p,hp1, ActiveReg)
+               ) and
+               MatchInstruction(hp1,A_ADD,A_SUB,[taicpu(p).opsize]) and
+-              (taicpu(hp1).oper[1]^.reg = ActiveReg) then
++              MatchOperand(taicpu(hp1).oper[1]^, ActiveReg) then
+               begin
+                 { The order of the two decides the carry and the overflow flag }
+                 if not FlagsUsedAfter(p, hp1) then
+@@ -8112,6 +8113,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+           (
+             (taicpu(hp3).opcode=A_RET) or
+             (
++              (taicpu(hp3).oper[0]^.typ=top_ref) and
+               (taicpu(hp3).oper[0]^.ref^.refaddr=addr_full) and
+               (tasmlabel(taicpu(hp3).oper[0]^.ref^.symbol)<>tai_label(hp_label).labsym)
+             )
+@@ -8175,6 +8177,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+                 if (taicpu(hp6).opcode=A_JMP) then
+                   begin
++                    if (taicpu(hp6).oper[0]^.typ<>top_ref) or
++                      (taicpu(hp6).oper[0]^.ref^.refaddr<>addr_full) then
++                      Exit;
++
+                     { Reuse hp5 }
+                     hp5 := getlabelwithsym(TAsmLabel(JumpTargetOp(taicpu(hp6))^.ref^.symbol));
+                     if not Assigned(hp5) or not GetNextInstruction(hp5, hp5) then
+@@ -8388,7 +8394,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 GetNextInstructionUsingReg(p,hp1, ActiveReg)
+               ) and
+               MatchInstruction(hp1,A_SUB,[taicpu(p).opsize]) and
+-              (taicpu(hp1).oper[1]^.reg = ActiveReg) then
++              MatchOperand(taicpu(hp1).oper[1]^, ActiveReg) then
+               begin
+                 { The order of the two decides the carry and the overflow flag }
+                 if not FlagsUsedAfter(p, hp1) then
+@@ -10412,7 +10418,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+            )
+          ) and
+          GetNextInstruction(hp1,hp2) and
+-         MatchInstruction(hp2,A_JMP,[]) and (taicpu(hp2).oper[0]^.ref^.refaddr=addr_full) and
++         MatchInstruction(hp2,A_JMP,[]) and
++         MatchOpType(taicpu(hp2),top_ref) and (taicpu(hp2).oper[0]^.ref^.refaddr=addr_full) and
+          GetNextInstruction(hp2,hp3) and
+          FindLabel(tasmlabel(taicpu(p).oper[0]^.ref^.symbol), hp3) and
+          GetNextInstruction(hp3,hp4) and
+@@ -10813,6 +10820,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+               end;
+             A_JMP:
+               begin
++                { A jump to an address in a register has no label }
++                if taicpu(hp2).oper[0]^.typ <> top_ref then
++                  Break;
++
+                 { Guard against infinite loops }
+                 if taicpu(hp2).oper[0]^.ref^.symbol = OrigLabel then
+                   Exit;
+@@ -11822,7 +11833,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           case hp2.typ of
+                             ait_instruction:
+                               begin
+-                                if taicpu(hp2).opcode = A_JMP then
++                                if (taicpu(hp2).opcode = A_JMP) and MatchOpType(taicpu(hp2),top_ref) then
+                                   begin
+                                     DestLabel := tasmlabel(taicpu(hp2).oper[0]^.ref^.symbol);
+                                     { An unconditional jump follows the conditional jump which will always be false,
+@@ -12215,14 +12226,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               with taicpu(hp4).oper[OperIdx]^ do
+                                 case typ of
+                                   top_reg:
+-                                    if getsupreg(reg) = RS_EDX then
++                                    if (getregtype(reg) = R_INTREGISTER) and (getsupreg(reg) = RS_EDX) then
+                                       reg := newreg(R_INTREGISTER,RS_EAX,getsubreg(reg));
+                                   top_ref:
+                                     begin
+-                                      if getsupreg(reg) = RS_EDX then
+-                                        ref^.base := newreg(R_INTREGISTER,RS_EAX,getsubreg(reg));
+-                                      if getsupreg(reg) = RS_EDX then
+-                                        ref^.index := newreg(R_INTREGISTER,RS_EAX,getsubreg(reg));
++                                      if (ref^.base <> NR_NO) and (getsupreg(ref^.base) = RS_EDX) then
++                                        ref^.base := newreg(R_INTREGISTER,RS_EAX,getsubreg(ref^.base));
++                                      if (ref^.index <> NR_NO) and (getsupreg(ref^.index) = RS_EDX) then
++                                        ref^.index := newreg(R_INTREGISTER,RS_EAX,getsubreg(ref^.index));
+                                     end;
+                                   else
+                                     ;
+@@ -12448,7 +12459,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+             (taicpu(hp3).opsize = S_Q) and
+             (taicpu(hp3).oper[0]^.typ = top_const) and (taicpu(hp2).oper[1]^.typ = top_reg) and
+             (taicpu(hp3).oper[0]^.val = 1) and
+-            (taicpu(hp3).oper[1]^.reg = taicpu(hp2).oper[1]^.reg)
++            MatchOperand(taicpu(hp3).oper[1]^, taicpu(hp2).oper[1]^.reg)
+           ) and
+           CanAddWithCarryAndRotate then
+           begin
+@@ -14262,6 +14273,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+               ) and
+               MatchInstruction(hp1, A_MOV, [S_B]) and
+               { Writing to memory is allowed }
++              (taicpu(hp1).oper[0]^.typ = top_reg) and
+               MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[0]^.reg) then
+               begin
+                 {
+@@ -15845,7 +15857,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   jmp<inv_cond> @Lbl2
+                   ret
+               }
+-              if MatchInstruction(hp1,A_JMP,[]) and (taicpu(hp1).oper[0]^.ref^.refaddr=addr_full) then
++              if MatchInstruction(hp1,A_JMP,[]) and MatchOpType(taicpu(hp1),top_ref) and
++                (taicpu(hp1).oper[0]^.ref^.refaddr=addr_full) then
+                 begin
+                   hp2:=getlabelwithsym(TAsmLabel(symbol));
+                   if Assigned(hp2) and SkipLabels(hp2,hp2) and
+@@ -15899,7 +15912,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+ {$endif i386}
+                 (taicpu(hp1).oper[0]^.val=1) and
+                 GetNextInstruction(hp1,hp2) and
+-                MatchInstruction(hp2,A_JMP,[]) and (taicpu(hp2).oper[0]^.ref^.refaddr=addr_full) and
++                MatchInstruction(hp2,A_JMP,[]) and
++                MatchOpType(taicpu(hp2),top_ref) and (taicpu(hp2).oper[0]^.ref^.refaddr=addr_full) and
+                 GetNextInstruction(hp2,hp3) and
+                 (hp3.typ=ait_label) and
+                 (tasmlabel(taicpu(p).oper[0]^.ref^.symbol)=tai_label(hp3).labsym) and
+@@ -16009,7 +16023,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+            (taicpu(p).opsize in [S_WL]) and (taicpu(hp2).opsize=S_W)) and
+ {$ifdef i386}
+            { not all registers have byte size sub registers on i386 }
+-           ((taicpu(hp2).opsize<>S_B) or (getsupreg(taicpu(hp1).oper[0]^.reg) in [RS_EAX, RS_EBX, RS_ECX, RS_EDX])) and
++           ((taicpu(hp2).opsize<>S_B) or (taicpu(hp1).oper[0]^.typ<>top_reg) or (getsupreg(taicpu(hp1).oper[0]^.reg) in [RS_EAX, RS_EBX, RS_ECX, RS_EDX])) and
+ {$endif i386}
+            (((taicpu(hp1).ops=2) and
+              (getsupreg(taicpu(hp2).oper[0]^.reg)=getsupreg(taicpu(hp1).oper[1]^.reg))) or
+@@ -16394,10 +16408,6 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       not RegUsed
+                     ) or
+                     (
+-                      (
+-                        SuperRegistersEqual(taicpu(p).oper[0]^.reg, taicpu(p).oper[1]^.reg) or
+-                        not RegUsed
+-                      ) and
+                       (taicpu(p).oper[0]^.typ = top_reg) and
+                       SuperRegistersEqual(taicpu(p).oper[0]^.reg, taicpu(p).oper[1]^.reg) and
+                       (taicpu(hp1).oper[0]^.typ = top_const) and
+@@ -16813,7 +16823,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       ;
+                 end;
+                 { we cannot get rid of the and, but can we get rid of the movz ?}
+-                if SuperRegistersEqual(taicpu(p).oper[0]^.reg,taicpu(p).oper[1]^.reg) then
++                if (taicpu(p).oper[0]^.typ = top_reg) and
++                  SuperRegistersEqual(taicpu(p).oper[0]^.reg,taicpu(p).oper[1]^.reg) then
+                   begin
+                     case taicpu(p).opsize Of
+                       S_BL, S_BW{$ifdef x86_64}, S_BQ{$endif x86_64}:
+diff --git a/tests/test/opt/absidx1.pp b/tests/test/opt/absidx1.pp
+new file mode 100644
+index 00000000..5559fe73
+--- /dev/null
++++ b/tests/test/opt/absidx1.pp
+@@ -0,0 +1,46 @@
++{ %CPU=i386 }
++{ %OPT=-O2 -CpPENTIUM }
++{ The rule that turns the absolute value into cdq/xor/sub leaves the sign in EDX, so an
++  address that used EDX for the value must use EAX afterwards. The rule runs only for a
++  processor without CMOV. }
++
++{$mode objfpc}
++var
++  Tab: array[0..7] of LongInt = (10, 11, 12, 13, 14, 15, 16, 17);
++
++function Pick(P: PLongInt; I: LongInt): LongInt; noinline;
++begin
++  Result := P[Abs(I)];
++end;
++
++function PickTab(I: LongInt): LongInt; noinline;
++begin
++  Result := Tab[Abs(I)];
++end;
++
++procedure Put(P: PLongInt; I, V: LongInt); noinline;
++begin
++  P[Abs(I)] := V;
++end;
++
++function Field(P: PLongInt; I: LongInt): LongInt; noinline;
++begin
++  Result := PLongInt(PByte(P) + Abs(I))^;
++end;
++
++var
++  I: LongInt;
++begin
++  for I := -7 to 7 do
++  begin
++    if Pick(@Tab[0], I) <> 10 + Abs(I) then
++      Halt(1);
++    if PickTab(I) <> 10 + Abs(I) then
++      Halt(2);
++    if Field(@Tab[0], I * 4) <> 10 + Abs(I) then
++      Halt(3);
++  end;
++  Put(@Tab[0], -3, 99);
++  if Tab[3] <> 99 then
++    Halt(4);
++end.
+diff --git a/tests/test/opt/toperreg1.pp b/tests/test/opt/toperreg1.pp
+new file mode 100644
+index 00000000..f14ade54
+--- /dev/null
++++ b/tests/test/opt/toperreg1.pp
+@@ -0,0 +1,76 @@
++{ %OPT=-O4 }
++{ x86 peephole rules must check that an operand has typ = top_reg before reading
++  its reg field, which shares a variant record with the ref pointer. }
++
++{$mode objfpc}
++
++type
++  PObj = ^TObj;
++  TObj = record
++    Pad: array[0..15] of LongWord;
++  end;
++
++  PRec = ^TRec;
++  TRec = record
++    Arr: PInt64;
++    Idx: LongInt;
++  end;
++
++procedure CheckMovzAnd(O: PObj; out OutVal: LongInt); noinline;
++begin
++  OutVal := LongInt((O^.Pad[15] shr 24) and $7F);
++end;
++
++procedure CheckMovOp2Op(R: PRec; out OutVal: Int64); noinline;
++var
++  A: PInt64;
++  K: Int64;
++begin
++  A := R^.Arr;
++  K := R^.Idx;
++  OutVal := A[K];
++end;
++
++procedure CheckSetcc(A, B: LongInt; var P, Q: Byte; out OutB: Boolean); noinline;
++var
++  C: Boolean;
++begin
++  C := (A = B);
++  Q := P;
++  OutB := C;
++end;
++
++var
++  Obj: TObj;
++  Rec: TRec;
++  Data: array[0..3] of Int64;
++  V32: LongInt;
++  V64: Int64;
++  PByteVal, QByteVal: Byte;
++  BVal: Boolean;
++begin
++  FillChar(Obj, SizeOf(Obj), 0);
++  Obj.Pad[15] := $A5000000;
++  CheckMovzAnd(@Obj, V32);
++  if V32 <> $25 then
++    Halt(1);
++
++  Data[0] := 10;
++  Data[1] := 20;
++  Data[2] := 30;
++  Data[3] := 40;
++  Rec.Arr := @Data[0];
++  Rec.Idx := 2;
++  CheckMovOp2Op(@Rec, V64);
++  if V64 <> 30 then
++    Halt(2);
++
++  PByteVal := 77;
++  QByteVal := 0;
++  CheckSetcc(5, 5, PByteVal, QByteVal, BVal);
++  if (QByteVal <> 77) or not BVal then
++    Halt(3);
++  CheckSetcc(5, 6, PByteVal, QByteVal, BVal);
++  if (QByteVal <> 77) or BVal then
++    Halt(4);
++end.

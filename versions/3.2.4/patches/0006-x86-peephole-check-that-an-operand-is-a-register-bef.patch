@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 10:42:38 +0000
+Subject: [PATCH] x86 peephole: check that an operand is a register before
+ reading its register field
+
+TOper is a variant record. Its reg field (a 32-bit TRegister) lies over the
+low 32 bits of the ref pointer (a PReference). The x86_64 rule that turns
+"add; shr $1" into "add; rcr $1" compared the shift's operand by its reg
+field without checking that it is a register, so a memory operand whose
+TReference was allocated where the low 32 bits are the sum's register
+number would have been taken for it.
+
+3.3.1's patch 0201 has the same change, with the other rules that read reg
+this way there. In 3.2.4 one more read has no check, in the i386 part of
+OptPass1Movx: the operand is a constant or a register there, and a constant
+only keeps the rule from running.
+---
+ compiler/x86/aoptx86.pas | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index ba807410..40f9f5f4 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -2496,7 +2496,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+             (taicpu(hp3).opsize = S_Q) and
+             (taicpu(hp3).oper[0]^.typ = top_const) and (taicpu(hp2).oper[1]^.typ = top_reg) and
+             (taicpu(hp3).oper[0]^.val = 1) and
+-            (taicpu(hp3).oper[1]^.reg = taicpu(hp2).oper[1]^.reg)
++            MatchOperand(taicpu(hp3).oper[1]^, taicpu(hp2).oper[1]^.reg)
+           ) then
+           begin
+             { Change   movl    x,    reg1d         movl    x,    reg1d

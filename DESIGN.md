@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144) and of paths quoted for a POSIX shell (3.3.1's 0165) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165) and of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -274,6 +274,11 @@ Notes:
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
   3.2.4's patch 0005, issue #70).
+  The host row `<host>:repeatable`, on the hosts a build lists in `SMOKE_REPEATABLE` (3.3.1: `x86_64-linux`), compiles
+  a unit for `x86_64-linux`, `x86_64-win64` and `i386-win32`, as far as they are installed. It does so normally and
+  under a `ptrace` helper that places the compiler's memory at addresses whose low half looks like a register number.
+  The object files must be identical, and a program linked with the host's normal one must run. The row also fails
+  where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
