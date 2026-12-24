@@ -403,17 +403,22 @@ These came up while random programs were compared at `-O1` to `-O4` for the two 
   replaced by its argument when nothing in the routine can change that. An element behind a pointer or in a dynamic
   array, a by-reference parameter, a variable that another routine uses and an outer inlined routine's temp whose
   address is taken were not known to change, so the parameter changed with them, at some levels from `-O1` on (issue
-  #87). They get a copy now if the inlined routine may write anything but its own variables, so a getter gets none. The
-  other direction was wrong too: a routine that changes its parameter changed the outer inlined routine's variable that
-  was passed. That one is copied always. 3.2.4 has both.
+  #87). The other direction was wrong too: a routine that changes its parameter changed the outer inlined routine's
+  variable that was passed. Both get a copy now if the inlined routine may write the parameter or anything but its own
+  variables, so a getter gets none. 3.2.4 has both.
 - 0177, `LeaLea2Lea` in `compiler/x86/aoptx86.pas`: `lea 5(%eax),%ecx` and a later `lea (%ecx,%edx),%eax` become one at
   the later place, so `%eax` is read later than before. Its use was not extended when it was in use at the second one
   because it had been released and taken again. A later optimization dropped the load that fills it (issue #88).
 - 0178, `tnotnode.simplify` in `compiler/nmat.pas`: a folded `not` got the type of an integer register instead of its
   node's own, which can be smaller by then: internal error 200306031 on x86_64 (issue #89). 3.2.4 has this too.
+- 0179, `MovMov2Mov 1` in `compiler/x86/aoptx86.pas`: of `mov x,%reg; mov %reg,x` the second one goes, and the first one
+  if the register is not used later. That was asked for the first one, which loads the register, so it always went:
+  `L := G; G := L` left `L` without a value. And if `x` is addressed through `%reg`, the second one writes to another
+  address: `P := P^.Next; P^.Next := P` in a loop did not write (issue #90). 3.2.4 has the second of these.
 
-`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp` and `tnotconst1.pp` cover them. The smoke row `<target>:optvalue`
-(`SMOKE_OPTVALUE`) runs checks of all three at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tnotconst1.pp` and `tmovmov1.pp` cover them. The smoke row
+`<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all four at `-O3` on all six hosts, i386 Linux and Windows, and
+arm Linux.
 
 ## Updating the series
 

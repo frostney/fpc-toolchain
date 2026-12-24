@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 24 Dec 2026 01:30:12 +0000
+Date: Thu, 24 Dec 2026 02:01:51 +0000
 Subject: [PATCH] ncal: an inlined routine keeps its copy of an argument that
  the routine changes
 
@@ -18,22 +18,23 @@ argument could change while the routine runs. Two checks were incomplete:
   the routine changes the parameter. The temp may be a variable of an outer
   inlined routine, which then changed with it.
 
-The arguments that the first check missed are copied only if the inlined
-routine may write something other than its own variables, so that a getter does
-not get a copy that it does not need.
+Both get a copy only if the inlined routine may write the parameter or something
+other than its own variables. So a getter gets none, and neither does a routine
+that only reads its parameter through its address, whose varstate looks the same
+as if the parameter was changed.
 ---
- compiler/ncal.pas              | 124 +++++++++++++-
+ compiler/ncal.pas              | 137 +++++++++++++++-
  tests/test/opt/tinlinepara1.pp | 284 +++++++++++++++++++++++++++++++++
  tests/test/opt/uinlinepara1.pp |  21 +++
- 3 files changed, 425 insertions(+), 4 deletions(-)
+ 3 files changed, 438 insertions(+), 4 deletions(-)
  create mode 100644 tests/test/opt/tinlinepara1.pp
  create mode 100644 tests/test/opt/uinlinepara1.pp
 
 diff --git a/compiler/ncal.pas b/compiler/ncal.pas
-index 5c3143e1..864475fb 100644
+index 5c3143e1..0785eb18 100644
 --- a/compiler/ncal.pas
 +++ b/compiler/ncal.pas
-@@ -5437,6 +5437,118 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5437,7 +5437,130 @@                    (methodpointer.resultdef.typ=recorddef)
        end;
  
  
@@ -71,9 +72,13 @@ index 5c3143e1..864475fb 100644
 +      end;
 +
 +
-+    { whether a write to n in the body of pd changes only a variable of pd }
-+    function writesonlyownvariable(n: tnode; pd: tprocdef): boolean;
++    { whether a write to n in the body of the routine that has parameter parasym
++      changes only another variable of that routine }
++    function writesonlyownvariable(n: tnode; parasym: tparavarsym): boolean;
++      var
++        pd: tprocdef;
 +      begin
++        pd:=tprocdef(parasym.owner.defowner);
 +        result:=false;
 +        { the old value of a managed type may be freed, which can run any code }
 +        if not assigned(n.resultdef) or
@@ -102,12 +107,13 @@ index 5c3143e1..864475fb 100644
 +                { funcret_can_be_reused makes sure that the function result is
 +                  not one of the arguments }
 +                result:=
-+                  ((tloadnode(n).symtable=pd.localst) and
-+                   (tloadnode(n).symtableentry.typ=localvarsym)) or
-+                  ((tloadnode(n).symtable=pd.parast) and
-+                   (tloadnode(n).symtableentry.typ=paravarsym) and
-+                   ((tparavarsym(tloadnode(n).symtableentry).varspez=vs_value) or
-+                    (vo_is_funcret in tparavarsym(tloadnode(n).symtableentry).varoptions)));
++                  (tloadnode(n).symtableentry<>parasym) and
++                  (((tloadnode(n).symtable=pd.localst) and
++                    (tloadnode(n).symtableentry.typ=localvarsym)) or
++                   ((tloadnode(n).symtable=pd.parast) and
++                    (tloadnode(n).symtableentry.typ=paravarsym) and
++                    ((tparavarsym(tloadnode(n).symtableentry).varspez=vs_value) or
++                     (vo_is_funcret in tparavarsym(tloadnode(n).symtableentry).varoptions))));
 +                exit;
 +              end;
 +            else
@@ -117,17 +123,17 @@ index 5c3143e1..864475fb 100644
 +      end;
 +
 +
-+    { whether n, in the body of the inlined routine arg, may change something
-+      other than the variables of that routine }
-+    function maywriteoutside(var n: tnode; arg: pointer): foreachnoderesult;
++    { whether n, in the body of the inlined routine that has parameter arg, may
++      change that parameter or something other than the variables of that routine }
++    function maywriteargument(var n: tnode; arg: pointer): foreachnoderesult;
 +      begin
 +        result:=fen_false;
 +        case n.nodetype of
 +          assignn:
-+            if not writesonlyownvariable(tassignmentnode(n).left,tprocdef(arg)) then
++            if not writesonlyownvariable(tassignmentnode(n).left,tparavarsym(arg)) then
 +              result:=fen_norecurse_true;
 +          forn:
-+            if not writesonlyownvariable(tfornode(n).left,tprocdef(arg)) then
++            if not writesonlyownvariable(tfornode(n).left,tparavarsym(arg)) then
 +              result:=fen_norecurse_true;
 +          inlinen:
 +            if not(tinlinenode(n).inlinenumber in [in_lo_word,in_hi_word,in_lo_long,in_hi_long,
@@ -150,34 +156,43 @@ index 5c3143e1..864475fb 100644
 +
 +
      function tcallnode.paraneedsinlinetemp(para: tcallparanode; const pushconstaddr, complexpara: boolean): boolean;
++
++      function bodymaywriteargument: boolean;
++        begin
++          result:=foreachnodestatic(tprocdef(procdefinition).inlininginfo^.code,@maywriteargument,para.parasym);
++        end;
++
        begin
          { if it's an assignable call-by-reference parameter, we cannot pass a
-@@ -5451,12 +5563,14 @@                    (methodpointer.resultdef.typ=recorddef)
+           temp since then the modified valua will be lost }
+@@ -5451,12 +5574,16 @@                    (methodpointer.resultdef.typ=recorddef)
          { We don't need temps for parameters that are already temps, except if
            the passed temp could be put in a regvar while the parameter inside
            the routine cannot be (e.g., because its address is taken in the
 -          routine), or if the temp is a const and the parameter gets modified }
 +          routine), if the parameter gets modified (the temp may be a variable
-+          of an inlined routine around this call), or if the address of the temp
-+          is taken, so that the callee may write it }
++          of an inlined routine around this call; the varstate also says so when
++          only the address of the parameter is taken), or if the address of the
++          temp is taken, so that the callee may write it }
          if (para.left.nodetype=temprefn) and
 +           not(ti_addr_taken in ttemprefnode(para.left).tempflags) and
             (not(ti_may_be_in_reg in ttemprefnode(para.left).tempflags) or
              not(tparavarsym(para.parasym).varregable in [vr_none,vr_addr])) and
 -           (not(ti_const in ttemprefnode(para.left).tempflags) or
 -            (tparavarsym(para.parasym).varstate in [vs_initialised,vs_declared,vs_read])) then
-+           (tparavarsym(para.parasym).varstate in [vs_initialised,vs_declared,vs_read]) then
++           ((tparavarsym(para.parasym).varstate in [vs_initialised,vs_declared,vs_read]) or
++            not bodymaywriteargument) then
            exit(false);
  
          { We need a temp if the passed value will not be in memory, while
-@@ -5497,7 +5611,9 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5497,7 +5624,9 @@                    (methodpointer.resultdef.typ=recorddef)
               (para.parasym.varstate in [vs_initialised,vs_declared,vs_read])) or
              ((para.parasym.varspez=vs_const) and
               not pushconstaddr)) and
 -           foreachnodestatic(para.left,@nonlocalvars,pointer(symtableproc)) then
 +           (foreachnodestatic(para.left,@nonlocalvars,pointer(symtableproc)) or
 +            (foreachnodestatic(para.left,@hasothername,nil) and
-+             foreachnodestatic(tprocdef(procdefinition).inlininginfo^.code,@maywriteoutside,procdefinition))) then
++             bodymaywriteargument)) then
            exit(true);
  
          { Value parameters of which we know they are modified by definition

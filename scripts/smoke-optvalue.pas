@@ -3,12 +3,17 @@
   of its first line. A value parameter of an inlined routine changed with the variable that was passed (checks 1 to 5),
   or that variable with the parameter (check 6; patch 0176, issue 87). On x86 the load of a variable was dropped when
   two address computations were merged (checks 7 and 8; patch 0177, issue 88). A folded "not" had the wrong size, an
-  internal error on x86_64 (checks 9 and 10; patch 0178, issue 89). Prints "optvalue ok". }
+  internal error on x86_64 (checks 9 and 10; patch 0178, issue 89). On x86 a value that is loaded and written back was
+  lost, or the write was (checks 11 and 12; patch 0179, issue 90). Prints "optvalue ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program optvalue;
 
 type
   TDyn = array of LongInt;
+  PNode = ^TNode;
+  TNode = record
+    Next: PNode;
+  end;
 
 var
   G, R, S: LongInt;
@@ -141,9 +146,33 @@ begin
   Result := (-1 - L) - (I or G);
 end;
 
+function WrittenBack(P: PLongInt): LongInt; noinline;
+var
+  L: LongInt;
+begin
+  L := P^;
+  P^ := L;
+  Change;
+  Result := L;
+end;
+
+procedure LinkToItself(ANode: PNode; N: LongInt); noinline;
+var
+  P: PNode;
+  I: LongInt;
+begin
+  P := ANode;
+  for I := 1 to N do
+    begin
+      P := P^.Next;
+      P^.Next := P;
+    end;
+end;
+
 var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
+  A, B, C: TNode;
 
 begin
   Target := @Items[2];
@@ -163,5 +192,13 @@ begin
   Check(R, 232, 8);
   Check(NotConstant(3), -9, 9);
   Check(MinusOneMinusConstant(3), -9, 10);
+  Target := @Items[2];
+  Items[2] := 7;
+  Check(WrittenBack(@Items[2]), 7, 11);
+  A.Next := @B;
+  B.Next := @C;
+  C.Next := nil;
+  LinkToItself(@A, 1);
+  Check(Ord(B.Next = @B), 1, 12);
   WriteLn('optvalue ok');
 end.

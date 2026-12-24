@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 02:01:51 +0000
+Subject: [PATCH] x86 peephole MovMov2Mov 1: keep a load that is used later,
+ and a write to the loaded address
+
+"mov x,reg2; mov reg2,x" loses its second MOV, and then the first one if reg2 is
+not used after that. The question was asked for the first MOV, which loads reg2,
+so the answer was always that reg2 is unused: "L := G; G := L" left L without a
+value. It is asked for the second one now, before that is removed.
+
+The second MOV is needed if x is a reference that uses reg2, because the first
+one changes the address: "P := P^.Next; P^.Next := P" did not write.
+---
+ compiler/x86/aoptx86.pas   |  30 ++++++----
+ tests/test/opt/tmovmov1.pp | 113 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 133 insertions(+), 10 deletions(-)
+ create mode 100644 tests/test/opt/tmovmov1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 41860168..da19d684 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -3524,7 +3524,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+     function TX86AsmOptimizer.OptPass1MOV(var p : tai) : boolean;
+     var
+       hp1, hp2, hp3, hp4, last_hp1: tai;
+-      GetNextInstruction_p, DoOptimisation, TempBool: Boolean;
++      GetNextInstruction_p, DoOptimisation, TempBool, Reg2Unused: Boolean;
+       p_SourceReg, p_TargetReg, NewMMReg: TRegister;
+ {$ifdef x86_64}
+       NewConst: TCGInt;
+@@ -5085,26 +5085,36 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   { mov reg1, mem1     or     mov mem1, reg1
+                     mov mem2, reg1            mov reg2, mem1}
+                   begin
+-                    if OpsEqual(taicpu(hp1).oper[0]^,taicpu(p).oper[1]^) then
++                    if OpsEqual(taicpu(hp1).oper[0]^,taicpu(p).oper[1]^) and
++                      { not for "mov (reg2),reg2; mov reg2,(reg2)": the second
++                        one writes to the address that the first one loaded }
++                      ((taicpu(p).oper[0]^.typ<>top_ref) or
++                       not RegInRef(taicpu(p).oper[1]^.reg,taicpu(p).oper[0]^.ref^)) then
+                       { Removes the second statement from
+                         mov reg1, mem1/reg2
+                         mov mem1/reg2, reg1 }
+                       begin
++                        { ask this for the second statement: the first one loads
++                          reg2, so that its old value is never used after it }
++                        Reg2Unused:=false;
++                        if taicpu(p).oper[1]^.typ=top_reg then
++                          begin
++                            TransferUsedRegs(TmpUsedRegs);
++                            UpdateUsedRegs(TmpUsedRegs, tai(p.Next));
++                            Reg2Unused:=not RegUsedAfterInstruction(taicpu(p).oper[1]^.reg, hp1, TmpUsedRegs);
++                          end;
++
+                         if taicpu(p).oper[0]^.typ=top_reg then
+                           AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,usedregs);
+                         DebugMsg(SPeepholeOptimization + 'MovMov2Mov 1',p);
+                         RemoveInstruction(hp1);
+                         Result:=true;
+ 
+-                        if (taicpu(p).oper[1]^.typ = top_reg) then
++                        if Reg2Unused then
+                           begin
+-                            TransferUsedRegs(TmpUsedRegs);
+-                            if not RegUsedAfterInstruction(taicpu(p).oper[1]^.reg, p, TmpUsedRegs) then
+-                              begin
+-                                { reg2 is no longer in use }
+-                                DebugMsg(SPeepholeOptimization + 'Mov2Nop 6 done',p);
+-                                RemoveCurrentP(p);
+-                              end;
++                            { reg2 is no longer in use }
++                            DebugMsg(SPeepholeOptimization + 'Mov2Nop 6 done',p);
++                            RemoveCurrentP(p);
+                           end;
+ 
+                         exit;
+diff --git a/tests/test/opt/tmovmov1.pp b/tests/test/opt/tmovmov1.pp
+new file mode 100644
+index 00000000..7264f6b5
+--- /dev/null
++++ b/tests/test/opt/tmovmov1.pp
+@@ -0,0 +1,113 @@
++{ %OPT=-O2 }
++{ A MOV that writes back what the MOV before it had loaded was removed, on x86.
++  The load went as well although the register is used later, and the write was
++  not superfluous if the load had changed the address. }
++{$mode objfpc}
++program tmovmov1;
++
++type
++  PNode = ^TNode;
++  TNode = record
++    Next: PNode;
++    Value: LongInt;
++  end;
++
++var
++  A, B, C: TNode;
++  G, S: LongInt;
++  Q: QWord;
++
++procedure Check(AOk: Boolean; ACode: Integer);
++begin
++  if not AOk then
++    begin
++      WriteLn('failed: ', ACode);
++      Halt(ACode);
++    end;
++end;
++
++procedure Add(AValue: LongInt); noinline;
++begin
++  S := S * 10 + AValue;
++end;
++
++{ the loaded value is used after it was written back }
++procedure WriteBackGlobal; noinline;
++var
++  L: LongInt;
++begin
++  L := G;
++  G := L;
++  Add(L);
++  Add(L);
++end;
++
++procedure WriteBackPointer(P: PLongInt); noinline;
++var
++  L: LongInt;
++begin
++  L := P^;
++  Add(1);
++  L := P^;
++  P^ := P^;
++  Add(L);
++  Add(L);
++end;
++
++function WriteBackQWord(P: PQWord): QWord; noinline;
++var
++  L: QWord;
++begin
++  L := P^;
++  P^ := L;
++  Result := L + 1;
++end;
++
++function WriteBackResult(P: PLongInt): LongInt; noinline;
++var
++  L, M: LongInt;
++begin
++  L := P^;
++  M := L;
++  L := M;
++  P^ := L;
++  Result := L + M;
++end;
++
++{ the write goes to the address that was loaded }
++function LinkToItself(N: LongInt): PNode; noinline;
++var
++  P: PNode;
++  I: LongInt;
++begin
++  P := @A;
++  for I := 1 to N do
++    begin
++      P := P^.Next;
++      P^.Next := P;
++    end;
++  Result := P;
++end;
++
++begin
++  G := 3;
++  WriteBackGlobal;
++  Check(S = 33, 1);
++  Check(G = 3, 2);
++  WriteBackPointer(@G);
++  Check(S = 33133, 3);
++  Check(G = 3, 4);
++  Q := QWord($123456789ABCDEF0);
++  Check(WriteBackQWord(@Q) = QWord($123456789ABCDEF1), 5);
++  Check(Q = QWord($123456789ABCDEF0), 6);
++  Check(WriteBackResult(@G) = 6, 7);
++  Check(G = 3, 8);
++  A.Next := @B;
++  B.Next := @C;
++  C.Next := nil;
++  Check(LinkToItself(3) = @B, 9);
++  Check(B.Next = @B, 10);
++  Check(A.Next = @B, 11);
++  Check(C.Next = nil, 12);
++  WriteLn('ok');
++end.
