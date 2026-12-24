@@ -528,7 +528,7 @@ begin
 PAS
     i=0
     while [ "$i" -lt 1500 ]; do
-      printf '  OutArr[%d] := LongInt((O^.Pad[15] shr 24) and $7F);\n' "$i"
+      printf '  OutArr[%d] := LongInt((O^.Pad[%d] shr 24) and $7F);\n' "$i" "$((i % 16))"
       i=$((i + 1))
     done
     cat <<'PAS'
@@ -546,10 +546,12 @@ var
   I: Integer;
 begin
   FillChar(O, SizeOf(O), 0);
-  O.Pad[15] := $A5000000;
+  { neighbouring sites read different values, so a site without its load gives the one before it }
+  for I := 0 to High(O.Pad) do
+    O.Pad[I] := LongWord($80 + I * 5 + 1) shl 24;
   FillRealms(@O, OutArr);
   for I := 0 to High(OutArr) do
-    if OutArr[I] <> $25 then
+    if OutArr[I] <> (I mod 16) * 5 + 1 then
     begin
       WriteLn('repeatable FAIL at ', I, ': got ', OutArr[I]);
       Halt(1);
