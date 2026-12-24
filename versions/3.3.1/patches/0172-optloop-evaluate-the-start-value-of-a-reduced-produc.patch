@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 23 Dec 2026 23:45:33 +0000
+Subject: [PATCH] optloop: evaluate the start value of a reduced product's loop
+ once
+
+Strength reduction of a multiplication by the loop counter copied the
+loop's start expression to compute the product's first value, and the loop
+evaluated the expression again: at -O3 "for I := Next to N" with I * M in
+its body called Next twice. The start value now goes into a temp first, as
+it does where an array index is reduced.
+---
+ compiler/optloop.pas         |  4 ++
+ tests/test/opt/tstrength1.pp | 93 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 97 insertions(+)
+ create mode 100644 tests/test/opt/tstrength1.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 5e48c057..6811b645 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -528,6 +528,8 @@       treplaceinfo = record
+                           ccallparanode.create(ctemprefnode.create(tempnode),ccallparanode.create(taddnode(n).right.getcopy,nil))));
+ 
+                       addstatement(initcodestatements,tempnode);
++                      { the start value is evaluated once }
++                      startvaltemp:=maybereplacewithtemp(currforloop.right,initcode,initcodestatements,currforloop.right.resultdef.size,true);
+                       { the first product: it may be wider than the counter. If the
+                         calculation is not performed at the end it is needed to
+                         adjust the starting value. A constant is computed here, as
+@@ -570,6 +572,8 @@       treplaceinfo = record
+                       n:=ctemprefnode.create(tempnode);
+ 
+                       { ... and add a temp. release node }
++                      if startvaltemp<>nil then
++                        addstatement(deletecodestatements,ctempdeletenode.create(startvaltemp));
+                       addstatement(deletecodestatements,ctempdeletenode.create(tempnode));
+                     end;
+                   { set types }
+diff --git a/tests/test/opt/tstrength1.pp b/tests/test/opt/tstrength1.pp
+new file mode 100644
+index 00000000..d7367354
+--- /dev/null
++++ b/tests/test/opt/tstrength1.pp
+@@ -0,0 +1,93 @@
++{ %OPT=-O3 }
++{ Strength reduction of a multiplication by the loop counter copied the start
++  value of the loop, which the loop then evaluated a second time. }
++{$mode objfpc}
++program tstrength1;
++
++var
++  Calls: Integer;
++  Trace: string;
++
++procedure Check(AActual, AExpected: Int64; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++function Next(AName: Char): LongInt; noinline;
++begin
++  Inc(Calls);
++  Trace := Trace + AName;
++  Result := Calls;
++end;
++
++function Same(AValue: LongInt): LongInt; noinline;
++begin
++  Result := AValue;
++end;
++
++function ByVariable(ALast, AFactor: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := Next('a') to ALast do
++    Result := Result + Same(I * AFactor);
++end;
++
++{ two products share the start value }
++function ByConstants(ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := Next('a') to ALast do
++    Result := Result + Same(I * 100) + Same(I * 7);
++end;
++
++{ with a continue the product steps before the body }
++function WithContinue(ALast, AFactor: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := Next('a') to ALast do
++    begin
++      if Same(I) = 2 then
++        continue;
++      Result := Result + Same(I * AFactor);
++    end;
++end;
++
++function Down(AFactor: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := Next('a') + 3 downto Next('b') do
++    Result := Result + Same(I * AFactor);
++end;
++
++begin
++  Check(ByVariable(3, 7), 42, 1);
++  Check(Calls, 1, 2);
++  Calls := 0;
++  Check(ByConstants(3), 642, 3);
++  Check(Calls, 1, 4);
++  Calls := 0;
++  Check(WithContinue(3, 7), 28, 5);
++  Check(Calls, 1, 6);
++  Calls := 0;
++  Trace := '';
++  Check(Down(7), 63, 7);
++  Check(Calls, 2, 8);
++  if Trace <> 'ab' then
++    begin
++      WriteLn('failed: 9, order ', Trace);
++      Halt(9);
++    end;
++  WriteLn('ok');
++end.

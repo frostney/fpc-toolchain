@@ -358,6 +358,33 @@ constant expression of the source, which refused a loop such as `for I := 2 to N
 `tests/test/opt/tmul32to64cse1.pp` covers both, and the smoke row `<target>:mul32to64` (`SMOKE_MUL32TO64`) runs the
 same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Linux and Windows.
 
+## Strength reduction of for loops
+
+From `-O3`, `dostrengthreductiontest` in `compiler/optloop.pas` replaces `I * M` and `A[I]` in a `for` loop by a value
+that steps with the counter, and on x86_64 `A[X + I]` too (patch 0104).
+
+0172 puts the start value of the loop in a temp before it computes the first product. The product had a copy of the
+start expression, which the loop then evaluated a second time: `for I := Next to N` called `Next` twice and ran from
+the second result (issue #79). The two array cases of the routine already used a temp.
+
+0173 leaves an array index alone where range checks are on, a product where overflow checks are on, and `A[X + I]`
+where either is, since the steps are not checked. Under `{$R+}` a loop over a static array whose element size is not a
+power of two read past the end, and under `{$Q+}` a product wrapped without an error. The first product was checked: a
+loop that never runs, or one with a `continue`, whose product starts one step early, could stop with runtime error 215
+for a value it never uses. `A[X + I]` had only the range test. The nodes that the routine creates, and the loop
+itself, now take the switches of what they replace, not those at the end of the routine (issue #80).
+
+0174 makes `is_loop_invariant` accept only a local, or a value or const parameter, whose address is not taken and that
+no other routine uses, the rule `A[X + I]` already had, and no array element. DFA records what a called routine writes
+to its arguments, but not what else it writes, nor a write through a reference, and nothing looked for writes of
+elements. So a loop went on with the old value of a global, a threadvar, a `var` parameter, a local that a nested
+routine changes, or an array element. The loop's bound is evaluated after the first product, so a variable that the
+bound or the start value writes, as in `for I := 1 to Grow(M)`, is refused too (issue #83).
+
+`tests/test/opt/tstrength1.pp`, `tstrength2.pp` and `tstrength3.pp` cover 0172, 0173 and 0174. The smoke row
+`<target>:strength` (`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm
+Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
