@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 23 Dec 2026 23:27:02 +0000
+Subject: [PATCH] nadd: a 64-bit product is not the 32-bit product of the same
+ operands
+
+try_make_mul32to64 takes the 32 to 64 bit extensions off the operands of a
+64-bit product where the CPU multiplies 32 by 32 bits to 64 (AArch64, ARM,
+i386, ...). The node then has the same operands as the 32-bit product of the
+same values and differs from it only in its result type, which docompare did
+not look at. CSE (-O2) and loop strength reduction (-O3) replaced one with
+the other: AArch64 got a wrong value or an instruction the assembler
+refuses, ARM internal error 2005090901 and i386 an adc without its second
+operand.
+---
+ compiler/nadd.pas                |   6 +-
+ tests/test/opt/tmul32to64cse1.pp | 105 +++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tmul32to64cse1.pp
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 2e459956..5a1aced8 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2244,7 +2244,11 @@ implementation
+       begin
+         result:=
+           inherited docompare(p) and
+-          equal_defs(taddnode(p).resultrealdef,resultrealdef);
++          equal_defs(taddnode(p).resultrealdef,resultrealdef) and
++          { try_make_mul32to64 takes the extensions off a 64-bit product's
++            operands, so only the result tells it from the 32-bit product }
++          ((nodetype<>muln) or
++           equal_defs(taddnode(p).resultdef,resultdef));
+       end;
+ 
+ 
+diff --git a/tests/test/opt/tmul32to64cse1.pp b/tests/test/opt/tmul32to64cse1.pp
+new file mode 100644
+index 00000000..b1178c66
+--- /dev/null
++++ b/tests/test/opt/tmul32to64cse1.pp
+@@ -0,0 +1,105 @@
++{ %OPT=-O3 }
++{ Where the CPU multiplies 32 by 32 bits to 64 (AArch64, ARM, i386, ...), a 64-bit
++  product loses the extensions of its operands and then has the same operands as
++  the 32-bit product of the same values. CSE (from -O2) and loop strength
++  reduction (from -O3) took the two for one expression: a wrong value, an
++  instruction the assembler refuses, or an internal error. }
++{$mode objfpc}
++program tmul32to64cse1;
++
++const
++  Big = 100000;
++
++type
++  TBytes = array of Byte;
++
++procedure Check(AActual, AExpected: Int64; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++function Same(AValue: LongInt): LongInt; noinline;
++begin
++  Result := AValue;
++end;
++
++function WideFirst(A, B: LongInt): Int64; noinline;
++begin
++  Result := Int64(A) * B + LongInt(A * B);
++end;
++
++function NarrowFirst(A, B: LongInt): Int64; noinline;
++begin
++  Result := LongInt(A * B) + Int64(A) * B;
++end;
++
++function UnsignedWideFirst(A, B: LongWord): QWord; noinline;
++begin
++  Result := QWord(A) * B + LongWord(A * B);
++end;
++
++function UnsignedNarrowFirst(A, B: LongWord): QWord; noinline;
++begin
++  Result := LongWord(A * B) + QWord(A) * B;
++end;
++
++{ the index is a 64-bit product, the parameter a 32-bit one }
++function IndexFirst(const ABytes: TBytes): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 0 to Length(ABytes) div 6 - 1 do
++    Result := Result + ABytes[I * 6] + Same(I * 6 + 2);
++end;
++
++function IndexLast(const ABytes: TBytes): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := 0 to Length(ABytes) div 6 - 1 do
++    Result := Result + Same(I * 6 + 2) + ABytes[I * 6];
++end;
++
++function LoopNarrowFirst(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + Same(LongInt(I * Big)) + Int64(I) * Big;
++end;
++
++function LoopWideFirst(AFirst, ALast: LongInt): Int64; noinline;
++var
++  I: LongInt;
++begin
++  Result := 0;
++  for I := AFirst to ALast do
++    Result := Result + Int64(I) * Big + Same(LongInt(I * Big));
++end;
++
++var
++  Bytes: TBytes;
++  I: LongInt;
++begin
++  Check(WideFirst(Big, Big), 11410065408, 1);
++  Check(NarrowFirst(Big, Big), 11410065408, 2);
++  Check(UnsignedWideFirst(Big, Big), 11410065408, 3);
++  Check(WideFirst(-7, 6), -84, 4);
++  Check(NarrowFirst(-7, 6), -84, 5);
++  SetLength(Bytes, 24);
++  for I := 0 to High(Bytes) do
++    Bytes[I] := I;
++  Check(IndexFirst(Bytes), 80, 6);
++  Check(IndexLast(Bytes), 80, 7);
++  Check(LoopNarrowFirst(-7, -6), -2600000, 8);
++  Check(LoopWideFirst(-7, -6), -2600000, 9);
++  Check(UnsignedNarrowFirst(Big, Big), 11410065408, 10);
++  WriteLn('ok');
++end.

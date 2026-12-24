@@ -348,6 +348,27 @@ the raw argument table both receive the full value.
 `tcustomattr51` and `tcustomattr52` cover specialization across units. `tcustomattr53` checks the signed boundary,
 the largest decimal literal and `High(QWord)`. The `<target>:attr` smoke check combines both fixes on a generic record.
 
+## 64-bit products of 32-bit operands
+
+0169 makes `taddnode.docompare` in `compiler/nadd.pas` compare the result type of a multiplication too. Where the CPU
+multiplies 32 by 32 bits to 64 (aarch64, arm, i386 and others), `try_make_mul32to64` takes the extensions off the
+operands of `Int64(A) * B`, which then has the same operands as `LongInt(A * B)`, and the two nodes compared equal.
+From `-O2`, CSE used one product for both, and from `-O3` strength reduction kept one temp for both. On aarch64
+`Int64(A) * B + LongInt(A * B)` became twice the 64-bit product, or the assembler refused the instruction
+(`add x0,w0,w0,sxtw`, `add w1,x23,#2`); on arm the compiler stopped with internal error 2005090901; on i386 it
+stopped at an `adc` without a second operand. An array index on aarch64 is such a 64-bit product, so there
+`Bytes[I * 6]` beside `I * 6 + 2` in a loop was enough. x86_64 keeps the extensions and was not affected (issue #77).
+
+0170 makes strength reduction (`compiler/optloop.pas`) convert the start value of the loop counter to the type of the
+product before it multiplies. For `Int64(I) * 100000` it multiplied in 32 bits on i386 and arm, so a loop that starts
+at 100000 started its product at 1410065408 instead of 10000000000 at `-O3` (issue #78). Where the start value and the
+factor are both constant, the compiler now computes the first product with wrapping arithmetic. It was folded like a
+constant expression of the source, which refused a loop such as `for I := 2 to N` with
+`I * QWord(10000000000000000000)` in its body with `Overflow in arithmetic operation` (issue #81).
+
+`tests/test/opt/tmul32to64cse1.pp` covers both, and the smoke row `<target>:mul32to64` (`SMOKE_MUL32TO64`) runs the
+same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Linux and Windows.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
