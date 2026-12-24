@@ -254,8 +254,8 @@ Notes:
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `mul32to64` computes a 64-bit product beside the 32-bit product of the
   same operands, and 64-bit products of a loop counter (patches 0169 and 0170, issues #77, #78 and #81). `strength`
-  counts how often a loop evaluates its start value, provokes range and overflow errors in loops, and runs loops that
-  must not raise one (patches 0171 and 0172, issues #79 and #80).
+  counts how often a loop evaluates its start value, provokes range and overflow errors in loops, runs loops that must
+  not raise one, and changes a factor in the loop that uses it (patches 0171 to 0173, issues #79, #80 and #83).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

@@ -16,19 +16,19 @@ it does where an array index is reduced.
  create mode 100644 tests/test/opt/tstrength1.pp
 
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
-index e6428793..c3515a6b 100644
+index 5e48c057..6811b645 100644
 --- a/compiler/optloop.pas
 +++ b/compiler/optloop.pas
-@@ -527,6 +527,8 @@       treplaceinfo = record
+@@ -528,6 +528,8 @@       treplaceinfo = record
                            ccallparanode.create(ctemprefnode.create(tempnode),ccallparanode.create(taddnode(n).right.getcopy,nil))));
  
                        addstatement(initcodestatements,tempnode);
 +                      { the start value is evaluated once }
 +                      startvaltemp:=maybereplacewithtemp(currforloop.right,initcode,initcodestatements,currforloop.right.resultdef.size,true);
-                       { the product may be wider than the counter }
-                       nn:=ctypeconvnode.create_internal(currforloop.right.getcopy,n.resultdef);
-                       { If the calculation is not performed at the end
-@@ -550,6 +552,8 @@       treplaceinfo = record
+                       { the first product: it may be wider than the counter. If the
+                         calculation is not performed at the end it is needed to
+                         adjust the starting value. A constant is computed here, as
+@@ -570,6 +572,8 @@       treplaceinfo = record
                        n:=ctemprefnode.create(tempnode);
  
                        { ... and add a temp. release node }
