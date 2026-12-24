@@ -1,9 +1,9 @@
 { %OPT=-O3 }
 { smoke-optvalue.pas: the smoke row <target>:optvalue (SMOKE_OPTVALUE in toolchain.conf), compiled with the options
-  of its first line. A value parameter of an inlined routine changed with the variable that was passed (checks 1 to 5;
-  patch 0176, issue 87). On x86 the load of a variable was dropped when two address computations were merged (checks 6
-  and 7; patch 0177, issue 88). A folded "not" had the wrong size, an internal error on x86_64 (checks 8 and 9; patch
-  0178, issue 89). Prints "optvalue ok". }
+  of its first line. A value parameter of an inlined routine changed with the variable that was passed (checks 1 to 5),
+  or that variable with the parameter (check 6; patch 0176, issue 87). On x86 the load of a variable was dropped when
+  two address computations were merged (checks 7 and 8; patch 0177, issue 88). A folded "not" had the wrong size, an
+  internal error on x86_64 (checks 9 and 10; patch 0178, issue 89). Prints "optvalue ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program optvalue;
 
@@ -76,9 +76,26 @@ begin
   Show(AValue, 5);
 end;
 
+procedure ChangeParameter(AValue: LongInt); inline;
+begin
+  Inc(AValue, 100);
+  Target^ := AValue;
+end;
+
+procedure OuterLocal(AValue: LongInt); inline;
+var
+  L: LongInt;
+begin
+  L := AValue;
+  ChangeParameter(L);
+  Check(L, 1, 6);
+end;
+
 procedure InlinedTwice(AValue: LongInt); noinline;
 begin
   Outer(AValue);
+  Target := @G;
+  OuterLocal(AValue);
 end;
 
 procedure SumAfterLoop(N, W: LongInt); noinline;
@@ -141,10 +158,10 @@ begin
   InlinedTwice(1);
   G := 3;
   SumAfterLoop(1, 1);
-  Check(R, 9, 6);
+  Check(R, 9, 7);
   SumInLoop(3, 3, 4);
-  Check(R, 232, 7);
-  Check(NotConstant(3), -9, 8);
-  Check(MinusOneMinusConstant(3), -9, 9);
+  Check(R, 232, 8);
+  Check(NotConstant(3), -9, 9);
+  Check(MinusOneMinusConstant(3), -9, 10);
   WriteLn('optvalue ok');
 end.

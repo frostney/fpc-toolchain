@@ -1,83 +1,192 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 24 Dec 2026 01:14:28 +0000
+Date: Thu, 24 Dec 2026 01:30:12 +0000
 Subject: [PATCH] ncal: an inlined routine keeps its copy of an argument that
  the routine changes
 
 A value parameter of an inlined routine is replaced by its argument unless the
-argument could change while the routine runs. nonlocalvars, which finds such
-arguments, knew a dereferenced pointer, globals and variables whose address is
-taken. It missed an element behind a pointer, in a dynamic array or in a long
-string, a var, out or constref parameter, a variable that another routine uses
-(a nested one, or a callback of the inlined routine), and the temp of an outer
-inlined routine's variable whose address is taken. Such a temp was also never
-copied, because it already was a temp. The parameter then had the changed
-value, without an error.
+argument could change while the routine runs. Two checks were incomplete:
+
+- nonlocalvars, which finds arguments that something else may change, knew a
+  dereferenced pointer, globals and variables whose address is taken. It missed
+  an element behind a pointer, in a dynamic array or in a long string, a var,
+  out or constref parameter, a variable that another routine uses (a nested
+  one, or a callback of the inlined routine), and the temp of an outer inlined
+  routine's variable whose address is taken. The parameter then had the changed
+  value.
+- An argument that already is a temp was used in place of the parameter even if
+  the routine changes the parameter. The temp may be a variable of an outer
+  inlined routine, which then changed with it.
+
+The arguments that the first check missed are copied only if the inlined
+routine may write something other than its own variables, so that a getter does
+not get a copy that it does not need.
 ---
- compiler/ncal.pas              |  24 +++-
- tests/test/opt/tinlinepara1.pp | 219 +++++++++++++++++++++++++++++++++
- tests/test/opt/uinlinepara1.pp |  21 ++++
- 3 files changed, 261 insertions(+), 3 deletions(-)
+ compiler/ncal.pas              | 124 +++++++++++++-
+ tests/test/opt/tinlinepara1.pp | 284 +++++++++++++++++++++++++++++++++
+ tests/test/opt/uinlinepara1.pp |  21 +++
+ 3 files changed, 425 insertions(+), 4 deletions(-)
  create mode 100644 tests/test/opt/tinlinepara1.pp
  create mode 100644 tests/test/opt/uinlinepara1.pp
 
 diff --git a/compiler/ncal.pas b/compiler/ncal.pas
-index 5c3143e1..ddc94637 100644
+index 5c3143e1..864475fb 100644
 --- a/compiler/ncal.pas
 +++ b/compiler/ncal.pas
-@@ -5418,6 +5418,17 @@                    (methodpointer.resultdef.typ=recorddef)
-         result := fen_false;
-         { this is just to play it safe, there are more safe situations }
-         if (n.nodetype = derefn) or
-+           { an element behind a pointer or in a dynamic array or a string; the
-+             elements of other arrays are part of the variable }
-+           ((n.nodetype = vecn) and
-+            (is_dynamic_array(tvecnode(n).left.resultdef) or
-+             ((tvecnode(n).left.resultdef.typ=arraydef) and
-+              (ado_IsConvertedPointer in tarraydef(tvecnode(n).left.resultdef).arrayoptions)) or
-+             ((tvecnode(n).left.resultdef.typ=stringdef) and
-+              not is_shortstring(tvecnode(n).left.resultdef)))) or
-+           { a local or a parameter of an inlined routine whose address is taken }
-+           ((n.nodetype = temprefn) and
-+            (ti_addr_taken in ttemprefnode(n).tempflags)) or
-            ((n.nodetype = loadn) and
-             { can be nil in case of internally generated labels like $raiseaddr }
-             assigned(tloadnode(n).symtable) and
-@@ -5426,9 +5437,14 @@                    (methodpointer.resultdef.typ=recorddef)
-             { statics can only be modified by functions in the same unit }
-              ((tloadnode(n).symtable.symtabletype = staticsymtable) and
-               (tloadnode(n).symtable = TSymtable(arg))) or
--             { if the addr of the symbol is taken somewhere, it can be also non-local }
-+             { if the addr of the symbol is taken somewhere, or if a nested routine
-+               uses it, it can be also non-local }
-              ((tloadnode(n).symtableentry.typ in [localvarsym,paravarsym,staticvarsym]) and
--	      (tabstractvarsym(tloadnode(n).symtableentry).addr_taken))
-+              (tabstractvarsym(tloadnode(n).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope]<>[])) or
-+             { a parameter passed by reference is another name for something that
-+               the callee may reach }
-+             ((tloadnode(n).symtableentry.typ=paravarsym) and
-+              (tparavarsym(tloadnode(n).symtableentry).varspez in [vs_var,vs_out,vs_constref]))
-             )
-            ) or
-            ((n.nodetype = subscriptn) and
-@@ -5451,8 +5467,10 @@                    (methodpointer.resultdef.typ=recorddef)
+@@ -5437,6 +5437,118 @@                    (methodpointer.resultdef.typ=recorddef)
+       end;
+ 
+ 
++    { whether another name may lead to (a part of) n, so that a write in an
++      inlined routine can change n; what nonlocalvars finds is not repeated here }
++    function hasothername(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          vecn:
++            { an element behind a pointer or in a dynamic array or a string; the
++              elements of other arrays are part of the variable }
++            if is_dynamic_array(tvecnode(n).left.resultdef) or
++               ((tvecnode(n).left.resultdef.typ=arraydef) and
++                (ado_IsConvertedPointer in tarraydef(tvecnode(n).left.resultdef).arrayoptions)) or
++               ((tvecnode(n).left.resultdef.typ=stringdef) and
++                not is_shortstring(tvecnode(n).left.resultdef)) then
++              result:=fen_norecurse_true;
++          temprefn:
++            { a local or a parameter of an inlined routine whose address is taken }
++            if ti_addr_taken in ttemprefnode(n).tempflags then
++              result:=fen_norecurse_true;
++          loadn:
++            { a variable that another routine uses (a nested one, or for a static
++              one a callback of the inlined routine), or a parameter passed by
++              reference }
++            if (tloadnode(n).symtableentry.typ in [localvarsym,paravarsym,staticvarsym]) and
++               ((vsa_different_scope in tabstractvarsym(tloadnode(n).symtableentry).varsymaccess) or
++                ((tloadnode(n).symtableentry.typ=paravarsym) and
++                 (tparavarsym(tloadnode(n).symtableentry).varspez in [vs_var,vs_out,vs_constref]))) then
++              result:=fen_norecurse_true;
++          else
++            ;
++        end;
++      end;
++
++
++    { whether a write to n in the body of pd changes only a variable of pd }
++    function writesonlyownvariable(n: tnode; pd: tprocdef): boolean;
++      begin
++        result:=false;
++        { the old value of a managed type may be freed, which can run any code }
++        if not assigned(n.resultdef) or
++           is_managed_type(n.resultdef) then
++          exit;
++        repeat
++          case n.nodetype of
++            typeconvn:
++              n:=ttypeconvnode(n).left;
++            subscriptn:
++              begin
++                n:=tsubscriptnode(n).left;
++                if is_implicit_pointer_object_type(n.resultdef) then
++                  exit;
++              end;
++            vecn:
++              begin
++                n:=tvecnode(n).left;
++                if (n.resultdef.typ<>arraydef) or
++                   is_dynamic_array(n.resultdef) or
++                   (ado_IsConvertedPointer in tarraydef(n.resultdef).arrayoptions) then
++                  exit;
++              end;
++            loadn:
++              begin
++                { funcret_can_be_reused makes sure that the function result is
++                  not one of the arguments }
++                result:=
++                  ((tloadnode(n).symtable=pd.localst) and
++                   (tloadnode(n).symtableentry.typ=localvarsym)) or
++                  ((tloadnode(n).symtable=pd.parast) and
++                   (tloadnode(n).symtableentry.typ=paravarsym) and
++                   ((tparavarsym(tloadnode(n).symtableentry).varspez=vs_value) or
++                    (vo_is_funcret in tparavarsym(tloadnode(n).symtableentry).varoptions)));
++                exit;
++              end;
++            else
++              exit;
++          end;
++        until false;
++      end;
++
++
++    { whether n, in the body of the inlined routine arg, may change something
++      other than the variables of that routine }
++    function maywriteoutside(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          assignn:
++            if not writesonlyownvariable(tassignmentnode(n).left,tprocdef(arg)) then
++              result:=fen_norecurse_true;
++          forn:
++            if not writesonlyownvariable(tfornode(n).left,tprocdef(arg)) then
++              result:=fen_norecurse_true;
++          inlinen:
++            if not(tinlinenode(n).inlinenumber in [in_lo_word,in_hi_word,in_lo_long,in_hi_long,
++                in_lo_qword,in_hi_qword,in_ord_x,in_length_x,in_chr_byte,in_assigned_x,
++                in_sizeof_x,in_bitsizeof_x,in_low_x,in_high_x,in_pred_x,in_succ_x,in_abs_long,
++                in_ror_x,in_ror_x_y,in_rol_x,in_rol_x_y,in_sar_x_y,in_sar_x,in_bsf_x,in_bsr_x,
++                in_popcnt_x,in_unaligned_x,in_aligned_x]) then
++              result:=fen_norecurse_true;
++          addn,muln,subn,divn,symdifn,modn,slashn,unaryminusn,unaryplusn,notn,
++          andn,orn,xorn,shrn,shln,ltn,lten,gtn,gten,equaln,unequaln,inn,isn,
++          loadn,subscriptn,vecn,derefn,addrn,typeconvn,rangen,setelementn,callparan,
++          ordconstn,realconstn,pointerconstn,stringconstn,setconstn,niln,typen,
++          loadvmtaddrn,
++          blockn,statementn,ifn,casen,whilerepeatn,breakn,continuen,exitn,nothingn:
++            ;
++          else
++            result:=fen_norecurse_true;
++        end;
++      end;
++
++
+     function tcallnode.paraneedsinlinetemp(para: tcallparanode; const pushconstaddr, complexpara: boolean): boolean;
+       begin
+         { if it's an assignable call-by-reference parameter, we cannot pass a
+@@ -5451,12 +5563,14 @@                    (methodpointer.resultdef.typ=recorddef)
          { We don't need temps for parameters that are already temps, except if
            the passed temp could be put in a regvar while the parameter inside
            the routine cannot be (e.g., because its address is taken in the
 -          routine), or if the temp is a const and the parameter gets modified }
-+          routine), if the temp is a const and the parameter gets modified, or
-+          if the address of the temp is taken, so that the callee may write it }
++          routine), if the parameter gets modified (the temp may be a variable
++          of an inlined routine around this call), or if the address of the temp
++          is taken, so that the callee may write it }
          if (para.left.nodetype=temprefn) and
 +           not(ti_addr_taken in ttemprefnode(para.left).tempflags) and
             (not(ti_may_be_in_reg in ttemprefnode(para.left).tempflags) or
              not(tparavarsym(para.parasym).varregable in [vr_none,vr_addr])) and
-            (not(ti_const in ttemprefnode(para.left).tempflags) or
+-           (not(ti_const in ttemprefnode(para.left).tempflags) or
+-            (tparavarsym(para.parasym).varstate in [vs_initialised,vs_declared,vs_read])) then
++           (tparavarsym(para.parasym).varstate in [vs_initialised,vs_declared,vs_read]) then
+           exit(false);
+ 
+         { We need a temp if the passed value will not be in memory, while
+@@ -5497,7 +5611,9 @@                    (methodpointer.resultdef.typ=recorddef)
+              (para.parasym.varstate in [vs_initialised,vs_declared,vs_read])) or
+             ((para.parasym.varspez=vs_const) and
+              not pushconstaddr)) and
+-           foreachnodestatic(para.left,@nonlocalvars,pointer(symtableproc)) then
++           (foreachnodestatic(para.left,@nonlocalvars,pointer(symtableproc)) or
++            (foreachnodestatic(para.left,@hasothername,nil) and
++             foreachnodestatic(tprocdef(procdefinition).inlininginfo^.code,@maywriteoutside,procdefinition))) then
+           exit(true);
+ 
+         { Value parameters of which we know they are modified by definition
 diff --git a/tests/test/opt/tinlinepara1.pp b/tests/test/opt/tinlinepara1.pp
 new file mode 100644
-index 00000000..a4c6e28d
+index 00000000..5571da7d
 --- /dev/null
 +++ b/tests/test/opt/tinlinepara1.pp
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,284 @@
 +{ %OPT=-O2 }
 +{ A value parameter of an inlined routine is a copy. The argument was used in
 +  its place although the routine changes the variable that it names. }
@@ -250,6 +359,68 @@ index 00000000..a4c6e28d
 +  ShowChar(S[1]);
 +end;
 +
++{ the parameter that the inner routine changes is a variable of the outer one }
++procedure ChangesItsParameter(AValue: LongInt); inline;
++begin
++  Inc(AValue, 100);
++  Target^ := AValue;
++end;
++
++procedure ChangesItByPointer(AValue: LongInt); inline;
++var
++  P: PLongInt;
++begin
++  P := @AValue;
++  Inc(P^, 100);
++  Target^ := AValue;
++end;
++
++procedure OuterChanged(AValue: LongInt); inline;
++var
++  L: LongInt;
++begin
++  L := AValue;
++  ChangesItsParameter(L);
++  Check(L);
++  ChangesItByPointer(L);
++  Check(L);
++  ChangesItsParameter(AValue);
++  Check(AValue);
++  ChangesItByPointer(AValue);
++  Check(AValue);
++end;
++
++procedure ParameterChanged(AValue: LongInt); noinline;
++begin
++  OuterChanged(AValue);
++  Check(AValue);
++end;
++
++{ an inlined routine that writes through its var parameter, and one that has the
++  argument as both parameters }
++procedure AddTo(AValue: LongInt; var ATotal: LongInt); inline;
++begin
++  Inc(ATotal, 100);
++  Check(AValue);
++end;
++
++procedure OuterAddTo(AValue: LongInt); inline;
++var
++  L: LongInt;
++begin
++  L := AValue;
++  AddTo(L, L);
++end;
++
++procedure SameArgument(AValue: LongInt); noinline;
++var
++  L: LongInt;
++begin
++  L := AValue;
++  AddTo(L, L);
++  OuterAddTo(AValue);
++end;
++
 +procedure ChangeGlobal;
 +begin
 +  Inc(Global, 100);
@@ -294,6 +465,9 @@ index 00000000..a4c6e28d
 +  OuterVar(Items[3]);
 +  StringElement;
 +  CallsBack;
++  Target := @Items[3];
++  ParameterChanged(1);
++  SameArgument(1);
 +  Obj.Free;
 +  WriteLn('ok');
 +end.

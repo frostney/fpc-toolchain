@@ -403,7 +403,9 @@ These came up while random programs were compared at `-O1` to `-O4` for the two 
   replaced by its argument when nothing in the routine can change that. An element behind a pointer or in a dynamic
   array, a by-reference parameter, a variable that another routine uses and an outer inlined routine's temp whose
   address is taken were not known to change, so the parameter changed with them, at some levels from `-O1` on (issue
-  #87). They get a copy now. 3.2.4 has this too.
+  #87). They get a copy now if the inlined routine may write anything but its own variables, so a getter gets none. The
+  other direction was wrong too: a routine that changes its parameter changed the outer inlined routine's variable that
+  was passed. That one is copied always. 3.2.4 has both.
 - 0177, `LeaLea2Lea` in `compiler/x86/aoptx86.pas`: `lea 5(%eax),%ecx` and a later `lea (%ecx,%edx),%eax` become one at
   the later place, so `%eax` is read later than before. Its use was not extended when it was in use at the second one
   because it had been released and taken again. A later optimization dropped the load that fills it (issue #88).
