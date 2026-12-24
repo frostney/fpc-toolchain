@@ -219,7 +219,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty: `nestinl` (aarch64
+  3.3.1 has twenty-two: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -238,9 +238,12 @@ Notes:
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
   between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `recpromo` (x86_64 and
-  aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
-  promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
+  `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171);
+  `wasidrive` (wasm32-wasip1), files read by relative and full names below directories that the host names `C:/smoke`,
+  `E:\smoke\` and `D:`, and `ExpandFileName` of paths with a drive (patch 0180, issue #85); `recpromo`
+  (x86_64 and aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record
+  field promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
   events, a name it reads back and a timed wait (patches 0160-0161); `unusedpara` (aarch64 Linux, macOS and
   Windows, at `-O2`), a nested function whose unused `$parentfp` is skipped returning a record in registers that is
@@ -255,12 +258,12 @@ Notes:
   raw argument table (patches 0167 and 0168). `mul32to64` computes a 64-bit product beside the 32-bit product of the
   same operands, and 64-bit products of a loop counter (patches 0169 and 0170, issues #77, #78 and #81). `strength`
   counts how often a loop evaluates its start value, provokes range and overflow errors in loops, runs loops that must
-  not raise one, and changes a factor in the loop that uses it or in its bound (patches 0171 to 0173,
+  not raise one, and changes a factor in the loop that uses it or in its bound (patches 0172 to 0174,
   issues #79, #80 and #83). `constprop` changes a variable that was just set to a constant, through another name and
-  in a routine that a loop calls (patches 0174 and 0175, issue #84). `optvalue` changes what was passed to an inlined
+  in a routine that a loop calls (patches 0175 and 0176, issue #84). `optvalue` changes what was passed to an inlined
   routine's value parameter and the parameter itself, adds values that a loop left in registers, folds a `not`,
   writes loaded values back, increments a field that a loop has just set, assigns a function's result to a variable
-  that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0176 to 0182,
+  that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0181 to 0187,
   issues #87 to #90, #92, #94 and #95).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
