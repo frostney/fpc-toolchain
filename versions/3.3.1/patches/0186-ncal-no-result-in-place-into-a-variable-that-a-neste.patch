@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 03:18:20 +0000
+Subject: [PATCH] ncal: no result in place into a variable that a nested
+ routine uses
+
+A function that returns its result in memory can write it straight into the
+assigned variable. That is wrong if an argument is read after the function
+started to write, and names the same variable. For a variable that a nested
+routine uses this happens without its address ever being taken: the variable
+is passed by reference to the nested routine, which passes the parameter on
+and assigns the result to the variable itself.
+---
+ compiler/ncal.pas                |   5 +-
+ tests/test/opt/tfuncretalias1.pp | 114 +++++++++++++++++++++++++++++++
+ 2 files changed, 117 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tfuncretalias1.pp
+
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index 73764905..03d9060e 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -3641,9 +3641,10 @@         if (methodpointer.resultdef.typ=classrefdef) then
+              ) and
+              { the address may not have been taken of the variable/parameter, because }
+              { otherwise it's possible that the called function can access it via a   }
+-             { global variable or other stored state                                  }
++             { global variable or other stored state. A variable that a nested      }
++             { routine uses may be one of its parameters passed by reference too    }
+              (
+-              not(tabstractvarsym(tloadnode(realassignmenttarget).symtableentry).addr_taken) and
++              ((tabstractvarsym(tloadnode(realassignmenttarget).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope])=[]) and
+               (tabstractvarsym(tloadnode(realassignmenttarget).symtableentry).varregable in [vr_none,vr_addr])
+              )
+             )
+diff --git a/tests/test/opt/tfuncretalias1.pp b/tests/test/opt/tfuncretalias1.pp
+new file mode 100644
+index 00000000..d180a156
+--- /dev/null
++++ b/tests/test/opt/tfuncretalias1.pp
+@@ -0,0 +1,114 @@
++{ %OPT=-O2 }
++{ A function that returns its result in memory writes it into the variable that
++  is assigned. A nested routine may have that variable also as a parameter
++  passed by reference, and pass it on as an argument. }
++{$mode objfpc}{$inline on}
++program tfuncretalias1;
++
++type
++  TRec = record
++    A, B, C, D: Int64;
++  end;
++
++procedure Check(AActual: Int64; ACode: Integer);
++begin
++  if AActual <> 10 then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected 10');
++      Halt(ACode);
++    end;
++end;
++
++function FromConst(const ARec: TRec): TRec; noinline;
++begin
++  Result.A := 1;
++  Result.B := ARec.A;
++  Result.C := 0;
++  Result.D := 0;
++end;
++
++function FromValue(ARec: TRec): TRec; inline;
++begin
++  Result.A := 1;
++  Result.B := ARec.A;
++  Result.C := 0;
++  Result.D := 0;
++end;
++
++function FromField(AValue: Int64): TRec; inline;
++begin
++  Result.A := 1;
++  Result.B := AValue;
++  Result.C := 0;
++  Result.D := 0;
++end;
++
++procedure Constant(const AParam: TRec); noinline;
++var
++  L: TRec;
++
++  procedure Local(var ARec: TRec);
++  begin
++    L := FromConst(ARec);
++  end;
++
++begin
++  L := AParam;
++  Local(L);
++  Check(L.B, 1);
++end;
++
++procedure Value(const AParam: TRec); noinline;
++var
++  L: TRec;
++
++  procedure Local(var ARec: TRec);
++  begin
++    L := FromValue(ARec);
++  end;
++
++begin
++  L := AParam;
++  Local(L);
++  Check(L.B, 2);
++end;
++
++procedure Field(const AParam: TRec); noinline;
++var
++  L: TRec;
++
++  procedure Local(var ARec: TRec);
++  begin
++    L := FromField(ARec.A);
++  end;
++
++begin
++  L := AParam;
++  Local(L);
++  Check(L.B, 3);
++end;
++
++procedure Parameter(AParam: TRec); noinline;
++
++  procedure Local(var ARec: TRec);
++  begin
++    AParam := FromConst(ARec);
++  end;
++
++begin
++  Local(AParam);
++  Check(AParam.B, 4);
++end;
++
++var
++  R: TRec;
++
++begin
++  FillChar(R, SizeOf(R), 0);
++  R.A := 10;
++  Constant(R);
++  Value(R);
++  Field(R);
++  Parameter(R);
++  WriteLn('ok');
++end.

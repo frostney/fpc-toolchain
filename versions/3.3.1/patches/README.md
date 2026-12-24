@@ -417,6 +417,45 @@ All of these now count as keeping it.
 (`SMOKE_CONSTPROP`) runs the checks of the first, and one with a virtual method, at `-O3` on all six hosts, i386 Linux
 and Windows, and arm Linux.
 
+## Values that random programs found wrong
+
+These came up while random programs were compared at `-O1` to `-O4` for the two sections above.
+
+- 0181, `nonlocalvars` and `paraneedsinlinetemp` in `compiler/ncal.pas`: a value parameter of an inlined routine is
+  replaced by its argument when nothing in the routine can change that. An element behind a pointer or in a dynamic
+  array, a by-reference parameter, a variable that another routine uses and an outer inlined routine's temp whose
+  address is taken were not known to change, so the parameter changed with them, at some levels from `-O1` on (issue
+  #87). The other direction was wrong too: a routine that changes its parameter changed the outer inlined routine's
+  variable that was passed. Both get a copy now if the inlined routine may write the parameter or anything but its own
+  variables, so a getter gets none. 3.2.4 has both.
+- 0182, `LeaLea2Lea` in `compiler/x86/aoptx86.pas`: `lea 5(%eax),%ecx` and a later `lea (%ecx,%edx),%eax` become one at
+  the later place, so `%eax` is read later than before. Its use was not extended when it was in use at the second one
+  because it had been released and taken again. A later optimization dropped the load that fills it (issue #88).
+- 0183, `tnotnode.simplify` in `compiler/nmat.pas`: a folded `not` got the type of an integer register instead of its
+  node's own, which can be smaller by then: internal error 200306031 on x86_64 (issue #89). 3.2.4 has this too.
+- 0184, `MovMov2Mov 1` in `compiler/x86/aoptx86.pas`: of `mov x,%reg; mov %reg,x` the second one goes, and the first one
+  if the register is not used later. That was asked for the first one, which loads the register, so it always went:
+  `L := G; G := L` left `L` without a value. And if `x` is addressed through `%reg`, the second one writes to another
+  address: `P := P^.Next; P^.Next := P` in a loop did not write (issue #90). 3.2.4 has the second of these.
+- 0185, `loopstore_replace` in `compiler/optloop.pas`: a fix for 0085, which keeps an element that a loop reads and
+  writes in a register and writes it back after every assignment. `Inc` and `Dec` of it changed the register only: after
+  `R.F := I * S; Inc(R.F, S)` in a loop on x86_64, memory had the value of the assignment (issue #92).
+
+Review of these found two more, at every level from `-O1` on and on every CPU:
+
+- 0186, `funcret_can_be_reused` in `compiler/ncal.pas`: a function that returns its result in memory writes it straight
+  into the assigned variable, unless the variable's address was taken. A variable that a nested routine uses can be that
+  routine's by-reference parameter too, without its address being taken: in `L := Next(ARec)` the function wrote over
+  its argument (issue #94).
+- 0187, `checknodeinlining` in `compiler/psub.pas`: the variables of an inlined routine are initialized once, but
+  finalized at every call. That is right for strings and dynamic arrays, where a finalized variable is an empty one. A
+  record with an `Initialize` operator kept its value from one call to the next (issue #95). A routine with such a value
+  parameter, local or result is called now. 3.2.4 has this too.
+
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tlealea2.pp` (i386 needs `-O4`), `tnotconst1.pp`, `tmovmov1.pp`,
+`tloopstore2.pp`, `tfuncretalias1.pp` and `tests/test/tmoperator14.pp` cover them. The smoke row `<target>:optvalue`
+(`SMOKE_OPTVALUE`) runs checks of all seven at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 02:17:20 +0000
+Subject: [PATCH] loop store promotion: inc and dec of the promoted element
+ reach memory
+
+The element that a loop reads and writes is kept in a temp, and every
+assignment to it also goes to memory. "inc(e,x)" and "dec(e,x)" that are still
+inline nodes changed the temp only, so memory kept the value of the assignment
+before them.
+---
+ compiler/optloop.pas          |  15 ++++
+ tests/test/opt/tloopstore2.pp | 151 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 166 insertions(+)
+ create mode 100644 tests/test/opt/tloopstore2.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 9a7e671e..5bc260f5 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -1519,6 +1519,21 @@       tloopstoreinfo = record
+             typecheckpass(n);
+             result:=fen_norecurse_true;
+           end
++        else if (n.nodetype=inlinen) and
++           (tinlinenode(n).inlinenumber in [in_inc_x,in_dec_x]) and
++           tcallparanode(tinlinenode(n).left).left.isequal(info^.cand) then
++          begin
++            { inc(e,x)  ==>  inc(t,x'); e := t }
++            foreachnodestatic(pm_postprocess,tinlinenode(n).left,@loopstore_replace_recursive,arg);
++            node_reset_flags(n,[],[tnf_pass1_done]);
++            newblock:=internalstatements(newstat);
++            addstatement(newstat,n);
++            addstatement(newstat,cassignmentnode.create_internal(info^.cand.getcopy,ctemprefnode.create(info^.temp)));
++            newblock.fileinfo:=n.fileinfo;
++            n:=newblock;
++            typecheckpass(n);
++            result:=fen_norecurse_true;
++          end
+         else if n.isequal(info^.cand) then
+           begin
+             hp:=ctemprefnode.create(info^.temp);
+diff --git a/tests/test/opt/tloopstore2.pp b/tests/test/opt/tloopstore2.pp
+new file mode 100644
+index 00000000..054fdf17
+--- /dev/null
++++ b/tests/test/opt/tloopstore2.pp
+@@ -0,0 +1,151 @@
++{ %OPT=-O3 }
++{ An element or field that a loop reads and writes stays in a register, and
++  every write also goes to memory: inc and dec too, not only assignments. }
++{$mode objfpc}
++type
++  TR = record
++    E, F: longint;
++  end;
++  PR = ^TR;
++var
++  R: TR;
++  A: array[0..7] of int64;
++  P: PLongint;
++  Q: array[0..1] of PChar;
++  Txt: array[0..15] of char;
++
++procedure check(ok: boolean; n: longint);
++  begin
++    if not ok then
++      begin
++        writeln('error ', n);
++        halt(n);
++      end;
++  end;
++
++{ the last write of an iteration is an inc }
++procedure field_inc(lo, hi, v: longint); noinline;
++  var
++    i: longint;
++  begin
++    for i:=lo to hi do
++      begin
++        R.F:=i*v;
++        inc(R.F,v);
++      end;
++  end;
++
++{ ... or a dec, with the element's own value in the argument }
++procedure elem_dec(hi, k: longint); noinline;
++  var
++    i: longint;
++  begin
++    i:=0;
++    while i<hi do
++      begin
++        A[k]:=A[k]+i;
++        dec(A[k],A[k] div 4);
++        inc(i);
++      end;
++  end;
++
++{ through a pointer, in a branch, and read again in the same iteration }
++function ptr_inc(q: PR; n: longint): longint; noinline;
++  var
++    i, s: longint;
++  begin
++    s:=0;
++    i:=0;
++    repeat
++      q^.F:=q^.F xor i;
++      if odd(i) then
++        inc(q^.F);
++      s:=s+q^.F;
++      dec(q^.F,2);
++      inc(i);
++    until i>=n;
++    ptr_inc:=s;
++  end;
++
++{ another name for the same field sees the write }
++function seen(n: longint): longint; noinline;
++  var
++    i, s: longint;
++  begin
++    s:=0;
++    for i:=1 to n do
++      begin
++        R.F:=i;
++        inc(R.F,10);
++        s:=s+P^;
++      end;
++    seen:=s;
++  end;
++
++{ leaves the loop between the two writes }
++procedure early(n: longint); noinline;
++  var
++    i: longint;
++  begin
++    for i:=1 to n do
++      begin
++        R.E:=R.E+i;
++        if R.E>10 then
++          break;
++        inc(R.E);
++        if i=2 then
++          continue;
++        inc(R.E);
++      end;
++  end;
++
++{ a pointer moves by elements }
++procedure ptrs(n: longint); noinline;
++  var
++    i: longint;
++  begin
++    for i:=1 to n do
++      begin
++        Q[1]:=Q[1]+1;
++        inc(Q[1],2);
++      end;
++  end;
++
++var
++  i: longint;
++  want, w64: int64;
++  s, f: longint;
++begin
++  field_inc(1,5,7);
++  check(R.F=42,1);
++
++  A[3]:=5;
++  elem_dec(9,3);
++  want:=5;
++  for i:=0 to 8 do
++    begin
++      w64:=want+i;
++      want:=w64-w64 div 4;
++    end;
++  check(A[3]=want,2);
++
++  R.F:=3;
++  s:=ptr_inc(@R,3);
++  { 3 xor 0 = 3, -2 = 1; 1 xor 1 = 0, +1 = 1, -2 = -1; -1 xor 2 = -3, -2 = -5 }
++  check(s=3+1-3,3);
++  check(R.F=-5,4);
++
++  P:=@R.F;
++  check(seen(4)=11+12+13+14,5);
++  check(R.F=14,6);
++
++  R.E:=0;
++  early(9);
++  { 1+1+1 = 3; 5+1 = 6; 9+1+1 = 11; 15 leaves }
++  check(R.E=15,7);
++
++  Q[1]:=@Txt[0];
++  ptrs(4);
++  check(Q[1]=@Txt[12],8);
++  writeln('ok');
++end.

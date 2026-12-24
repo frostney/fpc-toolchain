@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 01:14:28 +0000
+Subject: [PATCH] nmat: a folded "not" keeps the type that its node has
+
+When the operand of a "not" becomes a constant after the type check pass, the
+folded constant got the type of an integer register. The node can have become
+smaller since, with the expression around it, which then had operands of
+different sizes: internal error 200306031 on x86_64.
+---
+ compiler/nmat.pas            |  5 +--
+ tests/test/opt/tnotconst1.pp | 61 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 64 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tnotconst1.pp
+
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 18b7fda6..1155b9d4 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1414,8 +1414,9 @@ implementation
+                begin
+                  { cut off the value if necessary }
+                  t:=cordconstnode.create(v,left.resultdef,false);
+-                 { now convert to node's resultdef }
+-                 inserttypeconv_explicit(t,def);
++                 { now convert to node's resultdef, not to def: the node may have
++                   become smaller than an integer register since its type check }
++                 inserttypeconv_explicit(t,resultdef);
+                end;
+              result:=t;
+              exit;
+diff --git a/tests/test/opt/tnotconst1.pp b/tests/test/opt/tnotconst1.pp
+new file mode 100644
+index 00000000..f803aa5b
+--- /dev/null
++++ b/tests/test/opt/tnotconst1.pp
+@@ -0,0 +1,61 @@
++{ %OPT=-O3 }
++{ "not L" with a local that is a known constant, beside another subtraction,
++  was folded to a constant of the wrong size: internal error 200306031. }
++{$mode objfpc}{$R-}{$Q-}
++program tnotconst1;
++
++var
++  G: LongInt;
++
++function NotLocal(I: LongInt): LongInt; noinline;
++var
++  L: LongInt;
++begin
++  L := 5;
++  Result := (not L) - (I or G);
++end;
++
++function MinusOneMinusLocal(I: LongInt): LongInt; noinline;
++var
++  L: LongInt;
++begin
++  L := 5;
++  Result := (-1 - L) - (I or G);
++end;
++
++function NotSmall(I: LongInt): LongInt; noinline;
++var
++  B: Byte;
++  S: SmallInt;
++begin
++  B := 5;
++  S := 7;
++  Result := (Byte(not B) - (I or G)) * 1000 + SmallInt(not S) - (I or G);
++end;
++
++function NotWide(I: Int64): Int64; noinline;
++var
++  Q: Int64;
++  C: LongWord;
++begin
++  Q := $500000000;
++  C := 5;
++  Result := (not Q) - (I or G) + (not C);
++end;
++
++procedure Check(AActual, AExpected: Int64; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++begin
++  Check(NotLocal(3), -9, 1);
++  Check(MinusOneMinusLocal(3), -9, 2);
++  Check(NotSmall(3), 246989, 3);
++  Check(NotWide(3), -17179869194, 4);
++  WriteLn('ok');
++end.
