@@ -21,7 +21,7 @@
 # looks for ppcx64 as macOS's does (its own directory, the path it was started by, then the one in STANDIN_PATH_PPC
 # for PATH); a bin/ppcx64 that is not install.sh's stays, with a warning. A .tar.xz with a build and its units
 # installs with xz, and without it where tar reads xz itself, as macOS's does; elsewhere install.sh says that it
-# needs xz. Needs no network.
+# needs xz. Needs xz for its test archives, and no network.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
