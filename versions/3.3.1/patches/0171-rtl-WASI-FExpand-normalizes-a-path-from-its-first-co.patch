@@ -1,4 +1,4 @@
-From 2bb83e9bfa8f2405f5a16b50993643409573d0fc Mon Sep 17 00:00:00 2001
+From ec94a380d3db7ec6268c4db2c56f3843306ff11c Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 23 Dec 2026 20:10:08 -0400
 Subject: [PATCH] rtl: WASI FExpand normalizes a path from its first component
@@ -21,12 +21,12 @@ texpfnwasi1 checks rooted, relative and drive base paths.
 ---
  rtl/inc/fexpand.inc                      | 76 ++++++++++++++++++++--
  rtl/wasicommon/sysutils.pp               |  1 +
- tests/test/units/sysutils/texpfnwasi1.pp | 82 ++++++++++++++++++++++++
- 3 files changed, 153 insertions(+), 6 deletions(-)
+ tests/test/units/sysutils/texpfnwasi1.pp | 83 ++++++++++++++++++++++++
+ 3 files changed, 154 insertions(+), 6 deletions(-)
  create mode 100644 tests/test/units/sysutils/texpfnwasi1.pp
 
 diff --git a/rtl/inc/fexpand.inc b/rtl/inc/fexpand.inc
-index f15519ba..0e256b0a 100644
+index f15519ba..3bf44728 100644
 --- a/rtl/inc/fexpand.inc
 +++ b/rtl/inc/fexpand.inc
 @@ -103,6 +103,30 @@ procedure GetDirIO (const VolumeName: OpenString; var Dir: {$IF defined(FPC_FEXP
@@ -118,7 +118,7 @@ index f15519ba..0e256b0a 100644
  
                  (* We already have a slash if root is the current directory. *)
 +{$IFDEF FPC_FEXPAND_OPTIONAL_DRIVE}
-+                (* A relative base path can be as short as a root without one. *)
++                (* Without a drive a base path of one character can be '/' or '.'. *)
 +                if (Length (S) > 0) and (S [Length (S)] = DirectorySeparator) then
 +{$ELSE FPC_FEXPAND_OPTIONAL_DRIVE}
                  if Length (S) = PathStart then
@@ -171,10 +171,10 @@ index 2f1ea3a1..d3de7458 100644
  {$DEFINE executeprocuni} (* Only 1 byte version of ExecuteProcess is provided by the OS *)
 diff --git a/tests/test/units/sysutils/texpfnwasi1.pp b/tests/test/units/sysutils/texpfnwasi1.pp
 new file mode 100644
-index 00000000..84ead740
+index 00000000..74920c5c
 --- /dev/null
 +++ b/tests/test/units/sysutils/texpfnwasi1.pp
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +{ %target=wasip1,wasip1threads,wasip2 }
 +{ On WASI a path has no drive unless the host names one. FExpand took the
 +  first two characters of every path for a drive, so '/sub/../b.js' became '/sub.js'
@@ -233,6 +233,7 @@ index 00000000..84ead740
 +  Check('..', '/js', '/');
 +  Check('', '/js', '/js/');
 +  Check('', '/', '/');
++  Check('', '', '/');
 +  Check('a//b', '/js', '/js/a/b');
 +  { a relative base stays as it is }
 +  Check('m.js', '.', './m.js');

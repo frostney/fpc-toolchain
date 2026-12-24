@@ -56,6 +56,7 @@ begin
   Check('..', '/js', '/');
   Check('', '/js', '/js/');
   Check('', '/', '/');
+  Check('', '', '/');
   Check('a//b', '/js', '/js/a/b');
   { a relative base stays as it is }
   Check('m.js', '.', './m.js');
