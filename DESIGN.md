@@ -238,9 +238,10 @@ Notes:
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
   between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `recpromo` (x86_64 and
-  aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
-  promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
+  `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171); `recpromo`
+  (x86_64 and aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record
+  field promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
   events, a name it reads back and a timed wait (patches 0160-0161); `unusedpara` (aarch64 Linux, macOS and
   Windows, at `-O2`), a nested function whose unused `$parentfp` is skipped returning a record in registers that is
@@ -255,7 +256,7 @@ Notes:
   raw argument table (patches 0167 and 0168). `mul32to64` computes a 64-bit product beside the 32-bit product of the
   same operands, and 64-bit products of a loop counter (patches 0169 and 0170, issues #77, #78 and #81). `strength`
   counts how often a loop evaluates its start value, provokes range and overflow errors in loops, runs loops that must
-  not raise one, and changes a factor in the loop that uses it or in its bound (patches 0171 to 0173,
+  not raise one, and changes a factor in the loop that uses it or in its bound (patches 0172 to 0174,
   issues #79, #80 and #83).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,

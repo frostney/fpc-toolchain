@@ -1,10 +1,10 @@
 { %OPT=-O3 }
 { smoke-strength.pas: the smoke row <target>:strength (SMOKE_STRENGTH in toolchain.conf), compiled with the options of
   its first line. Loop strength reduction (from -O3) replaces I * M, A[I] and, on x86_64, A[X + I] in a for loop by a
-  value that steps with the counter. It evaluated the start value of the loop twice (checks 1 to 9, patch 0171, issue
+  value that steps with the counter. It evaluated the start value of the loop twice (checks 1 to 9, patch 0172, issue
   79). It also dropped range and overflow checks, and reported overflows of values the loop never uses (checks 10 to 20,
-  patch 0172, issue 80), and went on with the old value of a factor that the loop or its bound changes (checks 21 to 32,
-  patch 0173, issue 83; the factor in check 29 does not change). Prints "strength ok". }
+  patch 0173, issue 80), and went on with the old value of a factor that the loop or its bound changes (checks 21 to 32,
+  patch 0174, issue 83; the factor in check 29 does not change). Prints "strength ok". }
 {$mode objfpc}{$R-}{$Q-}
 program strength;
 
