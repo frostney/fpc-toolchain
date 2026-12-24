@@ -5,8 +5,10 @@
   two address computations were merged (checks 7 and 8; patch 0177, issue 88). A folded "not" had the wrong size, an
   internal error on x86_64 (checks 9 and 10; patch 0178, issue 89). On x86 a value that is loaded and written back was
   lost, or the write was (checks 11 and 12; patch 0179, issue 90). On x86_64 an Inc of a field that the loop had just
-  set did not reach memory (check 13; patch 0180, issue 92). Prints "optvalue ok". }
-{$mode objfpc}{$inline on}{$R-}{$Q-}
+  set did not reach memory (check 13; patch 0180, issue 92). A function wrote its result over an argument that is the
+  assigned variable under another name (check 14; patch 0181, issue 94). A variable with an Initialize operator in an
+  inlined routine kept its value from one call to the next (check 15; patch 0182, issue 95). Prints "optvalue ok". }
+{$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
 
 type
@@ -14,6 +16,13 @@ type
   PNode = ^TNode;
   TNode = record
     Next: PNode;
+  end;
+  TLarge = record
+    A, B, C, D: Int64;
+  end;
+  TCounter = record
+    Count: LongInt;
+    class operator Initialize(var ACounter: TCounter);
   end;
 
 var
@@ -184,6 +193,50 @@ begin
     end;
 end;
 
+function NextLarge(const ALarge: TLarge): TLarge; noinline;
+begin
+  Result.A := 1;
+  Result.B := ALarge.A;
+  Result.C := 0;
+  Result.D := 0;
+end;
+
+procedure ResultOverArgument; noinline;
+var
+  L: TLarge;
+
+  procedure Update(var ALarge: TLarge);
+  begin
+    L := NextLarge(ALarge);
+  end;
+
+begin
+  L.A := 10;
+  Update(L);
+  Check(L.B, 10, 14);
+end;
+
+class operator TCounter.Initialize(var ACounter: TCounter);
+begin
+  ACounter.Count := 0;
+end;
+
+function CountOne: LongInt; inline;
+var
+  Counter: TCounter;
+begin
+  Inc(Counter.Count);
+  Result := Counter.Count;
+end;
+
+procedure InitializedAtEveryCall; noinline;
+var
+  I: LongInt;
+begin
+  for I := 1 to 2 do
+    Check(CountOne, 1, 15);
+end;
+
 var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
@@ -217,5 +270,7 @@ begin
   Check(Ord(B.Next = @B), 1, 12);
   FillPair(5, 7);
   Check(Pair.Sum, 42, 13);
+  ResultOverArgument;
+  InitializedAtEveryCall;
   WriteLn('optvalue ok');
 end.

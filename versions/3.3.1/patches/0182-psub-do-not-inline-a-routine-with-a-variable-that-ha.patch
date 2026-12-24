@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 03:18:20 +0000
+Subject: [PATCH] psub: do not inline a routine with a variable that has
+ management operators
+
+The locals of an inlined routine are initialized once, at the start of the
+routine that it is inlined into, but finalized at the end of every inlined
+call. For strings, interfaces and dynamic arrays a finalized variable is an
+initialized one. For a record with an Initialize operator it is not, so in a
+loop the second call starts with what the first one left. A value parameter
+and a function result have the same life time.
+---
+ compiler/psub.pas          | 60 +++++++++++++++++++++++++++
+ tests/test/tmoperator14.pp | 83 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 143 insertions(+)
+ create mode 100644 tests/test/tmoperator14.pp
+
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index 63a04506..5b43efec 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -186,6 +186,44 @@ implementation
+        {$endif}
+        ;
+ 
++    { whether a value of this type is, or holds, a record that has management
++      operators }
++    function has_management_operators(def: tdef): boolean;
++      var
++        i: longint;
++        sym: tsym;
++      begin
++        result:=false;
++        if not is_managed_type(def) then
++          exit;
++        case def.typ of
++          arraydef:
++            result:=not is_dynamic_array(def) and
++              has_management_operators(tarraydef(def).elementdef);
++          recorddef,objectdef:
++            begin
++              if is_implicit_pointer_object_type(def) then
++                exit;
++              if (def.typ=recorddef) and
++                 (trecordsymtable(trecorddef(def).symtable).managementoperators<>[]) then
++                exit(true);
++              if (def.typ=objectdef) and
++                 has_management_operators(tobjectdef(def).childof) then
++                exit(true);
++              for i:=0 to tabstractrecorddef(def).symtable.symlist.count-1 do
++                begin
++                  sym:=tsym(tabstractrecorddef(def).symtable.symlist[i]);
++                  if (sym.typ=fieldvarsym) and
++                     has_management_operators(tfieldvarsym(sym).vardef) then
++                    exit(true);
++                end;
++            end;
++          else
++            ;
++        end;
++      end;
++
++
+     function checknodeinlining(procdef: tprocdef): boolean;
+ 
+       procedure _no_inline(const reason: TMsgStr);
+@@ -281,7 +319,29 @@ implementation
+               else
+                 ;
+             end;
++            { see below }
++            if (currpara.varspez=vs_value) and
++               has_management_operators(currpara.vardef) then
++              begin
++                _no_inline('parameter with management operators');
++                exit;
++              end;
+         end;
++        { the variables of an inlined routine are initialized once in the routine
++          that it is inlined into, but finalized at every call; without
++          management operators, a finalized variable is an initialized one }
++        for i:=0 to procdef.localst.symlist.count-1 do
++          if (tsym(procdef.localst.symlist[i]).typ=localvarsym) and
++             has_management_operators(tlocalvarsym(procdef.localst.symlist[i]).vardef) then
++            begin
++              _no_inline('variable with management operators');
++              exit;
++            end;
++        if has_management_operators(procdef.returndef) then
++          begin
++            _no_inline('result with management operators');
++            exit;
++          end;
+         result:=true;
+       end;
+ 
+diff --git a/tests/test/tmoperator14.pp b/tests/test/tmoperator14.pp
+new file mode 100644
+index 00000000..e7b306b1
+--- /dev/null
++++ b/tests/test/tmoperator14.pp
+@@ -0,0 +1,83 @@
++program tmoperator14;
++
++{ A variable with management operators is initialized, and a value parameter is
++  copied, at every call of the routine, also if that is marked inline }
++
++{$mode objfpc}{$inline on}{$modeswitch advancedrecords}
++
++type
++  TFoo = record
++    F: LongInt;
++    class operator Initialize(var AFoo: TFoo);
++    class operator Finalize(var AFoo: TFoo);
++  end;
++  THolder = record
++    Count: LongInt;
++    Items: array[0..1] of TFoo;
++  end;
++
++var
++  Initialized, Finalized: LongInt;
++
++class operator TFoo.Initialize(var AFoo: TFoo);
++begin
++  Inc(Initialized);
++  AFoo.F := 0;
++end;
++
++class operator TFoo.Finalize(var AFoo: TFoo);
++begin
++  Inc(Finalized);
++  AFoo.F := 1000;
++end;
++
++procedure Check(AActual, AExpected, ACode: LongInt);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++function Local: LongInt; inline;
++var
++  L: TFoo;
++begin
++  Inc(L.F);
++  Local := L.F;
++end;
++
++function Nested: LongInt; inline;
++var
++  L: THolder;
++begin
++  Inc(L.Items[1].F);
++  Nested := L.Items[1].F;
++end;
++
++function Passed(AFoo: TFoo): LongInt; inline;
++begin
++  Inc(AFoo.F);
++  Passed := AFoo.F;
++end;
++
++procedure Loop;
++var
++  I: LongInt;
++  L: TFoo;
++begin
++  for I := 1 to 3 do
++    Check(Local, 1, 1);
++  for I := 1 to 3 do
++    Check(Nested, 1, 2);
++  for I := 1 to 3 do
++    Check(Passed(L), 1, 3);
++end;
++
++begin
++  Loop;
++  { value parameters are copied, not initialized, at three calls }
++  Check(Finalized - Initialized, 3, 4);
++  WriteLn('ok');
++end.

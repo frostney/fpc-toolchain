@@ -417,11 +417,22 @@ These came up while random programs were compared at `-O1` to `-O4` for the two 
   address: `P := P^.Next; P^.Next := P` in a loop did not write (issue #90). 3.2.4 has the second of these.
 - 0180, `loopstore_replace` in `compiler/optloop.pas`: a fix for 0085, which keeps an element that a loop reads and
   writes in a register and writes it back after every assignment. `Inc` and `Dec` of it changed the register only: after
-  `R.F := I * S; Inc(R.F, S)` in a loop, memory had the value of the assignment (issue #92).
+  `R.F := I * S; Inc(R.F, S)` in a loop on x86_64, memory had the value of the assignment (issue #92).
 
-`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tlealea2.pp` (i386 needs `-O4`), `tnotconst1.pp`, `tmovmov1.pp` and
-`tloopstore2.pp` cover them. The smoke row `<target>:optvalue` (`SMOKE_OPTVALUE`) runs checks of all five at `-O3` on
-all six hosts, i386 Linux and Windows, and arm Linux.
+Review of these found two more, at every level from `-O1` on and on every CPU:
+
+- 0181, `funcret_can_be_reused` in `compiler/ncal.pas`: a function that returns its result in memory writes it straight
+  into the assigned variable, unless the variable's address was taken. A variable that a nested routine uses can be that
+  routine's by-reference parameter too, without its address being taken: in `L := Next(ARec)` the function wrote over
+  its argument (issue #94).
+- 0182, `checknodeinlining` in `compiler/psub.pas`: the variables of an inlined routine are initialized once, but
+  finalized at every call. That is right for strings and dynamic arrays, where a finalized variable is an empty one. A
+  record with an `Initialize` operator kept its value from one call to the next (issue #95). A routine with such a value
+  parameter, local or result is called now. 3.2.4 has this too.
+
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp`, `tlealea2.pp` (i386 needs `-O4`), `tnotconst1.pp`, `tmovmov1.pp`,
+`tloopstore2.pp`, `tfuncretalias1.pp` and `tests/test/tmoperator14.pp` cover them. The smoke row `<target>:optvalue`
+(`SMOKE_OPTVALUE`) runs checks of all seven at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
 
 ## Updating the series
 

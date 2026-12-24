@@ -259,8 +259,9 @@ Notes:
   issues #79, #80 and #83). `constprop` changes a variable that was just set to a constant, through another name and
   in a routine that a loop calls (patches 0174 and 0175, issue #84). `optvalue` changes what was passed to an inlined
   routine's value parameter and the parameter itself, adds values that a loop left in registers, folds a `not`,
-  writes loaded values back and increments a field that a loop has just set (patches 0176 to 0180, issues #87 to #90 and
-  #92).
+  writes loaded values back, increments a field that a loop has just set, assigns a function's result to a variable
+  that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0176 to 0182,
+  issues #87 to #90, #92, #94 and #95).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
