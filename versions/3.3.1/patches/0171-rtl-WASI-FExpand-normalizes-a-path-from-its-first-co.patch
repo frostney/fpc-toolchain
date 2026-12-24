@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2bb83e9bfa8f2405f5a16b50993643409573d0fc Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 23 Dec 2026 20:10:08 -0400
 Subject: [PATCH] rtl: WASI FExpand normalizes a path from its first component
@@ -19,24 +19,12 @@ is normalized, unless that leads out of the base path.
 
 texpfnwasi1 checks rooted, relative and drive base paths.
 ---
- .fpc-toolchain-source                    |  4 ++
  rtl/inc/fexpand.inc                      | 76 ++++++++++++++++++++--
  rtl/wasicommon/sysutils.pp               |  1 +
  tests/test/units/sysutils/texpfnwasi1.pp | 82 ++++++++++++++++++++++++
- 4 files changed, 157 insertions(+), 6 deletions(-)
- create mode 100644 .fpc-toolchain-source
+ 3 files changed, 153 insertions(+), 6 deletions(-)
  create mode 100644 tests/test/units/sysutils/texpfnwasi1.pp
 
-diff --git a/.fpc-toolchain-source b/.fpc-toolchain-source
-new file mode 100644
-index 00000000..9c283e01
---- /dev/null
-+++ b/.fpc-toolchain-source
-@@ -0,0 +1,4 @@
-+source_url=https://gitlab.com/freepascal.org/fpc/source.git
-+source_commit=fa51767875e16b9ab7ae8f37c8817bcb90452fae
-+series=dir:patches 168 patches sha256:bc3f97fd5fa2f977
-+tree=3c505d9fa80723b6f6127eca48d305e609bb2293
 diff --git a/rtl/inc/fexpand.inc b/rtl/inc/fexpand.inc
 index f15519ba..0e256b0a 100644
 --- a/rtl/inc/fexpand.inc
@@ -183,13 +171,13 @@ index 2f1ea3a1..d3de7458 100644
  {$DEFINE executeprocuni} (* Only 1 byte version of ExecuteProcess is provided by the OS *)
 diff --git a/tests/test/units/sysutils/texpfnwasi1.pp b/tests/test/units/sysutils/texpfnwasi1.pp
 new file mode 100644
-index 00000000..15ec2c4d
+index 00000000..84ead740
 --- /dev/null
 +++ b/tests/test/units/sysutils/texpfnwasi1.pp
 @@ -0,0 +1,82 @@
 +{ %target=wasip1,wasip1threads,wasip2 }
 +{ On WASI a path has no drive unless the host names one. FExpand took the
-+  first two characters of every path for a drive, so '/sub/../b' became '/subb'
++  first two characters of every path for a drive, so '/sub/../b.js' became '/sub.js'
 +  and a name in the directory '/js' lost its separator ('/jsm'). }
 +program texpfnwasi;
 +
@@ -269,3 +257,6 @@ index 00000000..15ec2c4d
 +    halt(1);
 +  WriteLn('ok');
 +end.
+-- 
+2.98.0
+
