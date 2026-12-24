@@ -1,0 +1,497 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 01:07:01 +0000
+Subject: [PATCH] ncal: a virtual or an external routine may keep the address
+ of a parameter
+
+A local or a parameter that is passed by reference counts as one whose address
+is taken, except where the body of the called routine has been handled and does
+not take it. That body is not all that runs for a virtual method: an override
+may keep the address. For an abstract method or an external routine that
+another unit declares there is no body at all, but both counted as handled. An
+assembler routine can store the address straight from its register.
+
+At -O3, a for loop then read a constant instead of what was written through the
+address that was kept.
+
+The four copies of the condition are one function now, which also asks whether
+the call can run anything else than the body it knows.
+---
+ compiler/ncal.pas             |  65 ++++---
+ tests/test/opt/tconstprop4.pp | 311 ++++++++++++++++++++++++++++++++++
+ tests/test/opt/uconstprop4.pp |  37 ++++
+ 3 files changed, 377 insertions(+), 36 deletions(-)
+ create mode 100644 tests/test/opt/tconstprop4.pp
+ create mode 100644 tests/test/opt/uconstprop4.pp
+
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index 88a2192d..5c3143e1 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -243,6 +243,9 @@        tcallparanode = class(ttertiarynode)
+           _callnode : tcallnode;
+           function getcallnode : tcallnode;
+ 	  procedure setcallnode(calln : tcallnode);
++          { returns whether the called routine may keep the address of this
++            parameter after it returns }
++          function callee_may_keep_address: boolean;
+        protected
+           procedure handlemanagedbyrefpara(orgparadef: tdef);virtual;
+           { on some targets, value parameters that are passed by reference must
+@@ -1143,6 +1146,28 @@      tobjectinfoitem = class(tlinkedlistitem)
+       end;
+ 
+ 
++    function tcallparanode.callee_may_keep_address: boolean;
++      var
++        pd : tabstractprocdef;
++      begin
++        pd:=callnode.procdefinition;
++        { compilerprocs never capture the address of their parameters }
++        if po_compilerproc in pd.procoptions then
++          result:=false
++        else
++          { the body tells whether it takes the address of the parameter, if it
++            has been handled already, is not inlined and is all that the call can
++            run: an override may run in the place of a virtual method. The body of
++            an external routine is unknown, and that of an assembler routine can
++            store the address straight from its register }
++          result:=
++            (pd.typ<>procdef) or
++            (pd.procoptions*[po_inline,po_virtualmethod,po_external,po_assembler]<>[]) or
++            not tprocdef(pd).is_implemented or
++            parasym.addr_taken;
++      end;
++
++
+     procedure tcallparanode.insert_typeconv;
+       var
+         olddef  : tdef;
+@@ -1423,15 +1448,7 @@      tobjectinfoitem = class(tlinkedlistitem)
+ 
+                  if (parasym.varspez=vs_const) and (parasym.vardef.typ=formaldef) then
+                    begin
+-                     { compilerprocs never capture the address of their
+-                       parameters }
+-                     if (po_compilerproc in callnode.procdefinition.procoptions) or
+-                     { if we handled already the proc. body and it is not inlined,
+-                       we can propagate the information if the address of a parameter is taken or not }
+-                     ((callnode.procdefinition.typ=procdef) and
+-                      not(po_inline in tprocdef(callnode.procdefinition).procoptions) and
+-                      (tprocdef(callnode.procdefinition).is_implemented) and
+-                      not(parasym.addr_taken)) then
++                     if not callee_may_keep_address then
+                        make_not_regable(left,[ra_addr_regable])
+                      else
+                        make_not_regable(left,[ra_addr_regable,ra_addr_taken]);
+@@ -1444,15 +1461,7 @@      tobjectinfoitem = class(tlinkedlistitem)
+                         { uninitialized warnings (tbs/tb0542)         }
+                         set_varstate(left,vs_written,[]);
+                         set_varstate(left,vs_readwritten,[]);
+-                        { compilerprocs never capture the address of their
+-                          parameters }
+-                        if (po_compilerproc in callnode.procdefinition.procoptions) or
+-                        { if we handled already the proc. body and it is not inlined,
+-                          we can propagate the information if the address of a parameter is taken or not }
+-                        ((callnode.procdefinition.typ=procdef) and
+-                         not(po_inline in tprocdef(callnode.procdefinition).procoptions) and
+-                         (tprocdef(callnode.procdefinition).is_implemented) and
+-                         not(parasym.addr_taken)) then
++                        if not callee_may_keep_address then
+                           make_not_regable(left,[ra_addr_regable])
+                         else
+                           make_not_regable(left,[ra_addr_regable,ra_addr_taken]);
+@@ -1460,15 +1469,7 @@      tobjectinfoitem = class(tlinkedlistitem)
+                     vs_var:
+                       begin
+                         set_varstate(left,vs_readwritten,[vsf_must_be_valid,vsf_use_hints]);
+-                        { compilerprocs never capture the address of their
+-                          parameters }
+-                        if (po_compilerproc in callnode.procdefinition.procoptions) or
+-                        { if we handled already the proc. body and it is not inlined,
+-                          we can propagate the information if the address of a parameter is taken or not }
+-                        ((callnode.procdefinition.typ=procdef) and
+-                         not(po_inline in tprocdef(callnode.procdefinition).procoptions) and
+-                         (tprocdef(callnode.procdefinition).is_implemented) and
+-                         not(parasym.addr_taken)) then
++                        if not callee_may_keep_address then
+                           make_not_regable(left,[ra_addr_regable])
+                         else
+                           make_not_regable(left,[ra_addr_regable,ra_addr_taken]);
+@@ -1478,15 +1479,7 @@      tobjectinfoitem = class(tlinkedlistitem)
+                         { constref does not mean that the variable is actually written, this might only
+                           happen if it's address is taken, this is handled below }
+                         set_varstate(left,vs_read,[vsf_must_be_valid,vsf_use_hints]);
+-                        { compilerprocs never capture the address of their
+-                          parameters }
+-                        if (po_compilerproc in callnode.procdefinition.procoptions) or
+-                        { if we handled already the proc. body and it is not inlined,
+-                          we can propagate the information if the address of a parameter is taken or not }
+-                        ((callnode.procdefinition.typ=procdef) and
+-                         not(po_inline in tprocdef(callnode.procdefinition).procoptions) and
+-                         (tprocdef(callnode.procdefinition).is_implemented) and
+-                         not(parasym.addr_taken)) then
++                        if not callee_may_keep_address then
+                           make_not_regable(left,[ra_addr_regable])
+                         else
+                           make_not_regable(left,[ra_addr_regable,ra_addr_taken]);
+diff --git a/tests/test/opt/tconstprop4.pp b/tests/test/opt/tconstprop4.pp
+new file mode 100644
+index 00000000..e566e2ba
+--- /dev/null
++++ b/tests/test/opt/tconstprop4.pp
+@@ -0,0 +1,311 @@
++{ %OPT=-O3 }
++{ A local that a routine got as a by-reference argument counted as one whose
++  address nobody has, also where the address may have been kept: by a method
++  that overrides the called one, or by an external or an assembler routine. A
++  for loop then went on using a constant that was written through the address. }
++{$mode objfpc}{$R-}{$Q-}
++program tconstprop4;
++
++uses
++  uconstprop4;
++
++type
++  TLocal = class
++    procedure KeepVar(var AValue: LongInt); virtual;
++    procedure KeepConstRef(constref AValue: LongInt); virtual;
++    procedure KeepOut(out AValue: LongInt); virtual;
++    procedure KeepUntyped(var AValue); virtual;
++  end;
++
++  TLocalKeeper = class(TLocal)
++    procedure KeepVar(var AValue: LongInt); override;
++    procedure KeepConstRef(constref AValue: LongInt); override;
++    procedure KeepOut(out AValue: LongInt); override;
++    procedure KeepUntyped(var AValue); override;
++  end;
++
++  TObj = object
++    constructor Init;
++    procedure Keep(var AValue: LongInt); virtual;
++  end;
++
++  TObjKeeper = object(TObj)
++    procedure Keep(var AValue: LongInt); virtual;
++  end;
++
++  TOtherUnitKeeper = class(TBase)
++    procedure KeepAbstract(var AValue: LongInt); override;
++    procedure KeepVirtual(var AValue: LongInt); override;
++  end;
++
++procedure Check(AActual, AExpected: LongInt; ACode: Integer);
++begin
++  if AActual <> AExpected then
++    begin
++      WriteLn('failed: ', ACode, ', got ', AActual, ', expected ', AExpected);
++      Halt(ACode);
++    end;
++end;
++
++procedure TLocal.KeepVar(var AValue: LongInt);
++begin
++end;
++
++procedure TLocal.KeepConstRef(constref AValue: LongInt);
++begin
++end;
++
++procedure TLocal.KeepOut(out AValue: LongInt);
++begin
++  AValue := 1;
++end;
++
++procedure TLocal.KeepUntyped(var AValue);
++begin
++end;
++
++procedure TLocalKeeper.KeepVar(var AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++
++procedure TLocalKeeper.KeepConstRef(constref AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++
++procedure TLocalKeeper.KeepOut(out AValue: LongInt);
++begin
++  AValue := 1;
++  Target := @AValue;
++end;
++
++procedure TLocalKeeper.KeepUntyped(var AValue);
++begin
++  Target := @AValue;
++end;
++
++constructor TObj.Init;
++begin
++end;
++
++procedure TObj.Keep(var AValue: LongInt);
++begin
++end;
++
++procedure TObjKeeper.Keep(var AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++
++procedure TOtherUnitKeeper.KeepAbstract(var AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++
++procedure TOtherUnitKeeper.KeepVirtual(var AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++
++{$if defined(cpux86_64) and defined(linux)}
++{$asmmode att}
++procedure KeepInAssembler(var AValue: LongInt); assembler; nostackframe;
++asm
++  movq %rdi, Target(%rip)
++end;
++{$else}
++procedure KeepInAssembler(var AValue: LongInt);
++begin
++  Target := @AValue;
++end;
++{$endif}
++
++procedure Bump;
++begin
++  Inc(Target^);
++end;
++
++procedure LocalVirtual(AKeeper: TLocal; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepVar(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 1);
++end;
++
++procedure LocalConstRef(AKeeper: TLocal; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepConstRef(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 2);
++end;
++
++procedure LocalOut(AKeeper: TLocal; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepOut(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 3);
++end;
++
++procedure LocalUntyped(AKeeper: TLocal; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepUntyped(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 4);
++end;
++
++procedure LocalObject(var AKeeper: TObj; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.Keep(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 5);
++end;
++
++procedure OtherUnitVirtual(AKeeper: TBase; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepVirtual(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 6);
++end;
++
++procedure OtherUnitAbstract(AKeeper: TBase; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepAbstract(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 7);
++end;
++
++procedure OtherUnitThroughVirtual(AKeeper: TBase; ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  AKeeper.KeepThroughVirtual(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 8);
++end;
++
++procedure OtherUnitExternal(ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  KeepExternal(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 9);
++end;
++
++procedure Assembler(ALast: LongInt);
++var
++  I, V, L: LongInt;
++begin
++  V := 0;
++  L := 0;
++  KeepInAssembler(L);
++  L := 5;
++  for I := 1 to ALast do
++    begin
++      V := V * 10 + L;
++      Bump;
++    end;
++  Check(V, 567, 10);
++end;
++
++var
++  LocalKeeper: TLocalKeeper;
++  ObjKeeper: TObjKeeper;
++  OtherUnitKeeper: TOtherUnitKeeper;
++
++begin
++  LocalKeeper := TLocalKeeper.Create;
++  ObjKeeper.Init;
++  OtherUnitKeeper := TOtherUnitKeeper.Create;
++  LocalVirtual(LocalKeeper, 3);
++  LocalConstRef(LocalKeeper, 3);
++  LocalOut(LocalKeeper, 3);
++  LocalUntyped(LocalKeeper, 3);
++  LocalObject(ObjKeeper, 3);
++  OtherUnitVirtual(OtherUnitKeeper, 3);
++  OtherUnitAbstract(OtherUnitKeeper, 3);
++  OtherUnitThroughVirtual(OtherUnitKeeper, 3);
++  OtherUnitExternal(3);
++  Assembler(3);
++  OtherUnitKeeper.Free;
++  LocalKeeper.Free;
++  WriteLn('ok');
++end.
+diff --git a/tests/test/opt/uconstprop4.pp b/tests/test/opt/uconstprop4.pp
+new file mode 100644
+index 00000000..8ae73c5c
+--- /dev/null
++++ b/tests/test/opt/uconstprop4.pp
+@@ -0,0 +1,37 @@
++{ routines that keep the address of a parameter, for tconstprop4.pp }
++{$mode objfpc}
++unit uconstprop4;
++
++interface
++
++type
++  PLongInt = ^LongInt;
++
++  TBase = class
++    procedure KeepAbstract(var AValue: LongInt); virtual; abstract;
++    procedure KeepVirtual(var AValue: LongInt); virtual;
++    procedure KeepThroughVirtual(var AValue: LongInt);
++  end;
++
++var
++  Target: PLongInt;
++
++procedure KeepExternal(var AValue: LongInt); external name 'uconstprop4_keep';
++
++implementation
++
++procedure Keep(var AValue: LongInt); public name 'uconstprop4_keep';
++begin
++  Target := @AValue;
++end;
++
++procedure TBase.KeepVirtual(var AValue: LongInt);
++begin
++end;
++
++procedure TBase.KeepThroughVirtual(var AValue: LongInt);
++begin
++  KeepVirtual(AValue);
++end;
++
++end.

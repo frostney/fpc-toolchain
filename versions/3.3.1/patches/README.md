@@ -396,6 +396,27 @@ bound or the start value writes, as in `for I := 1 to Grow(M)`, is refused too (
 `<target>:strength` (`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm
 Linux.
 
+## Constant propagation
+
+0175 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
+is not taken and that no other routine uses; a temp counts the same when its address is not taken. From `-O3` it also
+followed a program's or an implementation section's globals, threadvars, `var`, `out` and `constref` parameters, locals
+that a nested routine uses, and temps whose address is taken. It stopped where the variable was written, but it saw
+neither a write through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, what
+a called routine writes other than through its arguments, so the code went on with the constant (issue #84). A constant
+in a global is now read again in a program's main block too, even where nothing else writes it. 3.2.4 has the first
+case; `versions/3.2.4/patches/README.md` lists it under Candidates.
+
+0176 corrects which variables count as ones whose address is taken (`compiler/ncal.pas`). A variable passed by
+reference does, unless the compiler has seen the called routine's body and that body does not take the address. An
+override of the called virtual method may take it all the same. An abstract method and an external routine that another
+unit declares have no body, but counted as seen. An assembler routine can store the address straight from its register.
+All of these now count as keeping it.
+
+`tests/test/opt/tconstprop3.pp` and `tconstprop4.pp` cover 0175 and 0176. The smoke row `<target>:constprop`
+(`SMOKE_CONSTPROP`) runs the checks of the first, and one with a virtual method, at `-O3` on all six hosts, i386 Linux
+and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
