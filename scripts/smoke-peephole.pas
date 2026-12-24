@@ -2,14 +2,14 @@
 { smoke-peephole.pas: the smoke row <target>:peephole (SMOKE_PEEPHOLE in toolchain.conf), compiled with the options
   of its first line. The peephole optimizers changed an instruction although a later one read its register, its flags or
   the extension it made (checks 1, 2, 5, 7 to 10, 33 and 34 on x86, patches 0188, 0190 and 0191, issues 102 and 103;
-  checks 10, 13 to 23, 29 and 35 on AArch64 and ARM, patches 0193 and 0194, issue 105; checks 30 and 31 on AArch64,
-  patch 0199, issue 110), or although an adc read its carry (checks 3 and 4 on i386, patch 0189, issue 102). A 64-bit
-  shift by 32 was done in 32 bits (checks 11 and 12 on x86, patch 0192, issue 104). A 64-bit product by -1 was a 32-bit
-  negation, or an internal error (checks 24 and 25, patch 0195, issue 106), and "0 - A" of a QWord had no overflow check
-  (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always on the right and
+  checks 10, 13 to 23, 29, 35, 37 and 38 on AArch64 and ARM, patches 0193 and 0194, issue 105; checks 30 and 31 on
+  AArch64, patch 0199, issue 110), or although an adc read its carry (checks 3 and 4 on i386, patch 0189, issue 102). A
+  64-bit shift by 32 was done in 32 bits (checks 11 and 12 on x86, patch 0192, issue 104). A 64-bit product by -1 was a
+  32-bit negation, or an internal error (checks 24 and 25, patch 0195, issue 106), and "0 - A" of a QWord had no
+  overflow check (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always on the right and
   the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as for a byte (check
-  6, patch 0198, issue 109). Known values that do not fit stopped the compiler, although the code never runs (checks 32
-  and 36, patches 0196 and 0200, issue 111). Prints "peephole ok". }
+  6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the compiler, although
+  the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). Prints "peephole ok". }
 {$mode objfpc}{$R-}{$Q-}
 program peephole;
 

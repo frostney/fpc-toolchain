@@ -36,7 +36,7 @@ index 25fd162930..f385462176 100644
            Result:=true;
          end;
 diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
-index 27daa89e66..30333fccb9 100644
+index 27daa89e66..d8b1c6027b 100644
 --- a/compiler/armgen/aoptarm.pas
 +++ b/compiler/armgen/aoptarm.pas
 @@ -455,11 +455,6 @@   TARMAsmOptimizer = class(TAsmOptimizer)
@@ -73,7 +73,7 @@ index 27daa89e66..30333fccb9 100644
 +                begin
 +                  { hp1 reads it now instead of p }
 +                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
-+                  { hp1 may be further on: count the allocations up to there }
++                  { hp1 may be further on: the main loop counts the allocations up to it }
 +                  RemoveCurrentP(p);
 +                  Exit;
 +                end;
