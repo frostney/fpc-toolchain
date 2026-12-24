@@ -238,9 +238,10 @@ Notes:
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
   between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `recpromo` (x86_64 and
-  aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
-  promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
+  `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171); `recpromo`
+  (x86_64 and aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record
+  field promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
   events, a name it reads back and a timed wait (patches 0160-0161); `unusedpara` (aarch64 Linux, macOS and
   Windows, at `-O2`), a nested function whose unused `$parentfp` is skipped returning a record in registers that is
