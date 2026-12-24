@@ -456,6 +456,40 @@ Review of these found two more, at every level from `-O1` on and on every CPU:
 `tloopstore2.pp`, `tfuncretalias1.pp` and `tests/test/tmoperator14.pp` cover them. The smoke row `<target>:optvalue`
 (`SMOKE_OPTVALUE`) runs checks of all seven at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
 
+## Peephole rules and 64-bit operations that random programs found wrong
+
+The same comparison of random programs, now also with the peephole optimizer switched off, on x86_64, i386, aarch64 and
+arm. Most of the rules below are upstream's.
+
+- 0188, x86 (issue #102): a rule lets an instruction read a register, or the registers of an address, later than before.
+  The register has to stay in use up to there, or a later rule gives it another value or drops the load that fills it.
+- 0189, x86 (issue #102): two additions were merged or swapped although an `adc` or `sbb` reads the carry of the first
+  one, so the upper half of a 64-bit sum was wrong on i386. The rule for `(a + b) shr 1` had no check that the upper
+  halves are not used later.
+- 0190, x86 (issue #103): a zero or sign extension went, or the operations before it were done in the size of its source,
+  although a shift to the right, a comparison or a 64-bit read needs the bits above. A `LongWord` came back negative.
+  3.2.4 has the case of a store that is read again.
+- 0191, x86 (issues #102 and #103): four rules took their second instruction for something that it is not, for instance a
+  second load of the same address with a store in between, or `cmp %a,%a` for an instruction that sets `%a`.
+- 0192, `optloadmodifystore` and x86_64 (issue #104): x86 counts a shift of 32 bits or less modulo 32, so a 64-bit shift
+  by 32 that is done in 32 bits leaves the value as it is. The narrow shift is now only used if the count is a constant
+  from 0 to 31. 3.2.4 has this too.
+- 0193 (`compiler/armgen/aoptarm.pas` and `compiler/aarch64/aoptcpu.pas`) and 0194 (`compiler/arm/aoptcpu.pas`), issue
+  #105: the same kinds of faults in the rules for AArch64 and ARM. Two stores also became one `stp`, `strd` or `stm`
+  although a store between them may write the same memory.
+- 0195, `taddnode.simplify` in `compiler/nadd.pas` (issue #106): `Int64(A) * B` keeps 32-bit operands. With `B` known to
+  be -1 it became the negation of the 32-bit `A`: a wrong value on aarch64, internal errors on i386 and arm.
+- 0196, the same function (issue #107): `0 - A` became `-A`, which has no overflow check for an unsigned `A`. If `A` is
+  a known constant above 0 at `-O3`, the compiler now stops with a range check error, as it does for `A - B`. 3.2.4 has
+  this too.
+- 0197, `try_second_bit_test` in `compiler/aarch64/ncpuadd.pas` (issue #108): `(A and constant) > 0` and `<= 0` become a
+  `tst` at every level. It read the operator without looking at which side the 0 is on, so `0 > (A and 16)` was true for
+  a set bit, and took `(A and -16) > 0` as true for every `A` below 0.
+
+`tests/test/opt/tpeeprand1.pp`, `tpeeprand2.pp`, `tint64width1.pp`, `tint64width2.pp` and `tests/test/tandcmp0.pp` cover
+them. The smoke row `<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all ten at `-O3` on all six hosts, i386 Linux
+and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

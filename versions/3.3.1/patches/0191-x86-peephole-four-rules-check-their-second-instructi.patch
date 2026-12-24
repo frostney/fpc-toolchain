@@ -1,0 +1,769 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:11 +0000
+Subject: [PATCH] x86 peephole: four rules check their second instruction
+
+- "movl %a,%b; movl (%a),%a; ...; movl (%b),%c" took the value of the first
+  load for the second one although a store may stand in between, and "movl
+  mem,%a; leal (%a,%b),%b" became "addl mem,%b" in the same case.
+- "cmp %a,%a" and "xchg %a,%a" were taken for a new value of %a, like
+  "xor %a,%a".
+- "leal x(%a),%a; leal (%a,%a),%c" merged the first into one of the two places.
+- "movzbl; movsbl; test" was handled as if both were the same instruction.
+
+The test has 28 functions of random programs that these and the three patches
+before got wrong.
+---
+ compiler/x86/aoptx86.pas     |  19 +-
+ tests/test/opt/tpeeprand1.pp | 677 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 692 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/tpeeprand1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 609a57e57c..cc36b2cda0 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -2177,6 +2177,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   if (
+                     { xor %reg,%reg etc. is classed as a new value }
+                     (([Ch_NoReadIfEqualRegs]*Ch)<>[]) and
++                    { ... but cmp and xchg keep the register as it is }
++                    (p.opcode <> A_CMP) and
++                    (p.opcode <> A_XCHG) and
+                     MatchOpType(p, top_reg, top_reg) and
+                     (p.oper[0]^.reg = p.oper[1]^.reg) and
+                     Reg1WriteOverwritesReg2Entirely(p.oper[1]^.reg,reg)
+@@ -4413,7 +4416,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                (Taicpu(hp1).oper[0]^.ref^.index<>Taicpu(p).oper[1]^.reg)
+                               )
+                              ) and
+-                            not RegModifiedBetween(Taicpu(hp1).oper[1]^.reg, p, hp1) then
++                            not RegModifiedBetween(Taicpu(hp1).oper[1]^.reg, p, hp1) and
++                            { other instructions may stand between the two }
++                            not RefModifiedBetween(taicpu(p).oper[0]^.ref^, topsize2memsize[taicpu(p).opsize] shr 3, p, hp1) then
+                              { mov ref,reg1
+                                lea (reg1,reg2),reg2
+ 
+@@ -4995,7 +5000,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                         movl %reg1,%reg2
+                         ...
+                         movl x(%reg1),%reg1  (If something other than %reg1 is written to, DeepMOVOpt would have caught it)
+-                        ...
++                        ...                  (and nothing writes to x(%reg2))
+                         movl x(%reg2),%regX  (%regX can be %reg2 or something else)
+                       To:
+                         movl %reg1,%reg2 (if %regX = %reg2, then remove this instruction)
+@@ -5028,7 +5033,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               SourceRef.index := p_SourceReg;
+ 
+                             { RefsEqual also checks to ensure both references are non-volatile }
+-                            if RefsEqual(taicpu(hp1).oper[0]^.ref^, SourceRef) then
++                            if RefsEqual(taicpu(hp1).oper[0]^.ref^, SourceRef) and
++                              { With the second reference as it is: %reg1 has another value between the two }
++                              not RefModifiedBetween(taicpu(hp2).oper[0]^.ref^, topsize2memsize[taicpu(hp2).opsize] shr 3, hp1, hp2) then
+                               begin
+                                 taicpu(hp2).loadreg(0, p_SourceReg);
+ 
+@@ -7594,6 +7601,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           (taicpu(p).oper[0]^.ref^.index = NR_NO)
+                         ) or (
+                           (taicpu(hp1).oper[0]^.ref^.base = taicpu(p).oper[1]^.reg) and
++                          { The register can only be the base here: as index as well
++                            it counts twice, see the case above }
++                          (taicpu(hp1).oper[0]^.ref^.index <> taicpu(p).oper[1]^.reg) and
+                           (taicpu(hp1).oper[0]^.ref^.scalefactor <= 1) and
+                           (
+                             (
+@@ -16562,7 +16572,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   end;
+               end;
+ 
+-            if (taicpu(hp1).opsize = taicpu(p).opsize) and
++            if (taicpu(hp1).opcode = taicpu(p).opcode) and
++              (taicpu(hp1).opsize = taicpu(p).opsize) and
+               not RegInInstruction(taicpu(p).oper[1]^.reg, hp1) and
+               GetNextInstruction(hp1, hp2) and
+               MatchInstruction(hp2, [A_AND, A_OR, A_XOR, A_TEST], []) and
+diff --git a/tests/test/opt/tpeeprand1.pp b/tests/test/opt/tpeeprand1.pp
+new file mode 100644
+index 0000000000..86988a82eb
+--- /dev/null
++++ b/tests/test/opt/tpeeprand1.pp
+@@ -0,0 +1,677 @@
++{ %OPT=-O4 }
++{ Functions of one to ten statements that the peephole optimizer of x86 turned into a wrong
++  result: a register was given to another value while an instruction still read it, a zero or
++  sign extension went although the bits it sets were read, or an instruction between an
++  addition and the read of its carry was replaced by one that sets the carry. Each result and
++  the variables that its function may write are compared with the ones of the source. }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++var
++  S: string;
++  Failed: Boolean = False;
++
++procedure Check(Number: LongInt; const Got, Expected: string);
++begin
++  if Got <> Expected then
++    begin
++      WriteLn('case ', Number, ': ', Got, ' instead of ', Expected);
++      Failed := True;
++    end;
++end;
++
++var
++  G1: Word;
++  H1: Int64;
++  K1: array[0..3] of LongInt;
++  V1: Word;
++
++function F1(a: LongInt; b: SmallInt; c: Int64; d: ShortInt; P: PWord; Q: PLongInt): LongInt; noinline;
++begin
++  b := -1;
++  P^ := 1;
++  Result := Word(b);
++end;
++
++var
++  G2: SmallInt;
++  H2: Word;
++  K2: array[0..3] of Int64;
++  V2: Word;
++
++function F2(a: SmallInt; b: LongWord; P: PWord; Q: PInt64): Int64; noinline;
++var
++  t: Int64;
++  v: Int64;
++begin
++  t := 1;
++  v := 40;
++  G2 := 1;
++  a := G2;
++  a := G2;
++  Dec(H2, t);
++  K2[a and 3] := 1;
++  P^ := t;
++  Result := 1;
++end;
++
++var
++  G3: Byte;
++  H3: ShortInt;
++  K3: array[0..3] of Word;
++  V3: Word;
++
++function F3(a: ShortInt; b: Word; c: LongWord; d: ShortInt; P: PWord; Q: PWord): LongInt; noinline;
++var
++  u: QWord;
++begin
++  u := a;
++  c := 1;
++  c := Int64((c - u));
++  Result := Ord((c * b) <= (d - b));
++end;
++
++var
++  G4: Byte;
++  H4: ShortInt;
++  K4: array[0..3] of LongWord;
++  V4: SmallInt;
++
++function F4(a: QWord; b: SmallInt; P: PSmallInt; Q: PLongWord): QWord; noinline;
++begin
++  b := -1;
++  Q^ := a;
++  a := Word(b);
++  K4[a and 3] := a;
++  Result := 1;
++end;
++
++var
++  G5: LongWord;
++  H5: Byte;
++  K5: array[0..3] of LongWord;
++  V5: Byte;
++
++function F5(a: QWord; b: Int64; P: PByte; Q: PLongWord): Int64; noinline;
++var
++  t: LongInt;
++begin
++  t := 1;
++  a := Q^;
++  b := (t - a);
++  Q^ := (b or K5[2]);
++  Result := Q^;
++end;
++
++var
++  G6: Word;
++  H6: Word;
++  K6: array[0..3] of Int64;
++  V6: Int64;
++
++function F6(a: Byte; P: PInt64; Q: PInt64): Word; noinline;
++var
++  t: LongWord;
++  u: LongWord;
++  v: Byte;
++  w: ShortInt;
++begin
++  t := 1;
++  v := 1;
++  begin
++    w := Q[1];
++  end;
++  u := ((v - v) - (t + v));
++  K6[a and 3] := (w or (u + t));
++  Result := 1;
++end;
++
++var
++  G7: ShortInt;
++  H7: ShortInt;
++  K7: array[0..3] of SmallInt;
++  V7: Int64;
++
++function F7(a: ShortInt; b: Byte; c: LongInt; P: PInt64; Q: PSmallInt): LongWord; noinline;
++var
++  u: Byte;
++begin
++  u := a;
++  u := ((u shl 6) shr 2);
++  Result := u;
++end;
++
++var
++  G8: Byte;
++  H8: SmallInt;
++  K8: array[0..3] of Int64;
++  V8: LongInt;
++
++function F8(a: ShortInt; b: Byte; P: PLongInt; Q: PInt64): LongWord; noinline;
++var
++  t: LongInt;
++  i: LongInt;
++begin
++  for i := 1 to 3 do
++  begin
++    t := (b * Ord(0 < 127));
++    a := G8;
++  end;
++  Result := (K8[a and 3] and a);
++end;
++
++var
++  G9: SmallInt;
++  H9: Int64;
++  K9: array[0..3] of LongInt;
++  V9: LongInt;
++
++function F9(a: QWord; b: Byte; P: PLongInt; Q: PLongInt): LongWord; noinline;
++var
++  t: Int64;
++  u: ShortInt;
++begin
++  t := 1;
++  u := (b - 31);
++  P^ := 1;
++  K9[a and 3] := t;
++  Result := (b xor u);
++end;
++
++var
++  G10: LongInt;
++  H10: Byte;
++  K10: array[0..3] of Int64;
++  V10: ShortInt;
++
++function F10(a: LongWord; b: Int64; P: PShortInt; Q: PInt64): Int64; noinline;
++begin
++  a := (b - 15);
++  K10[2] := a;
++  Result := 1;
++end;
++
++var
++  G11: QWord;
++  H11: ShortInt;
++  K11: array[0..3] of LongWord;
++  V11: SmallInt;
++
++function F11(a: Byte; b: ShortInt; P: PSmallInt; Q: PLongWord): LongInt; noinline;
++begin
++  K11[1] := ((-8 shr 7) xor K11[a and 3]);
++  G11 := K11[1];
++  Result := a;
++end;
++
++var
++  G12: Int64;
++  H12: Int64;
++  K12: array[0..3] of Int64;
++  V12: Int64;
++
++function F12(a: Int64; b: Int64; P: PInt64; Q: PInt64): Int64; noinline;
++var
++  t: Int64;
++  u: Int64;
++begin
++  b := K12[1];
++  t := b;
++  if b < t then
++  u := t;
++  Q^ := b;
++  Result := 1;
++end;
++
++var
++  G13: QWord;
++  H13: Int64;
++  K13: array[0..3] of SmallInt;
++  V13: Word;
++
++function F13(a: SmallInt; b: SmallInt; c: Int64; P: PWord; Q: PSmallInt): Byte; noinline;
++var
++  t: Word;
++  u: LongWord;
++  v: ShortInt;
++  w: LongWord;
++begin
++  u := 1;
++  v := 1;
++  w := 1;
++  t := G13;
++  a := G13;
++  Dec(v, w);
++  Result := t;
++end;
++
++var
++  G14: QWord;
++  H14: QWord;
++  K14: array[0..3] of QWord;
++  V14: QWord;
++
++function F14(a: QWord; b: QWord; P: PQWord; Q: PQWord): QWord; noinline;
++begin
++  a := (b * 8);
++  Result := (a + a);
++end;
++
++var
++  G15: LongWord;
++  H15: LongWord;
++  K15: array[0..3] of LongWord;
++  V15: LongWord;
++
++function F15(a: LongWord; b: LongWord; c: LongWord; P: PLongWord; Q: PLongWord): LongWord; noinline;
++var
++  u: LongWord;
++begin
++  u := (b shl 3);
++  Result := (u + u);
++end;
++
++var
++  G16: LongWord;
++  H16: Word;
++  K16: array[0..3] of SmallInt;
++  V16: Word;
++
++function F16(a: LongWord; P: PWord; Q: PSmallInt): Word; noinline;
++var
++  t: SmallInt;
++  u: LongWord;
++begin
++  u := 1;
++  begin
++    G16 := a;
++  end;
++  t := a;
++  Result := ((u - u) or (u + u));
++end;
++
++var
++  G17: Byte;
++  H17: LongInt;
++  K17: array[0..3] of Word;
++  V17: ShortInt;
++
++function F17(a: Word; P: PShortInt; Q: PWord): LongWord; noinline;
++var
++  t: ShortInt;
++  u: Byte;
++  v: SmallInt;
++begin
++  v := 1;
++  G17 := 1;
++  u := K17[2];
++  t := K17[2];
++  Result := u;
++end;
++
++var
++  G18: LongWord;
++  H18: LongWord;
++  K18: array[0..3] of LongWord;
++  V18: LongWord;
++
++function F18(a: LongWord; P: PLongWord; Q: PLongWord): LongWord; noinline;
++var
++  t: LongWord;
++begin
++  t := 1;
++  Dec(K18[a and 3], t);
++  begin
++    P^ := ((a + a) - (a - a));
++    t := Q^;
++    if a < a then
++    begin
++      K18[2] := a;
++    end
++  end;
++  Result := (K18[a and 3] + Ord(Int64(t) < 256));
++end;
++
++var
++  G19: Word;
++  H19: Int64;
++  K19: array[0..3] of Byte;
++  V19: LongWord;
++
++function F19(a: LongWord; b: LongWord; c: ShortInt; d: Int64; P: PLongWord; Q: PByte): ShortInt; noinline;
++var
++  t: QWord;
++  u: LongWord;
++begin
++  t := b;
++  u := Ord(256 >= Int64(K19[2]));
++  Dec(u, 15);
++  if 255 <= u then
++  begin
++    t := 1;
++  end;
++  Result := t;
++end;
++
++var
++  G20: SmallInt;
++  H20: SmallInt;
++  K20: array[0..3] of LongWord;
++  V20: Byte;
++
++function F20(a: SmallInt; P: PByte; Q: PLongWord): SmallInt; noinline;
++var
++  t: Word;
++  u: Int64;
++begin
++  u := 1;
++  H20 := 1;
++  t := Q^;
++  begin
++    a := Q^;
++  end;
++  Result := t;
++end;
++
++var
++  G21: Int64;
++  H21: Byte;
++  K21: array[0..3] of LongWord;
++  V21: SmallInt;
++
++function F21(a: QWord; P: PSmallInt; Q: PLongWord): Int64; noinline;
++var
++  t: QWord;
++  u: QWord;
++begin
++  t := 1;
++  a := 1;
++  begin
++    u := K21[1];
++  end;
++  G21 := K21[1];
++  Inc(K21[a and 3], u);
++  Result := 1;
++end;
++
++var
++  G22: SmallInt;
++  H22: Word;
++  K22: array[0..3] of SmallInt;
++  V22: Int64;
++
++function F22(a: Word; b: ShortInt; c: LongInt; d: Byte; P: PInt64; Q: PSmallInt): Byte; noinline;
++var
++  t: LongInt;
++  u: LongWord;
++  v: Int64;
++begin
++  t := 1;
++  u := 1;
++  v := 1;
++  P^ := (Ord(H22 = Int64(u)) + v);
++  t := Q[1];
++  Result := Ord(a <> Int64(c));
++end;
++
++var
++  G23: Int64;
++  H23: Int64;
++  K23: array[0..3] of Int64;
++  V23: Int64;
++
++function F23(a: Int64; b: Int64; P: PInt64; Q: PInt64): Int64; noinline;
++var
++  t: Int64;
++  u: Int64;
++  v: Int64;
++  w: Int64;
++  i: LongInt;
++begin
++  t := 1;
++  u := 1;
++  v := 1;
++  w := 1;
++  H23 := K23[1];
++  a := 1;
++  t := a;
++  for i := 1 to 3 do
++  begin
++    P^ := v;
++    v := t;
++  end;
++  w := Q^;
++  G23 := ((3 and v) or (31 xor w));
++  Result := (b - (a + u));
++end;
++
++var
++  G24: ShortInt;
++  H24: SmallInt;
++  K24: array[0..3] of QWord;
++  V24: Word;
++
++function F24(a: LongInt; b: LongWord; P: PWord; Q: PQWord): ShortInt; noinline;
++var
++  t: Byte;
++  i: LongInt;
++begin
++  t := 1;
++  for i := 2 to 4 do
++  begin
++    t := ((t or H24) or P^);
++    Q^ := Byte((t shl 6));
++  end;
++  Result := 1;
++end;
++
++var
++  G25: QWord;
++  H25: QWord;
++  K25: array[0..3] of QWord;
++  V25: QWord;
++
++function F25(a: QWord; b: QWord; c: QWord; P: PQWord; Q: PQWord): QWord; noinline;
++var
++  t: QWord;
++  i: LongInt;
++begin
++  t := 1;
++  for i := 1 to 4 do
++  begin
++    Q^ := (5 + t);
++    Q[1] := b;
++  end;
++  for i := 2 to 3 do
++  begin
++    Q[1] := t;
++  end;
++  a := ((b * H25) + t);
++  Result := 1;
++end;
++
++var
++  G26: ShortInt;
++  H26: Byte;
++  K26: array[0..3] of QWord;
++  V26: QWord;
++
++function F26(a: ShortInt; b: LongInt; c: SmallInt; d: ShortInt; P: PQWord; Q: PQWord): Int64; noinline;
++var
++  t: Word;
++begin
++  t := 1;
++  P^ := 1;
++  Result := ((15 - 100) + (t + H26));
++end;
++
++var
++  G27: LongWord;
++  H27: LongWord;
++  K27: array[0..3] of LongWord;
++  V27: LongWord;
++
++function F27(a: LongWord; b: LongWord; P: PLongWord; Q: PLongWord): LongWord; noinline;
++var
++  t: LongWord;
++  u: LongWord;
++  v: LongWord;
++  w: LongWord;
++  i: LongInt;
++begin
++  u := 1;
++  v := 1;
++  w := Q^;
++  if u < v then
++  begin
++  end;
++  for i := 2 to 3 do
++  begin
++    u := P^;
++  end;
++  Q^ := (b + Int64(b));
++  t := P^;
++  K27[a and 3] := t;
++  Result := (u - v);
++end;
++
++var
++  G28: Byte;
++  H28: QWord;
++  K28: array[0..3] of Byte;
++  V28: QWord;
++
++function F28(a: Word; b: LongInt; c: LongWord; P: PQWord; Q: PByte): SmallInt; noinline;
++var
++  t: QWord;
++begin
++  t := b;
++  c := (K28[a and 3] and LongWord(Int64(c)));
++  Q^ := a;
++  c := H28;
++  if b >= K28[a and 3] then
++  begin
++    K28[1] := a;
++    Inc(G28, a);
++  end;
++  b := a;
++  Q[1] := t;
++  Result := 1;
++end;
++
++begin
++  G1 := 24; H1 := 49; K1[0] := 9; K1[1] := 22; K1[2] := 51; K1[3] := 5; V1 := 48;
++  WriteStr(S, F1(3, 3, 30, 100, @V1, @K1[1]), ' ', G1, ' ', H1, ' ', K1[0], ' ', K1[1], ' ', K1[2], ' ',
++    K1[3], ' ', V1);
++  Check(1, S, '65535 24 49 9 22 51 5 1');
++  G2 := 91; H2 := 40; K2[0] := 9; K2[1] := 112; K2[2] := 84; K2[3] := 5; V2 := 92;
++  WriteStr(S, F2(100, 30, @V2, @K2[1]), ' ', G2, ' ', H2, ' ', K2[0], ' ', K2[1], ' ', K2[2], ' ', K2[3],
++    ' ', V2);
++  Check(2, S, '1 1 39 9 1 84 5 1');
++  G3 := 76; H3 := 44; K3[0] := 9; K3[1] := 116; K3[2] := 92; K3[3] := 5; V3 := 32;
++  WriteStr(S, F3(3, 30, 100, 30, @V3, @K3[1]), ' ', G3, ' ', H3, ' ', K3[0], ' ', K3[1], ' ', K3[2], ' ',
++    K3[3], ' ', V3);
++  Check(3, S, '0 76 44 9 116 92 5 32');
++  G4 := 32; H4 := 60; K4[0] := 9; K4[1] := 29; K4[2] := 36; K4[3] := 5; V4 := 52;
++  WriteStr(S, F4(100, 100, @V4, @K4[1]), ' ', G4, ' ', H4, ' ', K4[0], ' ', K4[1], ' ', K4[2], ' ', K4[3],
++    ' ', V4);
++  Check(4, S, '1 32 60 9 100 36 65535 52');
++  G5 := 61; H5 := 73; K5[0] := 9; K5[1] := 92; K5[2] := 101; K5[3] := 5; V5 := 75;
++  WriteStr(S, F5(100, 30, @V5, @K5[1]), ' ', G5, ' ', H5, ' ', K5[0], ' ', K5[1], ' ', K5[2], ' ', K5[3],
++    ' ', V5);
++  Check(5, S, '4294967269 61 73 9 4294967269 101 5 75');
++  G6 := 63; H6 := 45; K6[0] := 9; K6[1] := 61; K6[2] := 103; K6[3] := 5; V6 := 13;
++  WriteStr(S, F6(3, @V6, @K6[1]), ' ', G6, ' ', H6, ' ', K6[0], ' ', K6[1], ' ', K6[2], ' ', K6[3], ' ', V6);
++  Check(6, S, '1 63 45 9 61 103 4294967295 13');
++  G7 := 30; H7 := 35; K7[0] := 9; K7[1] := 18; K7[2] := 113; K7[3] := 5; V7 := 38;
++  WriteStr(S, F7(30, 0, 3, @V7, @K7[1]), ' ', G7, ' ', H7, ' ', K7[0], ' ', K7[1], ' ', K7[2], ' ', K7[3],
++    ' ', V7);
++  Check(7, S, '224 30 35 9 18 113 5 38');
++  G8 := 43; H8 := 97; K8[0] := 9; K8[1] := 13; K8[2] := 114; K8[3] := 5; V8 := 47;
++  WriteStr(S, F8(0, 7, @V8, @K8[1]), ' ', G8, ' ', H8, ' ', K8[0], ' ', K8[1], ' ', K8[2], ' ', K8[3], ' ',
++    V8);
++  Check(8, S, '1 43 97 9 13 114 5 47');
++  G9 := 71; H9 := 28; K9[0] := 9; K9[1] := 44; K9[2] := 111; K9[3] := 5; V9 := 7;
++  WriteStr(S, F9(100, 30, @V9, @K9[1]), ' ', G9, ' ', H9, ' ', K9[0], ' ', K9[1], ' ', K9[2], ' ', K9[3],
++    ' ', V9);
++  Check(9, S, '4294967265 71 28 1 44 111 5 1');
++  G10 := 48; H10 := 2; K10[0] := 9; K10[1] := 43; K10[2] := 68; K10[3] := 5; V10 := 63;
++  WriteStr(S, F10(7, 0, @V10, @K10[1]), ' ', G10, ' ', H10, ' ', K10[0], ' ', K10[1], ' ', K10[2], ' ',
++    K10[3], ' ', V10);
++  Check(10, S, '1 48 2 9 43 4294967281 5 63');
++  G11 := 14; H11 := 89; K11[0] := 9; K11[1] := 95; K11[2] := 93; K11[3] := 5; V11 := 114;
++  WriteStr(S, F11(3, 3, @V11, @K11[1]), ' ', G11, ' ', H11, ' ', K11[0], ' ', K11[1], ' ', K11[2], ' ',
++    K11[3], ' ', V11);
++  Check(11, S, '3 4294967290 89 9 4294967290 93 5 114');
++  G12 := 81; H12 := 88; K12[0] := 9; K12[1] := 109; K12[2] := 65; K12[3] := 5; V12 := 60;
++  WriteStr(S, F12(0, 3, @V12, @K12[1]), ' ', G12, ' ', H12, ' ', K12[0], ' ', K12[1], ' ', K12[2], ' ',
++    K12[3], ' ', V12);
++  Check(12, S, '1 81 88 9 109 65 5 60');
++  G13 := 85; H13 := 13; K13[0] := 9; K13[1] := 91; K13[2] := 74; K13[3] := 5; V13 := 81;
++  WriteStr(S, F13(30, 30, 0, @V13, @K13[1]), ' ', G13, ' ', H13, ' ', K13[0], ' ', K13[1], ' ', K13[2], ' ',
++    K13[3], ' ', V13);
++  Check(13, S, '85 85 13 9 91 74 5 81');
++  G14 := 37; H14 := 35; K14[0] := 9; K14[1] := 89; K14[2] := 17; K14[3] := 5; V14 := 25;
++  WriteStr(S, F14(3, 7, @V14, @K14[1]), ' ', G14, ' ', H14, ' ', K14[0], ' ', K14[1], ' ', K14[2], ' ',
++    K14[3], ' ', V14);
++  Check(14, S, '112 37 35 9 89 17 5 25');
++  G15 := 101; H15 := 99; K15[0] := 9; K15[1] := 109; K15[2] := 96; K15[3] := 5; V15 := 59;
++  WriteStr(S, F15(7, 3, 7, @K15[1], @K15[1]), ' ', G15, ' ', H15, ' ', K15[0], ' ', K15[1], ' ', K15[2], ' ',
++    K15[3], ' ', V15);
++  Check(15, S, '48 101 99 9 109 96 5 59');
++  G16 := 102; H16 := 70; K16[0] := 9; K16[1] := 58; K16[2] := 94; K16[3] := 5; V16 := 99;
++  WriteStr(S, F16(30, @V16, @K16[1]), ' ', G16, ' ', H16, ' ', K16[0], ' ', K16[1], ' ', K16[2], ' ', K16[3],
++    ' ', V16);
++  Check(16, S, '2 30 70 9 58 94 5 99');
++  G17 := 10; H17 := 100; K17[0] := 9; K17[1] := 118; K17[2] := 62; K17[3] := 5; V17 := 52;
++  WriteStr(S, F17(30, @V17, @K17[1]), ' ', G17, ' ', H17, ' ', K17[0], ' ', K17[1], ' ', K17[2], ' ', K17[3],
++    ' ', V17);
++  Check(17, S, '62 1 100 9 118 62 5 52');
++  G18 := 59; H18 := 97; K18[0] := 9; K18[1] := 56; K18[2] := 23; K18[3] := 5; V18 := 25;
++  WriteStr(S, F18(30, @V18, @K18[1]), ' ', G18, ' ', H18, ' ', K18[0], ' ', K18[1], ' ', K18[2], ' ', K18[3],
++    ' ', V18);
++  Check(18, S, '23 59 97 9 56 22 5 60');
++  G19 := 52; H19 := 2; K19[0] := 9; K19[1] := 91; K19[2] := 109; K19[3] := 5; V19 := 82;
++  WriteStr(S, F19(0, 30, 0, 3, @V19, @K19[1]), ' ', G19, ' ', H19, ' ', K19[0], ' ', K19[1], ' ', K19[2],
++    ' ', K19[3], ' ', V19);
++  Check(19, S, '1 52 2 9 91 109 5 82');
++  G20 := 48; H20 := 116; K20[0] := 9; K20[1] := 65; K20[2] := 4; K20[3] := 5; V20 := 49;
++  WriteStr(S, F20(3, @V20, @K20[1]), ' ', G20, ' ', H20, ' ', K20[0], ' ', K20[1], ' ', K20[2], ' ', K20[3],
++    ' ', V20);
++  Check(20, S, '65 48 1 9 65 4 5 49');
++  G21 := 85; H21 := 65; K21[0] := 9; K21[1] := 23; K21[2] := 116; K21[3] := 5; V21 := 61;
++  WriteStr(S, F21(3, @V21, @K21[1]), ' ', G21, ' ', H21, ' ', K21[0], ' ', K21[1], ' ', K21[2], ' ', K21[3],
++    ' ', V21);
++  Check(21, S, '1 23 65 9 46 116 5 61');
++  G22 := 64; H22 := 55; K22[0] := 9; K22[1] := 119; K22[2] := 58; K22[3] := 5; V22 := 16;
++  WriteStr(S, F22(100, 30, 0, 7, @V22, @K22[1]), ' ', G22, ' ', H22, ' ', K22[0], ' ', K22[1], ' ', K22[2],
++    ' ', K22[3], ' ', V22);
++  Check(22, S, '1 64 55 9 119 58 5 1');
++  G23 := 22; H23 := 28; K23[0] := 9; K23[1] := 29; K23[2] := 77; K23[3] := 5; V23 := 88;
++  WriteStr(S, F23(0, 100, @V23, @K23[1]), ' ', G23, ' ', H23, ' ', K23[0], ' ', K23[1], ' ', K23[2], ' ',
++    K23[3], ' ', V23);
++  Check(23, S, '98 3 29 9 29 77 5 1');
++  G24 := 92; H24 := 84; K24[0] := 9; K24[1] := 50; K24[2] := 96; K24[3] := 5; V24 := 110;
++  WriteStr(S, F24(0, 100, @V24, @K24[1]), ' ', G24, ' ', H24, ' ', K24[0], ' ', K24[1], ' ', K24[2], ' ',
++    K24[3], ' ', V24);
++  Check(24, S, '1 92 84 9 192 96 5 110');
++  G25 := 54; H25 := 20; K25[0] := 9; K25[1] := 50; K25[2] := 4; K25[3] := 5; V25 := 31;
++  WriteStr(S, F25(100, 100, 3, @K25[1], @K25[1]), ' ', G25, ' ', H25, ' ', K25[0], ' ', K25[1], ' ', K25[2],
++    ' ', K25[3], ' ', V25);
++  Check(25, S, '1 54 20 9 6 1 5 31');
++  G26 := 49; H26 := 120; K26[0] := 9; K26[1] := 68; K26[2] := 82; K26[3] := 5; V26 := 83;
++  WriteStr(S, F26(100, 7, 0, 3, @V26, @K26[1]), ' ', G26, ' ', H26, ' ', K26[0], ' ', K26[1], ' ', K26[2],
++    ' ', K26[3], ' ', V26);
++  Check(26, S, '36 49 120 9 68 82 5 1');
++  G27 := 13; H27 := 84; K27[0] := 9; K27[1] := 7; K27[2] := 90; K27[3] := 5; V27 := 32;
++  WriteStr(S, F27(7, 0, @K27[1], @K27[1]), ' ', G27, ' ', H27, ' ', K27[0], ' ', K27[1], ' ', K27[2], ' ',
++    K27[3], ' ', V27);
++  Check(27, S, '6 13 84 9 0 90 0 32');
++  G28 := 91; H28 := 25; K28[0] := 9; K28[1] := 0; K28[2] := 43; K28[3] := 5; V28 := 71;
++  WriteStr(S, F28(30, 30, 0, @V28, @K28[1]), ' ', G28, ' ', H28, ' ', K28[0], ' ', K28[1], ' ', K28[2], ' ',
++    K28[3], ' ', V28);
++  Check(28, S, '1 91 25 9 30 30 5 71');
++  if Failed then
++    Halt(1);
++end.

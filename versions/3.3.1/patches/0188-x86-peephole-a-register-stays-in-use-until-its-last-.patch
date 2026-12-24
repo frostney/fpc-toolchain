@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:11 +0000
+Subject: [PATCH] x86 peephole: a register stays in use until its last read
+
+Several optimizations let an instruction read a register later than before, or
+remove the second of two instructions that load the same value, without
+extending the register's allocation. Others looked whether a register is read
+after the last instruction that they change, but not whether the one in between
+reads it, or moved an instruction without counting the registers that are
+allocated on the way. A later optimization then gave the register another value
+or dropped the instruction that loads it.
+---
+ compiler/x86/aoptx86.pas | 62 +++++++++++++++++++++++++++++-----------
+ 1 file changed, 46 insertions(+), 16 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index da19d6845c..ce1decd22f 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -103,7 +103,8 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+       protected
+         class function IsMOVZXAcceptable: Boolean; static; inline;
+ 
+-        function CheckMovMov2MovMov2(const p, hp1: tai): Boolean;
++        { Regs is the register usage at p }
++        function CheckMovMov2MovMov2(const p, hp1: tai; var Regs: TAllUsedRegs): Boolean;
+ 
+         { Attempts to allocate a volatile integer register for use between p and hp,
+           using AUsedRegs for the current register usage information.  Returns NR_NO
+@@ -3443,6 +3444,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                         begin
+                           TransferUsedRegs(TmpUsedRegs);
+                           AllocRegBetween(p_TargetReg, hp2, p, TmpUsedRegs);
++                          { Its allocation is before p now }
++                          IncludeRegInUsedRegs(p_TargetReg, UsedRegs);
+                         end;
+ 
+                       { Actually make the changes }
+@@ -3501,7 +3504,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
+-    function TX86AsmOptimizer.CheckMovMov2MovMov2(const p, hp1: tai) : boolean;
++    function TX86AsmOptimizer.CheckMovMov2MovMov2(const p, hp1: tai; var Regs: TAllUsedRegs) : boolean;
+       begin
+         Result := False;
+         if MatchOpType(taicpu(p),top_ref,top_reg) and
+@@ -3514,6 +3517,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+           not(SuperRegistersEqual(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[0]^.ref^.index)) then
+           begin
+             DebugMsg(SPeepholeOptimization + 'MovMov2MovMov 2',p);
++            AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,Regs);
+             taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+             Result := True;
+             Include(OptsToCheck, aoc_ForceNewIteration);
+@@ -5237,7 +5241,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+               movl [mem1],reg1
+               movl reg1,reg2
+              }
+-             else if not CheckMovMov2MovMov2(p, hp1) and
++             else if not CheckMovMov2MovMov2(p, hp1, UsedRegs) and
+ 
+             {   movl const1,[mem1]
+                 movl [mem1],reg1
+@@ -5331,6 +5335,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+                         TempRegUsed :=
+                           CrossJump { Assume the register is in use if it crossed a conditional jump } or
++                          RegReadByInstruction(p_TargetReg, hp1) or
+                           RegReadByInstruction(p_TargetReg, hp3) or
+                           RegUsedAfterInstruction(p_TargetReg, hp2, TmpUsedRegs);
+ 
+@@ -5368,6 +5373,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                     end
+                                   else
+                                     begin
++                                      { Without the second MOV, the register has to keep
++                                        its value from the first one on }
++                                      AllocRegBetween(p_SourceReg, p, hp2, UsedRegs);
+                                       RemoveInstruction(hp2);
+ 
+                                       { We can remove the original MOV too }
+@@ -5471,6 +5479,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               begin
+                                 { Same value - register hasn't changed }
+                                 DebugMsg(SPeepholeOptimization + 'Mov2Nop 2 done', hp2);
++                                { It has to stay allocated until here, though }
++                                AllocRegBetween(p_TargetReg, p, hp2, UsedRegs);
+                                 RemoveInstruction(hp2);
+ 
+                                 Include(OptsToCheck, aoc_ForceNewIteration);
+@@ -5504,6 +5514,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       begin
+                         TempRegUsed :=
+                           CrossJump { Assume the register is in use if it crossed a conditional jump } or
++                          RegReadByInstruction(p_TargetReg, hp1) or
+                           RegReadByInstruction(p_TargetReg, hp3) or
+                           RegUsedAfterInstruction(p_TargetReg, hp2, TmpUsedRegs);
+ 
+@@ -5548,22 +5559,26 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     else if (taicpu(hp2).oper[0]^.typ = top_ref) and
+                       GetNextInstruction(hp2, hp4) and
+                       (hp4.typ = ait_instruction) and (taicpu(hp4).opcode = A_MOV) then
+-                      { Optimise the following first:
+-                          movl [mem1],reg1
+-                          movl [mem1],reg2
++                      begin
++                        { Optimise the following first:
++                            movl [mem1],reg1
++                            movl [mem1],reg2
+ 
+-                          to
++                            to
+ 
+-                          movl [mem1],reg1
+-                          movl reg1,reg2
++                            movl [mem1],reg1
++                            movl reg1,reg2
+ 
+-                        If [mem1] contains the target register and reg1 is the
+-                        the source register, this optimisation will get missed
+-                        and produce less efficient code later on.
+-                      }
+-                      if CheckMovMov2MovMov2(hp2, hp4) then
+-                        { Initial instruction wasn't actually changed }
+-                        Include(OptsToCheck, aoc_ForceNewIteration);
++                          If [mem1] contains the target register and reg1 is the
++                          the source register, this optimisation will get missed
++                          and produce less efficient code later on.
++                        }
++                        TransferUsedRegs(TmpUsedRegs);
++                        UpdateUsedRegsBetween(TmpUsedRegs, tai(p.Next), hp2);
++                        if CheckMovMov2MovMov2(hp2, hp4, TmpUsedRegs) then
++                          { Initial instruction wasn't actually changed }
++                          Include(OptsToCheck, aoc_ForceNewIteration);
++                      end;
+ 
+                   A_MOVZX, A_MOVSX{$ifdef x86_64}, A_MOVSXD{$endif x86_64}:
+                     if MatchOpType(taicpu(hp2), top_reg, top_reg) and
+@@ -5625,6 +5640,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                             { If a conditional jump was crossed, do not delete
+                               the original MOV no matter what }
+                             if not CrossJump and
++                              { hp1 is the one instruction between p and hp2
++                                that can still read the register }
++                              not RegReadByInstruction(p_TargetReg, hp1) and
+                               { RegEndOfLife returns True if the register is
+                                 deallocated before the next instruction or has
+                                 been loaded with a new value }
+@@ -7080,6 +7098,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       begin
+                         { Move the constant addition to after the reg/ref addition to improve optimisation }
+                         DebugMsg(SPeepholeOptimization + 'Add/sub swap 1a done',p);
++                        { The registers that are allocated between the two are in use at hp1 }
++                        UpdateUsedRegsBetween(UsedRegs, tai(p.next), hp1);
+                         Asml.Remove(p);
+                         Asml.InsertAfter(p, hp1);
+                         p := hp1;
+@@ -8214,6 +8234,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       begin
+                         { Move the constant subtraction to after the reg/ref addition to improve optimisation }
+                         DebugMsg(SPeepholeOptimization + 'Add/sub swap 1b done',p);
++                        { The registers that are allocated between the two are in use at hp1 }
++                        UpdateUsedRegsBetween(UsedRegs, tai(p.next), hp1);
+                         Asml.Remove(p);
+                         Asml.InsertAfter(p, hp1);
+                         p := hp1;
+@@ -16095,6 +16117,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     taicpu(hp1).opsize := NewSize;
+ 
+                     taicpu(hp1).loadoper(1, taicpu(p).oper[0]^);
++                    if taicpu(p).oper[0]^.typ=top_reg then
++                      AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs)
++                    else
++                      TrackAndCorrectRefMove(taicpu(p).oper[0]^.ref^,p,hp1,True);
+                     if AndTest then
+                       RemoveInstruction(hp2);
+                     { If %reg2 is not used afterwards, only the flags of the
+@@ -16133,6 +16159,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+                     if RegUsed then
+                       begin
++                        { The registers that are allocated between the two are in use at hp1 }
++                        UpdateUsedRegsBetween(UsedRegs, tai(p.next), hp1);
+                         AsmL.Remove(p);
+                         AsmL.InsertAfter(p, hp1);
+                         p := hp1;
+@@ -16397,6 +16425,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     if (taicpu(hp2).opcode <> A_TEST) then
+                       begin
+                         DebugMsg(SPeepholeOptimization + 'MovxMovxTest2MovxTest', p);
++                        { The registers that are allocated between the two are in use at hp2 }
++                        UpdateUsedRegsBetween(UsedRegs, tai(p.next), hp2);
+                         asml.Remove(p);
+                          { If the third instruction uses the flags, the MOVX instruction won't modify then }
+                         asml.InsertAfter(p, hp2);

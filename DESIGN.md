@@ -219,7 +219,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty-two: `nestinl` (aarch64
+  3.3.1 has twenty-three: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -250,9 +250,9 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last six checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
+  #57). The last seven checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
   `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at `-O3`), and `strength`,
-  `constprop` and `optvalue` (all six hosts, i386 Linux and Win32, arm Linux, at `-O3`).
+  `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at `-O3`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `mul32to64` computes a 64-bit product beside the 32-bit product of the
@@ -264,7 +264,9 @@ Notes:
   routine's value parameter and the parameter itself, adds values that a loop left in registers, folds a `not`,
   writes loaded values back, increments a field that a loop has just set, assigns a function's result to a variable
   that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0181 to 0187,
-  issues #87 to #90, #92, #94 and #95).
+  issues #87 to #90, #92, #94 and #95). `peephole` runs short functions whose registers, extensions, carries and stores
+  the peephole optimizers got wrong, shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned
+  0 and compares `A and constant` with 0 (patches 0188 to 0197, issues #102 to #108).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

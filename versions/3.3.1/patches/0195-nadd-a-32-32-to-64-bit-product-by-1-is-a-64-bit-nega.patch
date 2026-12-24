@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:12 +0000
+Subject: [PATCH] nadd: a 32*32 to 64 bit product by -1 is a 64-bit negation
+
+"int64(a) * b" with b found to be -1 by constant propagation became the
+negation of the 32-bit a: a wrong result on aarch64, internal errors 2003031802
+on i386 and 200310095 on ARM. i386 also could not load a product of two
+constants that were found after the node was simplified for the last time.
+---
+ compiler/i386/n386add.pas      |   4 +
+ compiler/nadd.pas              |   5 +-
+ tests/test/opt/tint64width1.pp | 210 +++++++++++++++++++++++++++++++++
+ 3 files changed, 217 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tint64width1.pp
+
+diff --git a/compiler/i386/n386add.pas b/compiler/i386/n386add.pas
+index ed13eec842..e53d96796d 100644
+--- a/compiler/i386/n386add.pas
++++ b/compiler/i386/n386add.pas
+@@ -565,6 +565,10 @@        ti386addnode = class(tx86addnode)
+         of operand signs, and so is the generated code. }
+       { pass_left_right already called from second_add64bit }
+       list:=current_asmdata.CurrAsmList;
++      { both operands can be constants if constant propagation found them only
++        after the node was simplified for the last time }
++      if left.location.loc=LOC_CONSTANT then
++        hlcg.location_force_reg(list,left.location,left.resultdef,left.resultdef,false);
+       if left.location.loc in [LOC_REFERENCE,LOC_CREFERENCE] then
+         tcgx86(cg).make_simple_ref(list,left.location.reference);
+       if right.location.loc in [LOC_REFERENCE,LOC_CREFERENCE] then
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 5a1aced81c..c0a1c10d3a 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -1124,9 +1124,10 @@ implementation
+               exit;
+ 
+             { multiplication by -1? Convert it into an unary minus if the other conversions before failed, don't do
+-              it before the folding above, see #40448 }
++              it before the folding above, see #40448; the operand of a 32*32 to 64 bit multiplication gets the size of
++              the product first }
+             if (tordconstnode(right).value = -1) and (nodetype=muln) then
+-              result := ctypeconvnode.create_internal(cunaryminusnode.create(PruneKeepLeft()),ld);
++              result := ctypeconvnode.create_internal(cunaryminusnode.create(ctypeconvnode.create_internal(PruneKeepLeft(),resultdef)),resultdef);
+ 
+             if assigned(result) then
+               exit;
+diff --git a/tests/test/opt/tint64width1.pp b/tests/test/opt/tint64width1.pp
+new file mode 100644
+index 0000000000..07f14cc4ed
+--- /dev/null
++++ b/tests/test/opt/tint64width1.pp
+@@ -0,0 +1,210 @@
++{ %OPT=-O4 }
++{ 64-bit operations with an operand of 32 bits or less, done in the size of the operand:
++  a shift by 32 or more left the value as it was and an arithmetic shift took bit 31 for the
++  sign, "Int64(A) * B" with B known to be -1 was a 32-bit negation (or an internal error), a
++  comparison of a value with its own extension read it without the extension, and the flags
++  of a 32-bit addition replaced the ones that the upper half of a 64-bit addition needs. }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++type
++  PLongWord = ^LongWord;
++  PWord = ^Word;
++  PByte = ^Byte;
++
++var
++  Failed: Boolean = False;
++
++procedure Check(const Name: string; Got, Expected: Int64);
++begin
++  if Got <> Expected then
++    begin
++      WriteLn(Name, ': ', Got, ' instead of ', Expected);
++      Failed := True;
++    end;
++end;
++
++procedure ShrB(var A: Byte); noinline;
++begin
++  A := Byte(QWord(A) shr 32);
++end;
++
++procedure ShrW(var A: Word); noinline;
++begin
++  A := Word(QWord(A) shr 32);
++end;
++
++procedure ShrL(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 32);
++end;
++
++procedure ShlL(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shl 32);
++end;
++
++procedure ShrVar(var A: LongWord; Count: LongInt); noinline;
++begin
++  A := LongWord(QWord(A) shr Count);
++end;
++
++procedure ShlVar(var A: LongWord; Count: LongInt); noinline;
++begin
++  A := LongWord(QWord(A) shl Count);
++end;
++
++procedure SarL(var A: LongWord); noinline;
++begin
++  A := LongWord(SarInt64(Int64(A), 3));
++end;
++
++procedure Shr5(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 5);
++end;
++
++procedure ShrLowByte(var A: LongWord); noinline;
++begin
++  PByte(@A)^ := Byte(A shr 8);
++end;
++
++procedure ShrLowWord(var A: LongWord); noinline;
++begin
++  PWord(@A)^ := Word(A shr 8);
++end;
++
++procedure ShrHigh(var A: QWord); noinline;
++begin
++  PLongWord(@A)^ := LongWord(A shr 32);
++end;
++
++function MulNeg(A, B: LongInt): Int64; noinline;
++begin
++  B := -1;
++  Result := Int64(A) * B;
++end;
++
++function MulNegCompare(A, B, T: LongInt): LongInt; noinline;
++begin
++  B := -1;
++  Result := Ord(Int64(Ord(Int64(255) = Int64(T))) <= Int64(A * B));
++end;
++
++function Above(A, B: LongInt): LongInt; noinline;
++begin
++  Result := Ord(B > Int64(B));
++end;
++
++function Same(B: LongInt): LongInt; noinline;
++begin
++  Result := Ord(Int64(B) = B);
++end;
++
++var
++  High32: LongWord;
++
++function AddThenLow(A: Int64; B: LongWord): LongWord; noinline;
++var
++  Q: Int64;
++begin
++  Q := A + 1;
++  Result := LongWord(Q) + B;
++  High32 := Q shr 32;
++end;
++
++function SubThenLow(A: Int64; B: LongWord): LongWord; noinline;
++var
++  Q: Int64;
++begin
++  Q := A - 1;
++  Result := LongWord(Q) - B;
++  High32 := Q shr 32;
++end;
++
++function AndAbove(A, B: Byte): LongInt; noinline;
++begin
++  if (A and B) > 0 then
++    Result := 1
++  else
++    Result := 0;
++end;
++
++function XorAbove(A, B: Word): LongInt; noinline;
++begin
++  if (A xor B) > 0 then
++    Result := 1
++  else
++    Result := 0;
++end;
++
++var
++  B: Byte;
++  W: Word;
++  L: LongWord;
++  Q: QWord;
++
++begin
++  B := 217;
++  ShrB(B);
++  Check('Byte shr 32', B, 0);
++  W := 51217;
++  ShrW(W);
++  Check('Word shr 32', W, 0);
++  L := $92345678;
++  ShrL(L);
++  Check('LongWord shr 32', L, 0);
++  L := $92345678;
++  ShlL(L);
++  Check('LongWord shl 32', L, 0);
++  L := $92345678;
++  ShrVar(L, 35);
++  Check('LongWord shr 35', L, 0);
++  L := $92345678;
++  ShrVar(L, 4);
++  Check('LongWord shr 4', L, $9234567);
++  L := $92345678;
++  ShlVar(L, 35);
++  Check('LongWord shl 35', L, 0);
++  L := $92345678;
++  SarL(L);
++  Check('SarInt64 3', L, $12468ACF);
++  L := $92345678;
++  Shr5(L);
++  Check('LongWord shr 5', L, $491A2B3);
++  L := $12345678;
++  ShrLowByte(L);
++  Check('low byte := shr 8', L, $12345656);
++  L := $12345678;
++  ShrLowWord(L);
++  Check('low word := shr 8', L, $12343456);
++  Q := $123456789ABCDEF0;
++  ShrHigh(Q);
++  Check('low half := shr 32', Q, $1234567812345678);
++
++  Check('5 * -1', MulNeg(5, 1), -5);
++  Check('Low(LongInt) * -1', MulNeg(Low(LongInt), 1), Int64($80000000));
++  Check('1 <= 5 * -1', MulNegCompare(5, 1, 255), 0);
++  Check('1 <= -5 * -1', MulNegCompare(-5, 1, 255), 1);
++
++  Check('3 > 3', Above(0, 3), 0);
++  Check('-3 > -3', Above(0, -3), 0);
++  Check('5 = 5', Same(5), 1);
++  Check('-5 = -5', Same(-5), 1);
++
++  Check('add 1', AddThenLow($1FFFFFFFF, 3), 3);
++  Check('high half after add 1', High32, 2);
++  Check('add 2', AddThenLow($1FFFFFFF0, $10), 1);
++  Check('high half after add 2', High32, 1);
++  Check('sub 1', SubThenLow($100000000, 3), $FFFFFFFC);
++  Check('high half after sub 1', High32, 0);
++  Check('sub 2', SubThenLow($100000001, 3), $FFFFFFFD);
++  Check('high half after sub 2', High32, 1);
++
++  Check('Byte and above 0', AndAbove($80, $80), 1);
++  Check('Word xor above 0', XorAbove($8000, 0), 1);
++
++  if Failed then
++    Halt(1);
++end.

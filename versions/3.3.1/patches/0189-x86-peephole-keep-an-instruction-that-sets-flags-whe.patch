@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:11 +0000
+Subject: [PATCH] x86 peephole: keep an instruction that sets flags where ADC
+ or SBB reads them
+
+"add x,%eax" and a later "add y,%eax" or "lea y(%eax),%eax" were merged or
+swapped if the flags of the second one are not used. An ADC that stands between
+them, or that follows the first one, reads the flags of the first one. In
+"(a+b) shr 1" on 32 bits done as "addl; rcrl $1", the check that the registers
+of the 64-bit form are not read later was missing, and so was the one for the
+zero and sign flags, which RCR does not set.
+---
+ compiler/x86/aoptx86.pas | 84 ++++++++++++++++++++++++++++++----------
+ 1 file changed, 64 insertions(+), 20 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index ce1decd22f..acb2706a77 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -159,6 +159,11 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+         function FuncMov2Func(var p: tai; const hp1: tai): Boolean;
+ 
++        { True if an instruction uses the flags that p sets, for example ADC, or
++          the ones that hp1 sets, which comes after p. UsedRegs must be the
++          register usage at p }
++        function FlagsUsedAfter(const p, hp1: tai): Boolean;
++
+         { If p is to be deleted and a reference from it has been loaded into hp1, make
+           sure register tracking and symbol reference counts have been corrected.
+           Only set "correct_symrefs" to True if you used loadref() or loadoper() to
+@@ -3360,6 +3365,18 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++    function TX86AsmOptimizer.FlagsUsedAfter(const p, hp1: tai): Boolean;
++      begin
++        Result := RegInUsedRegs(NR_DEFAULTFLAGS, UsedRegs);
++        if not Result then
++          begin
++            TransferUsedRegs(TmpUsedRegs);
++            UpdateUsedRegsBetween(TmpUsedRegs, tai(p.Next), hp1);
++            Result := RegInUsedRegs(NR_DEFAULTFLAGS, TmpUsedRegs);
++          end;
++      end;
++
++
+     function TX86AsmOptimizer.FuncMov2Func(var p: tai; const hp1: tai): Boolean;
+       var
+         hp2, hp_regalloc: tai;
+@@ -6980,6 +6997,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+             ActiveReg := taicpu(p).oper[1]^.reg;
+             { Ensures the entire register was updated }
+             if (taicpu(p).opsize >= S_L) and
++              { ADC or SBB may stand between the two }
++              not RegInUsedRegs(NR_DEFAULTFLAGS, UsedRegs) and
+               GetNextInstructionUsingReg(p,hp1, ActiveReg) and
+               MatchInstruction(hp1,A_LEA,[]) and
+               { a 32-bit add/sub wraps around at 2^32 and clears the upper half
+@@ -7036,11 +7055,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               MatchInstruction(hp1,A_ADD,A_SUB,[taicpu(p).opsize]) and
+               (taicpu(hp1).oper[1]^.reg = ActiveReg) then
+               begin
+-                { Make sure the flags aren't in use by the second operation }
+-                TransferUsedRegs(TmpUsedRegs);
+-                UpdateUsedRegsBetween(TmpUsedRegs, tai(p.next), hp1);
+-
+-                if not RegInUsedRegs(NR_DEFAULTFLAGS, TmpUsedRegs) then
++                { The order of the two decides the carry and the overflow flag }
++                if not FlagsUsedAfter(p, hp1) then
+                   begin
+                     if taicpu(hp1).oper[0]^.typ = top_const then
+                       begin
+@@ -8122,6 +8138,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+             ActiveReg := taicpu(p).oper[1]^.reg;
+             { Ensures the entire register was updated }
+             if (taicpu(p).opsize >= S_L) and
++              { ADC or SBB may stand between the two }
++              not RegInUsedRegs(NR_DEFAULTFLAGS, UsedRegs) and
+               GetNextInstructionUsingReg(p,hp1, ActiveReg) and
+               MatchInstruction(hp1,A_LEA,[]) and
+               { a 32-bit add/sub wraps around at 2^32 and clears the upper half
+@@ -8176,11 +8194,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               MatchInstruction(hp1,A_SUB,[taicpu(p).opsize]) and
+               (taicpu(hp1).oper[1]^.reg = ActiveReg) then
+               begin
+-                { Make sure the flags aren't in use by the second operation }
+-                TransferUsedRegs(TmpUsedRegs);
+-                UpdateUsedRegsBetween(TmpUsedRegs, tai(p.next), hp1);
+-
+-                if not RegInUsedRegs(NR_DEFAULTFLAGS, TmpUsedRegs) then
++                { The order of the two decides the carry and the overflow flag }
++                if not FlagsUsedAfter(p, hp1) then
+                   begin
+                     if (taicpu(hp1).oper[0]^.typ = top_const) then
+                       begin
+@@ -11437,6 +11452,42 @@       TJumpTrackingItem = class(TLinkedListItem)
+         DestLabel: TAsmLabel;
+         TempTracking: TAllUsedRegs;
+ 
++{$ifdef x86_64}
++        { For "movl x,reg1d; movl y,reg2d; addq/leaq; shrq $1", where p, hp1, hp2
++          and hp3 are the four instructions: only one of the two registers is
++          left if this becomes "movl; addl; rcrl $1" }
++        function CanAddWithCarryAndRotate: Boolean;
++          var
++            OtherReg: TRegister;
++            NextInstr: tai;
++          begin
++            Result := False;
++            if SuperRegistersEqual(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[1]^.reg) then
++              Exit;
++
++            if SuperRegistersEqual(taicpu(hp2).oper[1]^.reg, taicpu(hp1).oper[1]^.reg) then
++              begin
++                { x is going to be loaded into reg2d, before y is read }
++                if RegInOp(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[0]^) or
++                  RegInOp(taicpu(hp1).oper[1]^.reg, taicpu(hp1).oper[0]^) then
++                  Exit;
++                OtherReg := taicpu(p).oper[1]^.reg;
++              end
++            else
++              OtherReg := taicpu(hp1).oper[1]^.reg;
++
++            { RCR does not set the zero and sign flags like SHR }
++            if GetNextInstruction(hp3, NextInstr) and
++              RegReadByInstruction(NR_DEFAULTFLAGS, NextInstr) then
++              Exit;
++
++            TransferUsedRegs(TmpUsedRegs);
++            UpdateUsedRegsBetween(TmpUsedRegs, tai(p.Next), hp3);
++            Result := not RegUsedAfterInstruction(OtherReg, hp3, TmpUsedRegs) and
++              not RegUsedAfterInstruction(NR_DEFAULTFLAGS, hp3, TmpUsedRegs);
++          end;
++{$endif x86_64}
++
+         function TryMovArith2Lea(InputInstr: tai): Boolean;
+           var
+             NextInstr: tai;
+@@ -12202,7 +12253,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+             (taicpu(hp3).oper[0]^.typ = top_const) and (taicpu(hp2).oper[1]^.typ = top_reg) and
+             (taicpu(hp3).oper[0]^.val = 1) and
+             (taicpu(hp3).oper[1]^.reg = taicpu(hp2).oper[1]^.reg)
+-          ) then
++          ) and
++          CanAddWithCarryAndRotate then
+           begin
+             { Change   movl    x,    reg1d         movl    x,    reg1d
+                        movl    y,    reg2d         movl    y,    reg2d
+@@ -18493,15 +18545,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+           MatchOperand(taicpu(p).oper[1]^, taicpu(hp1).oper[1]^) then
+           begin
+             { Make doubly sure the flags aren't in use because the order of additions may affect them }
+-            TransferUsedRegs(TmpUsedRegs);
+-            UpdateUsedRegs(TmpUsedRegs, tai(p.next));
+-            hp2 := p;
+-
+-            while not (cs_opt_level3 in current_settings.optimizerswitches) and
+-              GetNextInstruction(hp2, hp2) and (hp2 <> hp1) do
+-              UpdateUsedRegs(TmpUsedRegs, tai(hp2.next));
+-
+-            if not RegInUsedRegs(NR_DEFAULTFLAGS, TmpUsedRegs) then
++            if not FlagsUsedAfter(p, hp1) then
+               begin
+                 asml.remove(hp1);
+                 asml.InsertBefore(hp1, p);
