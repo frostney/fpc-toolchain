@@ -219,7 +219,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has sixteen: `nestinl` (aarch64
+  3.3.1 has seventeen: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
@@ -238,7 +238,8 @@ Notes:
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
   between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `recpromo` (x86_64 and
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
+  `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171); `recpromo` (x86_64 and
   aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record field
   promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
