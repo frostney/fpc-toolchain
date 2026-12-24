@@ -339,7 +339,10 @@ stopped at an `adc` without a second operand. An array index on aarch64 is such 
 
 0170 makes strength reduction (`compiler/optloop.pas`) convert the start value of the loop counter to the type of the
 product before it multiplies. For `Int64(I) * 100000` it multiplied in 32 bits on i386 and arm, so a loop that starts
-at 100000 started its product at 1410065408 instead of 10000000000 at `-O3` (issue #78).
+at 100000 started its product at 1410065408 instead of 10000000000 at `-O3` (issue #78). Where the start value and the
+factor are both constant, the compiler now computes the first product with wrapping arithmetic. It was folded like a
+constant expression of the source, which refused a loop such as `for I := 2 to N` with
+`I * QWord(10000000000000000000)` in its body with `Overflow in arithmetic operation` (issue #81).
 
 `tests/test/opt/tmul32to64cse1.pp` covers both, and the smoke row `<target>:mul32to64` (`SMOKE_MUL32TO64`) runs the
 same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Linux and Windows.

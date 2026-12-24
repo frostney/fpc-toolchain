@@ -3,7 +3,9 @@
   of its first line. Where the CPU multiplies 32 by 32 bits to 64, a 64-bit product and the 32-bit product of the same
   operands compared equal, so CSE (from -O2) and loop strength reduction (from -O3) used one for the other: a wrong
   value, or a program that did not compile (patch 0169, issue 77). On i386 and ARM the 64-bit product of a loop counter
-  also started from a 32-bit multiply (checks 11 to 18, patch 0170, issue 78). Prints "mul32to64 ok". }
+  also started from a 32-bit multiply (checks 11 to 18, patch 0170, issue 78). On 64-bit CPUs a loop whose first
+  product wraps did not compile (check 23, patch 0170, issue 81; 19 to 22 are other constant start values). Prints
+  "mul32to64 ok". }
 {$mode objfpc}
 program mul32to64;
 
@@ -130,6 +132,65 @@ begin
     end;
 end;
 
+{ the compiler computes the first product of a loop that starts at a constant;
+  it wraps like the products in the loop }
+function ConstantStart(ALast: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := -5 to ALast do
+    Result := Result + Int64(QWord(I) * 7);
+end;
+
+function ConstantStartUp(ALast: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := -5 to ALast do
+    begin
+      if Same(I) = 2 then
+        continue;
+      Result := Result + Int64(QWord(I) * 7);
+    end;
+end;
+
+function ConstantStartDown(ALast: LongInt): Int64; noinline;
+var
+  I: LongInt;
+begin
+  Result := 0;
+  for I := -5 downto ALast do
+    begin
+      if Same(I) = 2 then
+        continue;
+      Result := Result + Int64(QWord(I) * 7);
+    end;
+end;
+
+function UnsignedConstantStartUp(ALast: LongWord): Int64; noinline;
+var
+  I: LongWord;
+begin
+  Result := 0;
+  for I := 0 to ALast do
+    begin
+      if Same(I) = 2 then
+        continue;
+      Result := Result + Int64(QWord(I) * 7);
+    end;
+end;
+
+function WrappingStart(ALast: SizeUInt): Int64; noinline;
+var
+  I: SizeUInt;
+begin
+  Result := 0;
+  for I := 2 to ALast do
+    Result := Result + Int64(I * QWord(10000000000000000000));
+end;
+
 var
   Bytes: TBytes;
   I: LongInt;
@@ -155,5 +216,10 @@ begin
   Check(LoopUp(Big, Big + 1), 20000100000, 16);
   Check(LoopDown(High(LongInt), High(LongInt)), 214748364700000, 17);
   Check(LoopUp(Low(LongInt), Low(LongInt)), -214748364800000, 18);
+  Check(ConstantStart(10), 280, 19);
+  Check(ConstantStartUp(10), 266, 20);
+  Check(ConstantStartDown(-7), -126, 21);
+  Check(UnsignedConstantStartUp(10), 371, 22);
+  Check(WrappingStart(5), -7573952589676412928, 23);
   WriteLn('mul32to64 ok');
 end.
