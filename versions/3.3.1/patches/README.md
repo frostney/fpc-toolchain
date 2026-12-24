@@ -504,6 +504,25 @@ and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `o
 (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
 `-O1` case of 0190 is in the row `testsize`.
 
+## Heap-address-dependent code generation on x86
+
+- 0201, `compiler/x86/aoptx86.pas` (issue #97): `TOper` is a variant record whose `reg` field (32-bit `TRegister`)
+  overlays the low 32 bits of its `ref` pointer (`PReference`). Several x86 peephole rules read `oper[k]^.reg` without
+  checking `oper[k]^.typ = top_reg`, so when a `TReference` landed at an address whose low 32 bits matched a register
+  encoding (`$01XX0000` for `RAX`/`EAX` in `SuperRegistersEqual`, or exact `$01040000`/`$01050000`/`$01010000` for
+  `NR_EAX`/`NR_RAX`/`NR_AL`), the optimizer took a memory operand for a register. `OptPass1Movx` (`MovzAnd2And1/2/3`)
+  dropped `movzx (mem), %reg` before `and $mask, %reg`; `GetRMReadIndex` and `OptPass1MOV` (`MovOp2Op`) folded or
+  corrupted a memory operand of `movzx`, `movsx`, `movsxd`, `imul` and similar instructions; `OptPass2SETcc` read
+  `hp1.oper[0]^.reg` on a memory load; and `OptPass2MOV` (`i386` `abs()` optimization) read `getsupreg(reg)` inside the
+  `top_ref` branch instead of `ref^.base` and `ref^.index`. `OptPass1MOV` (`MovOpMov2Op`), `OptPass1Movx` (i386 byte
+  register check and a redundant `SuperRegistersEqual`) and `ReplaceRegisterInInstruction` (`NR_CL` guard) are guarded
+  the same way. 3.2.4 does not have these address-dependent rules.
+
+`tests/test/opt/toperreg1.pp` covers the runtime cases at `-O4`. On `x86_64-linux`, the host smoke row
+`x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) runs the shipped compiler both normally and under a `ptrace` helper that
+places anonymous `mmap` allocations in the `0x101XXXXXX` band, checking that the object files match for each installed
+x86 target (`x86_64-linux`, `x86_64-win64`, `i386-win32`) and that the native binary produces the right values.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
