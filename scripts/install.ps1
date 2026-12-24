@@ -224,6 +224,9 @@ try {
   }
   $helper = Join-Path $dest 'share\fpc-toolchain\fpc-toolchain.ps1'
   if (Test-Path $helper) { Copy-Item $helper (Join-Path $bin 'fpc-toolchain.ps1') -Force }
+  elseif (-not (Test-Path (Join-Path $bin 'fpc-toolchain.ps1'))) {
+    Write-Warning "$bident has no fpc-toolchain.ps1; to select it, put $hb first on PATH"
+  }
 
   $ppc = Get-ChildItem $hb -Filter 'ppc*.exe' | Where-Object { $_.Name -notlike 'ppcross*' } | Select-Object -First 1
   $got = (& $ppc.FullName -iW).Trim()
