@@ -276,7 +276,8 @@ Notes:
   The host row `<host>:repeatable`, on the hosts a build lists in `SMOKE_REPEATABLE` (3.3.1: `x86_64-linux`), compiles
   a unit for `x86_64-linux`, `x86_64-win64` and `i386-win32`, as far as they are installed. It does so normally and
   under a `ptrace` helper that places the compiler's memory at addresses whose low half looks like a register number.
-  The object files must be identical, and the host's program must run (3.3.1's patch 0201, issue #97).
+  The object files must be identical, and a program linked with the host's normal one must run. The row also fails
+  where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 24 Dec 2026 09:57:27 +0000
+Date: Thu, 24 Dec 2026 10:42:38 +0000
 Subject: [PATCH] x86 peephole: check that an operand is a register before
  reading its register field
 
@@ -12,7 +12,9 @@ TReference was allocated where the low 32 bits are the sum's register
 number would have been taken for it.
 
 3.3.1's patch 0201 has the same change, with the other rules that read reg
-this way there. The other rules of 3.2.4 check the kind of the operand.
+this way there. In 3.2.4 one more read has no check, in the i386 part of
+OptPass1Movx: the operand is a constant or a register there, and a constant
+only keeps the rule from running.
 ---
  compiler/x86/aoptx86.pas | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)

@@ -523,19 +523,25 @@ the memory operand for that register: `$01040000` is `EAX` and `$01050000` is `R
   decided whether a rule may run. Constants were misread there too, so on i386 some byte-size rules now also run for
   constants that they refused.
 
-Each of these rules now checks the kind of the operand first. The list was checked with a compiler in which `reg` is a
-property that reports every read of an operand of another kind. Before the patch it reports these rules. With it, the
-RTL, the compiler and 4,000 programs of the testsuite, compiled at `-O1` and `-O4` for x86_64 and i386, give one report,
-in a routine that prints an instruction.
+Rules that look at the jump behind an instruction followed `ref` without that check, so a jump to an address in a
+register (`jmp *%rax`) would have sent the compiler to a wrong address. No source is known that reaches one of them.
+
+Each of these rules now checks the kind of the operand first. The first list was checked with a compiler in which `reg`
+is a property that reports every read of an operand of another kind. Before the patch it reports these rules. With it,
+the RTL, the compiler and 4,000 programs of the testsuite, compiled at `-O1` and `-O4` for x86_64 and i386, give one
+report, in a routine that prints an instruction.
 
 `OptPass2MOV` had a related fault that did not depend on addresses. On i386 for a processor without `CMOV`
 (`-CpPENTIUM` and below), the rule for the absolute value leaves the sign in `EDX`, but it looked for `EDX` in the wrong
-fields of a memory operand. `Tab[Abs(I)]` then read through the sign.
+fields of a memory operand. `Tab[Abs(I)]` then read through the sign. It also took an MMX or XMM register with `EDX`'s
+number for `EDX`.
 
-`tests/test/opt/absidx1.pp` covers that last fault. `toperreg1.pp` runs the code of the other rules, but cannot fail
-without the patch, because that needs the compiler's memory at such an address. The host smoke row
-`x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) does that: it runs the compiler under a `ptrace` helper that places its
-memory there, and compares the object files with those of a normal run.
+`tests/test/opt/absidx1.pp` covers that last fault. `toperreg1.pp` runs the code of `MovzAnd2And1/2/3`, `MovOp2Op` and
+`OptPass2SETcc`, but cannot fail without the patch, because that needs the compiler's memory at such an address. The
+host smoke row `x86_64-linux:repeatable` (`SMOKE_REPEATABLE`) does that: it runs the compiler under a `ptrace` helper
+that places its memory there, and compares the object files with those of a normal run. Its unit covers
+`MovzAnd2And1/2/3`, `OptPass1Add` and `OptPass1Sub`; 3.3.1+19, without the patch, fails it. The other rules have no test
+that fails without the patch.
 
 3.2.4 has one such rule, `add; shr $1`: its patch 0006.
 

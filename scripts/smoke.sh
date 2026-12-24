@@ -389,19 +389,20 @@ fi
 # memory lies. An operand holds a register number or a pointer to a memory reference in the same bytes, so a peephole
 # rule that reads the number without asking which of the two it is takes a reference at an unlucky address for a
 # register: one at $xx01040000 or $xx01050000 for %eax or %rax, for example. probe.pas runs the compiler with the
-# memory it asks the kernel for placed around such addresses. Only a reference that begins exactly there is taken for a
-# register, so each target's unit is compiled at 16 page offsets, which together put every page of the compiler's heap
-# there once. The program is run once, from the unmoved compiler's object file, which all the others equal. Runs on
-# the hosts listed in SMOKE_REPEATABLE; --targets selects it by its row name, <host>:repeatable.
+# memory it asks the kernel for placed around such addresses. Some rules take only a reference that begins exactly there
+# for a register, so each target's unit is compiled at 16 page offsets. That tries many addresses, not all; without the
+# patch, 7 or 10 of a target's 16 object files differed. The program is linked with the unmoved compiler's object file,
+# which all the others equal, and run once. Runs on the hosts listed in SMOKE_REPEATABLE, and fails where ptrace is
+# refused; --targets selects it by its row name, <host>:repeatable.
 rp="$hostcpu-$hostos:repeatable"
 rphosts=$(sed -n 's/^SMOKE_REPEATABLE=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$rphosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
    { [ -z "$only" ] || case ",$only," in *",$rp,"*) true ;; *) false ;; esac; }; then
-  d=$out/repeatable; rm -rf "$d"; mkdir -p "$d"
+  d=$out/repeatable; rm -rf "$d"; mkdir -p "$d/src"
   cat > "$d/probe.pas" <<'PAS'
 program probe;
 { probe OFFSET COMMAND ARGS...: runs the command under ptrace and asks the kernel to place each of its anonymous
-  mappings at $n01xx0000 + OFFSET. Exits as the command does, with 125 when tracing is refused and 124 when no mapping
+  mappings at $n01xx0000 + OFFSET. Exits as the command does, with 125 when tracing is refused and 123 when no mapping
   was placed. }
 {$mode objfpc}
 uses
@@ -495,7 +496,7 @@ begin
       if (wexitstatus(Status) = 0) and (Placed = 0) then
       begin
         WriteLn(StdErr, 'Error: probe: the kernel placed no mapping where it was asked to');
-        Halt(124);
+        Halt(123);
       end;
       Halt(wexitstatus(Status));
     end;
@@ -559,7 +560,7 @@ PAS
       i=$((i + 1))
     done
     printf 'end;\nend.\n'
-  } > "$d/repunit.pas"
+  } > "$d/src/repunit.pas"
   cat > "$d/repprog.pas" <<'PAS'
 program repprog;
 {$mode objfpc}
@@ -612,13 +613,13 @@ PAS
         c=FAIL; l=-; r=-; detail="$rt: compiler not found"; break
       fi
       mkdir -p "$d/$rt/normal" "$d/$rt/placed"
-      if ! (cd "$d" && limit 300 "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/normal" repunit.pas > "$d/$rt/normal.log" 2>&1); then
+      if ! (cd "$d" && limit 300 "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/normal" src/repunit.pas > "$d/$rt/normal.log" 2>&1); then
         c=FAIL; l=-; r=-; detail="$rt normal: $(grep -m1 -iE 'error|fatal' "$d/$rt/normal.log" | cut -c1-120)"; break
       fi
       off=0
       while [ "$off" -lt 65536 ]; do
         rc=0
-        (cd "$d" && limit 300 "$d/probe" "$off" "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/placed" repunit.pas > "$d/$rt/placed.log" 2>&1) || rc=$?
+        (cd "$d" && limit 300 "$d/probe" "$off" "$rppc" -n -T"$ros" "${ropts[@]}" -Fu"$units/$rt/rtl" -FU"$d/$rt/placed" src/repunit.pas > "$d/$rt/placed.log" 2>&1) || rc=$?
         if [ "$rc" -ne 0 ]; then
           c=FAIL; l=-; r=-; detail="$rt placed: exit $rc: $(grep -m1 -iE 'error|fatal' "$d/$rt/placed.log" | cut -c1-120)"; break 2
         fi
@@ -632,7 +633,7 @@ PAS
     if [ "$c" = ok ] && [ "$r" = ok ]; then
       # $fpc is a command and its options: split it on purpose
       # shellcheck disable=SC2086
-      if ! (cd "$d" && limit 300 $fpc -O4 -FU"$d" -FE"$d" repprog.pas > repprog.log 2>&1); then
+      if ! (cd "$d" && limit 300 $fpc -O4 -Fu"$d/$hostcpu-$hostos/normal" -FU"$d" -FE"$d" repprog.pas > repprog.log 2>&1); then
         l=FAIL; r=-; detail="repprog: $(grep -m1 -iE 'error|fatal' "$d/repprog.log" | cut -c1-120)"
       elif ! { txt=$(cd "$d" && limit 120 ./repprog 2>&1) && grep -q "repeatable ok" <<< "$txt"; }; then
         r=FAIL; detail="repprog: $(echo "$txt" | tail -n 1 | cut -c1-120)"
