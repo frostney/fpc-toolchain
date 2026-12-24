@@ -257,7 +257,7 @@ Notes:
   counts how often a loop evaluates its start value, provokes range and overflow errors in loops, runs loops that must
   not raise one, and changes a factor in the loop that uses it or in its bound (patches 0171 to 0173,
   issues #79, #80 and #83). `constprop` changes a variable that was just set to a constant, through another name and
-  in a routine that a loop calls (patch 0174, issue #84).
+  in a routine that a loop calls (patches 0174 and 0175, issue #84).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

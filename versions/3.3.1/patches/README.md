@@ -377,16 +377,23 @@ Linux.
 ## Constant propagation
 
 0174 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
-is not taken and that no other routine uses; the temp that stands for one in an inlined routine counts the same. From
-`-O3` it also followed a program's or an implementation section's globals, threadvars, `var` parameters, locals that a
-nested routine uses, and temps whose address is taken. It stops where the variable is written, but it saw neither a
-write through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, what a called
-routine writes other than through its arguments, so the code went on with the constant (issue #84). A constant in a
-global is now read again in a program's main block too, where nothing else may write it. 3.2.4 has the first case; its
-patches/README.md lists it as a candidate.
+is not taken and that no other routine uses; a temp counts the same when its address is not taken. From `-O3` it also
+followed a program's or an implementation section's globals, threadvars, `var`, `out` and `constref` parameters, locals
+that a nested routine uses, and temps whose address is taken. It stopped where the variable was written, but it saw
+neither a write through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, what
+a called routine writes other than through its arguments, so the code went on with the constant (issue #84). A constant
+in a global is now read again in a program's main block too, even where nothing else writes it. 3.2.4 has the first
+case; `versions/3.2.4/patches/README.md` lists it under Candidates.
 
-`tests/test/opt/tconstprop3.pp` covers it, and the smoke row `<target>:constprop` (`SMOKE_CONSTPROP`) runs the same
-checks at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+0175 corrects which variables count as ones whose address is taken (`compiler/ncal.pas`). A variable passed by
+reference does, unless the compiler has seen the called routine's body and that body does not take the address. An
+override of the called virtual method may take it all the same. An abstract method and an external routine that another
+unit declares have no body, but counted as seen. An assembler routine can store the address straight from its register.
+All of these now count as keeping it.
+
+`tests/test/opt/tconstprop3.pp` and `tconstprop4.pp` cover 0174 and 0175. The smoke row `<target>:constprop`
+(`SMOKE_CONSTPROP`) runs the checks of the first, and one with a virtual method, at `-O3` on all six hosts, i386 Linux
+and Windows, and arm Linux.
 
 ## Updating the series
 

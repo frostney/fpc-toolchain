@@ -2,9 +2,19 @@
 { smoke-constprop.pas: the smoke row <target>:constprop (SMOKE_CONSTPROP in toolchain.conf), compiled with the options
   of its first line. Constant propagation (from -O3) went on using a constant after the variable was written under
   another name (checks 1 to 5), or by a routine that a for loop calls (checks 6 to 11, 10 and 11 in an inlined
-  routine; patch 0174, issue 84). The variable in check 12 does not change. Prints "constprop ok". }
+  routine), also through an address that a virtual method kept (check 13; patches 0174 and 0175, issue 84). The variable
+  in check 12 does not change. Prints "constprop ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program constprop;
+
+type
+  TKeeper = class
+    procedure Keep(var AValue: LongInt); virtual;
+  end;
+
+  TTargetKeeper = class(TKeeper)
+    procedure Keep(var AValue: LongInt); override;
+  end;
 
 var
   G, Zero: LongInt;
@@ -203,6 +213,40 @@ begin
   Check(V, 555, 12);
 end;
 
+{ an override that keeps the address of its parameter }
+procedure TKeeper.Keep(var AValue: LongInt);
+begin
+end;
+
+procedure TTargetKeeper.Keep(var AValue: LongInt);
+begin
+  Target := @AValue;
+end;
+
+procedure BumpTarget; noinline;
+begin
+  Inc(Target^);
+end;
+
+procedure VirtualThenLoop(AKeeper: TKeeper; ALast: LongInt); noinline;
+var
+  I, V, L: LongInt;
+begin
+  V := Zero;
+  L := Zero;
+  AKeeper.Keep(L);
+  L := 5;
+  for I := 1 to ALast do
+    begin
+      V := V * 10 + L;
+      BumpTarget;
+    end;
+  Check(V, 567, 13);
+end;
+
+var
+  Keeper: TTargetKeeper;
+
 begin
   ParameterThenGlobal(G);
   GlobalThenParameter(G);
@@ -215,5 +259,8 @@ begin
   ThreadvarInLoop(3);
   InlinedInLoop(3);
   LocalInLoop(3);
+  Keeper := TTargetKeeper.Create;
+  VirtualThenLoop(Keeper, 3);
+  Keeper.Free;
   WriteLn('constprop ok');
 end.
