@@ -99,5 +99,7 @@ differs from 3.2.4's at the end of the file), with `SMOKE_ERRNOSTR` for the smok
 | F37 | rejects valid code: Swap of a signed constant | all | 0046 |
 | F38 | wrong code: bitpacked all-ones store with a variable index | all | 0047 |
 | F39 | false range error: `{$R-}` Inc/Dec under CONSTPROP with -Cr | -O3 -Cr | 0048 |
+| [#77](https://github.com/frostney/fpc-toolchain/issues/77) | wrong code or a failed compile: a 64-bit product beside the 32-bit product of the same operands, on aarch64 and i386 | -O2+ | 0169 |
+| [#84](https://github.com/frostney/fpc-toolchain/issues/84) | wrong code: a constant kept after a write through another name | -O3, -O4 | 0174 |
 
 For 3.2.4 final, drop the patches the final contains (`git cherry`) and tag `3.2.4-b1`.

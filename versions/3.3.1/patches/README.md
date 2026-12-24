@@ -374,6 +374,18 @@ bound or the start value writes, as in `for I := 1 to Grow(M)`, is refused too (
 `<target>:strength` (`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm
 Linux.
 
+## Constant propagation
+
+0174 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
+is not taken and that no other routine uses. From `-O3` it also followed implementation globals, threadvars, `var`
+parameters and locals that a nested routine uses. It stops where the variable is written, but it saw neither a write
+through another name (`X := 5; G := 9; V := X + 1`, where `X` refers to `G`) nor, in a `for` loop, a write by a called
+routine, so the code went on with the constant (issue #84). 3.2.4 has the first case too; its patches/README.md lists
+it as a candidate.
+
+`tests/test/opt/tconstprop3.pp` covers it, and the smoke row `<target>:constprop` (`SMOKE_CONSTPROP`) runs the same
+checks at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
