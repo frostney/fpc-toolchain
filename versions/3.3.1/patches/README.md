@@ -456,6 +456,54 @@ Review of these found two more, at every level from `-O1` on and on every CPU:
 `tloopstore2.pp`, `tfuncretalias1.pp` and `tests/test/tmoperator14.pp` cover them. The smoke row `<target>:optvalue`
 (`SMOKE_OPTVALUE`) runs checks of all seven at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
 
+## Peephole rules and 64-bit operations that random programs found wrong
+
+The same comparison of random programs, now also with the peephole optimizer switched off, on x86_64, i386, aarch64 and
+arm. Most of the rules below are upstream's.
+
+- 0188, x86 (issue #102): a rule lets an instruction read a register, or the registers of an address, later than before.
+  The register has to stay in use up to there, or a later rule gives it another value or drops the load that fills it.
+- 0189, x86 (issue #102): two additions were merged or swapped although an `adc` or `sbb` reads the carry of the first
+  one, so the upper half of a 64-bit sum was wrong on i386. The rule for `(a + b) shr 1` had no check that the upper
+  halves are not used later.
+- 0190, x86 (issue #103): a zero or sign extension went, or the operations before it were done in the size of its source,
+  although a shift to the right, a comparison or a 64-bit read needs the bits above. A `LongWord` came back negative.
+  `movl %eax,%eax` went as well, which clears the upper half on x86_64. 3.2.4 has the case of a store that is read again.
+- 0191, x86 (issues #102 and #103): five rules did not check a later instruction, for instance a second load of the same
+  address with a store in between, `cmp %a,%a` taken for an instruction that sets `%a`, or a second `test` removed
+  although another jump reads its flags.
+- 0192, `optloadmodifystore` and x86_64 (issue #104): x86 counts a shift of 32 bits or less modulo 32, so a 64-bit shift
+  by 32 that is done in 32 bits leaves the value as it is. The narrow shift is now only used if the count is a constant
+  from 0 to 31. 3.2.4 has this too.
+- 0193 (`compiler/armgen/aoptarm.pas` and `compiler/aarch64/aoptcpu.pas`) and 0194 (`compiler/arm/aoptcpu.pas`), issue
+  #105: the same kinds of faults in the rules for AArch64 and ARM. Two stores also became one `stp` or `stm`
+  although a store between them may write the same memory, and `P[0] := A; P[-1] := B` became an `stmda` that stored
+  the two the other way round.
+- 0195, `taddnode.simplify` in `compiler/nadd.pas` (issue #106): `Int64(A) * B` keeps 32-bit operands. With `B` known to
+  be -1 it became the negation of the 32-bit `A`: a wrong value on aarch64, internal errors on i386 and arm.
+- 0196, the same function (issues #107 and #111): `0 - A` became `-A`, which has no overflow check for an unsigned `A`.
+  A sum, difference or product that constant propagation found stopped the compiler if it does not fit its type, also in
+  a branch that never runs. It is left to run time, as patch 0017 does for an overflow of 64 bits. 3.2.4 has both. A call
+  that is inlined with such constants stays an error, as upstream's `tests/test/tinlrange1.pp` wants.
+- 0197, `try_second_bit_test` in `compiler/aarch64/ncpuadd.pas` (issue #108): `(A and constant) > 0` and `<= 0` become a
+  `tst` at every level. It read the operator without looking at which side the 0 is on, so `0 > (A and 16)` was true for
+  a set bit, and took `(A and -16) > 0` as true for every `A` below 0.
+- 0198, `compiler/aarch64/cgcpu.pas` (issue #109): `not` of a `ShortInt` was done as for a byte, so `-1 - V` was 254 for
+  code that reads the register as a `SmallInt`.
+- 0199, the peephole rules of ARM, AArch64 and x86 (issue #110): six rules removed or moved an instruction by hand and
+  lost count of the registers that are allocated behind it. A later rule then took such a register for unused.
+- 0200, `compiler/ncnv.pas`, `nmat.pas` and `ninl.pas` (issue #111): a known value that does not fit the type it is
+  assigned to stopped the compiler under `{$R+}`, and so did a division by a known 0, `-Low(Int64)` under `{$Q+}`,
+  `Succ` of the last value of an enumeration and `Trunc(1e30)`. `Ln(0)` and `Sqrt(-1)` gave `-Inf` and `NaN` on x86
+  without their exception. Each raises its error now when it runs. 3.2.4 stops at a known value too.
+
+Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
+and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),
+`opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194), `opt/tconstrange1.pp` and
+`opt/tconstrange2.pp` (0200), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
+(`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
+`-O1` case of 0190 is in the row `testsize`.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

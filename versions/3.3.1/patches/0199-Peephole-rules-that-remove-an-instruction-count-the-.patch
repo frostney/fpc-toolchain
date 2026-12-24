@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:50:49 +0000
+Subject: [PATCH] Peephole: rules that remove an instruction count the
+ registers behind it
+
+Four rules of ARM and AArch64, one of AArch64 and one of x86 removed or moved
+the current instruction by hand and went on with a later one, without the
+register allocations between the two. A later rule took such a register for
+unused: "and w2,w0,#16; mov x2,x1; ldrsb w3,[x2]; ...; strb w3,[x2]" lost its
+MOV. They use RemoveCurrentP now, or update the registers in use themselves.
+"and; lsl" that becomes "lsl" keeps the source register in use until there.
+---
+ compiler/aarch64/aoptcpu.pas |  4 +---
+ compiler/armgen/aoptarm.pas  | 41 ++++++++++++------------------------
+ compiler/x86/aoptx86.pas     |  1 +
+ tests/test/opt/tpeeprand3.pp | 36 +++++++++++++++++++++++++++++++
+ 4 files changed, 51 insertions(+), 31 deletions(-)
+ create mode 100644 tests/test/opt/tpeeprand3.pp
+
+diff --git a/compiler/aarch64/aoptcpu.pas b/compiler/aarch64/aoptcpu.pas
+index 25fd162930..f385462176 100644
+--- a/compiler/aarch64/aoptcpu.pas
++++ b/compiler/aarch64/aoptcpu.pas
+@@ -1481,11 +1481,9 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+           taicpu(hp2).fileinfo:=taicpu(hp1).fileinfo;
+           asml.insertbefore(hp2, hp1);
+ 
+-          asml.remove(p);
+           asml.remove(hp1);
+-          p.free;
+           hp1.free;
+-          p:=hp2;
++          RemoveCurrentP(p,hp2);
+           DebugMsg(SPeepholeOptimization + 'CMPB.E/NE2CBNZ/CBZ done', p);
+           Result:=true;
+         end;
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 27daa89e66..d8b1c6027b 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -455,11 +455,6 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+             begin
+               { When we get here we still don't know if the registers match }
+               for I:=1 to 2 do
+-                {
+-                  If the first loop was successful p will be replaced with hp1.
+-                  The checks will still be ok, because all required information
+-                  will also be in hp1 then.
+-                }
+                 if (taicpu(hp1).ops > I) and
+                    MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[I]^.reg)
+ {$ifdef ARM}
+@@ -473,19 +468,17 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   begin
+                     DebugMsg('Peephole RedundantMovProcess done', hp1);
+                     taicpu(hp1).oper[I]^.reg := taicpu(p).oper[1]^.reg;
+-                    { hp1 reads it now instead of p }
+-                    if p<>hp1 then
+-                      AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+-                    if p<>hp1 then
+-                      begin
+-                        asml.remove(p);
+-                        p.free;
+-                        p:=hp1;
+-                        Result:=true;
+-                      end;
++                    Result:=true;
+                   end;
+ 
+-              if Result then Exit;
++              if Result then
++                begin
++                  { hp1 reads it now instead of p }
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
++                  { hp1 may be further on: the main loop counts the allocations up to it }
++                  RemoveCurrentP(p);
++                  Exit;
++                end;
+             end
+           { Change:                   Change:
+               mov     r1, r0            mov     r1, r0
+@@ -1709,10 +1702,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+               taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+               taicpu(hp1).loadconst(2,taicpu(p).oper[2]^.val);
+-              GetNextInstruction(p,hp1);
+-              asml.remove(p);
+-              p.Free;
+-              p:=hp1;
++              RemoveCurrentP(p);
+               result:=true;
+               exit;
+             end
+@@ -1733,10 +1723,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+               setsubreg(taicpu(hp1).oper[1]^.reg,getsubreg(taicpu(hp1).oper[0]^.reg));
+               taicpu(hp1).loadconst(2,taicpu(p).oper[2]^.val);
+-              GetNextInstruction(p,hp1);
+-              asml.remove(p);
+-              p.Free;
+-              p:=hp1;
++              RemoveCurrentP(p);
+               result:=true;
+               exit;
+             end
+@@ -1804,11 +1791,9 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                       not(RegModifiedBetween(taicpu(p).oper[1]^.reg, p, hp1)) then
+                 begin
+                   DebugMsg('Peephole AndLsl2Lsl done', p);
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).oper[1]^.reg:=taicpu(p).oper[1]^.reg;
+-                  GetNextInstruction(p, hp1);
+-                  asml.Remove(p);
+-                  p.free;
+-                  p:=hp1;
++                  RemoveCurrentP(p);
+                   result:=true;
+                   exit;
+                 end
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index e9ac7efcbe..4d53ed4cf2 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -6637,6 +6637,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                        AllocRegBetween(taicpu(p).oper[0]^.reg, hp1, p, TmpUsedRegs);
+                        { Make sure the pass 2 iteration continues from the
+                          correct place, right after p }
++                       UpdateUsedRegs(p_next);
+                        p:=p_next;
+ 
+                        Result:=True;
+diff --git a/tests/test/opt/tpeeprand3.pp b/tests/test/opt/tpeeprand3.pp
+new file mode 100644
+index 0000000000..4495d6c41c
+--- /dev/null
++++ b/tests/test/opt/tpeeprand3.pp
+@@ -0,0 +1,36 @@
++{ %OPT=-O3 }
++{ A peephole rule of ARM and AArch64 that removed an "and" did not count the registers that are
++  allocated behind it as used, so a later rule removed the copy of an address that was still read }
++
++{$mode objfpc}
++
++var
++  K: array[0..3] of ShortInt;
++
++function F(a: LongWord; b: ShortInt): SmallInt; noinline;
++var
++  v: SmallInt;
++begin
++  a := 16 and a;
++  K[2] := 127 xor K[2];
++  v := a;
++  b := K[1];
++  Result := b;
++end;
++
++function G(a: LongWord): LongInt; noinline;
++begin
++  a := a and 63;
++  K[3] := K[3] xor 5;
++  Result := SmallInt(a) + K[3];
++end;
++
++begin
++  K[1] := 9;
++  K[2] := 64;
++  if (F(100, 3) <> 9) or (K[1] <> 9) or (K[2] <> 63) then
++    halt(1);
++  if (G(100) <> 41) or (K[3] <> 5) then
++    halt(2);
++  WriteLn('ok');
++end.

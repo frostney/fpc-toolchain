@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:50:48 +0000
+Subject: [PATCH] AArch64: "not" of a shortint leaves a sign-extended register
+
+It was done as "eor w1,w1,#255" like for a byte. That keeps the upper bits of
+the register 0 or 1, so "not" of the shortint 1 was 254 for code that reads the
+register as a smallint. EOR stays for a byte.
+---
+ compiler/aarch64/cgcpu.pas |  3 +-
+ tests/test/tnotint1.pp     | 72 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 74 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/tnotint1.pp
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index d463e2effe..d30c8e997b 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1402,7 +1402,8 @@ implementation
+           OP_NEG,
+           OP_NOT:
+             begin
+-              if (op=OP_NOT) and (size in [OS_8,OS_S8]) then
++              { only a zero-extended value stays extended }
++              if (op=OP_NOT) and (size=OS_8) then
+                 list.concat(taicpu.op_reg_reg_const(A_EOR,dst,src,255))
+               else
+                 begin
+diff --git a/tests/test/tnotint1.pp b/tests/test/tnotint1.pp
+new file mode 100644
+index 0000000000..f796f21bbb
+--- /dev/null
++++ b/tests/test/tnotint1.pp
+@@ -0,0 +1,72 @@
++{ "not" and "-1 - x" of a value with less than 32 bits must leave a register
++  that is extended as its type says }
++{$mode objfpc}
++{$OPTIMIZATION ON}
++
++procedure Check(ok: boolean; code: longint);
++begin
++  if not ok then
++    begin
++      writeln('Failure ',code);
++      halt(1);
++    end;
++end;
++
++function NotShort(v: shortint): int64; noinline;
++begin
++  v:=not v;
++  result:=v;
++end;
++
++function MinusOneMinus(v: shortint): int64; noinline;
++begin
++  v:=-1-v;
++  result:=smallint(v);
++end;
++
++function NotShortBelow0(v: shortint): boolean; noinline;
++begin
++  v:=not v;
++  result:=v<0;
++end;
++
++function NotShortDiv(v: shortint): longint; noinline;
++begin
++  v:=not v;
++  result:=v div 2;
++end;
++
++function NotByte(v: byte): int64; noinline;
++begin
++  v:=not v;
++  result:=v;
++end;
++
++function NotSmall(v: smallint): int64; noinline;
++begin
++  v:=not v;
++  result:=v;
++end;
++
++function NotWord(v: word): int64; noinline;
++begin
++  v:=not v;
++  result:=v;
++end;
++
++begin
++  Check(NotShort(1)=-2,1);
++  Check(NotShort(-2)=1,2);
++  Check(NotShort(127)=-128,3);
++  Check(MinusOneMinus(1)=-2,4);
++  Check(MinusOneMinus(-128)=127,5);
++  Check(NotShortBelow0(1),6);
++  Check(not NotShortBelow0(-1),7);
++  Check(NotShortDiv(9)=-5,8);
++  Check(NotByte(1)=254,9);
++  Check(NotByte(255)=0,10);
++  Check(NotSmall(1)=-2,11);
++  Check(NotSmall(-32768)=32767,12);
++  Check(NotWord(1)=65534,13);
++  writeln('ok');
++end.

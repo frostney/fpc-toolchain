@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:12 +0000
+Subject: [PATCH] ARM and AArch64 peephole: extensions, shifts and stores that
+ are moved or merged
+
+- An extension, a shift or a MOV that is folded into the instruction that reads
+  it lets that one read the source register, which stays in use until there.
+- The register that was extended is read twice in "cmp x0,w0,sxtw" and
+  "add x0,x0,w0,uxtw": the other operand lost the extension.
+- "sxtb w1,w0; and w1,w1,#0xffff" is no UXTB: bits 8 to 15 come from the sign.
+- BIC and ORN invert their last operand, so a shift that belongs to the other
+  one cannot be folded, like for SUB.
+- "and r1,r0,#a; and r2,r1,#b" without a common bit set r1 instead of r2 to 0,
+  and lost the flags if the first one sets them.
+- AArch64: two stores were merged into an STP at the first one although a store
+  in between may write the same memory.
+---
+ compiler/aarch64/aoptcpu.pas | 57 +++++++++++++++++++++++------
+ compiler/armgen/aoptarm.pas  | 71 +++++++++++++++++++++++-------------
+ 2 files changed, 91 insertions(+), 37 deletions(-)
+
+diff --git a/compiler/aarch64/aoptcpu.pas b/compiler/aarch64/aoptcpu.pas
+index ecc4344cdf..25fd162930 100644
+--- a/compiler/aarch64/aoptcpu.pas
++++ b/compiler/aarch64/aoptcpu.pas
+@@ -239,11 +239,10 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+         begin
+           case p.oper[I]^.typ of
+             top_reg:
+-              Result := (p.oper[I]^.reg = reg);
++              { w0 and x0 are the same register }
++              Result := RegInOp(reg, p.oper[I]^);
+             top_ref:
+-              Result :=
+-                (p.oper[I]^.ref^.base = reg) or
+-                (p.oper[I]^.ref^.index = reg);
++              Result := RegInOp(reg, p.oper[I]^);
+             else
+               ;
+           end;
+@@ -447,8 +446,9 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+            MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[taicpu(hp1).ops-2]^) xor
+            MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[taicpu(hp1).ops-1]^)
+          ) and
+-         { for SUB, the last operand must match, there is no RSB on AArch64 }
+-         ((taicpu(hp1).opcode<>A_SUB) or
++         { for SUB, the last operand must match, there is no RSB on AArch64, and
++           BIC and ORN invert it }
++         (not(taicpu(hp1).opcode in [A_SUB,A_BIC,A_ORN]) or
+           MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[taicpu(hp1).ops-1]^)) then
+         begin
+           { for the two operand instructions, start also at the second operand as they are not always commutative
+@@ -500,12 +500,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+                 { Make sure the register used in the shifting is tracked all
+                   the way through, otherwise it may become deallocated while
+                   it's still live and cause incorrect optimisations later }
+-                if (taicpu(hp1).oper[0]^.reg <> taicpu(p).oper[1]^.reg) then
+-                  begin
+-                    TransferUsedRegs(TmpUsedRegs);
+-                    UpdateUsedRegs(TmpUsedRegs, tai(p.Next));
+-                    ALlocRegBetween(taicpu(p).oper[1]^.reg, p, hp1, TmpUsedRegs);
+-                  end;
++                AllocRegBetween(taicpu(p).oper[1]^.reg, p, hp1, UsedRegs);
+ 
+                 taicpu(hp2).fileinfo:=taicpu(hp1).fileinfo;
+                 asml.insertbefore(hp2, hp1);
+@@ -650,11 +645,17 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+        (hp1.typ=ait_instruction) and
+        (taicpu(hp1).ops=3) and
+        MatchInstruction(hp1,[A_ADD,A_SUB],[taicpu(p).condition], [PF_None,PF_S]) and
++       (taicpu(p).oper[1]^.typ=top_reg) and
++       (taicpu(hp1).oper[2]^.typ=top_reg) and
+        (getsubreg(taicpu(hp1).oper[2]^.reg)=R_SUBQ) and
+        (getsupreg(taicpu(p).oper[0]^.reg)=getsupreg(taicpu(hp1).oper[2]^.reg)) and
++       { only the last operand can be extended, so the register must not be the
++         other one as well }
++       not RegInOp(taicpu(p).oper[0]^.reg,taicpu(hp1).oper[1]^) and
+        RegEndOfLife(taicpu(hp1).oper[2]^.reg,taicpu(hp1)) then
+        begin
+          DebugMsg(SPeepholeOptimization + 'MovOp2AddUtxw 1 done', p);
++         AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+          shifterop_reset(so);
+          so.shiftmode:=SM_UXTW;
+          taicpu(hp1).ops:=4;
+@@ -896,6 +897,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+             not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+             begin
+               DebugMsg('Peephole SXTHStr2Str done', p);
++              AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+               taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+               result:=RemoveCurrentP(p);
+             end
+@@ -1170,6 +1172,31 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+       ThisRegister: TRegister;
+       OffsetVal, ValidOffset, MinOffset, MaxOffset: asizeint;
+       TargetOpcode: TAsmOp;
++
++      { True if the store s writes none of the memory next to p's that a store
++        merged with p would write }
++      function StoreIsApart(s: taicpu): Boolean;
++        var
++          Distance: asizeint;
++        begin
++          Result := False;
++          if (s.oper[1]^.typ <> top_ref) or
++            (s.oper[1]^.ref^.addressmode <> AM_OFFSET) or
++            (s.oper[1]^.ref^.base <> taicpu(p).oper[1]^.ref^.base) or
++            (s.oper[1]^.ref^.index <> taicpu(p).oper[1]^.ref^.index) or
++            (s.oper[1]^.ref^.shiftmode <> taicpu(p).oper[1]^.ref^.shiftmode) or
++            (s.oper[1]^.ref^.shiftimm <> taicpu(p).oper[1]^.ref^.shiftimm) or
++            (s.oper[1]^.ref^.symbol <> taicpu(p).oper[1]^.ref^.symbol) then
++            Exit;
++          Distance := s.oper[1]^.ref^.offset - taicpu(p).oper[1]^.ref^.offset;
++          { no store of one register writes more than 16 bytes }
++          Result := (Distance >= 2 * ValidOffset) or (Distance <= -ValidOffset - 16) or
++            { the same memory as p itself }
++            ((Distance = 0) and (s.oppostfix = PF_NONE) and
++             (getregtype(s.oper[0]^.reg) = R_INTREGISTER) and
++             (getsubreg(s.oper[0]^.reg) = getsubreg(ThisRegister)));
++        end;
++
+     begin
+       Result := False;
+       ThisRegister := taicpu(p).oper[0]^.reg;
+@@ -1308,6 +1335,12 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+                 else
+                   Break;
+ 
++                { Merging moves the later store to the first one, so it must not
++                  pass a store that may write the same memory }
++                if (TargetOpcode = A_STP) and
++                  not StoreIsApart(taicpu(hp1)) then
++                  Break;
++
+                 { Don't continue looking for LDR/STR pairs if the address register
+                   gets modified }
+                 if RegModifiedByInstruction(taicpu(p).oper[1]^.ref^.base, hp1) then
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 8bd0434b43..27daa89e66 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -270,7 +270,9 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+          not(MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg))) or
+          (MatchInstruction(hp1, [A_CMP,A_CMN], [C_None], [PF_None]) and
+          (taicpu(hp1).ops=2) and
+-         MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg))
++         MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
++         { the first operand would lose the extension }
++         not(MatchOperand(taicpu(hp1).oper[0]^, taicpu(p).oper[0]^.reg)))
+         ) and
+         RegEndofLife(taicpu(p).oper[0]^.reg,taicpu(hp1)) and
+         { reg1 must not be modified in between }
+@@ -471,6 +473,9 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   begin
+                     DebugMsg('Peephole RedundantMovProcess done', hp1);
+                     taicpu(hp1).oper[I]^.reg := taicpu(p).oper[1]^.reg;
++                    { hp1 reads it now instead of p }
++                    if p<>hp1 then
++                      AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                     if p<>hp1 then
+                       begin
+                         asml.remove(p);
+@@ -877,6 +882,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole UxtbStrb2Strb done', p);
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -896,11 +902,11 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole UxtbUxth2Uxtb done', p);
+-                  AllocRegBetween(taicpu(hp1).oper[0]^.reg,p,hp1,UsedRegs);
+-                  taicpu(p).loadReg(0,taicpu(hp1).oper[0]^.reg);
+-                  asml.remove(hp1);
+-                  hp1.free;
+-                  result:=true;
++                  { change the second instruction: reg3 may be in use in between }
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
++                  taicpu(hp1).opcode:=A_UXTB;
++                  taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
++                  result:=RemoveCurrentP(p);
+                 end
+               {
+                 change
+@@ -918,11 +924,11 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole UxtbUxtb2Uxtb done', p);
+-                  AllocRegBetween(taicpu(hp1).oper[0]^.reg,p,hp1,UsedRegs);
+-                  taicpu(p).loadReg(0,taicpu(hp1).oper[0]^.reg);
+-                  asml.remove(hp1);
+-                  hp1.free;
+-                  result:=true;
++                  { change the second instruction: reg3 may be in use in between }
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
++                  taicpu(hp1).opcode:=A_UXTB;
++                  taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
++                  result:=RemoveCurrentP(p);
+                 end
+               {
+                 change
+@@ -944,6 +950,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   DebugMsg('Peephole UxtbAndImm2Uxtb done', p);
+                   taicpu(hp1).opcode:=A_UXTB;
+                   taicpu(hp1).ops:=2;
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -991,6 +998,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole UXTHStrh2Strh done', p);
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1035,6 +1043,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   DebugMsg('Peephole UxthAndImm2Uxth done', p);
+                   taicpu(hp1).opcode:=A_UXTH;
+                   taicpu(hp1).ops:=2;
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1082,6 +1091,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole SxtbStrb2Strb done', p);
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1101,11 +1111,11 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole SxtbSxth2Sxtb done', p);
+-                  AllocRegBetween(taicpu(hp1).oper[0]^.reg,p,hp1,UsedRegs);
+-                  taicpu(p).loadReg(0,taicpu(hp1).oper[0]^.reg);
+-                  asml.remove(hp1);
+-                  hp1.free;
+-                  result:=true;
++                  { change the second instruction: reg3 may be in use in between }
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
++                  taicpu(hp1).opcode:=A_SXTB;
++                  taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
++                  result:=RemoveCurrentP(p);
+                 end
+               {
+                 change
+@@ -1123,16 +1133,16 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole SxtbSxtb2Sxtb done', p);
+-                  AllocRegBetween(taicpu(hp1).oper[0]^.reg,p,hp1,UsedRegs);
+-                  taicpu(p).loadReg(0,taicpu(hp1).oper[0]^.reg);
+-                  asml.remove(hp1);
+-                  hp1.free;
+-                  result:=true;
++                  { change the second instruction: reg3 may be in use in between }
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
++                  taicpu(hp1).opcode:=A_SXTB;
++                  taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
++                  result:=RemoveCurrentP(p);
+                 end
+               {
+                 change
+                 sxtb reg2,reg1
+-                and reg3,reg2,#0x*FF
++                and reg3,reg2,#0xFF
+                 dealloc reg2
+                 to
+                 uxtb reg3,reg1
+@@ -1140,7 +1150,8 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               else if MatchInstruction(hp1, A_AND, [C_None], [PF_None]) and
+                 (taicpu(hp1).ops=3) and
+                 (taicpu(hp1).oper[2]^.typ=top_const) and
+-                ((taicpu(hp1).oper[2]^.val and $FF)=$FF) and
++                { more bits would come from the sign }
++                (taicpu(hp1).oper[2]^.val=$FF) and
+                 MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
+                 RegEndofLife(taicpu(p).oper[0]^.reg,taicpu(hp1)) and
+                 { reg1 might not be modified in between }
+@@ -1149,6 +1160,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   DebugMsg('Peephole SxtbAndImm2Uxtb done', p);
+                   taicpu(hp1).opcode:=A_UXTB;
+                   taicpu(hp1).ops:=2;
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1198,6 +1210,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
+                 begin
+                   DebugMsg('Peephole SxthStrh2Strh done', p);
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1262,7 +1275,8 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                 MatchInstruction(hp1, A_AND, [C_None], [PF_None]) and
+                 (taicpu(hp1).ops=3) and
+                 (taicpu(hp1).oper[2]^.typ=top_const) and
+-                ((taicpu(hp1).oper[2]^.val and $FFFF)=$FFFF) and
++                { more bits would come from the sign }
++                (taicpu(hp1).oper[2]^.val=$FFFF) and
+                 MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
+                 RegEndofLife(taicpu(p).oper[0]^.reg,taicpu(hp1)) and
+                 { reg1 might not be modified in between }
+@@ -1271,6 +1285,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   DebugMsg('Peephole SxthAndImm2Uxth done', p);
+                   taicpu(hp1).opcode:=A_UXTH;
+                   taicpu(hp1).ops:=2;
++                  AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+                   taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+                   result:=RemoveCurrentP(p);
+                 end
+@@ -1379,6 +1394,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               if taicpu(p).oper[0]^.reg = taicpu(hp1).oper[0]^.reg then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'Removed duplicate load instruction (load/load -> load/nop)', hp1);
++                  AllocRegBetween(taicpu(p).oper[0]^.reg, p, hp1, UsedRegs);
+                   RemoveInstruction(hp1);
+                   Result := True;
+                   Exit;
+@@ -1452,6 +1468,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                   (taicpu(p).oppostfix=PF_None) then
+                   begin
+                     DebugMsg(SPeepholeOptimization + 'Removed redundant load instruction (store/load -> store/nop)', hp1);
++                    AllocRegBetween(SrcReg, p, hp1, UsedRegs);
+                     RemoveInstruction(hp1);
+                     Result := True;
+                     Exit;
+@@ -1575,7 +1592,8 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+             to
+             and reg3,reg1,(const1 and const2)
+           }
+-          if GetNextInstructionUsingReg(p,hp1,taicpu(p).oper[0]^.reg) and
++          if (taicpu(p).oppostfix=PF_None) and
++          GetNextInstructionUsingReg(p,hp1,taicpu(p).oper[0]^.reg) and
+           MatchInstruction(hp1, A_AND, [taicpu(p).condition], [PF_None]) and
+           RegEndOfLife(taicpu(p).oper[0]^.reg,taicpu(hp1)) and
+           MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
+@@ -1599,6 +1617,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                       taicpu(p).ops:=2;
+                       taicpu(p).loadConst(1,0);
+                       taicpu(p).oppostfix:=taicpu(hp1).oppostfix;
++                      taicpu(p).loadReg(0,taicpu(hp1).oper[0]^.reg);
+                     end
+                   else
+                     begin
+@@ -1687,6 +1706,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               DebugMsg('Peephole AndUxt2And done', p);
+               taicpu(hp1).opcode:=A_AND;
+               taicpu(hp1).ops:=3;
++              AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+               taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+               taicpu(hp1).loadconst(2,taicpu(p).oper[2]^.val);
+               GetNextInstruction(p,hp1);
+@@ -1709,6 +1729,7 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+               DebugMsg('Peephole AndSxt2And done', p);
+               taicpu(hp1).opcode:=A_AND;
+               taicpu(hp1).ops:=3;
++              AllocRegBetween(taicpu(p).oper[1]^.reg,p,hp1,UsedRegs);
+               taicpu(hp1).loadReg(1,taicpu(p).oper[1]^.reg);
+               setsubreg(taicpu(hp1).oper[1]^.reg,getsubreg(taicpu(hp1).oper[0]^.reg));
+               taicpu(hp1).loadconst(2,taicpu(p).oper[2]^.val);

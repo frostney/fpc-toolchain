@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:22:32 +0000
+Subject: [PATCH] AArch64: a comparison of "x and const" with 0 looks at the
+ side of the 0
+
+try_second_bit_test does "(x and const) > 0" and "<= 0" with a TST, which only
+tells 0 from not 0. It took the operator as it is written, also with the 0 on
+the left or with nf_swapped set, so "0 > (x and 16)" was true for a set bit. It
+also took the result for one that is never negative unless the constant is the
+sign bit alone: "(x and -16) > 0" was true for every negative x.
+---
+ compiler/aarch64/ncpuadd.pas |  34 ++++++++---
+ tests/test/tandcmp0.pp       | 112 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 138 insertions(+), 8 deletions(-)
+ create mode 100644 tests/test/tandcmp0.pp
+
+diff --git a/compiler/aarch64/ncpuadd.pas b/compiler/aarch64/ncpuadd.pas
+index fc058b8d91..d1e3a98307 100644
+--- a/compiler/aarch64/ncpuadd.pas
++++ b/compiler/aarch64/ncpuadd.pas
+@@ -341,6 +341,7 @@        taarch64addnode = class(tcgaddnode)
+       function try_arrangement(compvaln: TOrdConstNode; andn: TAddNode): Boolean;
+         var
+           ResFlags: TResFlags;
++          cmpop: TNodeType;
+           andconstn: TOrdConstNode;
+           inputn: TNode;
+         begin
+@@ -358,17 +359,34 @@        taarch64addnode = class(tcgaddnode)
+           else
+             Exit;
+ 
++          { The comparison as "(x and const) cmpop 0": the constant can be the
++            left operand, and nf_swapped says that both were swapped without
++            changing the node type }
++          cmpop:=nodetype;
++          if (nf_swapped in flags) xor (left=compvaln) then
++            case cmpop of
++              ltn:
++                cmpop:=gtn;
++              lten:
++                cmpop:=gten;
++              gtn:
++                cmpop:=ltn;
++              gten:
++                cmpop:=lten;
++              else
++                ;
++            end;
++
+           { An earlier node optimisation turns (x and const) = x into (x and const) <> 0
+             if PopCnt(const) = 1, so don't bother checking anything other than 0 }
+-          if (compvaln.value.svalue<>0) or (nodetype in [gten,ltn]) or
++          if (compvaln.value.svalue<>0) or (cmpop in [gten,ltn]) or
+             { If the condition is <= or >, the optimisation can still work as
+-              long as the bit in question isn't the sign bit }
++              long as the constant doesn't let the sign bit through }
+             (
+-              (nodetype in [gtn,lten]) and
+-              (
+-                ((inputn.location.size=OS_S64) and (andconstn.value.svalue=$8000000000000000)) or
+-                (not (inputn.location.size in [OS_64,OS_S64,OS_32]) and (longword(andconstn.value.uvalue)=$80000000))
+-              )
++              (cmpop in [gtn,lten]) and
++              is_signed(left.resultdef) and
++              is_signed(right.resultdef) and
++              (andconstn.value.svalue<0)
+             )
+             then
+             Exit;
+@@ -394,7 +412,7 @@        taarch64addnode = class(tcgaddnode)
+             end;
+ 
+           location_reset(location,LOC_FLAGS,OS_NO);
+-          if (nodetype in [equaln,lten]) then
++          if (cmpop in [equaln,lten]) then
+             { Can't be less than zero because the sign bit isn't set }
+             ResFlags:=F_EQ
+           else
+diff --git a/tests/test/tandcmp0.pp b/tests/test/tandcmp0.pp
+new file mode 100644
+index 0000000000..20f5906f8c
+--- /dev/null
++++ b/tests/test/tandcmp0.pp
+@@ -0,0 +1,112 @@
++{ "(x and const) > 0" and its kind with the 0 on either side. aarch64 tests the bits and
++  looked only at the operator, not at the side of the 0, and took a result with the sign bit
++  for one above 0 unless the constant was the sign bit alone. }
++
++{$mode objfpc}
++
++type
++  TText = string[8];
++
++var
++  Failed: Boolean = False;
++
++procedure Check(ACase, AValue: LongInt; const AText: TText; const AExpected: TText);
++begin
++  if AText <> AExpected then
++    begin
++      WriteLn('case ', ACase, ', value ', AValue, ': ', AText, ' instead of ', AExpected);
++      Failed := True;
++    end;
++end;
++
++function Digit(ABoolean: Boolean): Char;
++begin
++  if ABoolean then
++    Result := '1'
++  else
++    Result := '0';
++end;
++
++function Bit64(A: Int64): TText; noinline;
++begin
++  Result := Digit((A and 16) < 0) + Digit((A and 16) <= 0) + Digit((A and 16) > 0) + Digit((A and 16) >= 0) +
++    Digit(0 < (A and 16)) + Digit(0 <= (A and 16)) + Digit(0 > (A and 16)) + Digit(0 >= (A and 16));
++end;
++
++function Mask64(A: Int64): TText; noinline;
++begin
++  Result := Digit((A and -16) < 0) + Digit((A and -16) <= 0) + Digit((A and -16) > 0) + Digit((A and -16) >= 0) +
++    Digit(0 < (A and -16)) + Digit(0 <= (A and -16)) + Digit(0 > (A and -16)) + Digit(0 >= (A and -16));
++end;
++
++function Sign64(A: Int64): TText; noinline;
++begin
++  Result := Digit((A and Low(Int64)) < 0) + Digit((A and Low(Int64)) <= 0) + Digit((A and Low(Int64)) > 0) +
++    Digit((A and Low(Int64)) >= 0) + Digit(0 < (A and Low(Int64))) + Digit(0 <= (A and Low(Int64))) +
++    Digit(0 > (A and Low(Int64))) + Digit(0 >= (A and Low(Int64)));
++end;
++
++function Bit32(A: LongInt): TText; noinline;
++begin
++  Result := Digit((A and 16) < 0) + Digit((A and 16) <= 0) + Digit((A and 16) > 0) + Digit((A and 16) >= 0) +
++    Digit(0 < (A and 16)) + Digit(0 <= (A and 16)) + Digit(0 > (A and 16)) + Digit(0 >= (A and 16));
++end;
++
++function Mask32(A: LongInt): TText; noinline;
++begin
++  Result := Digit((A and -16) < 0) + Digit((A and -16) <= 0) + Digit((A and -16) > 0) + Digit((A and -16) >= 0) +
++    Digit(0 < (A and -16)) + Digit(0 <= (A and -16)) + Digit(0 > (A and -16)) + Digit(0 >= (A and -16));
++end;
++
++function Mask8(A: ShortInt): TText; noinline;
++begin
++  Result := Digit((A and -16) < 0) + Digit((A and -16) <= 0) + Digit((A and -16) > 0) + Digit((A and -16) >= 0) +
++    Digit(0 < (A and -16)) + Digit(0 <= (A and -16)) + Digit(0 > (A and -16)) + Digit(0 >= (A and -16));
++end;
++
++function MaskUnsigned(A: LongWord): TText; noinline;
++begin
++  Result := Digit((A and $FFFFFFF0) <= 0) + Digit((A and $FFFFFFF0) > 0) + Digit(0 < (A and $FFFFFFF0)) +
++    Digit(0 >= (A and $FFFFFFF0));
++end;
++
++function MaskQWord(A: QWord): TText; noinline;
++begin
++  Result := Digit((A and QWord(-16)) <= 0) + Digit((A and QWord(-16)) > 0) + Digit(0 < (A and QWord(-16))) +
++    Digit(0 >= (A and QWord(-16)));
++end;
++
++const
++  { of a value below 0, 0 and above 0 }
++  Below = '11000011';
++  Zero = '01010101';
++  Above = '00111100';
++
++begin
++  Check(1, 83, Bit64(83), Above);
++  Check(1, 0, Bit64(0), Zero);
++  Check(1, -83, Bit64(-83), Zero);
++  Check(2, 83, Mask64(83), Above);
++  Check(2, 0, Mask64(0), Zero);
++  Check(2, -83, Mask64(-83), Below);
++  Check(3, 83, Sign64(83), Zero);
++  Check(3, -83, Sign64(-83), Below);
++  Check(4, 83, Bit32(83), Above);
++  Check(4, 0, Bit32(0), Zero);
++  Check(4, -83, Bit32(-83), Zero);
++  Check(5, 83, Mask32(83), Above);
++  Check(5, 0, Mask32(0), Zero);
++  Check(5, -83, Mask32(-83), Below);
++  Check(6, 83, Mask8(83), Above);
++  Check(6, 0, Mask8(0), Zero);
++  Check(6, -83, Mask8(-83), Below);
++  Check(7, 83, MaskUnsigned(83), '0110');
++  Check(7, 0, MaskUnsigned(3), '1001');
++  Check(7, -83, MaskUnsigned(LongWord(-83)), '0110');
++  Check(8, 83, MaskQWord(83), '0110');
++  Check(8, 0, MaskQWord(3), '1001');
++  Check(8, -83, MaskQWord(QWord(-83)), '0110');
++  if Failed then
++    Halt(1);
++  WriteLn('ok');
++end.

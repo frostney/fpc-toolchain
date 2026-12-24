@@ -1,0 +1,639 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:50:49 +0000
+Subject: [PATCH] A known value that is not possible raises its error when it
+ runs
+
+With range checks on, "v := 300; if run then b := v" did not compile at -O3 if
+b is a byte: constant propagation put the 300 into the conversion, which then
+refused it as if it stood in the source. The code may never run, or run in a
+try block. The conversion becomes a call of fpc_rangeerror now, as an operation
+that overflows is left to the program.
+
+The same goes for a division by a value that is known to be 0, a negation that
+overflows, Succ and Pred past the last value, and Trunc of a value that is too
+large. Ln of 0 and Sqrt of a negative value compiled, but gave -Inf and NaN
+without the exception that they raise at run time.
+---
+ compiler/ncnv.pas              |  17 +++
+ compiler/ninl.pas              |  40 +++++-
+ compiler/nmat.pas              |  36 ++++-
+ tests/test/opt/tconstrange1.pp | 160 ++++++++++++++++++++++
+ tests/test/opt/tconstrange2.pp | 238 +++++++++++++++++++++++++++++++++
+ 5 files changed, 487 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/tconstrange1.pp
+ create mode 100644 tests/test/opt/tconstrange2.pp
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 11761717b5..ad45193a6d 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3734,6 +3734,7 @@                               tprocdef(pd).struct:=class_tobject;
+ 
+     function ttypeconvnode.simplify(forinline : boolean): tnode;
+       var
++        statements: tstatementnode;
+         hp: tnode;
+         v: Tconstexprint;
+         f: bestreal;
+@@ -3868,6 +3869,22 @@                               tprocdef(pd).struct:=class_tobject;
+               else if is_ordinal(resultdef) and
+                       not(convtype=tc_char_2_char) then
+                 begin
++                   { a value that constant propagation found and that does not fit
++                     raises its error at run time: the code may never run }
++                   if forinline and
++                      not simplifying_inlined_call and
++                      is_integer(resultdef) and
++                      is_integer(left.resultdef) and
++                      (cs_check_range in localswitches) and
++                      ([nf_explicit,nf_absolute,nf_internal,nf_generic_para] * flags = []) and
++                      ((tordconstnode(left).value<torddef(resultdef).low) or
++                       (tordconstnode(left).value>torddef(resultdef).high)) then
++                     begin
++                       result:=internalstatements(statements);
++                       addstatement(statements,ccallnode.createintern('fpc_rangeerror',nil));
++                       addstatement(statements,cordconstnode.create(torddef(resultdef).low,resultdef,false));
++                       exit;
++                     end;
+                    { replace the resultdef and recheck the range }
+                    if ([nf_explicit,nf_absolute, nf_internal] * flags <> []) then
+                      include(left.flags, nf_explicit)
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 3d10f7d799..169e473d67 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -2173,9 +2173,19 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+         end;
+ 
+ 
++      { a value that constant propagation found: an operation that cannot be done
++        with it raises its error at run time, because the code may never run }
++      function valuepropagated : boolean;
++        begin
++          result:=forinline and not simplifying_inlined_call;
++        end;
++
++
+       function handle_ln_const(r : bestreal) : tnode;
+         begin
+-          if r<=0.0 then
++          if (r<=0.0) and valuepropagated then
++            result:=nil
++          else if r<=0.0 then
+             if floating_point_range_check_error then
+                begin
+                  result:=crealconstnode.create(0,pbestrealtype^);
+@@ -2195,7 +2205,9 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+ 
+       function handle_sqrt_const(r : bestreal) : tnode;
+         begin
+-          if r<0.0 then
++          if (r<0.0) and valuepropagated then
++            result:=nil
++          else if r<0.0 then
+             if floating_point_range_check_error then
+                begin
+                  result:=crealconstnode.create(0,constrealdef);
+@@ -2440,7 +2452,8 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+ 
+       var
+         hp,hp2    : tnode;
+-        vl,vl2    : TConstExprInt;
++        vl,vl2,
++        lv,hv     : TConstExprInt;
+         vr        : bestreal;
+         helperres : Boolean;
+ 
+@@ -2735,6 +2748,14 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+                           vl:=tordconstnode(left).value+1
+                         else
+                           vl:=tordconstnode(left).value-1;
++                        if valuepropagated and
++                           (not is_integer(left.resultdef) or
++                            (cs_check_range in localswitches)) then
++                          begin
++                            getrange(left.resultdef,lv,hv);
++                            if (vl<lv) or (vl>hv) then
++                              exit;
++                          end;
+                         if is_integer(left.resultdef) then
+                           { the type of the original integer constant is irrelevant,
+                             it should be automatically adapted to the new value
+@@ -2834,6 +2855,12 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+                     begin
+                       result:=crealconstnode.create(exp(getconstrealvalue),pbestrealtype^);
+                       if (trealconstnode(result).value_real=MathInf.Value) and
++                         valuepropagated then
++                        begin
++                          result.free;
++                          result:=nil;
++                        end
++                      else if (trealconstnode(result).value_real=MathInf.Value) and
+                          floating_point_range_check_error then
+                         begin
+                           result:=crealconstnode.create(0,pbestrealtype^);
+@@ -2848,6 +2875,8 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+                       vr:=getconstrealvalue;
+                       if (vr>=9223372036854775807.99) or (vr<=-9223372036854775808.0) then
+                         begin
++                          if valuepropagated then
++                            exit;
+                           message3(type_e_range_check_error_bounds,realtostr(vr),'-9223372036854775808.0','9223372036854775807.99..');
+                           result:=cordconstnode.create(1,s64inttype,false)
+                         end
+@@ -2925,6 +2954,11 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+                 begin
+                   if left.nodetype=ordconstn then
+                     begin
++                      if valuepropagated and
++                         (cs_check_overflow in localswitches) and
++                         (tordconstnode(left).value<0) and
++                         (tordconstnode(left).value=torddef(resultdef).low) then
++                        exit;
+                       if tordconstnode(left).value<0 then
+                         result:=cordconstnode.create((-tordconstnode(left).value),resultdef,false)
+                       else
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 1155b9d49a..ebef0ffd26 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -148,6 +148,7 @@ implementation
+       var
+         rv,lv : tconstexprint;
+         hp: tnode;
++        statements : tstatementnode;
+ 
+       function ConstDivProductFits: boolean;
+         var
+@@ -178,6 +179,19 @@ implementation
+                 end;
+                 exit;
+               end;
++            { a divisor that constant propagation found raises its error at run
++              time: the code may never run }
++            if forinline and
++               not simplifying_inlined_call and
++               ((rv=0) or ((rv<0) and (mdnf_isomod in moddivnodeflags))) then
++              begin
++                result:=internalstatements(statements);
++                addstatement(statements,left);
++                left:=nil;
++                addstatement(statements,ccallnode.createintern('fpc_divbyzero',nil));
++                addstatement(statements,cordconstnode.create(0,resultdef,false));
++                exit;
++              end;
+             if rv = 0 then
+               begin
+                 { if the node is derived from a generic const parameter
+@@ -194,6 +208,7 @@ implementation
+                (nodetype=divn) then
+               begin
+                 result:=cunaryminusnode.create(left);
++                result.localswitches:=localswitches;
+                 left:=nil;
+                 exit;
+               end;
+@@ -1037,12 +1052,31 @@ implementation
+ 
+ 
+     function tunaryminusnode.simplify(forinline : boolean):tnode;
++      var
++        v : tconstexprint;
++        statements : tstatementnode;
+       begin
+         result:=nil;
+         { constant folding }
+         if is_constintnode(left) then
+           begin
+-             result:=create_simplified_ord_const(-tordconstnode(left).value,resultdef,forinline,cs_check_overflow in localswitches);
++             v:=-tordconstnode(left).value;
++             { if constant propagation found the value, a result that does not fit
++               raises its error at run time: the code may never run }
++             if forinline and
++                not simplifying_inlined_call and
++                (cs_check_overflow in localswitches) and
++                is_integer(resultdef) and
++                (v.overflow or
++                 (v<torddef(resultdef).low) or
++                 (v>torddef(resultdef).high)) then
++               begin
++                 result:=internalstatements(statements);
++                 addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
++                 addstatement(statements,cordconstnode.create(torddef(resultdef).low,resultdef,false));
++                 exit;
++               end;
++             result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
+              exit;
+           end;
+         if is_constrealnode(left) then
+diff --git a/tests/test/opt/tconstrange1.pp b/tests/test/opt/tconstrange1.pp
+new file mode 100644
+index 0000000000..129d7f231a
+--- /dev/null
++++ b/tests/test/opt/tconstrange1.pp
+@@ -0,0 +1,160 @@
++{ %OPT=-O3 }
++{ A value that constant propagation found and that does not fit the variable it is assigned to
++  stopped the compiler with a range check error, also in a branch that never runs. The program
++  raises the error, if it gets there. }
++
++{$mode objfpc}
++{$R+}{$Q-}
++
++uses
++  SysUtils;
++
++type
++  TSmallRange = 1..10;
++
++function ToByte(Run: Boolean): Byte; noinline;
++var
++  V: LongInt;
++begin
++  Result := 7;
++  V := 300;
++  if Run then
++    Result := V;
++end;
++
++function ToLongWord(Run: Boolean): LongWord; noinline;
++var
++  V: Int64;
++begin
++  Result := 7;
++  V := -3;
++  if Run then
++    Result := V;
++end;
++
++function ToLongInt(Run: Boolean): LongInt; noinline;
++var
++  V: Int64;
++begin
++  Result := 7;
++  V := $123456789A;
++  if Run then
++    Result := V;
++end;
++
++function ToSubrange(Run: Boolean): TSmallRange; noinline;
++var
++  V: LongInt;
++begin
++  Result := 7;
++  V := 11;
++  if Run then
++    Result := V;
++end;
++
++function ToQWord(Run: Boolean): Int64; noinline;
++var
++  V: Int64;
++  Q: QWord;
++begin
++  Q := 7;
++  V := -1;
++  if Run then
++    Q := V;
++  Result := Q;
++end;
++
++function ToInt64(Run: Boolean): Int64; noinline;
++var
++  V: QWord;
++begin
++  Result := 7;
++  V := High(QWord);
++  if Run then
++    Result := V;
++end;
++
++function ToShortInt(Run: Boolean): ShortInt; noinline;
++var
++  V: Word;
++begin
++  Result := 7;
++  V := 200;
++  if Run then
++    Result := V;
++end;
++
++function ToSmallInt(Run: Boolean): SmallInt; noinline;
++var
++  V: LongWord;
++begin
++  Result := 7;
++  V := 40000;
++  if Run then
++    Result := V;
++end;
++
++function Difference(Run: Boolean): LongWord; noinline;
++var
++  A, B: LongWord;
++begin
++  Result := 7;
++  A := 0;
++  B := 3;
++  if Run then
++    Result := A - B;
++end;
++
++function Sum(Run: Boolean): Byte; noinline;
++var
++  A, B: Byte;
++begin
++  Result := 7;
++  A := 200;
++  B := 100;
++  if Run then
++    Result := A + B;
++end;
++
++function Call(Number: LongInt; Run: Boolean): Int64;
++begin
++  case Number of
++    1: Result := ToByte(Run);
++    2: Result := ToLongWord(Run);
++    3: Result := ToLongInt(Run);
++    4: Result := ToSubrange(Run);
++    5: Result := ToQWord(Run);
++    6: Result := ToInt64(Run);
++    7: Result := ToShortInt(Run);
++    8: Result := ToSmallInt(Run);
++    9: Result := Difference(Run);
++    10: Result := Sum(Run);
++  end;
++end;
++
++var
++  I: LongInt;
++  Raised: Boolean;
++
++begin
++  for I := 1 to 10 do
++    begin
++      if Call(I, False) <> 7 then
++        begin
++          WriteLn('case ', I, ': not 7');
++          Halt(1);
++        end;
++      Raised := False;
++      try
++        Call(I, True);
++      except
++        on ERangeError do
++          Raised := True;
++      end;
++      if not Raised then
++        begin
++          WriteLn('case ', I, ': no range error');
++          Halt(2);
++        end;
++    end;
++end.
+diff --git a/tests/test/opt/tconstrange2.pp b/tests/test/opt/tconstrange2.pp
+new file mode 100644
+index 0000000000..2ebbc0d32e
+--- /dev/null
++++ b/tests/test/opt/tconstrange2.pp
+@@ -0,0 +1,238 @@
++{ %OPT=-O3 }
++{ An operation that cannot be done with values that constant propagation found stopped the
++  compiler, also in a branch that never runs, or lost its error. The program raises the error,
++  if it gets there. }
++
++{$mode objfpc}
++{$R+}{$Q+}
++
++uses
++  SysUtils;
++
++type
++  TColor = (Red, Green, Blue);
++
++function Quotient(Run: Boolean; X: LongInt): LongInt; noinline;
++var
++  D: LongInt;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := X div D;
++end;
++
++function Quotient64(Run: Boolean; X: Int64): Int64; noinline;
++var
++  D: Int64;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := X div D;
++end;
++
++function KnownQuotient(Run: Boolean): LongInt; noinline;
++var
++  A, D: LongInt;
++begin
++  Result := 7;
++  A := 5;
++  D := 0;
++  if Run then
++    Result := A div D;
++end;
++
++function Remainder(Run: Boolean; X: LongWord): LongWord; noinline;
++var
++  D: LongWord;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := X mod D;
++end;
++
++function Remainder64(Run: Boolean; X: QWord): QWord; noinline;
++var
++  D: QWord;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := X mod D;
++end;
++
++var
++  Calls: LongInt;
++
++function Count: LongInt; noinline;
++begin
++  Inc(Calls);
++  Result := Calls;
++end;
++
++function QuotientOfCall(Run: Boolean): LongInt; noinline;
++var
++  D: LongInt;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := Count div D;
++end;
++
++function Negation(Run: Boolean): Int64; noinline;
++var
++  A: Int64;
++begin
++  Result := 7;
++  A := Low(Int64);
++  if Run then
++    Result := -A;
++end;
++
++function FromZero(Run: Boolean): Int64; noinline;
++var
++  A: Int64;
++begin
++  Result := 7;
++  A := Low(Int64);
++  if Run then
++    Result := 0 - A;
++end;
++
++function Next(Run: Boolean): TColor; noinline;
++var
++  C: TColor;
++begin
++  Result := Red;
++  C := Blue;
++  if Run then
++    Result := Succ(C);
++end;
++
++function Logarithm(Run: Boolean): Double; noinline;
++var
++  D: Double;
++begin
++  Result := 7;
++  D := 0;
++  if Run then
++    Result := Ln(D);
++end;
++
++function Root(Run: Boolean): Double; noinline;
++var
++  D: Double;
++begin
++  Result := 7;
++  D := -1;
++  if Run then
++    Result := Sqrt(D);
++end;
++
++function Power(Run: Boolean): Double; noinline;
++var
++  D: Double;
++begin
++  Result := 7;
++  D := 1e5;
++  if Run then
++    Result := Exp(D);
++end;
++
++function Whole(Run: Boolean): Int64; noinline;
++var
++  D: Double;
++begin
++  Result := 7;
++  D := 1e30;
++  if Run then
++    Result := Trunc(D);
++end;
++
++type
++  TOperation = (oQuotient, oQuotient64, oKnownQuotient, oRemainder, oRemainder64, oQuotientOfCall,
++    oNegation, oFromZero, oNext);
++
++function DoIt(Op: TOperation; Run: Boolean): Int64;
++begin
++  case Op of
++    oQuotient: Result := Quotient(Run, 5);
++    oQuotient64: Result := Quotient64(Run, 5);
++    oKnownQuotient: Result := KnownQuotient(Run);
++    oRemainder: Result := Remainder(Run, 5);
++    oRemainder64: Result := Remainder64(Run, 5);
++    oQuotientOfCall: Result := QuotientOfCall(Run);
++    oNegation: Result := Negation(Run);
++    oFromZero: Result := FromZero(Run);
++    oNext: Result := 7 + Ord(Next(Run));
++  end;
++end;
++
++var
++  Op: TOperation;
++  Raised: string;
++begin
++  for Op := Low(TOperation) to High(TOperation) do
++    begin
++      if DoIt(Op, False) <> 7 then
++        begin
++          WriteLn('wrong value: ', Op);
++          Halt(1);
++        end;
++      Raised := '';
++      try
++        DoIt(Op, True);
++      except
++        on E: EDivByZero do
++          Raised := 'zero';
++        on E: EIntError do
++          Raised := 'integer';
++      end;
++      if (Op <= oQuotientOfCall) and (Raised <> 'zero') then
++        begin
++          WriteLn('no division error: ', Op, ' ', Raised);
++          Halt(2);
++        end;
++      if (Op > oQuotientOfCall) and (Raised <> 'integer') then
++        begin
++          WriteLn('no error: ', Op, ' ', Raised);
++          Halt(3);
++        end;
++    end;
++  if Calls <> 1 then
++    begin
++      WriteLn('calls: ', Calls);
++      Halt(4);
++    end;
++{$if defined(CPUX86_64) or defined(CPUI386)}
++  { these compiled, but gave -Inf and NaN without an exception }
++  Raised := '';
++  try
++    Logarithm(True);
++  except
++    on E: EMathError do
++      Raised := Raised + 'ln';
++  end;
++  try
++    Root(True);
++  except
++    on E: EMathError do
++      Raised := Raised + 'sqrt';
++  end;
++  if Raised <> 'lnsqrt' then
++    begin
++      WriteLn('no floating point error: ', Raised);
++      Halt(6);
++    end;
++{$endif}
++  { what a floating point error does depends on the CPU }
++  if (Logarithm(False) <> 7) or (Root(False) <> 7) or (Power(False) <> 7) or (Whole(False) <> 7) then
++    begin
++      WriteLn('wrong floating point value');
++      Halt(5);
++    end;
++  WriteLn('ok');
++end.

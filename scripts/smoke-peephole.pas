@@ -1,0 +1,419 @@
+{ %OPT=-O3 }
+{ smoke-peephole.pas: the smoke row <target>:peephole (SMOKE_PEEPHOLE in toolchain.conf), compiled with the options
+  of its first line. The peephole optimizers changed an instruction although a later one read its register, its flags or
+  the extension it made (checks 1, 2, 5, 7 to 10, 33 and 34 on x86, patches 0188, 0190 and 0191, issues 102 and 103;
+  checks 10, 13 to 23, 29, 35, 37 and 38 on AArch64 and ARM, patches 0193 and 0194, issue 105; checks 30 and 31 on
+  AArch64, patch 0199, issue 110), or although an adc read its carry (checks 3 and 4 on i386, patch 0189, issue 102). A
+  64-bit shift by 32 was done in 32 bits (checks 11 and 12 on x86, patch 0192, issue 104). A 64-bit product by -1 was a
+  32-bit negation, or an internal error (checks 24 and 25, patch 0195, issue 106), and "0 - A" of a QWord had no
+  overflow check (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always
+  on the right and the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as
+  for a byte (check 6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the
+  compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). Prints "peephole
+  ok". }
+{$mode objfpc}{$R-}{$Q-}
+program peephole;
+
+uses
+  SysUtils;
+
+type
+  PInt64 = ^Int64;
+  PLongInt = ^LongInt;
+  PLongWord = ^LongWord;
+  PShortInt = ^ShortInt;
+  PSmallInt = ^SmallInt;
+  PWord = ^Word;
+
+var
+  Doubled, Total: Int64;
+  High32: LongWord;
+  Count: Word;
+  Flags: SmallInt;
+  Bytes: array[0..3] of ShortInt;
+  Words: array[0..3] of Word;
+  Small: array[0..3] of SmallInt;
+  Longs: array[0..3] of LongInt;
+  Cards: array[0..3] of LongWord;
+  Wide: array[0..3] of Int64;
+  Failures: Integer;
+
+procedure Check(AActual, AExpected: Int64; ACode: Integer);
+begin
+  if AActual <> AExpected then
+    begin
+      WriteLn('peephole FAIL: ', ACode, ', got ', AActual, ', expected ', AExpected);
+      Inc(Failures);
+    end;
+end;
+
+procedure LoadedAgain(A: LongInt; P: PWord); noinline;
+var
+  T: Int64;
+begin
+  T := 1;
+  Flags := 1;
+  A := Flags;
+  A := Flags;
+  Dec(Count, T);
+  Wide[A and 3] := 1;
+  P^ := T;
+end;
+
+procedure RepeatedOr(P: PWord; Q: PInt64); noinline;
+var
+  T: Byte;
+  I: LongInt;
+begin
+  T := 1;
+  for I := 2 to 4 do
+    begin
+      T := T or Flags or P^;
+      Q^ := Byte(T shl 6);
+    end;
+end;
+
+function Low32(A: Int64; B: LongWord): LongWord; noinline;
+var
+  Q: Int64;
+begin
+  Q := A + 1;
+  Result := LongWord(Q) + B;
+  High32 := Q shr 32;
+end;
+
+function LowWord(P: PWord): LongInt; noinline;
+var
+  B: SmallInt;
+begin
+  B := -1;
+  P^ := 1;
+  Result := Word(B);
+end;
+
+function NotShort(V: ShortInt): Int64; noinline;
+begin
+  V := -1 - V;
+  Result := SmallInt(V);
+end;
+
+function StoreAndLoad(A: Int64; P: PLongWord): Int64; noinline;
+begin
+  P^ := A - 15;
+  Result := P^;
+end;
+
+function ShiftedByte(A: ShortInt): LongWord; noinline;
+var
+  U: Byte;
+begin
+  U := A;
+  U := (U shl 6) shr 2;
+  Result := U;
+end;
+
+function Twice(B: LongWord): LongWord; noinline;
+var
+  U: LongWord;
+begin
+  U := B shl 3;
+  Result := U + U;
+end;
+
+function XorSelf(A: QWord; B: Byte; P: PLongInt): LongWord; noinline;
+var
+  T: Int64;
+  U: ShortInt;
+begin
+  T := 1;
+  U := B - 31;
+  P^ := 1;
+  Longs[A and 3] := T;
+  Result := B xor U;
+end;
+
+procedure HighLong(var A: LongWord); noinline;
+begin
+  A := LongWord(QWord(A) shr 32);
+end;
+
+procedure HighByte(var A: Byte); noinline;
+begin
+  A := Byte(QWord(A) shr 32);
+end;
+
+function MaskSign(B: ShortInt): LongInt; noinline;
+begin
+  Result := 65535 and B;
+end;
+
+function Above(B: LongInt): LongInt; noinline;
+begin
+  Result := Ord(B > Int64(B));
+end;
+
+function DoubleWord(D: Word): Int64; noinline;
+begin
+  Result := D + D;
+end;
+
+function DoubleLong(A: LongWord): Int64; noinline;
+var
+  T: LongWord;
+begin
+  T := A;
+  Doubled := T + T;
+  Result := A;
+end;
+
+procedure SumOfBytes(A: Byte; B: ShortInt; Q: PWord); noinline;
+begin
+  Words[A and 3] := (A + A) + (B + Q^);
+end;
+
+procedure StoreThree(A: LongWord; P, Q: PLongWord); noinline;
+begin
+  Q[1] := 1;
+  P^ := 1;
+  Q^ := A;
+end;
+
+procedure DropBits(Q: PSmallInt); noinline;
+begin
+  Q[1] := (Count shr 6) shl 3;
+end;
+
+procedure SumOfSquares(A: LongInt; Q: PLongInt); noinline;
+var
+  V: LongInt;
+begin
+  V := A;
+  Longs[1] := (A * V) + (A * V);
+  Inc(Q^, V);
+end;
+
+function HighOfWord(A: LongInt; B: SmallInt; C: LongWord; D: Int64; P: PShortInt): ShortInt; noinline;
+begin
+  D := High32;
+  P^ := QWord(B shr 5) shr 32;
+  Result := 1;
+end;
+
+function LoadTwice(A: SmallInt; Q: PWord): ShortInt; noinline;
+begin
+  Q^ := 1;
+  A := Q[1];
+  A := Q[1];
+  Result := A shr 5;
+end;
+
+function Negate(A: LongInt): Int64; noinline;
+var
+  B: LongInt;
+begin
+  B := -1;
+  Result := Int64(A) * B;
+end;
+
+function BitBelowZero(A: LongInt): LongInt; noinline;
+begin
+  Result := Ord(0 > (A and 16));
+end;
+
+function MaskAboveZero(A: LongInt): LongInt; noinline;
+begin
+  Result := Ord((A and -16) > 0);
+end;
+
+function LoadStored(A, B, C, D: Int64; P, Q: PInt64): Int64; noinline;
+var
+  T, U, V: Int64;
+  I: LongInt;
+begin
+  T := 1;
+  U := 1;
+  V := 1;
+  Q^ := 1;
+  Total := 1;
+  B := (U + V) - (V * T);
+  P^ := B;
+  Wide[1] := T + Total;
+  Inc(Q[1], U);
+  Inc(V, D);
+  V := T;
+  C := 1;
+  Result := B * (128 + P^);
+end;
+
+function MaskAndLoad(A: LongWord; B: ShortInt): SmallInt; noinline;
+var
+  V: SmallInt;
+begin
+  A := 16 and A;
+  Bytes[2] := 127 xor Bytes[2];
+  V := A;
+  B := Bytes[1];
+  Result := B;
+end;
+
+function HighOrLow(A, B: LongWord; P, Q: PLongWord): LongWord; noinline;
+var
+  T, U, V: LongWord;
+begin
+  U := 1;
+  Q[1] := Ord(U > Q[1]) - P^;
+  V := 1;
+  Result := (QWord(Q[1]) shr 32) or (65535 xor Q[1]);
+end;
+
+procedure InRange(B: QWord; Q: PInt64); noinline;
+var
+  T: QWord;
+begin
+  T := B;
+  if T < 63 then
+    Q^ := Ord(5 < Int64(T));
+end;
+
+function ZeroProduct(A: LongInt; P, Q: PLongInt): LongInt; noinline;
+var
+  T, U, W: LongInt;
+begin
+  W := 0;
+  T := P^;
+  U := W + (W * Q[1]);
+  Result := T * U;
+end;
+
+{$push}{$Q+}
+function NegateChecked(A: QWord): QWord; noinline;
+begin
+  Result := QWord(0) - A;
+end;
+
+function NotRun(Run: Boolean): QWord; noinline;
+var
+  T, A: QWord;
+begin
+  Result := 7;
+  T := 0;
+  A := 3;
+  if Run then
+    Result := T - A;
+end;
+{$pop}
+
+{$push}{$R+}
+function NotStored(Run: Boolean): Byte; noinline;
+var
+  T: LongInt;
+begin
+  Result := 7;
+  T := 300;
+  if Run then
+    Result := T;
+end;
+
+procedure StoreDown(P: PLongInt; A, B: LongInt); noinline;
+begin
+  P[0] := A;
+  P[-1] := B;
+end;
+
+function NotDivided(Run: Boolean; X: LongInt): LongInt; noinline;
+var
+  D: LongInt;
+begin
+  Result := 7;
+  D := 0;
+  if Run then
+    Result := X div D;
+end;
+{$pop}
+
+var
+  B: Byte;
+  L: LongWord;
+  P: ShortInt;
+  Raised: Boolean;
+  W: Word;
+
+begin
+  Count := 40;
+  LoadedAgain(100, @W);
+  Check(Wide[1] + W, 2, 1);
+  Flags := 84;
+  W := 110;
+  RepeatedOr(@W, @Total);
+  Check(Total, 192, 2);
+  Check(Low32($1FFFFFFFF, 3), 3, 3);
+  Check(High32, 2, 4);
+  Check(LowWord(@W), 65535, 5);
+  Check(NotShort(1), -2, 6);
+  Check(StoreAndLoad(0, @L), 4294967281, 7);
+  Check(ShiftedByte(30), 224, 8);
+  Check(Twice(3), 48, 9);
+  Check(XorSelf(100, 30, @Longs[2]), 4294967265, 10);
+  L := 217;
+  HighLong(L);
+  Check(L, 0, 11);
+  B := 217;
+  HighByte(B);
+  Check(B, 0, 12);
+  Check(MaskSign(-8), 65528, 13);
+  Check(Above(3), 0, 14);
+  Check(DoubleWord(3), 6, 15);
+  Check(DoubleLong(3), 3, 16);
+  Check(Doubled, 6, 17);
+  Words[1] := 31;
+  SumOfBytes(3, 100, @Words[1]);
+  Check(Words[3], 137, 18);
+  StoreThree(0, @Cards[1], @Cards[1]);
+  Check(Cards[1], 0, 19);
+  Count := 114;
+  DropBits(@Small[1]);
+  Check(Small[2], 8, 20);
+  SumOfSquares(30, @Longs[1]);
+  Check(Longs[1], 1830, 21);
+  P := 5;
+  High32 := 91;
+  HighOfWord(0, 0, 100, 3, @P);
+  Check(P, 0, 22);
+  Words[2] := 57;
+  Check(LoadTwice(0, @Words[1]), 1, 23);
+  Check(Negate(Low(LongInt)), 2147483648, 24);
+  Check(Negate(5), -5, 25);
+  Raised := False;
+  try
+    NegateChecked(3);
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  Check(Ord(Raised), 1, 26);
+  Check(BitBelowZero(16), 0, 27);
+  Check(MaskAboveZero(-83), 0, 28);
+  Check(LoadStored(7, 100, 100, 7, @Wide[3], @Wide[1]), 129, 29);
+  Bytes[1] := 9;
+  Bytes[2] := 64;
+  Check(MaskAndLoad(100, 3), 9, 30);
+  Check(Bytes[2], 63, 31);
+  Check(NotRun(False), 7, 32);
+  Cards[1] := 12;
+  Cards[2] := 9;
+  Check(HighOrLow(100, 0, @Cards[1], @Cards[1]), 4294901771, 33);
+  Total := 9;
+  InRange(7, @Total);
+  Check(Total, 1, 34);
+  Longs[1] := 31;
+  Longs[2] := 105;
+  Check(ZeroProduct(100, @Longs[1], @Longs[1]), 0, 35);
+  Check(NotStored(False), 7, 36);
+  StoreDown(@Longs[2], 11, 22);
+  Check(Longs[1], 22, 37);
+  Check(Longs[2], 11, 38);
+  Check(NotDivided(False, 5), 7, 39);
+  if Failures > 0 then
+    Halt(1);
+  WriteLn('peephole ok');
+end.

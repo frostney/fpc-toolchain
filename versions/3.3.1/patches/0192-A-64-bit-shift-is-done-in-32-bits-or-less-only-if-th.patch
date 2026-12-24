@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 05:07:12 +0000
+Subject: [PATCH] A 64-bit shift is done in 32 bits or less only if the count
+ fits
+
+"b := byte(qword(b) shr 32)" became a shift of b itself, in
+optloadmodifystore, and "l := longword(qword(l) shr 32)" a 32-bit shift in the
+x86_64 peephole rule MovOpMov2Op, to the left too. A shift of 32 bits or less
+counts modulo 32, so the value stayed as it was instead of becoming 0. It is
+done now if the count is a constant from 0 to 31. An arithmetic shift to the
+right also needs the size of the value that is stored.
+---
+ compiler/optloadmodifystore.pas |  7 ++++
+ compiler/x86/aoptx86.pas        | 27 ++++++++++++++-
+ tests/test/opt/tshift32low1.pp  | 59 +++++++++++++++++++++++++++++++++
+ 3 files changed, 92 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tshift32low1.pp
+
+diff --git a/compiler/optloadmodifystore.pas b/compiler/optloadmodifystore.pas
+index e8ac518bfe..8c75b9755c 100644
+--- a/compiler/optloadmodifystore.pas
++++ b/compiler/optloadmodifystore.pas
+@@ -411,6 +411,13 @@
+                ((ttypeconvnode(right).left.nodetype=shln) or
+                 not(is_signed(left.resultdef)) or
+                 (left.resultdef.size=tshlshrnode(ttypeconvnode(right).left).left.resultdef.size)) and
++               { a 64 bit shift counts up to 63, a shift of i itself, when i is narrower,
++                 only up to 31: a shift of 32 or more would leave i as it is }
++               ((left.resultdef.size=tshlshrnode(ttypeconvnode(right).left).left.resultdef.size) or
++                not(is_64bitint(tshlshrnode(ttypeconvnode(right).left).left.resultdef)) or
++                (is_constintnode(tshlshrnode(ttypeconvnode(right).left).right) and
++                 (tordconstnode(tshlshrnode(ttypeconvnode(right).left).right).value>=0) and
++                 (tordconstnode(tshlshrnode(ttypeconvnode(right).left).right).value<=31))) and
+                ((localswitches*[cs_check_overflow,cs_check_range])=[]) and
+                ((right.localswitches*[cs_check_overflow,cs_check_range])=[]) and
+                valid_for_var(ttypeconvnode(tshlshrnode(ttypeconvnode(right).left).left).left,false) and
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 2ff5404113..e9ac7efcbe 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -183,6 +183,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+         class function IsExitCode(p : tai) : boolean; static;
+         class function isFoldableArithOp(hp1 : taicpu; reg : tregister) : boolean; static;
+         class procedure ChangeArithmeticOpSize(const p: taicpu; const NewSize: topsize); static;
++        class function ShiftCountFits(const p: taicpu; const NewSize: topsize): Boolean; static;
+         class function IsShrMovZFoldable(shr_size, movz_size: topsize; Shift: TCGInt): Boolean; static;
+         procedure RemoveLastDeallocForFuncRes(p : tai);
+ 
+@@ -2432,6 +2433,23 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++    { True if p is not a left or right shift, or if it can also shift an operand
++      of NewSize by its count: a 64-bit shift counts up to 63, a narrower one only
++      up to 31, so it would shift by 0 where the 64-bit one shifts by 32 }
++    class function TX86AsmOptimizer.ShiftCountFits(const p: taicpu; const NewSize: topsize): Boolean;
++      begin
++        Result := ((p.opcode <> A_SHL) and (p.opcode <> A_SHR) and (p.opcode <> A_SAR))
++{$ifdef x86_64}
++          or (p.opsize <> S_Q) or (NewSize = S_Q) or
++          ((p.ops = 2) and (p.oper[0]^.typ = top_const) and
++           (p.oper[0]^.val >= 0) and (p.oper[0]^.val <= 31))
++{$else x86_64}
++          or True
++{$endif x86_64}
++          ;
++      end;
++
++
+     class function TX86AsmOptimizer.isFoldableArithOp(hp1: taicpu; reg: tregister): boolean;
+       begin
+         isFoldableArithOp := False;
+@@ -6032,7 +6050,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+           ) then
+           begin
+             if OpsEqual(taicpu(hp2).oper[1]^, taicpu(p).oper[0]^) and
+-              (taicpu(hp2).oper[0]^.typ=top_reg) then
++              (taicpu(hp2).oper[0]^.typ=top_reg) and
++              { a right shift brings in the bits above the size that is stored:
++                they are only the same if they come from the same operand (or are
++                zero: movl clears the upper half of the register) }
++              ((taicpu(hp1).opcode<>A_SHR) and (taicpu(hp1).opcode<>A_SAR) or
++               (taicpu(p).opsize=taicpu(hp2).opsize)) and
++              ((taicpu(hp1).opcode<>A_SAR) or (taicpu(hp1).opsize=taicpu(hp2).opsize)) and
++              ShiftCountFits(taicpu(hp1),taicpu(hp2).opsize) then
+               { change   movsX/movzX    reg/ref, reg2
+                          add/sub/or/... reg3/$const, reg2
+                          mov            reg2 reg/ref
+diff --git a/tests/test/opt/tshift32low1.pp b/tests/test/opt/tshift32low1.pp
+new file mode 100644
+index 0000000000..bf7a32f82f
+--- /dev/null
++++ b/tests/test/opt/tshift32low1.pp
+@@ -0,0 +1,59 @@
++{ %OPT=-O2 }
++{ A variable of 32 bits or less that is shifted right by 32 as a QWord is 0: the peephole
++  optimizer of x86_64 did the shift in the size of the variable, where a count of 32 is a count
++  of 0. -O3 does this in another place, which tint64width1 tests. }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++procedure High32(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 32);
++end;
++
++procedure High16(var A: Word); noinline;
++begin
++  A := Word(QWord(A) shr 33);
++end;
++
++procedure High8(var A: Byte); noinline;
++begin
++  A := Byte(QWord(A) shr 32);
++end;
++
++procedure Low32(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shl 32);
++end;
++
++procedure Shift31(var A: LongWord); noinline;
++begin
++  A := LongWord(QWord(A) shr 31);
++end;
++
++var
++  L: LongWord;
++  W: Word;
++  B: Byte;
++begin
++  L := 217;
++  High32(L);
++  if L <> 0 then
++    Halt(1);
++  W := 217;
++  High16(W);
++  if W <> 0 then
++    Halt(2);
++  B := 217;
++  High8(B);
++  if B <> 0 then
++    Halt(3);
++  L := 217;
++  Low32(L);
++  if L <> 0 then
++    Halt(4);
++  L := $80000000;
++  Shift31(L);
++  if L <> 1 then
++    Halt(5);
++end.
