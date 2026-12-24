@@ -2,7 +2,7 @@
 { smoke-constprop.pas: the smoke row <target>:constprop (SMOKE_CONSTPROP in toolchain.conf), compiled with the options
   of its first line. Constant propagation (from -O3) went on using a constant after the variable was written under
   another name (checks 1 to 5), or by a routine that a for loop calls (checks 6 to 11, 10 and 11 in an inlined
-  routine), also through an address that a virtual method kept (check 13; patches 0174 and 0175, issue 84). The variable
+  routine), also through an address that a virtual method kept (check 13; patches 0175 and 0176, issue 84). The variable
   in check 12 does not change. Prints "constprop ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program constprop;

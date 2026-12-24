@@ -307,6 +307,17 @@ where GocciaScript printed it (issue #64). The other messages of the table keep 
 macOS's `strerror` (`I/O error`, `Bad file number`) as the Linux table's does.
 `tests/test/units/sysutils/tsyserrmsg1.pp` checks both functions on Darwin targets, and the smoke row
 `<target>:errnostr` (`SMOKE_ERRNOSTR`) runs the same check on aarch64 and x86_64 macOS.
+0171 makes `ExpandFileName` on WASI normalize a path from its first component (`rtl/inc/fexpand.inc`,
+`rtl/wasicommon/sysutils.pp`). WASI defines `FPC_FEXPAND_DRIVES`, because a host can name a preopened directory
+`C:/dir`, but most paths there have no drive and `DriveSeparator` is empty. `FExpand` nevertheless began after two
+characters, as for a drive, so `/sub/../b.js` became `/sub.js`, `/a/../b.js` became `/a/b.js` and `/./b.js` stayed as
+it was. It also took a base path of three characters, such as `/js`, for the root of a drive and joined a name to it
+without a separator (`/jsm.js`). With the new `FPC_FEXPAND_OPTIONAL_DRIVE`, a path begins at its first character
+unless its base path has a drive. The base path may be relative, as the current directory is when the host names a
+directory `.`; it stays as it is, and a name whose `..` leads out of it is not normalized, since dropping the `..`
+would name another file. The Dos unit's `FExpand`, which defines no drives on WASI, is unchanged.
+`tests/test/units/sysutils/texpfnwasi1.pp` and the smoke row `wasm32-wasip1:wasipath` (`SMOKE_WASIPATH`) check it
+(GocciaScript issue 3281).
 
 ## Custom attributes
 
@@ -352,31 +363,31 @@ same checks at `-O3` on aarch64 Linux, macOS and Windows, arm Linux, and i386 Li
 From `-O3`, `dostrengthreductiontest` in `compiler/optloop.pas` replaces `I * M` and `A[I]` in a `for` loop by a value
 that steps with the counter, and on x86_64 `A[X + I]` too (patch 0104).
 
-0171 puts the start value of the loop in a temp before it computes the first product. The product had a copy of the
+0172 puts the start value of the loop in a temp before it computes the first product. The product had a copy of the
 start expression, which the loop then evaluated a second time: `for I := Next to N` called `Next` twice and ran from
 the second result (issue #79). The two array cases of the routine already used a temp.
 
-0172 leaves an array index alone where range checks are on, a product where overflow checks are on, and `A[X + I]`
+0173 leaves an array index alone where range checks are on, a product where overflow checks are on, and `A[X + I]`
 where either is, since the steps are not checked. Under `{$R+}` a loop over a static array whose element size is not a
 power of two read past the end, and under `{$Q+}` a product wrapped without an error. The first product was checked: a
 loop that never runs, or one with a `continue`, whose product starts one step early, could stop with runtime error 215
 for a value it never uses. `A[X + I]` had only the range test. The nodes that the routine creates, and the loop
 itself, now take the switches of what they replace, not those at the end of the routine (issue #80).
 
-0173 makes `is_loop_invariant` accept only a local, or a value or const parameter, whose address is not taken and that
+0174 makes `is_loop_invariant` accept only a local, or a value or const parameter, whose address is not taken and that
 no other routine uses, the rule `A[X + I]` already had, and no array element. DFA records what a called routine writes
 to its arguments, but not what else it writes, nor a write through a reference, and nothing looked for writes of
 elements. So a loop went on with the old value of a global, a threadvar, a `var` parameter, a local that a nested
 routine changes, or an array element. The loop's bound is evaluated after the first product, so a variable that the
 bound or the start value writes, as in `for I := 1 to Grow(M)`, is refused too (issue #83).
 
-`tests/test/opt/tstrength1.pp`, `tstrength2.pp` and `tstrength3.pp` cover 0171, 0172 and 0173. The smoke row
+`tests/test/opt/tstrength1.pp`, `tstrength2.pp` and `tstrength3.pp` cover 0172, 0173 and 0174. The smoke row
 `<target>:strength` (`SMOKE_STRENGTH`) runs the same checks at `-O3` on all six hosts, i386 Linux and Windows, and arm
 Linux.
 
 ## Constant propagation
 
-0174 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
+0175 makes `propagate` in `compiler/optconstprop.pas` follow only a local, or a value or const parameter, whose address
 is not taken and that no other routine uses; a temp counts the same when its address is not taken. From `-O3` it also
 followed a program's or an implementation section's globals, threadvars, `var`, `out` and `constref` parameters, locals
 that a nested routine uses, and temps whose address is taken. It stopped where the variable was written, but it saw
@@ -385,13 +396,13 @@ a called routine writes other than through its arguments, so the code went on wi
 in a global is now read again in a program's main block too, even where nothing else writes it. 3.2.4 has the first
 case; `versions/3.2.4/patches/README.md` lists it under Candidates.
 
-0175 corrects which variables count as ones whose address is taken (`compiler/ncal.pas`). A variable passed by
+0176 corrects which variables count as ones whose address is taken (`compiler/ncal.pas`). A variable passed by
 reference does, unless the compiler has seen the called routine's body and that body does not take the address. An
 override of the called virtual method may take it all the same. An abstract method and an external routine that another
 unit declares have no body, but counted as seen. An assembler routine can store the address straight from its register.
 All of these now count as keeping it.
 
-`tests/test/opt/tconstprop3.pp` and `tconstprop4.pp` cover 0174 and 0175. The smoke row `<target>:constprop`
+`tests/test/opt/tconstprop3.pp` and `tconstprop4.pp` cover 0175 and 0176. The smoke row `<target>:constprop`
 (`SMOKE_CONSTPROP`) runs the checks of the first, and one with a virtual method, at `-O3` on all six hosts, i386 Linux
 and Windows, and arm Linux.
 
