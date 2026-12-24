@@ -201,6 +201,13 @@ case $(tar --version) in
     expect_active 3.3.1 3.3.1+9 'an archive, without xz'
     [ -f "$ppu" ] || { echo "FAIL an archive, without xz: no units"; fails=$((fails + 1)); } ;;
   *)
+    if [ "$(uname -s)" = Darwin ]; then
+      echo "FAIL tar on this macOS has no liblzma, so nothing checks an install without xz"; fails=$((fails + 1))
+    fi
+    if ! PATH=$work/noxz sh "$here/install.sh" --root "$root" --host test-host --no-activate \
+      --from-dir "$(standin 3.3.1+10)" 3.3.1+10 > "$work/out.txt" 2>&1; then
+      echo "FAIL --from-dir, without xz:"; cat "$work/out.txt"; fails=$((fails + 1))
+    fi
     if PATH=$work/noxz sh "$here/install.sh" --root "$root" --host test-host --from "$arc/$host_arc.tar.xz" > "$work/out.txt" 2>&1; then
       echo "FAIL an archive, without xz: install.sh exited 0"; fails=$((fails + 1))
     elif ! grep -q "install.sh: needs xz" "$work/out.txt"; then

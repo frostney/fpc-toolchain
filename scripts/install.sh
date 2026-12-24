@@ -110,12 +110,13 @@ download() {
   done
 }
 
-# macOS has no xz, but its tar (bsdtar with liblzma) reads .tar.xz itself; GNU tar runs xz.
+# unpack ARCHIVE.tar.xz DIR [TAR OPTION]
+# macOS has no xz, but its tar (bsdtar with liblzma) reads .tar.xz itself. GNU tar needs the xz program for it.
 if command -v xz >/dev/null 2>&1; then
-  unpack() { xz -dc "$1" | (cd "$2" && tar -xf - ${3:+"$3"}); } # unpack ARCHIVE.tar.xz DIR [TAR OPTION]
+  unpack() { xz -dc "$1" | (cd "$2" && tar -xf - ${3:+"$3"}); }
 else
   unpack() { tar -xf "$1" -C "$2" ${3:+"$3"}; }
-  if [ -n "$from$ident" ]; then
+  if [ -n "$from" ] || { [ -z "$fromdir" ] && [ -n "$ident" ]; }; then
     case $(tar --version 2>/dev/null) in
       *liblzma*) ;;
       *) die "needs xz to unpack the build: install it first (package xz-utils on Debian and Ubuntu, xz elsewhere)" ;;

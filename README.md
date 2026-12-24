@@ -50,7 +50,7 @@ iwr https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/instal
 ./install.ps1 -Identity '3.2.4-rc2-b1' -Targets x86_64-win64
 ```
 
-On Linux, `install.sh` needs `xz` (package `xz-utils` on Debian and Ubuntu). Run it again with another build to add it. Each build has its own directory.
+Run it again with another build to add it. Each build has its own directory. On Linux, `install.sh` needs `xz` (package `xz-utils` on Debian and Ubuntu).
 
 ## Pick a version
 
