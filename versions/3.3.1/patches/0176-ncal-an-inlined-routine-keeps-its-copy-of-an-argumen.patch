@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 01:14:28 +0000
+Subject: [PATCH] ncal: an inlined routine keeps its copy of an argument that
+ the routine changes
+
+A value parameter of an inlined routine is replaced by its argument unless the
+argument could change while the routine runs. nonlocalvars, which finds such
+arguments, knew a dereferenced pointer, globals and variables whose address is
+taken. It missed an element behind a pointer, in a dynamic array or in a long
+string, a var, out or constref parameter, a variable that another routine uses
+(a nested one, or a callback of the inlined routine), and the temp of an outer
+inlined routine's variable whose address is taken. Such a temp was also never
+copied, because it already was a temp. The parameter then had the changed
+value, without an error.
+---
+ compiler/ncal.pas              |  24 +++-
+ tests/test/opt/tinlinepara1.pp | 219 +++++++++++++++++++++++++++++++++
+ tests/test/opt/uinlinepara1.pp |  21 ++++
+ 3 files changed, 261 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test/opt/tinlinepara1.pp
+ create mode 100644 tests/test/opt/uinlinepara1.pp
+
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index 5c3143e1..ddc94637 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -5418,6 +5418,17 @@                    (methodpointer.resultdef.typ=recorddef)
+         result := fen_false;
+         { this is just to play it safe, there are more safe situations }
+         if (n.nodetype = derefn) or
++           { an element behind a pointer or in a dynamic array or a string; the
++             elements of other arrays are part of the variable }
++           ((n.nodetype = vecn) and
++            (is_dynamic_array(tvecnode(n).left.resultdef) or
++             ((tvecnode(n).left.resultdef.typ=arraydef) and
++              (ado_IsConvertedPointer in tarraydef(tvecnode(n).left.resultdef).arrayoptions)) or
++             ((tvecnode(n).left.resultdef.typ=stringdef) and
++              not is_shortstring(tvecnode(n).left.resultdef)))) or
++           { a local or a parameter of an inlined routine whose address is taken }
++           ((n.nodetype = temprefn) and
++            (ti_addr_taken in ttemprefnode(n).tempflags)) or
+            ((n.nodetype = loadn) and
+             { can be nil in case of internally generated labels like $raiseaddr }
+             assigned(tloadnode(n).symtable) and
+@@ -5426,9 +5437,14 @@                    (methodpointer.resultdef.typ=recorddef)
+             { statics can only be modified by functions in the same unit }
+              ((tloadnode(n).symtable.symtabletype = staticsymtable) and
+               (tloadnode(n).symtable = TSymtable(arg))) or
+-             { if the addr of the symbol is taken somewhere, it can be also non-local }
++             { if the addr of the symbol is taken somewhere, or if a nested routine
++               uses it, it can be also non-local }
+              ((tloadnode(n).symtableentry.typ in [localvarsym,paravarsym,staticvarsym]) and
+-	      (tabstractvarsym(tloadnode(n).symtableentry).addr_taken))
++              (tabstractvarsym(tloadnode(n).symtableentry).varsymaccess*[vsa_addr_taken,vsa_different_scope]<>[])) or
++             { a parameter passed by reference is another name for something that
++               the callee may reach }
++             ((tloadnode(n).symtableentry.typ=paravarsym) and
++              (tparavarsym(tloadnode(n).symtableentry).varspez in [vs_var,vs_out,vs_constref]))
+             )
+            ) or
+            ((n.nodetype = subscriptn) and
+@@ -5451,8 +5467,10 @@                    (methodpointer.resultdef.typ=recorddef)
+         { We don't need temps for parameters that are already temps, except if
+           the passed temp could be put in a regvar while the parameter inside
+           the routine cannot be (e.g., because its address is taken in the
+-          routine), or if the temp is a const and the parameter gets modified }
++          routine), if the temp is a const and the parameter gets modified, or
++          if the address of the temp is taken, so that the callee may write it }
+         if (para.left.nodetype=temprefn) and
++           not(ti_addr_taken in ttemprefnode(para.left).tempflags) and
+            (not(ti_may_be_in_reg in ttemprefnode(para.left).tempflags) or
+             not(tparavarsym(para.parasym).varregable in [vr_none,vr_addr])) and
+            (not(ti_const in ttemprefnode(para.left).tempflags) or
+diff --git a/tests/test/opt/tinlinepara1.pp b/tests/test/opt/tinlinepara1.pp
+new file mode 100644
+index 00000000..a4c6e28d
+--- /dev/null
++++ b/tests/test/opt/tinlinepara1.pp
+@@ -0,0 +1,219 @@
++{ %OPT=-O2 }
++{ A value parameter of an inlined routine is a copy. The argument was used in
++  its place although the routine changes the variable that it names. }
++{$mode objfpc}{$inline on}{$modeswitch autoderef}{$H+}
++program tinlinepara1;
++
++uses
++  uinlinepara1;
++
++type
++  TRec = record
++    X, Y: LongInt;
++  end;
++  PRec = ^TRec;
++  TDyn = array of LongInt;
++  TObj = class
++    Items: TDyn;
++    Value: LongInt;
++  end;
++
++var
++  Target: PLongInt;
++  TargetChar: PAnsiChar;
++  Code: LongInt = 0;
++  Global: LongInt;
++
++procedure Change; noinline;
++begin
++  Inc(Target^, 100);
++end;
++
++procedure Check(AActual: LongInt); noinline;
++begin
++  Inc(Code);
++  if AActual <> 1 then
++    begin
++      WriteLn('failed: ', Code, ', got ', AActual, ', expected 1');
++      Halt(Code);
++    end;
++  Target^ := 1;
++end;
++
++procedure Show(AValue: LongInt); inline;
++begin
++  Change;
++  Check(AValue);
++end;
++
++procedure ShowConst(const AValue: LongInt); inline;
++begin
++  Change;
++  Check(AValue);
++end;
++
++procedure ShowChar(AValue: AnsiChar); inline;
++begin
++  TargetChar^ := 'z';
++  Check(Ord(AValue) - Ord('a'));
++end;
++
++procedure PointerElement(AItems: PLongInt; N: LongInt); noinline;
++begin
++  Show(AItems^);
++  Show(AItems[N]);
++  Show(AItems[0]);
++  ShowConst(AItems[0]);
++end;
++
++procedure DynElement(AItems: TDyn; N: LongInt); noinline;
++begin
++  Show(AItems[2]);
++  Show(AItems[N]);
++end;
++
++procedure DynElementConst(const AItems: TDyn; N: LongInt); noinline;
++begin
++  Show(AItems[N]);
++end;
++
++procedure OpenArray(var AItems: array of LongInt); noinline;
++begin
++  Show(AItems[2]);
++end;
++
++procedure PointerField(ARec: PRec); noinline;
++begin
++  Show(ARec^.Y);
++  Show(ARec[0].Y);
++end;
++
++procedure VarParameter(var AValue: LongInt); noinline;
++begin
++  Show(AValue);
++  ShowConst(AValue);
++end;
++
++procedure ConstRefParameter(constref AValue: LongInt); noinline;
++begin
++  Show(AValue);
++end;
++
++procedure VarRecord(var ARec: TRec); noinline;
++begin
++  Show(ARec.Y);
++end;
++
++procedure Field(AObj: TObj); noinline;
++begin
++  Target := @AObj.Value;
++  Target^ := 1;
++  Show(AObj.Value);
++  Target := @AObj.Items[1];
++  Target^ := 1;
++  Show(AObj.Items[1]);
++end;
++
++procedure AddressTaken; noinline;
++var
++  L: LongInt;
++begin
++  L := 1;
++  Target := @L;
++  Show(L);
++end;
++
++procedure NestedChanges; noinline;
++var
++  L: LongInt;
++
++  procedure ChangeLocal;
++  begin
++    Inc(L, 100);
++  end;
++
++  procedure ShowNested(AValue: LongInt); inline;
++  begin
++    ChangeLocal;
++    Check(AValue);
++  end;
++
++begin
++  L := 1;
++  ShowNested(L);
++end;
++
++{ the argument of the inner call is a temp when the outer one is inlined }
++procedure Outer(AValue: LongInt); inline;
++begin
++  Target := @AValue;
++  Show(AValue);
++end;
++
++procedure OuterVar(var AValue: LongInt); inline;
++begin
++  Show(AValue);
++end;
++
++procedure InlinedTwice(AValue: LongInt); noinline;
++begin
++  Outer(AValue);
++end;
++
++procedure StringElement; noinline;
++var
++  S: AnsiString;
++begin
++  S := 'bcd';
++  UniqueString(S);
++  TargetChar := PAnsiChar(S);
++  ShowChar(S[1]);
++end;
++
++procedure ChangeGlobal;
++begin
++  Inc(Global, 100);
++end;
++
++procedure CallsBack; noinline;
++begin
++  Global := 1;
++  Check(AfterCallback(Global, @ChangeGlobal));
++end;
++
++var
++  Items: array[0..3] of LongInt;
++  Dyn: TDyn;
++  Rec: TRec;
++  Obj: TObj;
++
++begin
++  Target := @Items[2];
++  Target^ := 1;
++  PointerElement(@Items[2], Code);
++  OpenArray(Items);
++  VarParameter(Items[2]);
++  ConstRefParameter(Items[2]);
++  SetLength(Dyn, 4);
++  Target := @Dyn[2];
++  Target^ := 1;
++  DynElement(Dyn, 2);
++  DynElementConst(Dyn, 2);
++  Target := @Rec.Y;
++  Target^ := 1;
++  PointerField(@Rec);
++  VarRecord(Rec);
++  Obj := TObj.Create;
++  SetLength(Obj.Items, 3);
++  Field(Obj);
++  AddressTaken;
++  NestedChanges;
++  InlinedTwice(1);
++  Target := @Items[3];
++  Target^ := 1;
++  OuterVar(Items[3]);
++  StringElement;
++  CallsBack;
++  Obj.Free;
++  WriteLn('ok');
++end.
+diff --git a/tests/test/opt/uinlinepara1.pp b/tests/test/opt/uinlinepara1.pp
+new file mode 100644
+index 00000000..d515c5fe
+--- /dev/null
++++ b/tests/test/opt/uinlinepara1.pp
+@@ -0,0 +1,21 @@
++{ an inlined routine that calls back into the unit of its argument, for
++  tinlinepara1.pp }
++{$mode objfpc}{$inline on}
++unit uinlinepara1;
++
++interface
++
++type
++  TCallback = procedure;
++
++function AfterCallback(AValue: LongInt; ACallback: TCallback): LongInt; inline;
++
++implementation
++
++function AfterCallback(AValue: LongInt; ACallback: TCallback): LongInt;
++begin
++  ACallback();
++  Result := AValue;
++end;
++
++end.

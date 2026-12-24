@@ -101,5 +101,7 @@ differs from 3.2.4's at the end of the file), with `SMOKE_ERRNOSTR` for the smok
 | F39 | false range error: `{$R-}` Inc/Dec under CONSTPROP with -Cr | -O3 -Cr | 0048 |
 | [#77](https://github.com/frostney/fpc-toolchain/issues/77) | wrong code or a failed compile: a 64-bit product beside the 32-bit product of the same operands, on aarch64, arm and i386 | -O2+ | 0169 |
 | [#84](https://github.com/frostney/fpc-toolchain/issues/84) | wrong code: a constant kept after a write through another name | -O3, -O4 | 0174 |
+| [#87](https://github.com/frostney/fpc-toolchain/issues/87) | wrong code: a value parameter of an inlined routine changes with the variable that was passed | all, inline | 0176 |
+| [#89](https://github.com/frostney/fpc-toolchain/issues/89) | internal error 200306031: a `not` of a local that is a known constant, on x86_64 | -O3, -O4 | 0178 |
 
 For 3.2.4 final, drop the patches the final contains (`git cherry`) and tag `3.2.4-b1`.

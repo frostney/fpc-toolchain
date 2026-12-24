@@ -395,6 +395,24 @@ All of these now count as keeping it.
 (`SMOKE_CONSTPROP`) runs the checks of the first, and one with a virtual method, at `-O3` on all six hosts, i386 Linux
 and Windows, and arm Linux.
 
+## Values that random programs found wrong
+
+These came up while random programs were compared at `-O1` to `-O4` for the two sections above.
+
+- 0176, `nonlocalvars` and `paraneedsinlinetemp` in `compiler/ncal.pas`: a value parameter of an inlined routine is
+  replaced by its argument when nothing in the routine can change that. An element behind a pointer or in a dynamic
+  array, a by-reference parameter, a variable that another routine uses and an outer inlined routine's temp whose
+  address is taken were not known to change, so the parameter changed with them, at some levels from `-O1` on (issue
+  #87). They get a copy now. 3.2.4 has this too.
+- 0177, `LeaLea2Lea` in `compiler/x86/aoptx86.pas`: `lea 5(%eax),%ecx` and a later `lea (%ecx,%edx),%eax` become one at
+  the later place, so `%eax` is read later than before. Its use was not extended when it was in use at the second one
+  because it had been released and taken again. A later optimization dropped the load that fills it (issue #88).
+- 0178, `tnotnode.simplify` in `compiler/nmat.pas`: a folded `not` got the type of an integer register instead of its
+  node's own, which can be smaller by then: internal error 200306031 on x86_64 (issue #89). 3.2.4 has this too.
+
+`tests/test/opt/tinlinepara1.pp`, `tlealea1.pp` and `tnotconst1.pp` cover them. The smoke row `<target>:optvalue`
+(`SMOKE_OPTVALUE`) runs checks of all three at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

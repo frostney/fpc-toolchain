@@ -1,0 +1,150 @@
+{ %OPT=-O3 }
+{ smoke-optvalue.pas: the smoke row <target>:optvalue (SMOKE_OPTVALUE in toolchain.conf), compiled with the options
+  of its first line. A value parameter of an inlined routine changed with the variable that was passed (checks 1 to 5;
+  patch 0176, issue 87). On x86 the load of a variable was dropped when two address computations were merged (checks 6
+  and 7; patch 0177, issue 88). A folded "not" had the wrong size, an internal error on x86_64 (checks 8 and 9; patch
+  0178, issue 89). Prints "optvalue ok". }
+{$mode objfpc}{$inline on}{$R-}{$Q-}
+program optvalue;
+
+type
+  TDyn = array of LongInt;
+
+var
+  G, R, S: LongInt;
+  Target: PLongInt;
+
+procedure Check(AActual, AExpected: LongInt; ACode: Integer);
+begin
+  if AActual <> AExpected then
+    begin
+      WriteLn('optvalue FAIL: ', ACode, ', got ', AActual, ', expected ', AExpected);
+      Halt(ACode);
+    end;
+end;
+
+procedure Change; noinline;
+begin
+  Inc(Target^, 100);
+end;
+
+procedure Show(AValue: LongInt; ACode: Integer); inline;
+begin
+  Change;
+  Check(AValue, 1, ACode);
+  Target^ := 1;
+end;
+
+procedure PointerElement(AItems: PLongInt); noinline;
+begin
+  Show(AItems[2], 1);
+end;
+
+procedure DynElement(const AItems: TDyn); noinline;
+begin
+  Show(AItems[2], 2);
+end;
+
+procedure VarParameter(var AValue: LongInt); noinline;
+begin
+  Show(AValue, 3);
+end;
+
+procedure NestedChanges; noinline;
+var
+  L: LongInt;
+
+  procedure ChangeLocal;
+  begin
+    Inc(L, 100);
+  end;
+
+  procedure ShowNested(AValue: LongInt); inline;
+  begin
+    ChangeLocal;
+    Check(AValue, 1, 4);
+  end;
+
+begin
+  L := 1;
+  ShowNested(L);
+end;
+
+procedure Outer(AValue: LongInt); inline;
+begin
+  Target := @AValue;
+  Show(AValue, 5);
+end;
+
+procedure InlinedTwice(AValue: LongInt); noinline;
+begin
+  Outer(AValue);
+end;
+
+procedure SumAfterLoop(N, W: LongInt); noinline;
+var
+  L, I: LongInt;
+begin
+  L := 0;
+  for I := 4 downto N do
+    L := I * 100 + W;
+  R := (G + 5) + (L and G);
+end;
+
+procedure SumInLoop(N, P, Q: LongInt); noinline;
+var
+  I, J: LongInt;
+  Items: array[0..7] of LongInt;
+begin
+  FillChar(Items, SizeOf(Items), 0);
+  for I := 0 to N do
+    begin
+      for J := 2 to N do
+        S := (P - -3) + (P + Q);
+      for J := 1 downto 0 do
+        P := (-3 + J) or (J - I);
+      Items[I and 7] := (S + 5) + (P and S);
+    end;
+  R := Items[0] + Items[1] * 3 + Items[2] * 5 + Items[3] * 7;
+end;
+
+function NotConstant(I: LongInt): LongInt; noinline;
+var
+  L: LongInt;
+begin
+  L := 5;
+  Result := (not L) - (I or G);
+end;
+
+function MinusOneMinusConstant(I: LongInt): LongInt; noinline;
+var
+  L: LongInt;
+begin
+  L := 5;
+  Result := (-1 - L) - (I or G);
+end;
+
+var
+  Items: array[0..3] of LongInt;
+  Dyn: TDyn;
+
+begin
+  Target := @Items[2];
+  Target^ := 1;
+  PointerElement(@Items[0]);
+  VarParameter(Items[2]);
+  SetLength(Dyn, 4);
+  Target := @Dyn[2];
+  Target^ := 1;
+  DynElement(Dyn);
+  NestedChanges;
+  InlinedTwice(1);
+  G := 3;
+  SumAfterLoop(1, 1);
+  Check(R, 9, 6);
+  SumInLoop(3, 3, 4);
+  Check(R, 232, 7);
+  Check(NotConstant(3), -9, 8);
+  Check(MinusOneMinusConstant(3), -9, 9);
+  WriteLn('optvalue ok');
+end.
