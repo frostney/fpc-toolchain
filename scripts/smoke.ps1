@@ -55,7 +55,7 @@ function Limit([int]$Secs, [string]$Log, [string]$Exe, [string[]]$Arguments) {
   if ($done) { $p.ExitCode } else { 124 }
 }
 # how wasmtime runs a program: it finds the directory it runs in under names with a drive, as a host on Windows gives them
-$wasmRun = @('run', '--dir', '.::C:/smoke', '--dir', '.::E:\smoke\')
+$wasmRun = @('run', '--dir', '.::C:/smoke', '--dir', '.::E:\smoke\', '--dir', '.::D:')
 # the check programs and their targets
 $checks = [ordered]@{}
 foreach ($f in Get-ChildItem $PSScriptRoot -Filter 'smoke-*.pas' | Sort-Object Name) {

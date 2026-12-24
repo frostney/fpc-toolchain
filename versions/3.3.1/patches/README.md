@@ -323,11 +323,12 @@ does for `--dir C:\dir` (issue #85). `Setup_PreopenedDirs` (`rtl/wasicommon/syst
 no path matches, and it gave the current directory its drive twice. It now keeps `/dir`, also for a name with
 backslashes, and drops a separator at the end of any name, below which nothing was found either. It clears the entries
 it adds when its lists grow, which hold strings. A path that is resolved on a drive may be written with backslashes;
-without a drive a backslash stays part of a name. `FExpand` compared a path's second character with the empty
-`DriveSeparator`, so `C:/dir/x/../b` had no drive and was joined to the base path. With `FPC_FEXPAND_OPTIONAL_DRIVE`
-one test, `HasDrive`, now decides that for a path and for its base path: a letter, `:` and a separator. `c:name` is a
-name. `tests/test/units/sysutils/texpfnwasi1.pp` checks the paths, and the smoke row `wasm32-wasip1:wasidrive`
-(`SMOKE_WASIDRIVE`) checks them too and reads a file below two such directories.
+without a drive, a backslash inside a path is not converted, as it can be part of a name. `FExpand` compared a path's
+second character with the empty `DriveSeparator`, so `C:/dir/x/../b` had no drive and was joined to the base path.
+With `FPC_FEXPAND_OPTIONAL_DRIVE` one test, `HasDrive`, now decides that for a path and for its base path: a letter,
+`:` and a separator. It takes `c:name` for a name, as in 0171, while opening a file still reads it as `name` on drive
+C. `tests/test/units/sysutils/texpfnwasi1.pp` checks the paths, and the smoke row `wasm32-wasip1:wasidrive`
+(`SMOKE_WASIDRIVE`) checks them too and reads a file below three such directories.
 
 ## Custom attributes
 

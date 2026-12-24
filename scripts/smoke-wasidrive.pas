@@ -1,7 +1,7 @@
 { smoke-wasidrive.pas: the smoke row <target>:wasidrive (SMOKE_WASIDRIVE in toolchain.conf). A host on Windows can name
   a preopened directory with a drive, 'C:\dir' or 'C:/dir', but no file below it was found: the run-time library kept
   its name as ':/di', and ExpandFileName did not see the drive of a path (patch 0172, issue 85). smoke.sh and smoke.ps1
-  give the directory this program is built in as C:/smoke and as E:\smoke\. Prints "wasidrive ok". }
+  give the directory this program is built in as C:/smoke, E:\smoke\ and D:. Prints "wasidrive ok". }
 program wasidrive;
 
 {$mode objfpc}{$h+}
@@ -52,6 +52,7 @@ begin
   CheckFile('c:/smoke/./wasidrive.pas', 'C:/smoke/wasidrive.pas');
   CheckFile('E:/smoke/wasidrive.pas', 'E:/smoke/wasidrive.pas');
   CheckFile('E:\smoke\wasidrive.pas', 'E:/smoke/wasidrive.pas');
+  CheckFile('D:/wasidrive.pas', 'D:/wasidrive.pas');
   Check('FileExists(''/wasidrive.pas'')', BoolToStr(FileExists('/wasidrive.pas'), true), 'False');
   Check('FileExists(''C:/wasidrive.pas'')', BoolToStr(FileExists('C:/wasidrive.pas'), true), 'False');
   Check('FileExists(''D:/smoke/wasidrive.pas'')', BoolToStr(FileExists('D:/smoke/wasidrive.pas'), true), 'False');

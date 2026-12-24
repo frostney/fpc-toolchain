@@ -9,15 +9,15 @@ Setup_PreopenedDirs kept ':/di' of that name, which matches no path, and
 the current directory got the whole name as its directory, so GetDir
 gave its drive twice. Keep '/dir', also when the host writes '\', since
 paths are compared with DirectorySeparator, and convert a path that is
-resolved on a drive in the same way. Without a drive '\' can be part of
-a name. A name that ends with a separator matched nothing either, with
+resolved on a drive in the same way; elsewhere '\' can be part of a file
+name. A name that ends with a separator matched nothing either, with
 or without a drive, so drop it. ReAllocMem does not clear what it adds:
 clear the new entries before their string fields are assigned or tested.
 
 FExpand compared the second character of a path with DriveSeparator,
 which is empty on WASI, so ExpandFileName('C:/d/x/../b', 'C:/d') was
 'C:/d/C:/d/b'. HasDrive now decides for a path and for its base path: a
-letter, ':' and a separator. 'c:name' is a name.
+letter, ':' and a separator, so FExpand takes 'c:name' for a name.
 
 texpfnwasi1 checks paths with a drive.
 ---
