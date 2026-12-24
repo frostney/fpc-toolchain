@@ -1,4 +1,4 @@
-From ec94a380d3db7ec6268c4db2c56f3843306ff11c Mon Sep 17 00:00:00 2001
+From d904b575ad273adc5b82fee60266ae07a8fe1770 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 23 Dec 2026 20:10:08 -0400
 Subject: [PATCH] rtl: WASI FExpand normalizes a path from its first component
@@ -19,14 +19,14 @@ is normalized, unless that leads out of the base path.
 
 texpfnwasi1 checks rooted, relative and drive base paths.
 ---
- rtl/inc/fexpand.inc                      | 76 ++++++++++++++++++++--
+ rtl/inc/fexpand.inc                      | 77 +++++++++++++++++++--
  rtl/wasicommon/sysutils.pp               |  1 +
- tests/test/units/sysutils/texpfnwasi1.pp | 83 ++++++++++++++++++++++++
- 3 files changed, 154 insertions(+), 6 deletions(-)
+ tests/test/units/sysutils/texpfnwasi1.pp | 85 ++++++++++++++++++++++++
+ 3 files changed, 157 insertions(+), 6 deletions(-)
  create mode 100644 tests/test/units/sysutils/texpfnwasi1.pp
 
 diff --git a/rtl/inc/fexpand.inc b/rtl/inc/fexpand.inc
-index f15519ba..3bf44728 100644
+index f15519ba..45510629 100644
 --- a/rtl/inc/fexpand.inc
 +++ b/rtl/inc/fexpand.inc
 @@ -103,6 +103,30 @@ procedure GetDirIO (const VolumeName: OpenString; var Dir: {$IF defined(FPC_FEXP
@@ -72,7 +72,7 @@ index f15519ba..3bf44728 100644
  var S, Pa, Dirs, TmpS: {$IF defined(FPC_FEXPAND_SYSUTILS) and not defined(SYSUTILSUNICODE)}RawByteString{$else}PathStr{$endif};
      I, J: longint;
  
-@@ -320,6 +349,16 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+@@ -320,6 +349,17 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
              PathStart := Succ (Pos (DriveSeparator, S));
   {$ENDIF FPC_FEXPAND_DRIVESEP_IS_ROOT}
  {$ENDIF FPC_FEXPAND_VOLUMES}
@@ -80,7 +80,8 @@ index f15519ba..3bf44728 100644
 +            { A path starts at its first character unless a drive precedes it,
 +              and it has a drive only when the base path has one. }
 +            if (Length (S) < 2) or (S [2] <> ':') or
-+              not CharInSet (S [1], ['A'..'Z', 'a'..'z']) then
++              not CharInSet (S [1], ['A'..'Z', 'a'..'z']) or
++              ((Length (S) > 2) and (S [3] <> DirectorySeparator)) then
 +                PathStart := 1;
 +            BaseIsRelative := (PathStart = 1) and (Length (S) > 0) and
 +              (S [1] <> DirectorySeparator) and
@@ -89,7 +90,7 @@ index f15519ba..3bf44728 100644
  
  (* Do we have an absolute path without drive or volume? *)
  {$IFNDEF FPC_FEXPAND_DIRSEP_IS_CURDIR}
-@@ -389,14 +428,17 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+@@ -389,14 +429,17 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
                              PathStart := Succ (I);
     {$ENDIF FPC_FEXPAND_DIRSEP_IS_UPDIR}
    {$ELSE FPC_FEXPAND_VOLUMES}
@@ -113,7 +114,7 @@ index f15519ba..3bf44728 100644
    {$IF defined(FPC_FEXPAND_SYSUTILS) and not defined(SYSUTILSUNICODE)}
                              SetCodePage(TmpS, DefaultFileSystemCodePage, false);
    {$ENDIF FPC_FEXPAND_SYSUTILS and not SYSUTILSUNICODE}
-@@ -409,7 +451,12 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+@@ -409,7 +452,12 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
   {$ENDIF FPC_FEXPAND_DRIVES}
  
                  (* We already have a slash if root is the current directory. *)
@@ -126,7 +127,7 @@ index f15519ba..3bf44728 100644
                      Pa := S + Pa
  {$ELSE FPC_FEXPAND_DIRSEP_IS_CURDIR}
                  (* More complex with DirectorySeparator as current directory *)
-@@ -461,6 +508,18 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
+@@ -461,6 +509,18 @@ function FExpand (const Path, BasePath: PathStr): PathStr;
                            end;
          end;
  
@@ -145,7 +146,7 @@ index f15519ba..3bf44728 100644
      {Get string of directories to only process relative references on this one}
      Dirs := Copy (Pa, Succ (PathStart), Length (Pa) - PathStart);
  
-@@ -658,6 +717,11 @@ function FExpand (const Path: PathStr): PathStr;
+@@ -658,6 +718,11 @@ function FExpand (const Path: PathStr): PathStr;
     FPC_FEXPAND_DRIVES - drive letters are supported (DOS-like
     environments - DOS, OS/2, Win32). Example is 'C:\TEST'.
  
@@ -171,10 +172,10 @@ index 2f1ea3a1..d3de7458 100644
  {$DEFINE executeprocuni} (* Only 1 byte version of ExecuteProcess is provided by the OS *)
 diff --git a/tests/test/units/sysutils/texpfnwasi1.pp b/tests/test/units/sysutils/texpfnwasi1.pp
 new file mode 100644
-index 00000000..74920c5c
+index 00000000..62243e24
 --- /dev/null
 +++ b/tests/test/units/sysutils/texpfnwasi1.pp
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,85 @@
 +{ %target=wasip1,wasip1threads,wasip2 }
 +{ On WASI a path has no drive unless the host names one. FExpand took the
 +  first two characters of every path for a drive, so '/sub/../b.js' became '/sub.js'
@@ -254,6 +255,8 @@ index 00000000..74920c5c
 +  Check('../../b.js', 'C:/app', 'C:/b.js');
 +  Check('m.js', 'C:/', 'C:/m.js');
 +  Check('../m.js', '/:x', '/m.js');
++  Check('m.js', 'C:app', 'C:app/m.js');
++  Check('a/../m.js', 'C:app', 'C:app/m.js');
 +  if Failed then
 +    halt(1);
 +  WriteLn('ok');
