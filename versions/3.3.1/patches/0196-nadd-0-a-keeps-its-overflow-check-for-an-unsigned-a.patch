@@ -5,17 +5,97 @@ Subject: [PATCH] nadd: "0 - a" keeps its overflow check for an unsigned a
 
 It became the negation of a, which has no overflow check for unsigned types, so
 with {$Q+} "qword(0) - 3" gave a result instead of EIntOverflow.
+
+A sum, difference or product of values that constant propagation found stopped
+the compiler with a range check error if it does not fit its type, also in a
+branch that never runs. It is left to the program now, as an overflow of 64
+bits already was. Inlining a call with such constants stays an error.
 ---
- compiler/nadd.pas              |   7 +-
- tests/test/opt/tint64width2.pp | 129 +++++++++++++++++++++++++++++++++
- 2 files changed, 134 insertions(+), 2 deletions(-)
+ compiler/nadd.pas              |  46 ++++----
+ compiler/nutils.pas            |   6 +
+ compiler/optcall.pas           |   2 +
+ tests/test/opt/tint64width2.pp | 208 +++++++++++++++++++++++++++++++++
+ 4 files changed, 242 insertions(+), 20 deletions(-)
  create mode 100644 tests/test/opt/tint64width2.pp
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
-index c0a1c10d3a..e309c8b0c2 100644
+index c0a1c10d3a..54704428d4 100644
 --- a/compiler/nadd.pas
 +++ b/compiler/nadd.pas
-@@ -1143,10 +1143,13 @@ implementation
+@@ -408,6 +408,21 @@ implementation
+ 
+     function taddnode.simplify(forinline : boolean) : tnode;
+ 
++      { When simplifying an inlined body or after constant propagation, the
++        operation was not a constant expression in the source: if it overflows,
++        leave it to run time, where it wraps or raises an overflow check error.
++        After constant propagation, do the same if the result does not fit its
++        type: the code may never run. }
++      function LeaveToRunTime(const v: Tconstexprint): boolean;
++        begin
++          result:=forinline and
++            (v.overflow or
++             (not simplifying_inlined_call and
++              (cs_check_overflow in localswitches) and
++              is_integer(resultdef) and
++              ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
++        end;
++
+       function is_range_test(nodel, noder: taddnode; out value: tnode; var cl,cr: Tconstexprint): boolean;
+         const
+           is_upper_test: array[ltn..gten] of boolean = (true,true,false,false);
+@@ -871,14 +886,10 @@ implementation
+                addn :
+                  begin
+                    v:=lv+rv;
++                   if LeaveToRunTime(v) then
++                     exit;
+                    if v.overflow then
+                      begin
+-                       { when simplifying an inlined body or after constant
+-                         propagation, the operation was not a constant
+-                         expression in the source: leave it to run time, where
+-                         it wraps or raises an overflow check error }
+-                       if forinline then
+-                         exit;
+                        Message(parser_e_arithmetic_operation_overflow);
+                        { Recover }
+                        t:=genintconstnode(0)
+@@ -899,14 +910,10 @@ implementation
+                subn :
+                  begin
+                    v:=lv-rv;
++                   if LeaveToRunTime(v) then
++                     exit;
+                    if v.overflow then
+                      begin
+-                       { when simplifying an inlined body or after constant
+-                         propagation, the operation was not a constant
+-                         expression in the source: leave it to run time, where
+-                         it wraps or raises an overflow check error }
+-                       if forinline then
+-                         exit;
+                        Message(parser_e_arithmetic_operation_overflow);
+                        { Recover }
+                        t:=genintconstnode(0)
+@@ -937,14 +944,10 @@ implementation
+                muln :
+                  begin
+                    v:=lv*rv;
++                   if LeaveToRunTime(v) then
++                     exit;
+                    if v.overflow then
+                      begin
+-                       { when simplifying an inlined body or after constant
+-                         propagation, the operation was not a constant
+-                         expression in the source: leave it to run time, where
+-                         it wraps or raises an overflow check error }
+-                       if forinline then
+-                         exit;
+                        message(parser_e_arithmetic_operation_overflow);
+                        { Recover }
+                        t:=genintconstnode(0)
+@@ -1143,10 +1146,13 @@ implementation
                  exit;
                end
  
@@ -31,16 +111,49 @@ index c0a1c10d3a..e309c8b0c2 100644
                    result := ctypeconvnode.create_internal(cunaryminusnode.create(right.getcopy),right.resultdef);
                end
  
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index c60923f1b1..d3fc45012b 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -98,6 +98,12 @@ interface
+     { tries to simplify the given node after inlining }
+     procedure doinlinesimplify(var n : tnode);
+ 
++    var
++      { the body of a call that was just inlined is being simplified: a value
++        that does not fit comes from the arguments, and is an error as in a
++        constant expression. Elsewhere it was found by constant propagation. }
++      simplifying_inlined_call : boolean = false;
++
+     { creates an ordinal constant, optionally based on the result from a
+       simplify operation: normally the type is the smallest integer type
+       that can hold the value, but when inlining the "def" will be used instead,
+diff --git a/compiler/optcall.pas b/compiler/optcall.pas
+index dff848f315..95a4f28e5b 100644
+--- a/compiler/optcall.pas
++++ b/compiler/optcall.pas
+@@ -196,7 +196,9 @@
+           end;
+ 
+         typecheckpass(tnode(inlineblock));
++        simplifying_inlined_call:=true;
+         doinlinesimplify(tnode(inlineblock));
++        simplifying_inlined_call:=false;
+         firstpass(tnode(inlineblock));
+         _n:=inlineblock;
+ 
 diff --git a/tests/test/opt/tint64width2.pp b/tests/test/opt/tint64width2.pp
 new file mode 100644
-index 0000000000..b0abd9bb6f
+index 0000000000..3a60e112c4
 --- /dev/null
 +++ b/tests/test/opt/tint64width2.pp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,208 @@
 +{ %OPT=-O4 }
 +{ With overflow and range checks: "0 - A" of an unsigned A became a negation, which has no
 +  overflow check, and a LongWord that is extended to 64 bits was loaded with the 32 bits
-+  behind it, so an addition that fits raised an error. }
++  behind it, so an addition that fits raised an error. An operation on values that are known
++  but whose result does not fit raises its error when it runs: the compiler must not refuse
++  it, since it may be in a branch that never runs. }
 +
 +{$mode objfpc}
 +{$Q+}{$R+}
@@ -88,6 +201,50 @@ index 0000000000..b0abd9bb6f
 +begin
 +  T := 0;
 +  Result := T - A;
++end;
++
++function SubKnown(Run: Boolean): QWord; noinline;
++var
++  T, A: QWord;
++begin
++  Result := 7;
++  T := 0;
++  A := 3;
++  if Run then
++    Result := T - A;
++end;
++
++function SubFromOne(Run: Boolean): QWord; noinline;
++var
++  T, A: QWord;
++begin
++  Result := 7;
++  T := 1;
++  A := 3;
++  if Run then
++    Result := T - A;
++end;
++
++function AddKnown(Run: Boolean): Int64; noinline;
++var
++  T, A: Int64;
++begin
++  Result := 7;
++  T := High(Int64);
++  A := 5;
++  if Run then
++    Result := T + A;
++end;
++
++function MulKnown(Run: Boolean): Int64; noinline;
++var
++  T, A: Int64;
++begin
++  Result := 7;
++  T := High(Int64);
++  A := 5;
++  if Run then
++    Result := T * A;
 +end;
 +
 +function AddTwice(A, B: LongWord; P, Q: PCard): LongWord; noinline;
@@ -149,6 +306,39 @@ index 0000000000..b0abd9bb6f
 +      S := E.ClassName;
 +  end;
 +  Check('0 - Low(Int64)', S, 'EIntOverflow');
++
++  Check('0 - 3, not run', IntToStr(SubKnown(False)), '7');
++  try
++    S := IntToStr(SubKnown(True));
++  except
++    on E: Exception do
++      S := E.ClassName;
++  end;
++  Check('0 - 3, run', S, 'EIntOverflow');
++  Check('1 - 3, not run', IntToStr(SubFromOne(False)), '7');
++  try
++    S := IntToStr(SubFromOne(True));
++  except
++    on E: Exception do
++      S := E.ClassName;
++  end;
++  Check('1 - 3, run', S, 'EIntOverflow');
++  Check('High(Int64) + 5, not run', IntToStr(AddKnown(False)), '7');
++  try
++    S := IntToStr(AddKnown(True));
++  except
++    on E: Exception do
++      S := E.ClassName;
++  end;
++  Check('High(Int64) + 5, run', S, 'EIntOverflow');
++  Check('High(Int64) * 5, not run', IntToStr(MulKnown(False)), '7');
++  try
++    S := IntToStr(MulKnown(True));
++  except
++    on E: Exception do
++      S := E.ClassName;
++  end;
++  Check('High(Int64) * 5, run', S, 'EIntOverflow');
 +
 +  K[1] := 111;
 +  K[2] := 58;

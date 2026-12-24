@@ -2,8 +2,9 @@
 { smoke-testsize.pas: the smoke row <target>:testsize (SMOKE_TESTSIZE in toolchain.conf), compiled with the
   options of its first line. A counter in memory tested in its low byte or word right after its increment. Until
   patch 0145 of 3.3.1 the x86 peephole optimizer removed that test after the add (OpTest/Or2Op), so the branch read
-  the add's flags and held only when the whole counter wrapped to 0 (fpc-toolchain issue 23). Prints
-  "testsize ok". }
+  the add's flags and held only when the whole counter wrapped to 0 (fpc-toolchain issue 23). The last check is a
+  LongWord that is stored and loaded again: until patch 0190 of 3.3.1 it kept the sign of the 64-bit value it came from
+  on x86_64 (fpc-toolchain issue 103). Prints "testsize ok". }
 {$mode objfpc}
 program testsize;
 
@@ -15,6 +16,7 @@ type
 var
   Hits, Failures: LongInt;
   GI: LongInt;
+  Total: Int64;
 
 procedure Check(const What: string; Expected: LongInt);
 begin
@@ -90,6 +92,14 @@ begin
   end;
 end;
 
+procedure StoreLow(B: Int64);
+var
+  A: LongWord;
+begin
+  A := B - 15;
+  Total := A;
+end;
+
 begin
   Hits := 0;
   Failures := 0;
@@ -103,6 +113,9 @@ begin
   Check('a record field', 4);
   Global(1024);
   Check('Inc(I, 2) of a global', 4);
+  StoreLow(0);
+  Hits := Ord(Total = 4294967281);
+  Check('a LongWord stored and loaded again', 1);
   if Failures <> 0 then
     Halt(1);
   WriteLn('testsize ok');

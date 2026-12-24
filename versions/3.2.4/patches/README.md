@@ -105,8 +105,9 @@ differs from 3.2.4's at the end of the file), with `SMOKE_ERRNOSTR` for the smok
 | [#89](https://github.com/frostney/fpc-toolchain/issues/89) | internal error 200306031: a `not` of a local that is a known constant, on x86_64 | -O3, -O4 | 0183 |
 | [#90](https://github.com/frostney/fpc-toolchain/issues/90) | wrong code: `P := P^.Next; P^.Next := P` in a loop does not write, on x86 | -O2+ | 0184 |
 | [#95](https://github.com/frostney/fpc-toolchain/issues/95) | wrong code: a variable with an `Initialize` operator in an inlined routine is initialized once, not at every call | all, inline | 0187 |
-| [#103](https://github.com/frostney/fpc-toolchain/issues/103) | wrong code: a `LongWord` that is stored and read again keeps the sign of the 64-bit value it came from, on x86_64 | all | 0190 |
+| [#103](https://github.com/frostney/fpc-toolchain/issues/103) | wrong code: a `LongWord` that is stored and read again keeps the sign of the 64-bit value it came from, on x86_64 | -O1+ | 0190 |
 | [#104](https://github.com/frostney/fpc-toolchain/issues/104) | wrong code: `L := LongWord(QWord(L) shr 32)` leaves `L` as it is, on x86_64 | -O2+ | 0192 |
 | [#107](https://github.com/frostney/fpc-toolchain/issues/107) | no overflow error for `QWord(0) - A` | all | 0196 |
+| [#111](https://github.com/frostney/fpc-toolchain/issues/111) | rejects valid code: with range or overflow checks, a known value that does not fit stops the compiler, also in a branch that never runs | -O3, -O4 | 0196, 0200 |
 
 For 3.2.4 final, drop the patches the final contains (`git cherry`) and tag `3.2.4-b1`.

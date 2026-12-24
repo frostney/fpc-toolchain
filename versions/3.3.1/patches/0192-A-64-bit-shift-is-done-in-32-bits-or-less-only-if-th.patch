@@ -5,14 +5,15 @@ Subject: [PATCH] A 64-bit shift is done in 32 bits or less only if the count
  fits
 
 "b := byte(qword(b) shr 32)" became a shift of b itself, in
-optloadmodifystore and in two rules of the x86_64 peephole optimizer. A shift
-of 32 bits or less counts modulo 32, so b kept its value instead of becoming 0.
-It is done now if the count is a constant from 0 to 31. A shift to the right
-with a sign also needs the size of the value that is stored.
+optloadmodifystore, and "l := longword(qword(l) shr 32)" a 32-bit shift in the
+x86_64 peephole rule MovOpMov2Op, to the left too. A shift of 32 bits or less
+counts modulo 32, so the value stayed as it was instead of becoming 0. It is
+done now if the count is a constant from 0 to 31. An arithmetic shift to the
+right also needs the size of the value that is stored.
 ---
  compiler/optloadmodifystore.pas |  7 +++++++
- compiler/x86/aoptx86.pas        | 29 ++++++++++++++++++++++++++++-
- 2 files changed, 35 insertions(+), 1 deletion(-)
+ compiler/x86/aoptx86.pas        | 27 ++++++++++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/optloadmodifystore.pas b/compiler/optloadmodifystore.pas
 index e8ac518bfe..8c75b9755c 100644
@@ -33,7 +34,7 @@ index e8ac518bfe..8c75b9755c 100644
                 ((right.localswitches*[cs_check_overflow,cs_check_range])=[]) and
                 valid_for_var(ttypeconvnode(tshlshrnode(ttypeconvnode(right).left).left).left,false) and
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index cc36b2cda0..27b6296e45 100644
+index 84d20fbdea..fa7610232f 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -183,6 +183,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
@@ -68,7 +69,7 @@ index cc36b2cda0..27b6296e45 100644
      class function TX86AsmOptimizer.isFoldableArithOp(hp1: taicpu; reg: tregister): boolean;
        begin
          isFoldableArithOp := False;
-@@ -5988,7 +6006,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -6015,7 +6033,14 @@       TJumpTrackingItem = class(TLinkedListItem)
            ) then
            begin
              if OpsEqual(taicpu(hp2).oper[1]^, taicpu(p).oper[0]^) and
@@ -84,12 +85,3 @@ index cc36b2cda0..27b6296e45 100644
                { change   movsX/movzX    reg/ref, reg2
                           add/sub/or/... reg3/$const, reg2
                           mov            reg2 reg/ref
-@@ -15905,6 +15930,8 @@       TJumpTrackingItem = class(TLinkedListItem)
-             extension and an arithmetic shift only after a sign extension }
-           not ((taicpu(hp1).opcode=A_SHR) and (taicpu(p).opcode<>A_MOVZX)) and
-           not ((taicpu(hp1).opcode=A_SAR) and (taicpu(p).opcode<>A_MOVSX)) and
-+          ((taicpu(p).opsize = S_WL) and ShiftCountFits(taicpu(hp1),S_W) or
-+           (taicpu(p).opsize <> S_WL) and ShiftCountFits(taicpu(hp1),S_B)) and
-           GetNextInstruction(hp1,hp2) and
-           MatchInstruction(hp2,A_MOV,[]) and
-           (taicpu(hp2).oper[0]^.typ = top_reg) and

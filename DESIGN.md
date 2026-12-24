@@ -221,7 +221,8 @@ Notes:
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
   3.3.1 has twenty-three: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
-  and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145); `inlexit` (x86_64
+  and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
+  that keeps its zero extension (patch 0190); `inlexit` (x86_64
   and i386, at `-O2`), an exit taken before an inlined routine, also in a finally block, is given the function
   result (patch 0146); `clib` (wasm32-wasip1, with `-Xe`), a program that the shipped wasm-ld links against the
   shipped wasi-libc through `wasilibc`, which calls C functions, starts its heap above the data and the stack,
@@ -266,7 +267,8 @@ Notes:
   that is its argument too and counts in an inlined routine's local with an `Initialize` operator (patches 0181 to 0187,
   issues #87 to #90, #92, #94 and #95). `peephole` runs short functions whose registers, extensions, carries and stores
   the peephole optimizers got wrong, shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned
-  0 and compares `A and constant` with 0 (patches 0188 to 0197, issues #102 to #108).
+  0, compares `A and constant` with 0 and leaves known values that do not fit to run time (patches 0188 to 0200, issues
+  #102 to #111).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

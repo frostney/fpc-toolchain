@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 24 Dec 2026 06:01:52 +0000
+Subject: [PATCH] A known value that does not fit raises its range error when
+ it runs
+
+With range checks on, "v := 300; if run then b := v" did not compile at -O3 if
+b is a byte: constant propagation put the 300 into the conversion, which then
+refused it as if it stood in the source. The code may never run, or run in a
+try block. The conversion becomes a call of fpc_rangeerror now, as an operation
+that overflows is left to the program.
+---
+ compiler/ncnv.pas              |  17 ++++
+ tests/test/opt/tconstrange1.pp | 160 +++++++++++++++++++++++++++++++++
+ 2 files changed, 177 insertions(+)
+ create mode 100644 tests/test/opt/tconstrange1.pp
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 11761717b5..ad45193a6d 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3734,6 +3734,7 @@                               tprocdef(pd).struct:=class_tobject;
+ 
+     function ttypeconvnode.simplify(forinline : boolean): tnode;
+       var
++        statements: tstatementnode;
+         hp: tnode;
+         v: Tconstexprint;
+         f: bestreal;
+@@ -3868,6 +3869,22 @@                               tprocdef(pd).struct:=class_tobject;
+               else if is_ordinal(resultdef) and
+                       not(convtype=tc_char_2_char) then
+                 begin
++                   { a value that constant propagation found and that does not fit
++                     raises its error at run time: the code may never run }
++                   if forinline and
++                      not simplifying_inlined_call and
++                      is_integer(resultdef) and
++                      is_integer(left.resultdef) and
++                      (cs_check_range in localswitches) and
++                      ([nf_explicit,nf_absolute,nf_internal,nf_generic_para] * flags = []) and
++                      ((tordconstnode(left).value<torddef(resultdef).low) or
++                       (tordconstnode(left).value>torddef(resultdef).high)) then
++                     begin
++                       result:=internalstatements(statements);
++                       addstatement(statements,ccallnode.createintern('fpc_rangeerror',nil));
++                       addstatement(statements,cordconstnode.create(torddef(resultdef).low,resultdef,false));
++                       exit;
++                     end;
+                    { replace the resultdef and recheck the range }
+                    if ([nf_explicit,nf_absolute, nf_internal] * flags <> []) then
+                      include(left.flags, nf_explicit)
+diff --git a/tests/test/opt/tconstrange1.pp b/tests/test/opt/tconstrange1.pp
+new file mode 100644
+index 0000000000..129d7f231a
+--- /dev/null
++++ b/tests/test/opt/tconstrange1.pp
+@@ -0,0 +1,160 @@
++{ %OPT=-O3 }
++{ A value that constant propagation found and that does not fit the variable it is assigned to
++  stopped the compiler with a range check error, also in a branch that never runs. The program
++  raises the error, if it gets there. }
++
++{$mode objfpc}
++{$R+}{$Q-}
++
++uses
++  SysUtils;
++
++type
++  TSmallRange = 1..10;
++
++function ToByte(Run: Boolean): Byte; noinline;
++var
++  V: LongInt;
++begin
++  Result := 7;
++  V := 300;
++  if Run then
++    Result := V;
++end;
++
++function ToLongWord(Run: Boolean): LongWord; noinline;
++var
++  V: Int64;
++begin
++  Result := 7;
++  V := -3;
++  if Run then
++    Result := V;
++end;
++
++function ToLongInt(Run: Boolean): LongInt; noinline;
++var
++  V: Int64;
++begin
++  Result := 7;
++  V := $123456789A;
++  if Run then
++    Result := V;
++end;
++
++function ToSubrange(Run: Boolean): TSmallRange; noinline;
++var
++  V: LongInt;
++begin
++  Result := 7;
++  V := 11;
++  if Run then
++    Result := V;
++end;
++
++function ToQWord(Run: Boolean): Int64; noinline;
++var
++  V: Int64;
++  Q: QWord;
++begin
++  Q := 7;
++  V := -1;
++  if Run then
++    Q := V;
++  Result := Q;
++end;
++
++function ToInt64(Run: Boolean): Int64; noinline;
++var
++  V: QWord;
++begin
++  Result := 7;
++  V := High(QWord);
++  if Run then
++    Result := V;
++end;
++
++function ToShortInt(Run: Boolean): ShortInt; noinline;
++var
++  V: Word;
++begin
++  Result := 7;
++  V := 200;
++  if Run then
++    Result := V;
++end;
++
++function ToSmallInt(Run: Boolean): SmallInt; noinline;
++var
++  V: LongWord;
++begin
++  Result := 7;
++  V := 40000;
++  if Run then
++    Result := V;
++end;
++
++function Difference(Run: Boolean): LongWord; noinline;
++var
++  A, B: LongWord;
++begin
++  Result := 7;
++  A := 0;
++  B := 3;
++  if Run then
++    Result := A - B;
++end;
++
++function Sum(Run: Boolean): Byte; noinline;
++var
++  A, B: Byte;
++begin
++  Result := 7;
++  A := 200;
++  B := 100;
++  if Run then
++    Result := A + B;
++end;
++
++function Call(Number: LongInt; Run: Boolean): Int64;
++begin
++  case Number of
++    1: Result := ToByte(Run);
++    2: Result := ToLongWord(Run);
++    3: Result := ToLongInt(Run);
++    4: Result := ToSubrange(Run);
++    5: Result := ToQWord(Run);
++    6: Result := ToInt64(Run);
++    7: Result := ToShortInt(Run);
++    8: Result := ToSmallInt(Run);
++    9: Result := Difference(Run);
++    10: Result := Sum(Run);
++  end;
++end;
++
++var
++  I: LongInt;
++  Raised: Boolean;
++
++begin
++  for I := 1 to 10 do
++    begin
++      if Call(I, False) <> 7 then
++        begin
++          WriteLn('case ', I, ': not 7');
++          Halt(1);
++        end;
++      Raised := False;
++      try
++        Call(I, True);
++      except
++        on ERangeError do
++          Raised := True;
++      end;
++      if not Raised then
++        begin
++          WriteLn('case ', I, ': no range error');
++          Halt(2);
++        end;
++    end;
++end.

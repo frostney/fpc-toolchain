@@ -468,27 +468,37 @@ arm. Most of the rules below are upstream's.
   halves are not used later.
 - 0190, x86 (issue #103): a zero or sign extension went, or the operations before it were done in the size of its source,
   although a shift to the right, a comparison or a 64-bit read needs the bits above. A `LongWord` came back negative.
-  3.2.4 has the case of a store that is read again.
-- 0191, x86 (issues #102 and #103): four rules took their second instruction for something that it is not, for instance a
-  second load of the same address with a store in between, or `cmp %a,%a` for an instruction that sets `%a`.
+  `movl %eax,%eax` went as well, which clears the upper half on x86_64. 3.2.4 has the case of a store that is read again.
+- 0191, x86 (issues #102 and #103): five rules did not check a later instruction, for instance a second load of the same
+  address with a store in between, `cmp %a,%a` taken for an instruction that sets `%a`, or a second `test` removed
+  although another jump reads its flags.
 - 0192, `optloadmodifystore` and x86_64 (issue #104): x86 counts a shift of 32 bits or less modulo 32, so a 64-bit shift
   by 32 that is done in 32 bits leaves the value as it is. The narrow shift is now only used if the count is a constant
   from 0 to 31. 3.2.4 has this too.
 - 0193 (`compiler/armgen/aoptarm.pas` and `compiler/aarch64/aoptcpu.pas`) and 0194 (`compiler/arm/aoptcpu.pas`), issue
-  #105: the same kinds of faults in the rules for AArch64 and ARM. Two stores also became one `stp`, `strd` or `stm`
+  #105: the same kinds of faults in the rules for AArch64 and ARM. Two stores also became one `stp` or `stm`
   although a store between them may write the same memory.
 - 0195, `taddnode.simplify` in `compiler/nadd.pas` (issue #106): `Int64(A) * B` keeps 32-bit operands. With `B` known to
   be -1 it became the negation of the 32-bit `A`: a wrong value on aarch64, internal errors on i386 and arm.
-- 0196, the same function (issue #107): `0 - A` became `-A`, which has no overflow check for an unsigned `A`. If `A` is
-  a known constant above 0 at `-O3`, the compiler now stops with a range check error, as it does for `A - B`. 3.2.4 has
-  this too.
+- 0196, the same function (issues #107 and #111): `0 - A` became `-A`, which has no overflow check for an unsigned `A`.
+  A sum, difference or product that constant propagation found stopped the compiler if it does not fit its type, also in
+  a branch that never runs. It is left to run time, as patch 0017 does for an overflow of 64 bits. 3.2.4 has both. A call
+  that is inlined with such constants stays an error, as upstream's `tests/test/tinlrange1.pp` wants.
 - 0197, `try_second_bit_test` in `compiler/aarch64/ncpuadd.pas` (issue #108): `(A and constant) > 0` and `<= 0` become a
   `tst` at every level. It read the operator without looking at which side the 0 is on, so `0 > (A and 16)` was true for
   a set bit, and took `(A and -16) > 0` as true for every `A` below 0.
+- 0198, `compiler/aarch64/cgcpu.pas` (issue #109): `not` of a `ShortInt` was done as for a byte, so `-1 - V` was 254 for
+  code that reads the register as a `SmallInt`.
+- 0199, the peephole rules of ARM, AArch64 and x86 (issue #110): six rules removed or moved an instruction by hand and
+  lost count of the registers that are allocated behind it. A later rule then took such a register for unused.
+- 0200, `ttypeconvnode.simplify` in `compiler/ncnv.pas` (issue #111): a known value that does not fit the type it is
+  assigned to stopped the compiler under `{$R+}`. It calls `fpc_rangeerror` now when it runs. 3.2.4 has this too.
 
-`tests/test/opt/tpeeprand1.pp`, `tpeeprand2.pp`, `tint64width1.pp`, `tint64width2.pp` and `tests/test/tandcmp0.pp` cover
-them. The smoke row `<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all ten at `-O3` on all six hosts, i386 Linux
-and Windows, and arm Linux.
+Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
+and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tint64width2.pp` (0195 and 0196),
+`opt/tconstrange1.pp` (0200), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
+(`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
+`-O1` case of 0190 is in the row `testsize`.
 
 ## Updating the series
 

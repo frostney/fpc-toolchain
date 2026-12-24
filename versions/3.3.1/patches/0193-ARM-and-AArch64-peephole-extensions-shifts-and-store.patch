@@ -16,12 +16,12 @@ Subject: [PATCH] ARM and AArch64 peephole: extensions, shifts and stores that
 - AArch64: two stores were merged into an STP at the first one although a store
   in between may write the same memory.
 ---
- compiler/aarch64/aoptcpu.pas | 49 +++++++++++++++++++++----
+ compiler/aarch64/aoptcpu.pas | 56 ++++++++++++++++++++++-------
  compiler/armgen/aoptarm.pas  | 69 +++++++++++++++++++++++-------------
- 2 files changed, 87 insertions(+), 31 deletions(-)
+ 2 files changed, 88 insertions(+), 37 deletions(-)
 
 diff --git a/compiler/aarch64/aoptcpu.pas b/compiler/aarch64/aoptcpu.pas
-index ecc4344cdf..dffe1b89c7 100644
+index ecc4344cdf..e9534608c8 100644
 --- a/compiler/aarch64/aoptcpu.pas
 +++ b/compiler/aarch64/aoptcpu.pas
 @@ -239,11 +239,10 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
@@ -51,7 +51,21 @@ index ecc4344cdf..dffe1b89c7 100644
            MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[taicpu(hp1).ops-1]^)) then
          begin
            { for the two operand instructions, start also at the second operand as they are not always commutative
-@@ -650,8 +650,13 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -500,12 +500,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+                 { Make sure the register used in the shifting is tracked all
+                   the way through, otherwise it may become deallocated while
+                   it's still live and cause incorrect optimisations later }
+-                if (taicpu(hp1).oper[0]^.reg <> taicpu(p).oper[1]^.reg) then
+-                  begin
+-                    TransferUsedRegs(TmpUsedRegs);
+-                    UpdateUsedRegs(TmpUsedRegs, tai(p.Next));
+-                    ALlocRegBetween(taicpu(p).oper[1]^.reg, p, hp1, TmpUsedRegs);
+-                  end;
++                AllocRegBetween(taicpu(p).oper[1]^.reg, p, hp1, UsedRegs);
+ 
+                 taicpu(hp2).fileinfo:=taicpu(hp1).fileinfo;
+                 asml.insertbefore(hp2, hp1);
+@@ -650,8 +645,13 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
         (hp1.typ=ait_instruction) and
         (taicpu(hp1).ops=3) and
         MatchInstruction(hp1,[A_ADD,A_SUB],[taicpu(p).condition], [PF_None,PF_S]) and
@@ -65,7 +79,7 @@ index ecc4344cdf..dffe1b89c7 100644
         RegEndOfLife(taicpu(hp1).oper[2]^.reg,taicpu(hp1)) then
         begin
           DebugMsg(SPeepholeOptimization + 'MovOp2AddUtxw 1 done', p);
-@@ -896,6 +901,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -896,6 +896,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
              not(RegModifiedBetween(taicpu(p).oper[1]^.reg,p,hp1)) then
              begin
                DebugMsg('Peephole SXTHStr2Str done', p);
@@ -73,7 +87,7 @@ index ecc4344cdf..dffe1b89c7 100644
                taicpu(hp1).loadReg(0,taicpu(p).oper[1]^.reg);
                result:=RemoveCurrentP(p);
              end
-@@ -1170,6 +1176,31 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -1170,6 +1171,31 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
        ThisRegister: TRegister;
        OffsetVal, ValidOffset, MinOffset, MaxOffset: asizeint;
        TargetOpcode: TAsmOp;
@@ -105,7 +119,7 @@ index ecc4344cdf..dffe1b89c7 100644
      begin
        Result := False;
        ThisRegister := taicpu(p).oper[0]^.reg;
-@@ -1308,6 +1339,12 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+@@ -1308,6 +1334,12 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
                  else
                    Break;
  

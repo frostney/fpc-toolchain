@@ -1,29 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Thu, 24 Dec 2026 05:07:12 +0000
-Subject: [PATCH] ARM peephole: shifts, MLA, STRD, STM and conditional loads
+Subject: [PATCH] ARM peephole: shifts, MLA, STM, loads and conditional loads
 
 - "lsr #a; lsl #b; lsr #c" lost its first shift with c < b, where bits that the
   first one dropped come back. A combined shift by 32 or more freed the operand
   that it wrote next.
-- "mul r0,r1,r2; add r0,r0,r0" became "mla r0,r1,r2,r0".
-- STRD and STM were formed over a store that may write the same memory, as on
-  AArch64.
+- "mul r0,r1,r2; add r0,r0,r0" became "mla r0,r1,r2,r0", and an "mla" that
+  reads the operands of the "mul" did not keep their registers in use.
+  "mov r0,#0; mla r1,r0,r2,r0" lost its MOV, although the MUL that it becomes
+  reads the 0 as a factor.
+- "str r0,m; ldr r0,m" and two loads of the same address became a move or
+  nothing, without keeping the register in use up to the second instruction.
+- STM was formed over a store that may write the same memory, as on AArch64.
 - "cmpeq; ldreq; ldreq": a conditional load moved in front of the comparison
   that its condition depends on.
 - A MOV was removed because an earlier change of it was taken for the one that
   makes it redundant.
 
-The test has 28 functions of random programs that these and the patch before
+The test has 30 functions of random programs that these and the patch before
 got wrong on ARM or AArch64.
 ---
- compiler/arm/aoptcpu.pas     |  79 ++++-
- tests/test/opt/tpeeprand2.pp | 608 +++++++++++++++++++++++++++++++++++
- 2 files changed, 679 insertions(+), 8 deletions(-)
+ compiler/arm/aoptcpu.pas     |  90 ++++-
+ tests/test/opt/tpeeprand2.pp | 665 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 746 insertions(+), 9 deletions(-)
  create mode 100644 tests/test/opt/tpeeprand2.pp
 
 diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
-index 37d323d78e..82f058a6e0 100644
+index 37d323d78e..771842e059 100644
 --- a/compiler/arm/aoptcpu.pas
 +++ b/compiler/arm/aoptcpu.pas
 @@ -746,6 +746,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
@@ -35,7 +39,34 @@ index 37d323d78e..82f058a6e0 100644
            ((MatchOperand(taicpu(hp1).oper[2]^, taicpu(p).oper[0]^.reg) and
              (not RegModifiedBetween(taicpu(hp1).oper[1]^.reg, p, hp1))) or
             ((MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[0]^.reg) and
-@@ -1271,6 +1273,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -775,6 +777,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+               taicpu(hp1).loadreg(3,oldreg);
+ 
+               DebugMsg(SPeepholeOptimization + 'MulAdd2MLA done', p);
++              AllocRegBetween(taicpu(hp1).oper[1]^.reg,p,hp1,UsedRegs);
++              AllocRegBetween(taicpu(hp1).oper[2]^.reg,p,hp1,UsedRegs);
+             end
+           else
+             begin
+@@ -905,6 +909,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+              (taicpu(p).oper[0]^.reg<>taicpu(hp1).oper[1]^.ref^.base) and
+              (taicpu(hp1).oper[1]^.ref^.addressmode=AM_OFFSET) then
+             begin
++              { the register of p is read at hp1 or, once hp1 is gone, behind it }
++              AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs);
+               if taicpu(hp1).oper[0]^.reg=taicpu(p).oper[0]^.reg then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'LdrLdr2Ldr done', hp1);
+@@ -1094,6 +1100,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+              ((taicpu(hp1).oper[1]^.ref^.index=NR_NO) or not (RegModifiedBetween(taicpu(hp1).oper[1]^.ref^.index, p, hp1))) and
+              ((taicpu(hp1).oper[1]^.ref^.base=NR_NO) or not (RegModifiedBetween(taicpu(hp1).oper[1]^.ref^.base, p, hp1))) then
+             begin
++              { the register of p is read at hp1 or, once hp1 is gone, behind it }
++              AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs);
+               if taicpu(hp1).oper[0]^.reg=taicpu(p).oper[0]^.reg then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'StrLdr2StrMov 1 done', hp1);
+@@ -1271,6 +1279,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                          begin
                            DebugMsg(SPeepholeOptimization + 'ShiftShiftShift2ShiftShift 1a done', p);
                            inc(taicpu(p).oper[2]^.shifterop^.shiftimm,taicpu(hp2).oper[2]^.shifterop^.shiftimm-taicpu(hp1).oper[2]^.shifterop^.shiftimm);
@@ -43,7 +74,7 @@ index 37d323d78e..82f058a6e0 100644
                            taicpu(p).oper[0]^.reg:=taicpu(hp2).oper[0]^.reg;
                            asml.remove(hp1);
                            asml.remove(hp2);
-@@ -1279,8 +1282,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1279,8 +1288,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
  
                            if taicpu(p).oper[2]^.shifterop^.shiftimm>=32 then
                              begin
@@ -53,7 +84,7 @@ index 37d323d78e..82f058a6e0 100644
                                taicpu(p).loadconst(1,0);
                              end;
                            result := true;
-@@ -1292,6 +1294,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1292,6 +1300,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                        DebugMsg(SPeepholeOptimization + 'ShiftShiftShift2ShiftShift 1b done', p);
  
                        dec(taicpu(hp1).oper[2]^.shifterop^.shiftimm,taicpu(hp2).oper[2]^.shifterop^.shiftimm);
@@ -61,7 +92,7 @@ index 37d323d78e..82f058a6e0 100644
                        taicpu(hp1).oper[0]^.reg:=taicpu(hp2).oper[0]^.reg;
                        asml.remove(hp2);
                        hp2.free;
-@@ -1303,16 +1306,23 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1303,16 +1312,23 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                  mov reg1,reg1, lsl imm2
                  mov reg1,reg1, lsr/asr imm3 ...
  
@@ -88,7 +119,19 @@ index 37d323d78e..82f058a6e0 100644
                    dec(taicpu(hp1).oper[2]^.shifterop^.shiftimm,taicpu(p).oper[2]^.shifterop^.shiftimm);
                    taicpu(hp1).oper[1]^.reg:=taicpu(p).oper[1]^.reg;
                    DebugMsg(SPeepholeOptimization + 'ShiftShiftShift2ShiftShift 2 done', p);
-@@ -1538,7 +1548,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1464,7 +1480,10 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+                       DebugMsg(SPeepholeOptimization + 'MovMLA2MUL 1 done', p);
+                       taicpu(hpfar1).ops:=3;
+                       taicpu(hpfar1).opcode:=A_MUL;
+-                      if not(RegUsedAfterInstruction(taicpu(p).oper[0]^.reg,hpfar1,TmpUsedRegs)) then
++                      { the 0 can be a factor too }
++                      if not MatchOperand(taicpu(p).oper[0]^, taicpu(hpfar1).oper[1]^) and
++                        not MatchOperand(taicpu(p).oper[0]^, taicpu(hpfar1).oper[2]^) and
++                        not(RegUsedAfterInstruction(taicpu(p).oper[0]^.reg,hpfar1,TmpUsedRegs)) then
+                         begin
+                           RemoveCurrentP(p);
+                           Result:=true;
+@@ -1538,7 +1557,8 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                          Break;
                      end;
  
@@ -98,7 +141,7 @@ index 37d323d78e..82f058a6e0 100644
                      begin
                        DebugMsg(SPeepholeOptimization + 'MovMov done', p);
                        RemoveCurrentp(p);
-@@ -1677,6 +1688,9 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -1677,6 +1697,9 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                         MatchOperand(taicpu(p).oper[0]^, taicpu(hpfar1).oper[1]^.reg)) or
                        ((taicpu(hpfar1).ops=2) and
                         MatchOperand(taicpu(p).oper[0]^, taicpu(hpfar1).oper[0]^.reg))))) and
@@ -108,7 +151,7 @@ index 37d323d78e..82f058a6e0 100644
                 RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hpfar1)) and
                 (taicpu(hpfar1).ops >= 2) and
                 {Currently we can't fold into another shifterop}
-@@ -2239,6 +2253,37 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2239,6 +2262,37 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
      end;
  
  
@@ -146,7 +189,7 @@ index 37d323d78e..82f058a6e0 100644
    function TCpuAsmOptimizer.OptPass2STR(var p: tai): Boolean;
      var
        hp1: tai;
-@@ -2305,7 +2350,14 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2305,7 +2359,14 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                  DebugMsg(SPeepholeOptimization + 'Merging stores: STR/STR -> STM' + OpcodeStr, p);
                  Result := True;
                  Exit;
@@ -162,7 +205,7 @@ index 37d323d78e..82f058a6e0 100644
          end;
      end;
  
-@@ -2392,7 +2444,13 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2392,7 +2453,13 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
                  { See if we can find another one to merge }
                  hp1 := p;
                  Continue;
@@ -177,7 +220,7 @@ index 37d323d78e..82f058a6e0 100644
          end;
      end;
  
-@@ -2707,6 +2765,11 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+@@ -2707,6 +2774,11 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
              not(RegInInstruction(taicpu(hp1).oper[0]^.reg,p)) and
              { same condition? }
              (taicpu(p).condition=taicpu(hp1).condition) and
@@ -191,10 +234,10 @@ index 37d323d78e..82f058a6e0 100644
               not(RegModifiedByInstruction(taicpu(hp1).oper[1]^.ref^.base,p))
 diff --git a/tests/test/opt/tpeeprand2.pp b/tests/test/opt/tpeeprand2.pp
 new file mode 100644
-index 0000000000..294cd1d3b2
+index 0000000000..4edfc67d46
 --- /dev/null
 +++ b/tests/test/opt/tpeeprand2.pp
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,665 @@
 +{ %OPT=-O4 }
 +{ Functions of one to ten statements that the peephole optimizer of ARM or AArch64 turned into
 +  a wrong result: a register was given to another value while an instruction still read it, an
@@ -687,6 +730,56 @@ index 0000000000..294cd1d3b2
 +  Result := 1;
 +end;
 +
++{ ARM: a value that is loaded again right after its store comes from the register, which stays in use.
++  The unused variable changes the stack slots, without it the registers fall differently. }
++
++type
++  PInt64 = ^Int64;
++
++var
++  H29, V29: Int64;
++  K29: array[0..3] of Int64;
++
++function F29(a, b, c, d: Int64; P, Q: PInt64): Int64; noinline;
++var
++  t, u, v: Int64;
++  i: LongInt;
++begin
++  t := 1;
++  u := 1;
++  v := 1;
++  Q^ := 1;
++  H29 := 1;
++  b := (u + v) - (v * t);
++  P^ := b;
++  K29[1] := t + H29;
++  Inc(Q[1], u);
++  Inc(v, d);
++  v := t;
++  c := 1;
++  Result := b * (128 + P^);
++end;
++
++{ ARM: a variable that is known to be 0 is a factor and the number that is added }
++
++type
++  PLongInt30 = ^LongInt;
++
++var
++  K30: array[0..3] of LongInt;
++
++function F30(a: LongInt; P: PLongInt30; Q: PLongInt30): LongInt; noinline;
++var
++  t: LongInt;
++  u: LongInt;
++  w: LongInt;
++begin
++  w := 0;
++  t := P^;
++  u := w + (w * Q[1]);
++  Result := t * u;
++end;
++
 +begin
 +  G1 := 60; H1 := 14; K1[0] := 9; K1[1] := 31; K1[2] := 25; K1[3] := 5; V1 := 93;
 +  WriteStr(S, F1(3, 100, @V1, @K1[1]), ' ', G1, ' ', H1, ' ', K1[0], ' ', K1[1], ' ', K1[2], ' ', K1[3], ' ',
@@ -800,6 +893,13 @@ index 0000000000..294cd1d3b2
 +  WriteStr(S, F28(3, 0, @K28[1], @K28[1]), ' ', G28, ' ', H28, ' ', K28[0], ' ', K28[1], ' ', K28[2], ' ',
 +    K28[3], ' ', V28);
 +  Check(28, S, '1 51 327640 9 97 -8 5 64');
++  K29[2] := 46;
++  WriteStr(S, F29(7, 100, 100, 7, @V29, @K29[1]), ' ', H29, ' ', K29[1], ' ', K29[2], ' ', V29);
++  Check(29, S, '129 1 2 47 1');
++  K30[1] := 31;
++  K30[2] := 105;
++  WriteStr(S, F30(100, @K30[1], @K30[1]));
++  Check(30, S, '0');
 +  if Failed then
 +    Halt(1);
 +end.

@@ -11,11 +11,11 @@ reads it, or moved an instruction without counting the registers that are
 allocated on the way. A later optimization then gave the register another value
 or dropped the instruction that loads it.
 ---
- compiler/x86/aoptx86.pas | 62 +++++++++++++++++++++++++++++-----------
- 1 file changed, 46 insertions(+), 16 deletions(-)
+ compiler/x86/aoptx86.pas | 73 ++++++++++++++++++++++++++++++----------
+ 1 file changed, 56 insertions(+), 17 deletions(-)
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index da19d6845c..ce1decd22f 100644
+index da19d6845c..4ecef83d10 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -103,7 +103,8 @@       TX86AsmOptimizer = class(TAsmOptimizer)
@@ -81,7 +81,19 @@ index da19d6845c..ce1decd22f 100644
                                        RemoveInstruction(hp2);
  
                                        { We can remove the original MOV too }
-@@ -5471,6 +5479,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5427,7 +5435,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                     RegName1 := debug_regname(taicpu(hp2).oper[0]^.reg);
+                                     taicpu(hp2).loadOper(0,taicpu(p).oper[0]^);
+ 
+-                                    if TempRegUsed then
++                                    if TempRegUsed or
++                                      { the address of y can still read the register }
++                                      ((taicpu(hp2).oper[1]^.typ=top_ref) and
++                                       RegInRef(p_TargetReg,taicpu(hp2).oper[1]^.ref^)) then
+                                       begin
+                                         { Don't remove the first instruction if the temporary register is in use }
+                                         DebugMsg(SPeepholeOptimization + RegName1 + ' = ' + debug_tostr(taicpu(p).oper[0]^.val) + '; changed to minimise pipeline stall (MovMov2Mov 7a)',hp2);
+@@ -5471,6 +5482,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                                begin
                                  { Same value - register hasn't changed }
                                  DebugMsg(SPeepholeOptimization + 'Mov2Nop 2 done', hp2);
@@ -90,7 +102,7 @@ index da19d6845c..ce1decd22f 100644
                                  RemoveInstruction(hp2);
  
                                  Include(OptsToCheck, aoc_ForceNewIteration);
-@@ -5504,6 +5514,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5504,6 +5517,7 @@       TJumpTrackingItem = class(TLinkedListItem)
                        begin
                          TempRegUsed :=
                            CrossJump { Assume the register is in use if it crossed a conditional jump } or
@@ -98,7 +110,7 @@ index da19d6845c..ce1decd22f 100644
                            RegReadByInstruction(p_TargetReg, hp3) or
                            RegUsedAfterInstruction(p_TargetReg, hp2, TmpUsedRegs);
  
-@@ -5548,22 +5559,26 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5548,22 +5562,26 @@       TJumpTrackingItem = class(TLinkedListItem)
                      else if (taicpu(hp2).oper[0]^.typ = top_ref) and
                        GetNextInstruction(hp2, hp4) and
                        (hp4.typ = ait_instruction) and (taicpu(hp4).opcode = A_MOV) then
@@ -138,7 +150,7 @@ index da19d6845c..ce1decd22f 100644
  
                    A_MOVZX, A_MOVSX{$ifdef x86_64}, A_MOVSXD{$endif x86_64}:
                      if MatchOpType(taicpu(hp2), top_reg, top_reg) and
-@@ -5625,6 +5640,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -5625,6 +5643,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                              { If a conditional jump was crossed, do not delete
                                the original MOV no matter what }
                              if not CrossJump and
@@ -148,7 +160,7 @@ index da19d6845c..ce1decd22f 100644
                                { RegEndOfLife returns True if the register is
                                  deallocated before the next instruction or has
                                  been loaded with a new value }
-@@ -7080,6 +7098,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -7080,6 +7101,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                        begin
                          { Move the constant addition to after the reg/ref addition to improve optimisation }
                          DebugMsg(SPeepholeOptimization + 'Add/sub swap 1a done',p);
@@ -157,7 +169,7 @@ index da19d6845c..ce1decd22f 100644
                          Asml.Remove(p);
                          Asml.InsertAfter(p, hp1);
                          p := hp1;
-@@ -8214,6 +8234,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -8214,6 +8237,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                        begin
                          { Move the constant subtraction to after the reg/ref addition to improve optimisation }
                          DebugMsg(SPeepholeOptimization + 'Add/sub swap 1b done',p);
@@ -166,7 +178,7 @@ index da19d6845c..ce1decd22f 100644
                          Asml.Remove(p);
                          Asml.InsertAfter(p, hp1);
                          p := hp1;
-@@ -16095,6 +16117,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -16095,6 +16120,10 @@       TJumpTrackingItem = class(TLinkedListItem)
                      taicpu(hp1).opsize := NewSize;
  
                      taicpu(hp1).loadoper(1, taicpu(p).oper[0]^);
@@ -177,7 +189,7 @@ index da19d6845c..ce1decd22f 100644
                      if AndTest then
                        RemoveInstruction(hp2);
                      { If %reg2 is not used afterwards, only the flags of the
-@@ -16133,6 +16159,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -16133,6 +16162,8 @@       TJumpTrackingItem = class(TLinkedListItem)
  
                      if RegUsed then
                        begin
@@ -186,7 +198,20 @@ index da19d6845c..ce1decd22f 100644
                          AsmL.Remove(p);
                          AsmL.InsertAfter(p, hp1);
                          p := hp1;
-@@ -16397,6 +16425,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -16387,6 +16418,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+                         InternalError(2021120301);
+                     end;
+ 
++                    { hp2 reads the source of hp1 now }
++                    if taicpu(hp1).oper[0]^.typ = top_reg then
++                      AllocRegBetween(taicpu(hp1).oper[0]^.reg, p, hp2, UsedRegs)
++                    else if taicpu(hp1).oper[0]^.typ = top_ref then
++                      TrackAndCorrectRefMove(taicpu(hp1).oper[0]^.ref^, p, hp2, False);
++
+                     taicpu(hp2).loadoper(0, taicpu(hp1).oper[0]^);
+                     taicpu(hp2).loadreg(1, taicpu(p).oper[0]^.reg);
+                     taicpu(hp2).opsize := NewSize;
+@@ -16397,6 +16434,8 @@       TJumpTrackingItem = class(TLinkedListItem)
                      if (taicpu(hp2).opcode <> A_TEST) then
                        begin
                          DebugMsg(SPeepholeOptimization + 'MovxMovxTest2MovxTest', p);
