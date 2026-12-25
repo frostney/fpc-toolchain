@@ -1,3 +1,4 @@
+{ %NEEDLIBC }
 { smoke-hostthread.pas: the smoke row <target>:hostthread (SMOKE_HOSTTHREAD in toolchain.conf). A program counts its
   strings' references without atomic instructions until it starts a thread or calls InitMultiThreading. After that,
   threads that the operating system starts, not the RTL, use thread variables, exceptions, the heap and the standard

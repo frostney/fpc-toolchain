@@ -31,8 +31,10 @@
 # world runs, and must print "<name> ok". check-smoke.sh fails the row on any compile, link or run failure, whatever
 # the target's class; with --emulators, the host's own target fails when its row is missing or did not run. A build
 # without the key, such as 3.2.4 for testsize, gets no row. Each check compile is stopped after 300 s, and each
-# program run here after 120 s. A companion directory smoke-<name>/ provides unit sources only to the first
-# compile. The linking compile must load their compiled units from the target output directory.
+# program run here after 120 s. A program whose first line is `{ %NEEDLIBC }` links the C library, which the build
+# has for no Linux target: of those, it is built for the host's own only. A companion directory smoke-<name>/ provides
+# unit sources only to the first compile. The linking compile must load their compiled units from the target output
+# directory.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -196,7 +198,11 @@ for td in "$units"/*/; do
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
   # the check programs for this target
   for ck in ${checks[@]+"${checks[@]}"}; do
-    case ",${ck#*=}," in *",$t,"*) [ "$l" = ok ] && check_row "${ck%%=*}" ;; esac
+    case ",${ck#*=}," in *",$t,"*) ;; *) continue ;; esac
+    if [ "$os" = linux ] && [ "$t" != "$hostcpu-$hostos" ] && [ "$(head -n 1 "$here/smoke-${ck%%=*}.pas")" = '{ %NEEDLIBC }' ]; then
+      continue
+    fi
+    [ "$l" = ok ] && check_row "${ck%%=*}"
   done
 done
 
