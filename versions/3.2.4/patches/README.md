@@ -1,8 +1,8 @@
 # Patches
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
-from `fixes_3_2`; 0003 to 0007 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201 and
-0223.
+from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201, 0223 and
+0227.
 
 | patch | upstream | why |
 |---|---|---|
@@ -13,6 +13,7 @@ from `fixes_3_2`; 0003 to 0007 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
 | 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. No test covers this rule. |
 | 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm and PowerPC. |
+| 0008 | none | A shared library whose file name has more than 72 characters recorded only the first 72 as its soname, without a message, so a program linked with it looked for a file that does not exist ([#130](https://github.com/frostney/fpc-toolchain/issues/130)). The smoke row `<host>:soname` (`SMOKE_SONAME`) reads such a soname back. Linux and BSD. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
