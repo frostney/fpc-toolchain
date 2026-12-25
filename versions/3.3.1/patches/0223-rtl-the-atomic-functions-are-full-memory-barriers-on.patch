@@ -1,0 +1,1491 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 13:07:47 -0400
+Subject: [PATCH] rtl: the atomic functions are full memory barriers on
+ AArch64, ARM, PowerPC and RISC-V
+
+InterlockedExchange, AtomicCmpExchange and the others, and the reference counts of
+strings, dynamic arrays and interfaces, gave no order to the accesses around them. A
+thread that took a pointer from InterlockedExchange could read what the memory behind
+it held before the other thread wrote it. On x86, MIPS and LoongArch they were barriers.
+
+- aarch64: stlxr and "dmb ish", or ldaddal and swpal where the CPU has LSE. There is a
+  "dmb ish" before casal, which orders nothing before it when the values differ.
+- arm: a barrier on both sides of each ldrex/strex loop (fullbarr.inc). The kernel's
+  helper, which ARMv4 and v5 code calls, has them, but a compare-exchange that fails
+  loads the value after it and needs one more. ReadBarrier, ReadWriteBarrier and
+  WriteBarrier did nothing there, on ARMv6K, v6Z and v6T2 and in Thumb-2 code.
+- powerpc, powerpc64: sync on both sides. ReadWriteBarrier was "isync", which orders no
+  stores; the barriers are sync and lwsync now.
+- riscv32, riscv64: fence rw, rw on both sides. Without atomic instructions,
+  InterlockedExchangeAdd returned the new value instead of the old one.
+---
+ rtl/aarch64/aarch64.inc     |  82 +++++++-----
+ rtl/arm/arm.inc             |  44 +++++--
+ rtl/arm/armdefines.inc      |   8 +-
+ rtl/arm/fullbarr.inc        |  31 +++++
+ rtl/arm/thumb2.inc          |  33 ++++-
+ rtl/powerpc/powerpc.inc     |  34 ++++-
+ rtl/powerpc64/powerpc64.inc |  46 ++++++-
+ rtl/riscv32/riscv32.inc     |  17 ++-
+ rtl/riscv64/riscv64.inc     |  31 ++++-
+ tests/test/tatomicmt2.pp    | 243 ++++++++++++++++++++++++++++++++++++
+ 10 files changed, 507 insertions(+), 62 deletions(-)
+ create mode 100644 rtl/arm/fullbarr.inc
+ create mode 100644 tests/test/tatomicmt2.pp
+
+diff --git a/rtl/aarch64/aarch64.inc b/rtl/aarch64/aarch64.inc
+index c0903213..7edee651 100644
+--- a/rtl/aarch64/aarch64.inc
++++ b/rtl/aarch64/aarch64.inc
+@@ -275,7 +275,15 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler; n
+                              Multithreading
+ ****************************************************************************}
+ 
+-{ perform a thread-safe inc/dec }
++{ perform a thread-safe inc/dec
++
++  These routines and the atomic functions below are also full memory barriers:
++  other processors see the loads and stores before the operation before it, and
++  those after it after it. An instruction with acquire and release semantics
++  (ldaddal, swpal) is one. casal is none when it finds another value than the
++  comparand, because it does not store then: "dmb ish" (dmb #11) keeps the
++  earlier accesses before it. After a stlxr, which does that itself, the same
++  barrier keeps the later ones after it. }
+ 
+ {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
+ function declocked(var l : longint) : boolean;assembler;nostackframe;
+@@ -284,15 +292,16 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    w1,#-1
+-    ldadd  w1,w2,[x0]
++    ldaddal w1,w2,[x0]
+     adds   w2,w2,w1
+     cset   w0,eq
+   {$else CPUAARCH64_HAS_LSE}
+   .LDecLockedLoop:
+     ldxr   w1,[x0]
+     subs   w1,w1,#1
+-    stxr   w2,w1,[x0]
++    stlxr  w2,w1,[x0]
+     cbnz   w2,.LDecLockedLoop
++    dmb    #11
+     cset   w0, eq
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -302,13 +311,14 @@ procedure inclocked(var l : longint);assembler;nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    w1,#1
+-    ldadd  w1,w2,[x0]
++    ldaddal w1,w2,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LIncLockedLoop:
+     ldxr   w1,[x0]
+     add    w1,w1,#1
+-    stxr   w2,w1,[x0]
++    stlxr  w2,w1,[x0]
+     cbnz   w2,.LIncLockedLoop
++    dmb    #11
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+ 
+@@ -320,15 +330,16 @@ function declocked(var l : int64) : boolean;assembler;nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    x1,#-1
+-    ldadd  x1,x2,[x0]
++    ldaddal x1,x2,[x0]
+     adds   x2,x2,x1
+     cset   w0,eq
+    {$else CPUAARCH64_HAS_LSE}
+   .LDecLockedLoop:
+     ldxr   x1,[x0]
+     subs   x1,x1,#1
+-    stxr   w2,x1,[x0]
++    stlxr  w2,x1,[x0]
+     cbnz   w2,.LDecLockedLoop
++    dmb    #11
+     cset   w0, eq
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -339,13 +350,14 @@ procedure inclocked(var l : int64);assembler;nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    x1,#1
+-    ldadd  x1,x2,[x0]
++    ldaddal x1,x2,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LIncLockedLoop:
+     ldxr   x1,[x0]
+     add    x1,x1,#1
+-    stxr   w2,x1,[x0]
++    stlxr  w2,x1,[x0]
+     cbnz   w2,.LIncLockedLoop
++    dmb    #11
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+ 
+@@ -362,14 +374,15 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    w1,#-1
+-    ldadd  w1,w2,[x0]
++    ldaddal w1,w2,[x0]
+     add    w0,w2,w1
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterDecLockedLoop:
+     ldxr   w1,[x0]
+     subs   w1,w1,#1
+-    stxr   w2,w1,[x0]
++    stlxr  w2,w1,[x0]
+     cbnz   w2,.LInterDecLockedLoop
++    dmb    #11
+     mov    w0,w1
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -387,14 +400,15 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    w1,#1
+-    ldadd  w1,w2,[x0]
++    ldaddal w1,w2,[x0]
+     add    w0,w2,w1
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterIncLockedLoop:
+     ldxr   w1,[x0]
+     add    w1,w1,#1
+-    stxr   w2,w1,[x0]
++    stlxr  w2,w1,[x0]
+     cbnz   w2,.LInterIncLockedLoop
++    dmb    #11
+     mov    w0,w1
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -411,12 +425,13 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+   { side-effect: target := source                 }
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    swp    w1,w0,[x0]
++    swpal   w1,w0,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterLockedXchgLoop:
+     ldxr   w2,[x0]
+-    stxr   w3,w1,[x0]
++    stlxr  w3,w1,[x0]
+     cbnz   w3,.LInterLockedXchgLoop
++    dmb    #11
+     mov    w0,w2
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -430,13 +445,14 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
+ {$endif VER3_2}
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    ldadd    w1,w0,[x0]
++    ldaddal  w1,w0,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterLockedXchgAddLoop:
+     ldxr   w2,[x0]
+     add    w4,w2,w1
+-    stxr   w3,w4,[x0]
++    stlxr  w3,w4,[x0]
+     cbnz   w3,.LInterLockedXchgAddLoop
++    dmb    #11
+     mov    w0,w2
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -453,15 +469,17 @@ function fpc_atomic_cmp_xchg_32(var Target: longint; NewValue: longint; Comparan
+   { side-effect: NewValue stored in target if (target = comparand)   }
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    cas    w2,w1,[x0]
++    dmb    #11
++    casal   w2,w1,[x0]
+     mov    w0,w2
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterlockedCompareExchangeLoop:
+     ldxr   w3,[x0]
+     cmp    w3,w2
+     csel   w4,w1,w3,eq
+-    stxr   w5,w4,[x0]
++    stlxr  w5,w4,[x0]
+     cbnz   w5,.LInterlockedCompareExchangeLoop
++    dmb    #11
+     mov    w0,w3
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -476,14 +494,15 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    x1,#-1
+-    ldadd  x1,x2,[x0]
++    ldaddal x1,x2,[x0]
+     add    x0,x2,x1
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterDecLockedLoop:
+     ldxr   x1,[x0]
+     sub    x1,x1,#1
+-    stxr   w2,x1,[x0]
++    stlxr  w2,x1,[x0]
+     cbnz   w2,.LInterDecLockedLoop
++    dmb    #11
+     mov    x0,x1
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -498,14 +517,15 @@ function fpc_atomic_inc_64 (var Target: int64) : int64; assembler; nostackframe;
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+     mov    x1,#1
+-    ldadd  x1,x2,[x0]
++    ldaddal x1,x2,[x0]
+     add    x0,x2,x1
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterIncLockedLoop:
+     ldxr   x1,[x0]
+     add    x1,x1,#1
+-    stxr   w2,x1,[x0]
++    stlxr  w2,x1,[x0]
+     cbnz   w2,.LInterIncLockedLoop
++    dmb    #11
+     mov    x0,x1
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -519,12 +539,13 @@ function fpc_atomic_xchg_64 (var Target: int64;Source : int64) : int64; assemble
+ {$endif VER3_2}
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    swp    x1,x0,[x0]
++    swpal   x1,x0,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterLockedXchgLoop:
+     ldxr   x2,[x0]
+-    stxr   w3,x1,[x0]
++    stlxr  w3,x1,[x0]
+     cbnz   w3,.LInterLockedXchgLoop
++    dmb    #11
+     mov    x0,x2
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -538,13 +559,14 @@ function fpc_atomic_add_64 (var Target: int64;Value : int64) : int64; assembler;
+ {$endif VER3_2}
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    ldadd    x1,x0,[x0]
++    ldaddal  x1,x0,[x0]
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterLockedXchgAddLoop:
+     ldxr   x2,[x0]
+     add    x4,x2,x1
+-    stxr   w3,x4,[x0]
++    stlxr  w3,x4,[x0]
+     cbnz   w3,.LInterLockedXchgAddLoop
++    dmb    #11
+     mov    x0,x2
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+@@ -558,15 +580,17 @@ function fpc_atomic_cmp_xchg_64 (var Target: int64; NewValue, Comparand : int64)
+ {$endif VER3_2}
+   asm
+   {$ifdef CPUAARCH64_HAS_LSE}
+-    cas    x2,x1,[x0]
++    dmb    #11
++    casal   x2,x1,[x0]
+     mov    x0,x2
+   {$else CPUAARCH64_HAS_LSE}
+   .LInterlockedCompareExchangeLoop:
+     ldxr   x3,[x0]
+     cmp    x3,x2
+     csel   x4,x1,x3,eq
+-    stxr   w5,x4,[x0]
++    stlxr  w5,x4,[x0]
+     cbnz   w5,.LInterlockedCompareExchangeLoop
++    dmb    #11
+     mov    x0,x3
+   {$endif CPUAARCH64_HAS_LSE}
+   end;
+diff --git a/rtl/arm/arm.inc b/rtl/arm/arm.inc
+index 5660ca7b..eee3226b 100644
+--- a/rtl/arm/arm.inc
++++ b/rtl/arm/arm.inc
+@@ -744,6 +744,9 @@ function fpc_Pchar_length(p:PAnsiChar):sizeint;assembler;nostackframe;[public,al
+ {$endif not darwin}
+ 
+ // --- InterLocked functions begin
++// They are full memory barriers: ldrex and strex order nothing but themselves, so fullbarr.inc
++// stands on both sides of each loop. The kernel's kuser_cmpxchg has these barriers. A load after it
++// needs one more.
+ 
+ {$if not defined(CPUARM_HAS_LDREX) and not defined(SYSTEM_HAS_KUSER_CMPXCHG) }
+   // Use generic interlock implementation
+@@ -771,12 +774,14 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+ asm
+ {$ifdef CPUARM_HAS_LDREX}
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex r1, [r0]
+   sub   r1, r1, #1
+   strex r2, r1, [r0]
+   cmp r2, #0
+   bne .Lloop
++{$i fullbarr.inc}
+   movs r0, r1
+   bx  lr
+ {$else}
+@@ -859,12 +864,14 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+ asm
+ {$ifdef CPUARM_HAS_LDREX}
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex r1, [r0]
+   add   r1, r1, #1
+   strex r2, r1, [r0]
+   cmp r2, #0
+   bne .Lloop
++{$i fullbarr.inc}
+   mov r0, r1
+   bx  lr
+ {$else}
+@@ -946,11 +953,13 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+ asm
+ {$ifdef CPUARM_HAS_LDREX}
+ // swp is deprecated on ARMv6 and above
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex r2, [r0]
+   strex r3, r1, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+   mov r0, r2
+   bx  lr
+ {$else}
+@@ -1031,12 +1040,14 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
+ {$endif VER3_2}
+ asm
+ {$ifdef CPUARM_HAS_LDREX}
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex r2, [r0]
+   add   r12, r1, r2
+   strex r3, r12, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+   mov  r0, r2
+   bx  lr
+ {$else}
+@@ -1124,6 +1135,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ {$endif VER3_2}
+ asm
+ {$ifdef CPUARM_HAS_LDREX}
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex    r3, [r0]
+   mov      r12, #0
+@@ -1131,6 +1143,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+   strexeq  r12, r1, [r0]
+   cmp      r12, #0
+   bne      .Lloop
++{$i fullbarr.inc}
+   mov      r0, r3
+   bx       lr
+ {$else}
+@@ -1167,9 +1180,22 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+   // would have the set the value to our comperand
+   ldr   r0, [r2] // Load the currently set value
+   cmp   r0, r4   // Return if Comperand != current value, otherwise loop again
+-  ldmnefd r13!, {r4, pc}
+-  // If we need to loop here, we have to
+-  b    .Linterlocked_compare_exchange_loop
++  beq   .Linterlocked_compare_exchange_loop
++  // The value was loaded after kuser_cmpxchg and its barriers. Call kuser_memory_barrier at
++  // 0xffff0fa0, which changes no register but lr
++  mvn   r3, #0x0000f000
++  sub   r3, r3, #0x5F
++{$ifdef CPUARM_HAS_BLX}
++  blx r3
++{$else}
++  mov lr, pc
++{$ifdef CPUARM_HAS_BX}
++  bx  r3
++{$else}
++  mov pc, r3
++{$endif}
++{$endif}
++  ldmfd r13!, {r4, pc}
+ 
+ {$else}
+ // lock
+@@ -1350,10 +1376,10 @@ procedure barrier; assembler; nostackframe;
+ {$ifdef CPUARM_HAS_DMB}
+   .long 0xf57ff05f  // dmb sy
+ {$else CPUARM_HAS_DMB}
+-{$ifdef CPUARMV6}
++{$ifdef CPUARM_HAS_LDREX}
+   mov r0, #0
+   .long 0xee070fba  // mcr 15, 0, r0, cr7, cr10, {5}
+-{$else CPUARMV6}
++{$else CPUARM_HAS_LDREX}
+ {$ifdef SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+   stmfd r13!, {lr}
+   mvn   r0, #0x0000f000
+@@ -1370,7 +1396,7 @@ procedure barrier; assembler; nostackframe;
+ {$endif CPUARM_HAS_BLX}
+   ldmfd r13!, {pc}
+ {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+-{$endif CPUARMV6}
++{$endif CPUARM_HAS_LDREX}
+ {$endif CPUARM_HAS_DMB}
+ end;
+ 
+@@ -1396,10 +1422,10 @@ procedure WriteBarrier; assembler; nostackframe;
+ {$ifdef CPUARM_HAS_DMB}
+   .long 0xf57ff05e  // dmb st
+ {$else CPUARM_HAS_DMB}
+-{$ifdef CPUARMV6}
++{$ifdef CPUARM_HAS_LDREX}
+   mov r0, #0
+   .long 0xee070fba  // mcr 15, 0, r0, cr7, cr10, {5}
+-{$else CPUARMV6}
++{$else CPUARM_HAS_LDREX}
+ {$ifdef SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+   stmfd r13!, {lr}
+   mvn   r0, #0x0000f000
+@@ -1416,7 +1442,7 @@ procedure WriteBarrier; assembler; nostackframe;
+ {$endif CPUARM_HAS_BLX}
+   ldmfd r13!, {pc}
+ {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+-{$endif CPUARMV6}
++{$endif CPUARM_HAS_LDREX}
+ {$endif CPUARM_HAS_DMB}
+ end;
+ 
+diff --git a/rtl/arm/armdefines.inc b/rtl/arm/armdefines.inc
+index 18af8df3..1a9842c2 100644
+--- a/rtl/arm/armdefines.inc
++++ b/rtl/arm/armdefines.inc
+@@ -17,11 +17,7 @@
+ {$if defined(LINUX) or defined(ANDROID)}
+   {$if defined(CPUARMEL) or defined(CPUARMHF)}
+     {$define SYSTEM_HAS_KUSER_CMPXCHG} // system has kuser_cmpxchg method
+-  {$endif}
+-{$endif}
+-
+-{$if defined(ANDROID)}
+-  {$if defined(CPUARMEL) or defined(CPUARMHF)}
+-    {$define SYSTEM_HAS_KUSER_MEMORY_BARRIER} // system has kuser_memory_barrier method
++    // system has kuser_memory_barrier method: since Linux 2.6.15, and the EABI needs 2.6.16
++    {$define SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+   {$endif}
+ {$endif}
+diff --git a/rtl/arm/fullbarr.inc b/rtl/arm/fullbarr.inc
+new file mode 100644
+index 00000000..9c8d4c28
+--- /dev/null
++++ b/rtl/arm/fullbarr.inc
+@@ -0,0 +1,31 @@
++//
++//  This file is part of the Free Pascal run time library.
++//
++//  A full memory barrier for an assembler routine on an ARM that has ldrex and
++//  strex. Where there is no dmb instruction (ARMv6), it overwrites r12 in ARM
++//  and r3 in Thumb-2 code. The ARM assembler reader takes no comments in
++//  braces, so this file has none.
++//
++//  See the file COPYING.FPC, included in this distribution,
++//  for details about the copyright.
++//
++//  This program is distributed in the hope that it will be useful,
++//  but WITHOUT ANY WARRANTY; without even the implied warranty of
++//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++//
++// The instructions are encoded by hand like in the procedure barrier.
++{$ifdef CPUTHUMB2}
++{$ifdef CPUARM_HAS_DMB}
++  .long 0x8f5ff3bf  // dmb sy
++{$else CPUARM_HAS_DMB}
++  mov r3, #0
++  .long 0x3fbaee07  // mcr 15, 0, r3, cr7, cr10, 5
++{$endif CPUARM_HAS_DMB}
++{$else CPUTHUMB2}
++{$ifdef CPUARM_HAS_DMB}
++  .long 0xf57ff05f  // dmb sy
++{$else CPUARM_HAS_DMB}
++  mov r12, #0
++  .long 0xee07cfba  // mcr 15, 0, r12, cr7, cr10, 5
++{$endif CPUARM_HAS_DMB}
++{$endif CPUTHUMB2}
+diff --git a/rtl/arm/thumb2.inc b/rtl/arm/thumb2.inc
+index e817a104..dbc1da4f 100644
+--- a/rtl/arm/thumb2.inc
++++ b/rtl/arm/thumb2.inc
+@@ -533,12 +533,14 @@ function InterLockedDecrement (var Target: longint) : longint; assembler; nostac
+ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex ip, [r0]
+   sub ip, #1
+   strex r3, ip, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+ 
+   mov r0, ip
+ end;
+@@ -551,12 +553,14 @@ function InterLockedIncrement (var Target: longint) : longint; assembler; nostac
+ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex ip, [r0]
+   add ip, #1
+   strex r3, ip, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+ 
+   mov r0, ip
+ end;
+@@ -569,11 +573,13 @@ function InterLockedExchange (var Target: longint;Source : longint) : longint; a
+ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex ip, [r0]
+   strex r3, r1, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+ 
+   mov r0, ip
+ end;
+@@ -585,12 +591,14 @@ function InterLockedExchangeAdd (var Target: longint;Source : longint) : longint
+ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex ip, [r0]
+   add r2, ip, r1
+   strex r3, r2, [r0]
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+ 
+   mov r0, ip
+ end;
+@@ -599,9 +607,10 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
+ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comperand: longint): longint; assembler; nostackframe;
+ {$else VER3_2}
+ {$define FPC_SYSTEM_HAS_ATOMIC_CMP_XCHG_32}
+-function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Comparand: longint) : longint; [public,alias:'FPC_ATOMIC_XCHG_ADD_32']; assembler; nostackframe;
++function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Comparand: longint) : longint; [public,alias:'FPC_ATOMIC_CMP_XCHG_32']; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++{$i fullbarr.inc}
+ .Lloop:
+   ldrex ip, [r0]
+   cmp ip, r2
+@@ -610,10 +619,32 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+   movne r3, #0
+   cmp r3, #0
+   bne .Lloop
++{$i fullbarr.inc}
+ 
+   mov r0, ip
+ end;
+ 
++{$define FPC_SYSTEM_HAS_MEM_BARRIER}
++procedure ReadBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
++procedure ReadDependencyBarrier;
++begin
++  { reads imply barrier on earlier reads depended on }
++end;
++
++procedure ReadWriteBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
++procedure WriteBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
+ {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
+ function declocked(var l: longint) : boolean; inline;
+ begin
+diff --git a/rtl/powerpc/powerpc.inc b/rtl/powerpc/powerpc.inc
+index ad25cd25..dad0b785 100644
+--- a/rtl/powerpc/powerpc.inc
++++ b/rtl/powerpc/powerpc.inc
+@@ -1100,18 +1100,23 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler; n
+                              Multithreading
+ ****************************************************************************}
+ 
+-{ do a thread save inc/dec }
++{ do a thread safe inc/dec
++
++  The syncs make each of these and of the atomic functions below a full memory
++  barrier, as programs expect; lwarx and stwcx. order nothing but themselves. }
+ 
+ {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
+ function declocked(var l : longint) : boolean;assembler;nostackframe;
+ { input:  address of l in r3                                      }
+ { output: boolean indicating whether l is zero after decrementing }
+ asm
++    sync
+ .LDecLockedLoop:
+     lwarx   r10,0,r3
+     subi    r10,r10,1
+     stwcx.  r10,0,r3
+     bne-    .LDecLockedLoop
++    sync
+     cntlzw  r3,r10
+     srwi    r3,r3,5
+ end;
+@@ -1119,11 +1124,13 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
+ {$define FPC_SYSTEM_HAS_INCLOCKED_LONGINT}
+ procedure inclocked(var l : longint);assembler;nostackframe;
+ asm
++    sync
+ .LIncLockedLoop:
+     lwarx   r10,0,r3
+     addi    r10,r10,1
+     stwcx.  r10,0,r3
+     bne-    .LIncLockedLoop
++    sync
+ end;
+ 
+ 
+@@ -1137,11 +1144,13 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+ { output: target-1 in r3          }
+ { side-effect: target := target-1 }
+ asm
++        sync
+ .LInterLockedDecLoop:
+         lwarx   r10,0,r3
+         subi    r10,r10,1
+         stwcx.  r10,0,r3
+         bne     .LInterLockedDecLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -1156,11 +1165,13 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+ { output: target+1 in r3          }
+ { side-effect: target := target+1 }
+ asm
++        sync
+ .LInterLockedIncLoop:
+         lwarx   r10,0,r3
+         addi    r10,r10,1
+         stwcx.  r10,0,r3
+         bne     .LInterLockedIncLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -1175,10 +1186,12 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+ { output: target in r3                          }
+ { side-effect: target := source                 }
+ asm
++        sync
+ .LInterLockedXchgLoop:
+         lwarx   r10,0,r3
+         stwcx.  r4,0,r3
+         bne     .LInterLockedXchgLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -1190,11 +1203,13 @@ function InterLockedExchangeAdd (var Target: longint;Source : longint) : longint
+ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; assembler; nostackframe;
+ {$endif VER3_2}
+ asm
++        sync
+ .LInterLockedXchgAddLoop:
+         lwarx   r10,0,r3
+         add     r10,r10,r4
+         stwcx.  r10,0,r3
+         bne     .LInterLockedXchgAddLoop
++        sync
+         sub     r3,r10,r4
+ end;
+ 
+@@ -1209,6 +1224,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ { output: value stored in target before entry of the function      }
+ { side-effect: NewValue stored in target if (target = comparand)   }
+ asm
++  sync
+ .LInterlockedCompareExchangeLoop:
+   lwarx  r10,0,r3
+   sub    r9,r10,r5
+@@ -1219,6 +1235,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+   or     r6,r7,r8
+   stwcx. r6,0,r3
+   bne .LInterlockedCompareExchangeLoop
++  sync
+   mr     r3, r10
+ end;
+ 
+@@ -1227,7 +1244,11 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ 
+ procedure ReadBarrier;assembler;nostackframe;
+ asm
+-  isync
++{$ifdef FPC_HAS_LWSYNC}
++  lwsync
++{$else}
++  sync
++{$endif}
+ end;
+ 
+ procedure ReadDependencyBarrier;
+@@ -1237,13 +1258,16 @@ procedure ReadDependencyBarrier;
+ 
+ procedure ReadWriteBarrier;assembler;nostackframe;
+ asm
+-  isync
+-  eieio
++  sync
+ end;
+ 
+ procedure WriteBarrier;assembler;nostackframe;
+ asm
+-  eieio
++{$ifdef FPC_HAS_LWSYNC}
++  lwsync
++{$else}
++  sync
++{$endif}
+ end;
+ 
+ {$endif}
+diff --git a/rtl/powerpc64/powerpc64.inc b/rtl/powerpc64/powerpc64.inc
+index 089b5901..2f1c7465 100644
+--- a/rtl/powerpc64/powerpc64.inc
++++ b/rtl/powerpc64/powerpc64.inc
+@@ -572,7 +572,10 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler; n
+                              Multithreading
+ ****************************************************************************}
+ 
+-{ do a thread save inc/dec }
++{ do a thread safe inc/dec
++
++  The syncs make each of these and of the atomic functions below a full memory
++  barrier, as programs expect; lwarx and stwcx. order nothing but themselves. }
+ 
+ 
+ {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
+@@ -580,11 +583,13 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
+ { input:  address of l in r3                                      }
+ { output: boolean indicating whether l is zero after decrementing }
+ asm
++    sync
+ .LDecLockedLoop:
+     lwarx    r10,0,r3
+     subi    r10,r10,1
+     stwcx.  r10,0,r3
+     bne-    .LDecLockedLoop
++    sync
+     cntlzd  r3,r10
+     srdi    r3,r3,6
+ end;
+@@ -592,12 +597,14 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
+ {$define FPC_SYSTEM_HAS_INCLOCKED_LONGINT}
+ procedure inclocked(var l : longint);assembler;nostackframe;
+ asm
++    sync
+ .LIncLockedLoop:
+ 
+     lwarx   r10,0,r3
+     addi    r10,r10,1
+     stwcx.  r10,0,r3
+     bne-    .LIncLockedLoop
++    sync
+ end;
+ 
+ 
+@@ -606,11 +613,13 @@ function declocked(var l : int64) : boolean;assembler;nostackframe;
+ { input:  address of l in r3                                      }
+ { output: boolean indicating whether l is zero after decrementing }
+ asm
++    sync
+ .LDecLockedLoop:
+     ldarx    r10,0,r3
+     subi    r10,r10,1
+     stdcx.  r10,0,r3
+     bne-    .LDecLockedLoop
++    sync
+     cntlzd  r3,r10
+     srdi    r3,r3,6
+ end;
+@@ -618,12 +627,14 @@ function declocked(var l : int64) : boolean;assembler;nostackframe;
+ {$define FPC_SYSTEM_HAS_INCLOCKED_INT64}
+ procedure inclocked(var l : int64);assembler;nostackframe;
+ asm
++    sync
+ .LIncLockedLoop:
+ 
+     ldarx   r10,0,r3
+     addi    r10,r10,1
+     stdcx.  r10,0,r3
+     bne-    .LIncLockedLoop
++    sync
+ end;
+ 
+ {$ifdef VER3_2}
+@@ -636,11 +647,13 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+ { output: target-1 in r3          }
+ { side-effect: target := target-1 }
+ asm
++        sync
+ .LInterLockedDecLoop:
+         lwarx   r10,0,r3
+         subi    r10,r10,1
+         stwcx.  r10,0,r3
+         bne     .LInterLockedDecLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -655,11 +668,13 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+ { output: target+1 in r3          }
+ { side-effect: target := target+1 }
+ asm
++        sync
+ .LInterLockedIncLoop:
+         lwarx   r10,0,r3
+         addi    r10,r10,1
+         stwcx.  r10,0,r3
+         bne     .LInterLockedIncLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -674,10 +689,12 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+ { output: target in r3                          }
+ { side-effect: target := source                 }
+ asm
++        sync
+ .LInterLockedXchgLoop:
+         lwarx   r10,0,r3
+         stwcx.  r4,0,r3
+         bne     .LInterLockedXchgLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -692,11 +709,13 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
+ { output: target in r3                          }
+ { side-effect: target := target+source          }
+ asm
++        sync
+ .LInterLockedXchgAddLoop:
+         lwarx   r10,0,r3
+         add     r10,r10,r4
+         stwcx.  r10,0,r3
+         bne     .LInterLockedXchgAddLoop
++        sync
+         sub     r3,r10,r4
+ end;
+ 
+@@ -710,6 +729,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ { output: value stored in target before entry of the function      }
+ { side-effect: NewValue stored in target if (target = comparand)   }
+ asm
++  sync
+ .LInterlockedCompareExchangeLoop:
+   lwarx  r10,0,r3
+   // lwarx performs an unsigned load -> sign extend since arguments are
+@@ -723,6 +743,7 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+   or     r6,r7,r8
+   stwcx. r6,0,r3
+   bne .LInterlockedCompareExchangeLoop
++  sync
+   mr     r3, r10
+ end;
+ 
+@@ -737,11 +758,13 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
+ { output: target-1 in r3          }
+ { side-effect: target := target-1 }
+ asm
++        sync
+ .LInterLockedDecLoop:
+         ldarx   r10,0,r3
+         subi    r10,r10,1
+         stdcx.  r10,0,r3
+         bne     .LInterLockedDecLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -756,11 +779,13 @@ function fpc_atomic_inc_64 (var Target: int64) : int64; assembler; nostackframe;
+ { output: target+1 in r3          }
+ { side-effect: target := target+1 }
+ asm
++        sync
+ .LInterLockedIncLoop:
+         ldarx   r10,0,r3
+         addi    r10,r10,1
+         stdcx.  r10,0,r3
+         bne     .LInterLockedIncLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -775,10 +800,12 @@ function fpc_atomic_xchg_64 (var Target: Int64; Source : Int64) : Int64; assembl
+ { output: target in r3                          }
+ { side-effect: target := source                 }
+ asm
++        sync
+ .LInterLockedXchgLoop:
+         ldarx   r10,0,r3
+         stdcx.  r4,0,r3
+         bne     .LInterLockedXchgLoop
++        sync
+         mr      r3,r10
+ end;
+ 
+@@ -793,11 +820,13 @@ function fpc_atomic_add_64 (var Target: Int64; Value : Int64) : Int64; assembler
+ { output: target in r3                          }
+ { side-effect: target := target+source          }
+ asm
++        sync
+ .LInterLockedXchgAddLoop:
+         ldarx   r10,0,r3
+         add     r10,r10,r4
+         stdcx.  r10,0,r3
+         bne     .LInterLockedXchgAddLoop
++        sync
+         sub     r3,r10,r4
+ end;
+ 
+@@ -811,6 +840,7 @@ function fpc_atomic_cmp_xchg_64 (var Target: Int64; NewValue: Int64; Comparand:
+ { output: value stored in target before entry of the function      }
+ { side-effect: NewValue stored in target if (target = comparand)   }
+ asm
++  sync
+ .LInterlockedCompareExchangeLoop:
+   ldarx  r10,0,r3
+   sub    r9,r10,r5
+@@ -821,6 +851,7 @@ function fpc_atomic_cmp_xchg_64 (var Target: Int64; NewValue: Int64; Comparand:
+   or     r6,r7,r8
+   stdcx. r6,0,r3
+   bne .LInterlockedCompareExchangeLoop
++  sync
+   mr     r3, r10
+ end;
+ 
+@@ -829,7 +860,11 @@ function fpc_atomic_cmp_xchg_64 (var Target: Int64; NewValue: Int64; Comparand:
+ 
+ procedure ReadBarrier;assembler;nostackframe;
+ asm
+-  isync
++{$ifdef FPC_HAS_LWSYNC}
++  lwsync
++{$else}
++  sync
++{$endif}
+ end;
+ 
+ procedure ReadDependencyBarrier;
+@@ -839,16 +874,15 @@ procedure ReadDependencyBarrier;
+ 
+ procedure ReadWriteBarrier;assembler;nostackframe;
+ asm
+-  isync
+-{$ifdef FPC_HAS_LWSYNC}
+-  lwsync
+-{$endif}
++  sync
+ end;
+ 
+ procedure WriteBarrier;assembler;nostackframe;
+ asm
+ {$ifdef FPC_HAS_LWSYNC}
+   lwsync
++{$else}
++  sync
+ {$endif}
+ end;
+ 
+diff --git a/rtl/riscv32/riscv32.inc b/rtl/riscv32/riscv32.inc
+index 9e9ac2be..bef85fd5 100644
+--- a/rtl/riscv32/riscv32.inc
++++ b/rtl/riscv32/riscv32.inc
+@@ -39,6 +39,9 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler;
+                        atomic operations
+ ****************************************************************************}
+ 
++{ The fences make each operation a full memory barrier, as programs expect;
++  amoadd, amoswap, lr and sc order nothing but themselves. }
++
+ 
+ { while some of the functions below could be shared with RiscV 64, this makes no sense imo
+   to scatter those functions around }
+@@ -51,8 +54,10 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, -1
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+     add a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     lw a1, 0(a0)
+@@ -71,8 +76,10 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, 1
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+     add a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     lw a1, 0(a0)
+@@ -91,7 +98,9 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoswap.w a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     lw a2, 0(a0)
+     sw a1, 0(a0)
+@@ -108,12 +117,14 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+   .LLoop:
+     lr.w a3, 0(a0)
+     bne a3, a2, .LFail
+     sc.w a4, a1, 0(a0)
+     bne a4, x0, .LLoop
+   .LFail:
++    fence rw, rw
+     addi a0, a3, 0
+ {$else CPURV_HAS_ATOMIC}
+     lw a3, 0(a0)
+@@ -133,11 +144,13 @@ function fpc_atomic_add_32 (var Target: longint;Value: longint) : longint; assem
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     lw a2, 0(a0)
+-    add a2, a2, a1
+-    sw a2, 0(a0)
++    add a1, a2, a1
++    sw a1, 0(a0)
+     addi a0, a2, 0
+ {$endif CPURV_HAS_ATOMIC}
+   end;
+diff --git a/rtl/riscv64/riscv64.inc b/rtl/riscv64/riscv64.inc
+index 5cb08dff..667d257f 100644
+--- a/rtl/riscv64/riscv64.inc
++++ b/rtl/riscv64/riscv64.inc
+@@ -39,6 +39,9 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler;
+                        atomic operations
+ ****************************************************************************}
+ 
++{ The fences make each operation a full memory barrier, as programs expect;
++  amoadd, amoswap, lr and sc order nothing but themselves. }
++
+ {$ifdef VER3_2}
+ function InterLockedDecrement (var Target: longint) : longint; assembler; nostackframe;
+ {$else VER3_2}
+@@ -47,8 +50,10 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, -1
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+     addw a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     lw a1, 0(a0)
+@@ -67,8 +72,10 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, 1
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+     addw a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     lw a1, 0(a0)
+@@ -87,7 +94,9 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoswap.w a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     lw a2, 0(a0)
+     sw a1, 0(a0)
+@@ -104,12 +113,14 @@ function fpc_atomic_cmp_xchg_32 (var Target: longint; NewValue: longint; Compara
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+   .LLoop:
+     lr.w a3, 0(a0)
+     bne a3, a2, .LFail
+     sc.w a4, a1, 0(a0)
+     bne a4, x0, .LLoop
+   .LFail:
++    fence rw, rw
+     addi a0, a3, 0
+ {$else CPURV_HAS_ATOMIC}
+     lw a3, 0(a0)
+@@ -129,11 +140,13 @@ function fpc_atomic_add_32 (var Target: longint;Value: longint) : longint; assem
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoadd.w a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     lw a2, 0(a0)
+-    addw a2, a2, a1
+-    sw a2, 0(a0)
++    addw a1, a2, a1
++    sw a1, 0(a0)
+     addi a0, a2, 0
+ {$endif CPURV_HAS_ATOMIC}
+   end;
+@@ -147,8 +160,10 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, -1
+     amoadd.d a0, a1, (a0)
++    fence rw, rw
+     add a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     ld a1, 0(a0)
+@@ -167,8 +182,10 @@ function fpc_atomic_inc_64 (var Target: int64) : int64; assembler; nostackframe;
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     addi a1, x0, 1
+     amoadd.d a0, a1, (a0)
++    fence rw, rw
+     add a0, a0, a1
+ {$else CPURV_HAS_ATOMIC}
+     ld a1, 0(a0)
+@@ -187,7 +204,9 @@ function fpc_atomic_xchg_64 (var Target: int64;Source : int64) : int64; assemble
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoswap.d a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     ld a2, 0(a0)
+     sd a1, 0(a0)
+@@ -204,12 +223,14 @@ function fpc_atomic_cmp_xchg_64 (var Target: int64; NewValue: int64; Comparand:
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+   .LLoop:
+     lr.d a3, 0(a0)
+     bne a3, a2, .LFail
+     sc.d a4, a1, 0(a0)
+     bne a4, x0, .LLoop
+   .LFail:
++    fence rw, rw
+     addi a0, a3, 0
+ {$else CPURV_HAS_ATOMIC}
+     ld a3, 0(a0)
+@@ -229,11 +250,13 @@ function fpc_atomic_add_64 (var Target: int64;Value : int64) : int64; assembler;
+ {$endif VER3_2}
+   asm
+ {$ifdef CPURV_HAS_ATOMIC}
++    fence rw, rw
+     amoadd.d a0, a1, (a0)
++    fence rw, rw
+ {$else CPURV_HAS_ATOMIC}
+     ld a2, 0(a0)
+-    add a2, a2, a1
+-    sd a2, 0(a0)
++    add a1, a2, a1
++    sd a1, 0(a0)
+     addi a0, a2, 0
+ {$endif CPURV_HAS_ATOMIC}
+   end;
+diff --git a/tests/test/tatomicmt2.pp b/tests/test/tatomicmt2.pp
+new file mode 100644
+index 00000000..afd62d5d
+--- /dev/null
++++ b/tests/test/tatomicmt2.pp
+@@ -0,0 +1,243 @@
++{ %skiptarget=$nothread }
++{ the atomic functions return the old or the new value and are full memory
++  barriers for two threads that hand data over with them }
++{$mode objfpc}
++uses
++  {$ifdef unix}cthreads,{$endif}
++  SysUtils;
++
++const
++  Lines = 1024;
++  Rounds = 1000;
++  Much = 1 shl 30;
++{$ifdef cpu64}
++  Kinds = 12;
++{$else}
++  Kinds = 6;
++{$endif}
++
++type
++  { one value per cache line, or most accesses would hit in the same one }
++  TLine = record
++    case boolean of
++      false: (V: longint);
++      true: (Q: int64; Pad: array[0..61] of longint);
++  end;
++  TLines = array[0..Lines - 1] of TLine;
++
++var
++  Data, Flag, First, Second, FirstOwn, SecondOwn: TLines;
++  FirstSaw, SecondSaw: array[0..Lines - 1] of longint;
++  Arrived, Early, Missed, Wrong: longint;
++
++procedure Check(OK: boolean; Number: longint);
++begin
++  if OK then
++    exit;
++  writeln('atomic function, case ', Number, ', is wrong');
++  inc(Wrong);
++end;
++
++procedure CheckResults;
++var
++  L, R: longint;
++{$ifdef cpu64}
++  Q, S: int64;
++{$endif}
++begin
++  L := 5;
++  R := InterlockedIncrement(L);
++  Check((R = 6) and (L = 6), 1);
++  R := InterlockedDecrement(L);
++  Check((R = 5) and (L = 5), 2);
++  R := InterlockedExchange(L, -7);
++  Check((R = 5) and (L = -7), 3);
++  R := InterlockedExchangeAdd(L, 10);
++  Check((R = -7) and (L = 3), 4);
++  R := InterlockedCompareExchange(L, -1, 3);
++  Check((R = 3) and (L = -1), 5);
++  R := InterlockedCompareExchange(L, 1, 3);
++  Check((R = -1) and (L = -1), 6);
++  R := InterlockedCompareExchange(L, 4, -1);
++  Check((R = -1) and (L = 4), 7);
++{$ifdef cpu64}
++  Q := $100000005;
++  S := InterlockedIncrement64(Q);
++  Check((S = $100000006) and (Q = $100000006), 11);
++  S := InterlockedDecrement64(Q);
++  Check((S = $100000005) and (Q = $100000005), 12);
++  S := InterlockedExchange64(Q, -7);
++  Check((S = $100000005) and (Q = -7), 13);
++  S := InterlockedExchangeAdd64(Q, $100000000);
++  Check((S = -7) and (Q = $FFFFFFF9), 14);
++  S := InterlockedCompareExchange64(Q, 9, $FFFFFFF9);
++  Check((S = $FFFFFFF9) and (Q = 9), 15);
++  S := InterlockedCompareExchange64(Q, 1, $FFFFFFF9);
++  Check((S = 9) and (Q = 9), 16);
++{$endif}
++end;
++
++{ One of the atomic functions on Line, which holds 0. All but the
++  compare-exchanges that fail, 5 and 11, leave another value there }
++procedure Change(Kind: longint; var Line: TLine);
++begin
++  case Kind of
++    0: InterlockedExchange(Line.V, 1);
++    1: InterlockedIncrement(Line.V);
++    2: InterlockedDecrement(Line.V);
++    3: InterlockedExchangeAdd(Line.V, 1);
++    4: InterlockedCompareExchange(Line.V, 1, 0);
++    5: InterlockedCompareExchange(Line.V, 1, 2);
++{$ifdef cpu64}
++    6: InterlockedExchange64(Line.Q, 1);
++    7: InterlockedIncrement64(Line.Q);
++    8: InterlockedDecrement64(Line.Q);
++    9: InterlockedExchangeAdd64(Line.Q, 1);
++    10: InterlockedCompareExchange64(Line.Q, 1, 0);
++    11: InterlockedCompareExchange64(Line.Q, 1, 2);
++{$endif}
++  end;
++end;
++
++{ Whether the other thread has changed Line with Change }
++function Changed(Kind: longint; var Line: TLine): boolean;
++begin
++{$ifdef cpu64}
++  if Kind >= 6 then
++    Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0
++  else
++{$endif}
++    Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
++end;
++
++{ One of the atomic functions on Line. Returns whether the other thread has
++  added Much to it }
++function SeesMuch(Kind: longint; var Line: TLine): boolean;
++begin
++  SeesMuch := false;
++  case Kind of
++    0: SeesMuch := InterlockedExchange(Line.V, 0) = Much;
++    1: SeesMuch := InterlockedIncrement(Line.V) > Much div 2;
++    2: SeesMuch := InterlockedDecrement(Line.V) > Much div 2;
++    3: SeesMuch := InterlockedExchangeAdd(Line.V, 1) > Much div 2;
++    4: SeesMuch := InterlockedCompareExchange(Line.V, 1, Much) = Much;
++    5: SeesMuch := InterlockedCompareExchange(Line.V, 0, 0) = Much;
++{$ifdef cpu64}
++    6: SeesMuch := InterlockedExchange64(Line.Q, 0) = Much;
++    7: SeesMuch := InterlockedIncrement64(Line.Q) > Much div 2;
++    8: SeesMuch := InterlockedDecrement64(Line.Q) > Much div 2;
++    9: SeesMuch := InterlockedExchangeAdd64(Line.Q, 1) > Much div 2;
++    10: SeesMuch := InterlockedCompareExchange64(Line.Q, 1, Much) = Much;
++    11: SeesMuch := InterlockedCompareExchange64(Line.Q, 0, 0) = Much;
++{$endif}
++  end;
++end;
++
++procedure WaitABit(var Tries: longint);
++begin
++  inc(Tries);
++  if Tries > 10000 then
++    ThreadSwitch;
++end;
++
++{ wait until both threads are here, for the Step-th time }
++procedure Meet(Step: longint);
++var
++  Tries: longint;
++begin
++  InterlockedIncrement(Arrived);
++  Tries := 0;
++  while InterlockedExchangeAdd(Arrived, 0) < 2 * Step do
++    WaitABit(Tries);
++end;
++
++{ The processor may not let a thread read the other's flag before the other
++  sees its own: at least one of the two sees what the other set }
++procedure SetAndLook(Kind, Round: longint; var Mine, Theirs, Own: TLines; var Saw: array of longint);
++var
++  I: longint;
++begin
++  for I := 0 to Lines - 1 do
++    begin
++      Mine[I].V := Round;
++      Change(Kind, Own[I]);
++      Saw[I] := Theirs[I].V;
++    end;
++end;
++
++function Other(Parameter: pointer): ptrint;
++var
++  Round, Kind, I, Tries: longint;
++  Seen: boolean;
++begin
++  for Round := 1 to Rounds do
++    begin
++      Kind := Round mod Kinds;
++      Meet(3 * Round - 2);
++      for I := 0 to Lines - 1 do
++        begin
++          Tries := 0;
++          repeat
++            if odd(Round div Kinds) then
++              Seen := SeesMuch(Kind, Flag[I])
++            else
++              Seen := Changed(Kind, Flag[I]);
++            WaitABit(Tries);
++          until Seen;
++          if Data[I].V <> Round then
++            inc(Early);
++        end;
++      Meet(3 * Round - 1);
++      SetAndLook(Round mod Kinds, Round, Second, First, SecondOwn, SecondSaw);
++      Meet(3 * Round);
++    end;
++  Other := 0;
++end;
++
++var
++  Round, Kind, I: longint;
++  Thread: TThreadID;
++
++begin
++  CheckResults;
++  Thread := BeginThread(@Other);
++  for Round := 1 to Rounds do
++    begin
++      { the other thread is not using these now }
++      fillchar(Flag, sizeof(Flag), 0);
++      fillchar(FirstOwn, sizeof(FirstOwn), 0);
++      fillchar(SecondOwn, sizeof(SecondOwn), 0);
++      { what this thread wrote before an atomic operation is there for the
++        thread that sees the operation's value. Each function takes the side of
++        this thread in some rounds, and the other side in others }
++      Kind := Round mod Kinds;
++      Meet(3 * Round - 2);
++      for I := 0 to Lines - 1 do
++        begin
++          Data[I].V := Round;
++          if not odd(Round div Kinds) then
++            { a compare-exchange that fails changes nothing: take the other }
++            Change(Kind - ord(Kind mod 6 = 5), Flag[I])
++{$ifdef cpu64}
++          else if Kind >= 6 then
++            InterlockedExchangeAdd64(Flag[I].Q, Much)
++{$endif}
++          else
++            InterlockedExchangeAdd(Flag[I].V, Much);
++        end;
++      Meet(3 * Round - 1);
++      SetAndLook(Round mod Kinds, Round, First, Second, FirstOwn, FirstSaw);
++      Meet(3 * Round);
++      for I := 0 to Lines - 1 do
++        if (FirstSaw[I] <> Round) and (SecondSaw[I] <> Round) then
++          inc(Missed);
++    end;
++  WaitForThreadTerminate(Thread, 0);
++  if Early + Missed + Wrong <> 0 then
++    begin
++      writeln('atomic FAIL: ', Wrong, ' wrong results, ', Early, ' values seen before the data written ahead of them, ',
++        Missed, ' times neither thread saw the other''s flag');
++      halt(1);
++    end;
++  writeln('atomic ok');
++end.

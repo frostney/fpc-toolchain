@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 13:09:35 -0400
+Subject: [PATCH 224/226] compiler: on AArch64 Windows a routine without a
+ frame leaves the stack pointer alone
+
+At -O2 and above a leaf routine gets no frame pointer. When such a routine saved
+registers, its end still set the stack pointer to x29, which is the frame pointer of
+the routine that called it. The caller then went on with the wrong stack pointer: its
+next calls wrote over its own variables, and the system could not walk the stack for
+an exception.
+---
+ compiler/aarch64/cgcpu.pas  |  4 ++-
+ tests/test/taarch64leaf1.pp | 61 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 64 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/taarch64leaf1.pp
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index d30c8e99..4eaac78b 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -2196,8 +2196,10 @@ implementation
+                 load_regs(list,R_INTREGISTER,RS_X19,RS_X28,R_SUBWHOLE);
+                 { on Windows also restore SP even if the add should be enough
+                   to have matching exit sequence to the entry sequence.
+-                  Skip for exceptfilters where FP points to parent's frame, not local frame. }
++                  Skip without a frame pointer of our own (FP is the caller's) and for
++                  exceptfilters where FP points to parent's frame, not local frame. }
+                 if (target_info.system=system_aarch64_win64) and
++                   not(pi_no_framepointer_needed in current_procinfo.flags) and
+                    (current_procinfo.procdef.proctypeoption<>potype_exceptfilter) then
+                   a_load_reg_reg(list,OS_ADDR,OS_ADDR,NR_FP,NR_SP);
+               end
+diff --git a/tests/test/taarch64leaf1.pp b/tests/test/taarch64leaf1.pp
+new file mode 100644
+index 00000000..bedbb8b8
+--- /dev/null
++++ b/tests/test/taarch64leaf1.pp
+@@ -0,0 +1,61 @@
++{ A leaf routine without a frame pointer that saves registers must give its
++  caller's stack back as it was. On aarch64-win64 it set the stack pointer to the
++  caller's frame pointer, so the caller's next calls wrote over its variables. }
++{$ifdef fpc}{$mode objfpc}{$endif}
++
++type
++  TValues = array[0..19] of longint;
++
++{ more values at the same time than there are registers a leaf may use freely }
++function Pressure(const P: TValues): longint; noinline;
++var
++  A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, Q, R, S, T, U: longint;
++begin
++  A := P[0]; B := P[1]; C := P[2]; D := P[3]; E := P[4]; F := P[5]; G := P[6];
++  H := P[7]; I := P[8]; J := P[9]; K := P[10]; L := P[11]; M := P[12]; N := P[13];
++  O := P[14]; Q := P[15]; R := P[16]; S := P[17]; T := P[18]; U := P[19];
++  Result := A * U + B * T + C * S + D * R + E * Q + F * O + G * N + H * M + I * L + J * K;
++  Result := Result + (A xor K) + (B xor L) + (C xor M) + (D xor N) + (E xor O) + (F xor Q) +
++    (G xor R) + (H xor S) + (I xor T) + (J xor U);
++end;
++
++procedure Fill(var P: array of longint; Value: longint); noinline;
++var
++  Own: array[0..31] of longint;
++  I: longint;
++begin
++  for I := 0 to high(Own) do
++    Own[I] := Value;
++  for I := 0 to high(P) do
++    P[I] := Own[I and 31];
++end;
++
++function Caller(Seed: longint): longint; noinline;
++var
++  Before, After: array[0..63] of longint;
++  P: TValues;
++  I: longint;
++begin
++  Fill(Before, Seed);
++  for I := 0 to high(P) do
++    P[I] := I + Seed;
++  Result := Pressure(P);
++  Fill(After, -Seed);
++  for I := 0 to high(Before) do
++    if (Before[I] <> Seed) or (After[I] <> -Seed) then
++      halt(1);
++end;
++
++var
++  Expected, I: longint;
++
++begin
++  Expected := 0;
++  { P[I] = I + 1: ten products and ten exclusive ors }
++  for I := 0 to 9 do
++    Expected := Expected + (I + 1) * (20 - I) + ((I + 1) xor (I + 11));
++  for I := 1 to 3 do
++    if Caller(1) <> Expected then
++      halt(2);
++  writeln('ok');
++end.
