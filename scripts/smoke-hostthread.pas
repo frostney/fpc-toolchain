@@ -1,7 +1,8 @@
 { smoke-hostthread.pas: the smoke row <target>:hostthread (SMOKE_HOSTTHREAD in toolchain.conf). A program counts its
   strings' references without atomic instructions until it starts a thread or calls InitMultiThreading. After that,
   threads that the operating system starts, not the RTL, use thread variables, exceptions, the heap and the standard
-  error file, before and after DetachThread (issue #118). Prints "hostthread ok". }
+  error file, before and after DetachThread (issue #118). Stack checking (-Ct) lets a routine through that needs little
+  of the stack, on the main thread and on those (issue #129). Prints "hostthread ok". }
 {$mode objfpc}{$H+}
 program hostthread;
 
@@ -37,12 +38,23 @@ var
   Shared: string;
   Good: LongInt;
 
+{$push}{$S+}
+function Checked(Depth: LongInt): LongInt; noinline;
+begin
+  Result := Depth;
+  if Depth > 0 then
+    Result := Result + Checked(Depth - 1);
+end;
+{$pop}
+
 function Work: Boolean;
 var
   I: LongInt;
   Copies: array[0..3] of string;
 begin
   Result := False;
+  if Checked(10) <> 55 then
+    Exit;
   Own := 0;
   for I := 1 to Rounds do
   begin
@@ -105,6 +117,8 @@ begin
     Halt(1);
   end;
   Shared := 'shared ' + IntToStr(Threads);
+  if Checked(10) <> 55 then
+    Halt(3);
   Own := 7;
   RunThreads;
   if (Good = Threads) and (Own = 7) and (StringRefCount(Shared) = 1) then

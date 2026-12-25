@@ -1,0 +1,468 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fpc-toolchain <fpc-toolchain@localhost>
+Date: Fri, 25 Dec 2026 10:45:22 -0400
+Subject: [PATCH] rtl: a library with stack checking knows the stack of each
+ thread that calls it
+
+A library built with -Ct ended with run time error 202 when it was loaded: StackLength
+comes from a program's start-up code, which a library has none of, and the threads of
+the host program were given a made-up value or none.
+
+- System: in a library, StackBottom and StackLength come from the system for the
+  thread that loads it, for a host's thread when it is attached, and for any thread
+  at its first check (SysThreadStack: pthread_getattr_np on Linux if the C library is
+  there, pthread_get_stackaddr_np on macOS, the thread's block on Windows).
+- A thread that runs on another stack than the system says, such as a coroutine's,
+  and one on a system that cannot say is not reported.
+- In a library an overflow is reported again when the thread has left the full part
+  of its stack since the last one. In a program StackError still turns the check off
+  for good.
+- aarch64-win64: StackTop returns the stack's top. It was the highest address, so
+  each program with -Ct ended with error 202 at its first check.
+---
+ rtl/bsd/system.pp                 | 17 +++++++
+ rtl/inc/system.inc                | 80 +++++++++++++++++++++++++++++++
+ rtl/inc/thread.inc                |  9 +++-
+ rtl/linux/system.pp               | 23 +++++++++
+ rtl/win/syswin.inc                | 23 +++++++++
+ rtl/win32/system.pp               |  4 ++
+ rtl/win64/aarch64/cpuwin.inc      |  6 +--
+ rtl/win64/system.pp               |  4 ++
+ tests/test/library/tlibstack1a.pp | 43 +++++++++++++++++
+ tests/test/library/tlibstack1b.pp | 60 +++++++++++++++++++++++
+ 10 files changed, 264 insertions(+), 5 deletions(-)
+ create mode 100644 tests/test/library/tlibstack1a.pp
+ create mode 100644 tests/test/library/tlibstack1b.pp
+
+diff --git a/rtl/bsd/system.pp b/rtl/bsd/system.pp
+index 71cb8bb5..3f18e74a 100644
+--- a/rtl/bsd/system.pp
++++ b/rtl/bsd/system.pp
+@@ -76,6 +76,7 @@
+ 
+ {$ifdef darwin}
+ {$define HAS_GETCPUCOUNT}
++{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
+ {$endif darwin}
+ 
+ {$ifdef FPC_HAS_INDIRECT_ENTRY_INFORMATION}
+@@ -392,6 +393,20 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+   result := stklen;
+ end;
+ 
++{$ifdef darwin}
++function pthread_self : Pointer; cdecl; external 'c' name 'pthread_self';
++function pthread_get_stackaddr_np(thread : Pointer) : Pointer; cdecl; external 'c' name 'pthread_get_stackaddr_np';
++function pthread_get_stacksize_np(thread : Pointer) : SizeUInt; cdecl; external 'c' name 'pthread_get_stacksize_np';
++
++function SysThreadStack(out bottom : Pointer; out length : SizeUInt) : Boolean;
++begin
++  length:=pthread_get_stacksize_np(pthread_self());
++  { this address is the end, where the stack starts to grow down }
++  bottom:=pthread_get_stackaddr_np(pthread_self())-length;
++  result:=true;
++end;
++{$endif darwin}
++
+ Begin
+ {$ifdef darwin}
+   darwin_init_page_size;
+@@ -399,6 +414,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+   IsConsole := TRUE;
+   StackLength := CheckInitialStkLen(InitialStkLen);
+   StackBottom := AlignedStackTop - StackLength;
++  if IsLibrary then
++    InitHostStack(Sptr,Sptr);
+ {$ifdef FPC_HAS_SETSYSNR_INC}
+   { This procedure is needed for openbsd system which re-uses
+     the same syscall numbers depending on OS version }
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index bca519c6..5f591b05 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -131,6 +131,10 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
+ }
+ {$ifdef FPC_HAS_FEATURE_STACKCHECK}
+ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt; forward;
++{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
++{ Asks the system for the stack of the calling thread, whoever started it }
++function SysThreadStack(out bottom : Pointer; out length : SizeUInt) : Boolean; forward;
++{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
+ {$endif FPC_HAS_FEATURE_STACKCHECK}
+ 
+ {*****************************************************************************
+@@ -1080,6 +1084,50 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+                          Stack check code
+ *****************************************************************************}
+ 
++{$ifdef FPC_HAS_FEATURE_STACKCHECK}
++{$ifdef FPC_HAS_FEATURE_THREADING}
++threadvar
++{$else FPC_HAS_FEATURE_THREADING}
++var
++{$endif FPC_HAS_FEATURE_THREADING}
++  { For the threads that call a library: StackBottom and StackLength come from
++    the system, and the overflow of the stack is reported and not over yet }
++  HostStackKnown, HostStackError : Boolean;
++
++{ Whether an address is in the stack that StackBottom and StackLength describe }
++function InKnownStack(p : Pointer) : Boolean;
++begin
++  InKnownStack:=(p>StackBottom) and (ptruint(p-StackBottom)<=StackLength);
++end;
++
++{ In a library: the calling thread's stack is the host program's, so ask the
++  system for its limits. The thread uses the stack from high down to low }
++procedure InitHostStack(high,low : Pointer);
++{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
++var
++  bottom : Pointer;
++  length : SizeUInt;
++{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
++begin
++  HostStackKnown:=false;
++{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
++  if SysThreadStack(bottom,length) then
++    begin
++      StackBottom:=bottom;
++      StackLength:=length;
++      HostStackKnown:=InKnownStack(high);
++      if HostStackKnown then
++        exit;
++    end;
++{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
++  { The system does not know, or the thread runs on another stack, such as a
++    coroutine's. Only the part in use and a bit more counts as known, so the
++    thread asks again when it uses more or is back on its own stack }
++  StackBottom:=low-StackMargin;
++  StackLength:=high-StackBottom;
++end;
++{$endif FPC_HAS_FEATURE_STACKCHECK}
++
+ { be compatible with old code }
+ {$ifdef FPC_NO_GENERIC_STACK_CHECK}
+ {$define NO_GENERIC_STACK_CHECK}
+@@ -1089,6 +1137,30 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+ 
+ {$PUSH}
+ {$S-}
++{$ifdef FPC_HAS_FEATURE_STACKCHECK}
++{ In a library: whether the calling thread is about to leave its stack, for the
++  first time since it was well inside. c is the stack pointer less the margin }
++function HostStackOverflow(c : Pointer; stack_size : SizeUInt) : Boolean;
++var
++  caller : Pointer;
++begin
++  result:=false;
++  if not InKnownStack(c) then
++    begin
++      { when the caller was on this stack too, it is full. Otherwise the thread
++        has not asked for the limits yet, or runs on another stack than before }
++      caller:=c+StackMargin+stack_size;
++      if not HostStackKnown or not InKnownStack(caller) then
++        InitHostStack(caller,c);
++      result:=c<=StackBottom;
++    end;
++  if HostStackError=result then
++    result:=false
++  else
++    HostStackError:=result;
++end;
++{$endif FPC_HAS_FEATURE_STACKCHECK}
++
+ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; compilerproc;
+ var
+   c : Pointer;
+@@ -1112,6 +1184,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
+     decreased when this routine is called
+   }
+   c := Sptr - StackMargin;
++{$ifdef FPC_HAS_FEATURE_STACKCHECK}
++  if IsLibrary then
++    begin
++      if HostStackOverflow(c,stack_size) then
++        HandleError(202);
++    end
++  else
++{$endif FPC_HAS_FEATURE_STACKCHECK}
+   if (c <= StackBottom) then
+     begin
+       StackError:=true;
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index a32d877d..7c6584b7 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -67,8 +67,13 @@
+ {$endif FPC_HAS_FEATURE_CONSOLEIO}
+ {$ifdef FPC_HAS_FEATURE_STACKCHECK}
+         { Stack checking }
+-        StackLength:= CheckInitialStkLen(stkLen);
+-        StackBottom:=Sptr - StackLength;
++        if foreign and IsLibrary then
++          InitHostStack(Sptr,Sptr)
++        else
++          begin
++            StackLength:= CheckInitialStkLen(stkLen);
++            StackBottom:=Sptr - StackLength;
++          end;
+ {$endif FPC_HAS_FEATURE_STACKCHECK}
+       end;
+ 
+diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
+index 612246c9..8afd8356 100644
+--- a/rtl/linux/system.pp
++++ b/rtl/linux/system.pp
+@@ -100,6 +100,7 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+ {$endif FPC_LOAD_SOFTFPU}
+ 
+ {$define HAS_GETCPUCOUNT}
++{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
+ 
+ {$I system.inc}
+ 
+@@ -745,6 +746,26 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+     result := stklen;
+ end;
+ 
++{ The host program of a library has the C library's threads. A program that does
++  not link the C library has none of these functions and does not ask }
++function pthread_self : ptruint; cdecl; weakexternal name 'pthread_self';
++function pthread_getattr_np(thread : ptruint; attr : Pointer) : longint; cdecl; weakexternal name 'pthread_getattr_np';
++function pthread_attr_getstack(attr : Pointer; out addr : Pointer; out size : SizeUInt) : longint; cdecl; weakexternal name 'pthread_attr_getstack';
++function pthread_attr_destroy(attr : Pointer) : longint; cdecl; weakexternal name 'pthread_attr_destroy';
++
++function SysThreadStack(out bottom : Pointer; out length : SizeUInt) : Boolean;
++var
++  { a pthread_attr_t is smaller: 56 bytes on x86_64, 64 on aarch64 }
++  attr : array[0..31] of QWord;
++begin
++  result:=false;
++  if assigned(@pthread_getattr_np) and (pthread_getattr_np(pthread_self(),@attr)=0) then
++    begin
++      result:=pthread_attr_getstack(@attr,bottom,length)=0;
++      pthread_attr_destroy(@attr);
++    end;
++end;
++
+ {$if FPC_FULLVERSION>30300}
+ {$if defined(CPUI386) or defined(CPUARM)}
+ {$I abitag.inc}
+@@ -773,6 +794,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+ {$ifdef LAST_PAGE_GENERATES_SIGNAL}
+   StackBottom:=StackBottom + page_size;
+ {$endif}
++  if IsLibrary then
++    InitHostStack(Sptr,Sptr);
+   { Set up signals handlers (may be needed by init code to test cpu features) }
+   InstallSignals;
+ {$if defined(cpui386) or defined(cpuarm)}
+diff --git a/rtl/win/syswin.inc b/rtl/win/syswin.inc
+index 9c0ffa8b..37be1e2f 100644
+--- a/rtl/win/syswin.inc
++++ b/rtl/win/syswin.inc
+@@ -38,6 +38,29 @@
+       Code - is the facility's status code
+ }
+ 
++{ The block that Windows keeps for the calling thread }
++function ThreadBlock : Pointer; assembler; nostackframe;
++asm
++{$if defined(CPUI386)}
++  movl %fs:(0x18),%eax
++{$elseif defined(CPUX86_64)}
++  movq %gs:(0x30),%rax
++{$elseif defined(CPUAARCH64)}
++  mov x0,x18
++{$else}
++{$error Where is the thread's block on this processor?}
++{$endif}
++end;
++
++{ The same values as GetCurrentThreadStackLimits, which Windows 7 does not have }
++function SysThreadStack(out bottom : Pointer; out length : SizeUInt) : Boolean;
++begin
++  { DeallocationStack: where the reserved memory of the stack starts }
++  bottom:=PPointer(ThreadBlock+{$ifdef CPU64}$1478{$else}$E0C{$endif})^;
++  length:=PPointer(ThreadBlock+SizeOf(Pointer))^-bottom;
++  result:=true;
++end;
++
+ const
+   SEVERITY_SUCCESS                        = $00000000;
+   SEVERITY_INFORMATIONAL                  = $40000000;
+diff --git a/rtl/win32/system.pp b/rtl/win32/system.pp
+index ad0657d3..fb5f2b7f 100644
+--- a/rtl/win32/system.pp
++++ b/rtl/win32/system.pp
+@@ -65,6 +65,8 @@ function StackTop: pointer; assembler;nostackframe;
+    movl  %fs:(4),%eax
+ end;
+ 
++{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
++
+ { include system independent routines }
+ {$I system.inc}
+ 
+@@ -619,6 +621,8 @@ initialization
+   { pass dummy value }
+   StackLength := CheckInitialStkLen($1000000);
+   StackBottom := StackTop - StackLength;
++  if IsLibrary then
++    InitHostStack(Sptr,Sptr);
+   CodePointer(SetThreadStackGuarantee) := WinGetProcAddress(WinGetModuleHandleW(KernelDLL), 'SetThreadStackGuarantee');
+   if Assigned(SetThreadStackGuarantee) then
+     SetThreadStackGuaranteeTo(StackMargin);
+diff --git a/rtl/win64/aarch64/cpuwin.inc b/rtl/win64/aarch64/cpuwin.inc
+index 5649e18a..3732cdc2 100644
+--- a/rtl/win64/aarch64/cpuwin.inc
++++ b/rtl/win64/aarch64/cpuwin.inc
+@@ -15,9 +15,9 @@
+  **********************************************************************}
+ 
+ {$define FPC_SYSTEM_HAS_STACKTOP}
+-function StackTop: pointer; // assembler;nostackframe;
+-begin
+-  result:=pointer($ffffffffffffffff);
++function StackTop: pointer; assembler;nostackframe;
++asm
++  ldr x0,[x18,#8]
+ end;
+ 
+ function main_wrapper(arg: Pointer; proc: Pointer): ptrint; assembler; nostackframe;
+diff --git a/rtl/win64/system.pp b/rtl/win64/system.pp
+index 52c67760..4ddbd414 100644
+--- a/rtl/win64/system.pp
++++ b/rtl/win64/system.pp
+@@ -65,6 +65,8 @@ procedure SetupEntryInformation(constref info: TEntryInformation);forward;
+ {$define FPC_SYSTEM_HAS_STACKTOP}
+ function main_wrapper(arg: Pointer; proc: Pointer): ptrint; forward;
+ 
++{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
++
+ { include system independent routines }
+ {$I system.inc}
+ 
+@@ -427,6 +429,8 @@ initialization
+   { pass dummy value }
+   StackLength := CheckInitialStkLen($1000000);
+   StackBottom := StackTop - StackLength;
++  if IsLibrary then
++    InitHostStack(Sptr,Sptr);
+   SetThreadStackGuaranteeTo(StackMargin);
+ 
+   { get some helpful informations }
+diff --git a/tests/test/library/tlibstack1a.pp b/tests/test/library/tlibstack1a.pp
+new file mode 100644
+index 00000000..d2a5c478
+--- /dev/null
++++ b/tests/test/library/tlibstack1a.pp
+@@ -0,0 +1,43 @@
++{ %target=linux,darwin,win32,win64 }
++{ %norun }
++{ %opt=-Ct }
++
++{ the library that tlibstack1b.pp loads }
++library tlibstack1a;
++
++{$mode objfpc}
++
++uses
++{$ifdef unix}
++  cthreads,
++{$endif}
++  sysutils;
++
++function descend(depth: longint): longint;
++var
++  block: array[0..1023] of byte;
++begin
++  fillchar(block,sizeof(block),depth);
++  result:=block[depth and 1023] and 1;
++  if depth>1 then
++    inc(result,descend(depth-1));
++end;
++
++{ whether the use of that many kilobytes of the stack is reported as too much }
++function overflows(kilobytes: longint): longint; cdecl;
++begin
++  result:=0;
++  try
++    if descend(kilobytes)<>(kilobytes+1) div 2 then
++      result:=2;
++  except
++    on EStackOverflow do
++      result:=1;
++  end;
++end;
++
++exports
++  overflows;
++
++begin
++end.
+diff --git a/tests/test/library/tlibstack1b.pp b/tests/test/library/tlibstack1b.pp
+new file mode 100644
+index 00000000..6674e67d
+--- /dev/null
++++ b/tests/test/library/tlibstack1b.pp
+@@ -0,0 +1,60 @@
++{ %target=linux,darwin,win32,win64 }
++{ %needlibrary }
++
++{ A library with stack checking (-Ct) knows the stack of each thread that calls
++  it: it loads, reports an overflow of the main thread's stack and of a smaller
++  and a larger one of other threads, again after the first time, and reports
++  nothing else }
++program tlibstack1b;
++
++{$mode objfpc}
++
++uses
++{$ifdef unix}
++  cthreads,
++{$endif}
++  sysutils;
++
++{$ifdef darwin}
++{$linklib tlibstack1a}
++{$endif}
++function overflows(kilobytes: longint): longint; cdecl; external 'tlibstack1a';
++
++procedure check(kilobytes,expected,code: longint);
++var
++  got: longint;
++begin
++  got:=overflows(kilobytes);
++  if got<>expected then
++    begin
++      writeln(kilobytes,' KB: ',got,' instead of ',expected);
++      halt(code);
++    end;
++end;
++
++function small(p: pointer): ptrint;
++begin
++  check(64,0,1);
++  check(high(longint),1,2);
++  check(high(longint),1,3);
++  small:=0;
++end;
++
++function large(p: pointer): ptrint;
++begin
++  check(40000,0,4);
++  check(high(longint),1,5);
++  large:=0;
++end;
++
++var
++  id: tthreadid;
++begin
++  check(16,0,6);
++  check(high(longint),1,7);
++  check(high(longint),1,8);
++  check(16,0,9);
++  waitforthreadterminate(beginthread(@small,nil,id,512*1024),0);
++  waitforthreadterminate(beginthread(@large,nil,id,64*1024*1024),0);
++  writeln('ok');
++end.

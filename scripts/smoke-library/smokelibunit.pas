@@ -42,6 +42,11 @@ function SmokeUseThreadVars(Value: LongInt): LongInt; cdecl;
 { Changes several thread variables Count times, in branches and an inner loop }
 function SmokeLoop(Count: LongInt): LongInt; cdecl;
 
+{ Calls a routine with stack checking until the stack is full. Returns 1 when that is reported }
+function SmokeOverflow: LongInt; cdecl;
+{ Uses at least Kilobytes of the stack, with stack checking. Returns 1 when that is not reported as an overflow }
+function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
+
 implementation
 
 uses
@@ -218,6 +223,8 @@ begin
   Result := Ord(smokethreadvars.Run(Value) = Expected);
 end;
 
+{ without stack checking, which has a thread variable of its own }
+{$push}{$S-}
 function SmokeLoop(Count: LongInt): LongInt; cdecl;
 var
   I, K: LongInt;
@@ -250,6 +257,41 @@ begin
       Total := Total - 999999;
   end;
   Result := Total;
+end;
+{$pop}
+
+{$push}{$S+}
+function Descend(Depth: LongInt): LongInt;
+var
+  Block: array[0..1023] of Byte;
+begin
+  FillChar(Block, SizeOf(Block), Depth);
+  Result := Block[Depth and 1023] and 1;
+  if Depth > 1 then
+    Result := Result + Descend(Depth - 1);
+end;
+{$pop}
+
+function SmokeOverflow: LongInt; cdecl;
+begin
+  Result := 0;
+  try
+    Descend(High(LongInt));
+  except
+    on EStackOverflow do
+      Result := 1;
+  end;
+end;
+
+function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
+begin
+  Result := 0;
+  try
+    Result := Ord(Descend(Kilobytes) = (Kilobytes + 1) div 2);
+  except
+    on EStackOverflow do
+      Result := -1;
+  end;
 end;
 
 var

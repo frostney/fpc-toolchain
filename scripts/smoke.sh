@@ -649,10 +649,10 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# a shared library in a host that is not a Pascal program (patches 0204-0218, issues #117 and #118):
+# a shared library in a host that is not a Pascal program (patches 0204-0222, issues #117-#119 and #129):
 # smoke-library/host.c, built with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, also
-# from threads of its own, and checks what its first lines list. The library is built with -O1, with -O2, with -O4 and
-# line information and, on Linux, with -O4 and the GNU assembler. Runs on the hosts listed in SMOKE_LIBRARY, and fails
+# from threads of its own, and checks what its first lines list. The library is built with -O1, with -O2, with -O2 and
+# stack checking, with -O4 and line information and, on Linux, with -O4 and the GNU assembler. Runs on the hosts listed in SMOKE_LIBRARY, and fails
 # where there is no C compiler; --targets selects it by its row name, <host>:library.
 lr="$hostcpu-$hostos:library"
 lrhosts=$(sed -n 's/^SMOKE_LIBRARY=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
@@ -667,9 +667,9 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
   elif ! (cd "$d" && "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl -rdynamic) > host.log 2>&1); then
     c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 error "$d/host.log" | cut -c1-120)"
   else
-    ways='O1 O2 O4lines'; [ "$hostos" != linux ] || ways+=' O4gas'
+    ways='O1 O2 O2stack O4lines'; [ "$hostos" != linux ] || ways+=' O4gas'
     for w in $ways; do
-      case $w in O1) wo=(-O1) ;; O2) wo=(-O2) ;; O4lines) wo=(-O4 -g -gl) ;; O4gas) wo=(-O4 -Aas) ;; esac
+      case $w in O1) wo=(-O1) ;; O2) wo=(-O2) ;; O2stack) wo=(-O2 -Ct) ;; O4lines) wo=(-O4 -g -gl) ;; O4gas) wo=(-O4 -Aas) ;; esac
       mkdir -p "$d/$w"
       # $fpc is a command and its options: split it on purpose
       # shellcheck disable=SC2086
