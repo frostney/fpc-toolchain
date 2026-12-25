@@ -4,9 +4,11 @@ Date: Fri, 25 Dec 2026 10:45:22 -0400
 Subject: [PATCH] rtl: a library with stack checking knows the stack of each
  thread that calls it
 
-A library built with -Ct ended with run time error 202 when it was loaded: StackLength
-comes from a program's start-up code, which a library has none of, and the threads of
-the host program were given a made-up value or none.
+On systems other than Windows, a library built with -Ct ended with run time error 202
+when it was loaded: StackLength comes from a program's start-up code, which a library
+has none of, and the threads of the host program were given a made-up value or none.
+On Windows, where the system finds an overflow and -Ct adds no code, the second
+overflow of a thread ended the process.
 
 - System: in a library, StackBottom and StackLength come from the system for the
   thread that loads it, for a host's thread when it is attached, and for any thread
@@ -17,20 +19,26 @@ the host program were given a made-up value or none.
 - In a library an overflow is reported again when the thread has left the full part
   of its stack since the last one. In a program StackError still turns the check off
   for good.
+- Windows, in a library: SysGuardStack sets a host's thread the same guarantee for its
+  stack as the RTL's threads have, and puts the guard pages back when the exception
+  of an overflow is handled.
 - aarch64-win64: StackTop returns the stack's top. It was the highest address, so
-  each program with -Ct ended with error 202 at its first check.
+  StackBottom was wrong too.
 ---
- rtl/bsd/system.pp                 | 17 +++++++
- rtl/inc/system.inc                | 80 +++++++++++++++++++++++++++++++
+ rtl/bsd/system.pp                 | 17 ++++++
+ rtl/inc/except.inc                |  6 +++
+ rtl/inc/system.inc                | 88 +++++++++++++++++++++++++++++++
  rtl/inc/thread.inc                |  9 +++-
- rtl/linux/system.pp               | 23 +++++++++
- rtl/win/syswin.inc                | 23 +++++++++
- rtl/win32/system.pp               |  4 ++
+ rtl/linux/system.pp               | 23 ++++++++
+ rtl/win/sysos.inc                 |  3 ++
+ rtl/win/syswin.inc                | 53 +++++++++++++++++++
+ rtl/win32/seh32.inc               |  9 +++-
+ rtl/win32/system.pp               |  5 ++
  rtl/win64/aarch64/cpuwin.inc      |  6 +--
- rtl/win64/system.pp               |  4 ++
- tests/test/library/tlibstack1a.pp | 43 +++++++++++++++++
- tests/test/library/tlibstack1b.pp | 60 +++++++++++++++++++++++
- 10 files changed, 264 insertions(+), 5 deletions(-)
+ rtl/win64/system.pp               |  5 ++
+ tests/test/library/tlibstack1a.pp | 43 +++++++++++++++
+ tests/test/library/tlibstack1b.pp | 60 +++++++++++++++++++++
+ 13 files changed, 320 insertions(+), 7 deletions(-)
  create mode 100644 tests/test/library/tlibstack1a.pp
  create mode 100644 tests/test/library/tlibstack1b.pp
 
@@ -76,11 +84,35 @@ index 71cb8bb5..3f18e74a 100644
  {$ifdef FPC_HAS_SETSYSNR_INC}
    { This procedure is needed for openbsd system which re-uses
      the same syscall numbers depending on OS version }
+diff --git a/rtl/inc/except.inc b/rtl/inc/except.inc
+index 5febbea9..f30b6a0f 100644
+--- a/rtl/inc/except.inc
++++ b/rtl/inc/except.inc
+@@ -407,6 +407,9 @@ procedure Internal_Reraise; external name 'FPC_RERAISE';
+ procedure fpc_doneexception;[public,alias:'FPC_DONEEXCEPTION'] compilerproc;
+ begin
+   Internal_PopObjectStack.Free;
++{$ifdef FPC_SYSTEM_HAS_SYSGUARDSTACK}
++  SysGuardStack;
++{$endif FPC_SYSTEM_HAS_SYSGUARDSTACK}
+ end;
+ {$endif FPC_SYSTEM_HAS_DONEEXCEPTION}
+ 
+@@ -436,6 +439,9 @@ function fpc_safecallhandler(obj: TObject): HResult; [public,alias:'FPC_SAFECALL
+   else
+     result:=E_UNEXPECTED;
+   exc.Free;
++{$ifdef FPC_SYSTEM_HAS_SYSGUARDSTACK}
++  SysGuardStack;
++{$endif FPC_SYSTEM_HAS_SYSGUARDSTACK}
+ end;
+ {$endif FPC_SYSTEM_HAS_SAFECALLHANDLER}
+ 
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index bca519c6..5f591b05 100644
+index bca519c6..86614311 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
-@@ -131,6 +131,10 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
+@@ -131,6 +131,15 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
  }
  {$ifdef FPC_HAS_FEATURE_STACKCHECK}
  function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt; forward;
@@ -88,10 +120,15 @@ index bca519c6..5f591b05 100644
 +{ Asks the system for the stack of the calling thread, whoever started it }
 +function SysThreadStack(out bottom : Pointer; out length : SizeUInt) : Boolean; forward;
 +{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
++{$ifdef FPC_SYSTEM_HAS_SYSGUARDSTACK}
++{ In a library: readies the calling thread's stack for the report of the next
++  overflow, on a system that reports it by itself }
++procedure SysGuardStack; forward;
++{$endif FPC_SYSTEM_HAS_SYSGUARDSTACK}
  {$endif FPC_HAS_FEATURE_STACKCHECK}
  
  {*****************************************************************************
-@@ -1080,6 +1084,50 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1080,6 +1089,53 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
                           Stack check code
  *****************************************************************************}
  
@@ -120,6 +157,9 @@ index bca519c6..5f591b05 100644
 +  length : SizeUInt;
 +{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
 +begin
++{$ifdef FPC_SYSTEM_HAS_SYSGUARDSTACK}
++  SysGuardStack;
++{$endif FPC_SYSTEM_HAS_SYSGUARDSTACK}
 +  HostStackKnown:=false;
 +{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
 +  if SysThreadStack(bottom,length) then
@@ -142,7 +182,7 @@ index bca519c6..5f591b05 100644
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1089,6 +1137,30 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1089,6 +1145,30 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
  
  {$PUSH}
  {$S-}
@@ -173,7 +213,7 @@ index bca519c6..5f591b05 100644
  procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; compilerproc;
  var
    c : Pointer;
-@@ -1112,6 +1184,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
+@@ -1112,6 +1192,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
      decreased when this routine is called
    }
    c := Sptr - StackMargin;
@@ -256,11 +296,32 @@ index 612246c9..8afd8356 100644
    { Set up signals handlers (may be needed by init code to test cpu features) }
    InstallSignals;
  {$if defined(cpui386) or defined(cpuarm)}
+diff --git a/rtl/win/sysos.inc b/rtl/win/sysos.inc
+index b2c9c56b..0f33916a 100644
+--- a/rtl/win/sysos.inc
++++ b/rtl/win/sysos.inc
+@@ -306,6 +306,7 @@   TSystemInfo = record
+   MEM_COMMIT  = $00001000;
+   MEM_RELEASE = $00008000;
+   PAGE_READWRITE = $4;
++  PAGE_GUARD = $100;
+ 
+   function GetProcessHeap : THandle;
+     {$ifdef wince}cdecl{$else}stdcall{$endif};external KernelDLL name 'GetProcessHeap';
+@@ -320,6 +321,8 @@   TSystemInfo = record
+     {$ifdef wince}cdecl{$else}stdcall{$endif};external KernelDLL name 'VirtualAlloc';
+   function VirtualFree(lpAddress: pointer; dwSize: SizeUint; dwFreeType: DWORD): LongBool;
+     {$ifdef wince}cdecl{$else}stdcall{$endif};external KernelDLL name 'VirtualFree';
++  function VirtualProtect(lpAddress: pointer; dwSize: SizeUint; flNewProtect: DWORD; lpflOldProtect: PDWORD): LongBool;
++    {$ifdef wince}cdecl{$else}stdcall{$endif};external KernelDLL name 'VirtualProtect';
+ 
+    { file functions }
+    function WriteFile(fh:thandle;buf:pointer;len:longint;var loaded:longint;
 diff --git a/rtl/win/syswin.inc b/rtl/win/syswin.inc
-index 9c0ffa8b..37be1e2f 100644
+index 9c0ffa8b..a7e49878 100644
 --- a/rtl/win/syswin.inc
 +++ b/rtl/win/syswin.inc
-@@ -38,6 +38,29 @@
+@@ -38,6 +38,59 @@
        Code - is the facility's status code
  }
  
@@ -287,23 +348,81 @@ index 9c0ffa8b..37be1e2f 100644
 +  result:=true;
 +end;
 +
++{ To report an overflow, Windows takes the guard pages at the end of the stack
++  away. Without them, the next overflow of the thread ends the process. So this
++  puts them back when the exception is handled, as _resetstkoflw of the C library
++  does. The guarantee is the room for the code that handles the exception }
++procedure SysGuardStack;
++const
++  PageSize = 4096;
++var
++  bottom, limit : Pointer;
++  length : SizeUInt;
++  guarantee : uint32;
++  old : DWORD;
++begin
++  if not IsLibrary {$ifdef win32} or not Assigned(SetThreadStackGuarantee) {$endif} then
++    exit;
++  guarantee:=StackMargin;
++  { returns the guarantee before, and does not make it smaller }
++  SetThreadStackGuarantee(@guarantee);
++  if guarantee<StackMargin then
++    guarantee:=StackMargin;
++  guarantee:=Align(guarantee,PageSize)+PageSize;
++  SysThreadStack(bottom,length);
++  { StackLimit: how far the stack was used, which is all but the last page after
++    an overflow. That page is never accessible }
++  limit:=PPointer(ThreadBlock+2*SizeOf(Pointer))^;
++  inc(bottom,PageSize);
++  if (limit<=bottom) and (Sptr-PageSize>bottom+guarantee) then
++    VirtualProtect(bottom,guarantee,PAGE_READWRITE or PAGE_GUARD,@old);
++end;
++
  const
    SEVERITY_SUCCESS                        = $00000000;
    SEVERITY_INFORMATIONAL                  = $40000000;
+diff --git a/rtl/win32/seh32.inc b/rtl/win32/seh32.inc
+index 40312884..e52c9c94 100644
+--- a/rtl/win32/seh32.inc
++++ b/rtl/win32/seh32.inc
+@@ -491,7 +491,11 @@ function fpc_safecallhandler(obj: TObject): HResult; [public,alias:'FPC_SAFECALL
+        movl   __RESULT,%eax
+        movl   TSEHFrame._EBP(%ecx),%ebp             // restore EBP
+        leal   16(%ecx),%esp                         // restore ESP past the SEH frame
+-       jmpl   4(%edx)                               // jump to caller
++       pushl  4(%edx)                               // return to caller
++       pushl  %eax
++       call   SysGuardStack                         // with the stack as it was before the exception
++       popl   %eax
++       ret
+   end;
+ end;
+ 
+@@ -512,7 +516,8 @@ procedure fpc_doneexception;[public,alias:'FPC_DONEEXCEPTION'] compilerproc;
+         movl   %ecx,%fs:(0)                          // restore SEH chain
+         movl   TSEHFrame._EBP(%eax),%ebp             // restore EBP
+         leal   16(%eax),%esp                         // restore ESP, removing SEH frame
+-        jmpl   4(%edx)                               // jump to caller
++        pushl  4(%edx)                               // return to caller
++        jmp    SysGuardStack                         // with the stack as it was before the exception
+     end;
+ end;
+ 
 diff --git a/rtl/win32/system.pp b/rtl/win32/system.pp
-index ad0657d3..fb5f2b7f 100644
+index ad0657d3..4ffe718c 100644
 --- a/rtl/win32/system.pp
 +++ b/rtl/win32/system.pp
-@@ -65,6 +65,8 @@ function StackTop: pointer; assembler;nostackframe;
+@@ -65,6 +65,9 @@ function StackTop: pointer; assembler;nostackframe;
     movl  %fs:(4),%eax
  end;
  
 +{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
++{$define FPC_SYSTEM_HAS_SYSGUARDSTACK}
 +
  { include system independent routines }
  {$I system.inc}
  
-@@ -619,6 +621,8 @@ initialization
+@@ -619,6 +622,8 @@ initialization
    { pass dummy value }
    StackLength := CheckInitialStkLen($1000000);
    StackBottom := StackTop - StackLength;
@@ -330,19 +449,20 @@ index 5649e18a..3732cdc2 100644
  
  function main_wrapper(arg: Pointer; proc: Pointer): ptrint; assembler; nostackframe;
 diff --git a/rtl/win64/system.pp b/rtl/win64/system.pp
-index 52c67760..4ddbd414 100644
+index 52c67760..fde0cce0 100644
 --- a/rtl/win64/system.pp
 +++ b/rtl/win64/system.pp
-@@ -65,6 +65,8 @@ procedure SetupEntryInformation(constref info: TEntryInformation);forward;
+@@ -65,6 +65,9 @@ procedure SetupEntryInformation(constref info: TEntryInformation);forward;
  {$define FPC_SYSTEM_HAS_STACKTOP}
  function main_wrapper(arg: Pointer; proc: Pointer): ptrint; forward;
  
 +{$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
++{$define FPC_SYSTEM_HAS_SYSGUARDSTACK}
 +
  { include system independent routines }
  {$I system.inc}
  
-@@ -427,6 +429,8 @@ initialization
+@@ -427,6 +430,8 @@ initialization
    { pass dummy value }
    StackLength := CheckInitialStkLen($1000000);
    StackBottom := StackTop - StackLength;

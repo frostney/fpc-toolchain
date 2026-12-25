@@ -740,9 +740,10 @@ cases.
 
 ## Stack checking in a library
 
-0222 (issue #129) makes stack checks (`-Ct`, `{$S+}`) work in a library. Before, a library built with `-Ct` ended with
-run-time error 202 when it was loaded: the limits of the stack came from the start-up code of a program, and a library
-has none. Threads of the host got a made-up limit.
+0222 (issue #129) makes the report of a stack overflow work in a library. Before, a library built with `-Ct` (or
+`{$S+}`) for Linux or macOS ended with run-time error 202 when it was loaded: the limits of the stack came from the
+start-up code of a program, and a library has none. Threads of the host got a made-up limit. On Windows the system finds
+an overflow, and `-Ct` adds no code. There, the second overflow of a thread ended the process.
 
 - **The limits come from the system** in a library, for the thread that loads it, for each thread of the host when the
   RTL sets it up, and otherwise at a thread's first check: `pthread_getattr_np` on Linux, `pthread_get_stackaddr_np` and
@@ -751,17 +752,17 @@ has none. Threads of the host got a made-up limit.
 - **What is not reported:** a check on a stack that the system does not know, such as a coroutine's, and every check on
   a system that cannot tell. Such a check never fails by itself. Windows knows a fiber's stack.
 - **More than one overflow:** a library reports an overflow again after the thread has left the full part of its stack.
-  A program still reports only the first.
-- **Programs** keep their limits and their check, with one exception. On AArch64 Windows, `StackTop` returned the
-  highest address, so every program with `-Ct` ended with run-time error 202 at its first check. It returns the top of
-  the stack now.
+  On Windows, the RTL of a library puts the guard pages at the stack's end back when the exception is handled, as the C
+  library's `_resetstkoflw` does. It also keeps as much room for the handler on the host's threads as on its own
+  (`SetThreadStackGuarantee`). A program still reports only the first overflow of a thread.
+- **Programs** keep their limits and their check. On AArch64 Windows, `StackTop` returned the highest address, and
+  returns the top of the stack now.
 
 A dynamically linked Linux program has one more weak symbol, `pthread_getattr_np`. The host smoke row
 `<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
-threads with small and large stacks, overflows them more than once, and calls the library from a coroutine's stack, or a fiber's on
-Windows.
-`scripts/smoke-hostthread.pas` runs checks in a program. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover
-a Pascal host.
+threads with small and large stacks, overflows them more than once, and calls the library from a coroutine's stack, or a
+fiber's on Windows. `scripts/smoke-hostthread.pas` runs checks in a program. `tests/test/library/tlibstack1a.pp` and
+`tlibstack1b.pp` cover a Pascal host.
 
 ## Updating the series
 
