@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 13:10:01 -0400
+Subject: [PATCH 225/226] compiler: on AArch64 a safecall function takes its
+ result where its callers put it
+
+A safecall function returns an HRESULT, and its result is its last parameter, by
+reference. The compiler passed that parameter in x8, the register for the address of
+a structure that a function returns. The C++ caller of such a method, or a Pascal
+caller with the other declaration, passes it in the next parameter register, so the
+function wrote its result to whatever address x8 held.
+---
+ compiler/aarch64/cpupara.pas |   9 ++-
+ tests/test/tsafecall5.pp     | 103 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tsafecall5.pp
+
+diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
+index 0e14f12a..a63540a5 100644
+--- a/compiler/aarch64/cpupara.pas
++++ b/compiler/aarch64/cpupara.pas
+@@ -257,9 +257,14 @@        tcpuparamanager = class(tarmgenparamanager)
+ 
+               As the ABI says this behaviour is ok for C++ classes with a
+               non-trivial copy constructor or destructor, it seems reasonable
+-              for us to do this for managed types as well.}
++              for us to do this for managed types as well.
++
++              -- a safecall function returns an HRESULT, and its result is an
++              ordinary last parameter for its callers in other languages }
+             if (vo_is_funcret in hp.varoptions) and
+-               not is_managed_type(hp.vardef) then
++               not is_managed_type(hp.vardef) and
++               not((tf_safecall_exceptions in target_info.flags) and
++                   (p.proccalloption=pocall_safecall)) then
+               begin
+                 hp.paraloc[side].reset;
+                 hp.paraloc[side].size:=OS_ADDR;
+diff --git a/tests/test/tsafecall5.pp b/tests/test/tsafecall5.pp
+new file mode 100644
+index 00000000..0418a63b
+--- /dev/null
++++ b/tests/test/tsafecall5.pp
+@@ -0,0 +1,103 @@
++{ %TARGET=win32,win64,wince,linux,android }
++{ A caller in another language sees a safecall function as one that returns an
++  HRESULT and takes the result as its last parameter, by reference. }
++{$ifdef fpc}{$mode objfpc}{$endif}
++{$ifdef windows}{$define std}{$endif}
++
++type
++  TBig = record
++    V: array[0..4] of int64;
++  end;
++  TSmall = record
++    A, B: longint;
++  end;
++
++  TTest = class
++    FBase: longint;
++    function GetInt(A: longint): longint; safecall;
++    function GetDouble(A: double): double; safecall;
++    function GetSmall: TSmall; safecall;
++    function GetBig(A, B, C, D, E, F, G, H, I: int64): TBig; safecall;
++    function GetText(A: longint): ansistring; safecall;
++    procedure Nothing(A: longint); safecall;
++  end;
++
++  TGetInt = function(Self: pointer; A: longint; out R: longint): HResult; {$ifdef std}stdcall{$else}cdecl{$endif};
++  TGetDouble = function(Self: pointer; A: double; out R: double): HResult; {$ifdef std}stdcall{$else}cdecl{$endif};
++  TGetSmall = function(Self: pointer; out R: TSmall): HResult; {$ifdef std}stdcall{$else}cdecl{$endif};
++  TGetBig = function(Self: pointer; A, B, C, D, E, F, G, H, I: int64; out R: TBig): HResult;
++    {$ifdef std}stdcall{$else}cdecl{$endif};
++  TGetText = function(Self: pointer; A: longint; var R: ansistring): HResult; {$ifdef std}stdcall{$else}cdecl{$endif};
++  TNothing = function(Self: pointer; A: longint): HResult; {$ifdef std}stdcall{$else}cdecl{$endif};
++
++function TTest.GetInt(A: longint): longint; safecall;
++begin
++  Result := FBase + A;
++end;
++
++function TTest.GetDouble(A: double): double; safecall;
++begin
++  Result := FBase * A;
++end;
++
++function TTest.GetSmall: TSmall; safecall;
++begin
++  Result.A := FBase;
++  Result.B := -FBase;
++end;
++
++function TTest.GetBig(A, B, C, D, E, F, G, H, I: int64): TBig; safecall;
++begin
++  Result.V[0] := A + B;
++  Result.V[1] := C + D;
++  Result.V[2] := E + F;
++  Result.V[3] := G + H;
++  Result.V[4] := I + FBase;
++end;
++
++function TTest.GetText(A: longint): ansistring; safecall;
++begin
++  str(FBase + A, Result);
++end;
++
++procedure TTest.Nothing(A: longint); safecall;
++begin
++  FBase := FBase + A;
++end;
++
++procedure Check(OK: boolean; Number: longint);
++begin
++  if not OK then
++    begin
++      writeln('case ', Number, ' failed');
++      halt(Number);
++    end;
++end;
++
++var
++  T: TTest;
++  I: longint;
++  D: double;
++  S: TSmall;
++  B: TBig;
++  A: ansistring;
++
++begin
++  T := TTest.Create;
++  T.FBase := 100;
++  Check((TGetInt(@TTest.GetInt)(T, 5, I) = 0) and (I = 105), 1);
++  Check((TGetDouble(@TTest.GetDouble)(T, 0.25, D) = 0) and (D = 25), 2);
++  Check((TGetSmall(@TTest.GetSmall)(T, S) = 0) and (S.A = 100) and (S.B = -100), 3);
++  Check((TGetBig(@TTest.GetBig)(T, 1, 2, 3, 4, 5, 6, 7, 8, 9, B) = 0) and (B.V[0] = 3) and (B.V[1] = 7) and
++    (B.V[2] = 11) and (B.V[3] = 15) and (B.V[4] = 109), 4);
++  Check((TGetText(@TTest.GetText)(T, 7, A) = 0) and (A = '107'), 5);
++  Check((TNothing(@TTest.Nothing)(T, 1) = 0) and (T.FBase = 101), 6);
++  { and through the compiler's own calls }
++  Check(T.GetInt(5) = 106, 11);
++  Check(T.GetDouble(2) = 202, 12);
++  Check(T.GetSmall.B = -101, 13);
++  Check(T.GetBig(1, 2, 3, 4, 5, 6, 7, 8, 9).V[4] = 110, 14);
++  Check(T.GetText(-1) = '100', 15);
++  T.Free;
++  writeln('ok');
++end.

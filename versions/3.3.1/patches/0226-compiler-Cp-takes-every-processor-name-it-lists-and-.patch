@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 13:27:55 -0400
+Subject: [PATCH 226/226] compiler: -Cp takes every processor name it lists,
+ and "-FEATURE" takes the feature away
+
+-Cp looked for the first "+" or "-" to find where the name ends, so ARMV8-A,
+ARMV8.1-A and every other name with a "-" was refused, apart from a few for x86-64
+that were special cases. The first feature was always added, also after a "-", and on
+x86-64 the features after one of the special names were cut at the wrong place.
+
+The name is now the longest one that ends where the option does or before a "+" or
+"-". On AArch64 the assembler is also told about LSE when a processor older than
+armv8.1-a gets it with "+lse": the atomic functions use its instructions.
+---
+ compiler/aarch64/agcpugas.pas |  6 +++--
+ compiler/options.pas          | 49 +++++++++++------------------------
+ tests/test/tcpname1.pp        |  9 +++++++
+ tests/test/tcpname2.pp        |  9 +++++++
+ tests/test/tcpname3.pp        | 12 +++++++++
+ tests/test/tcpname4.pp        | 16 ++++++++++++
+ 6 files changed, 65 insertions(+), 36 deletions(-)
+ create mode 100644 tests/test/tcpname1.pp
+ create mode 100644 tests/test/tcpname2.pp
+ create mode 100644 tests/test/tcpname3.pp
+ create mode 100644 tests/test/tcpname4.pp
+
+diff --git a/compiler/aarch64/agcpugas.pas b/compiler/aarch64/agcpugas.pas
+index 65cb66a2..40d57a0b 100644
+--- a/compiler/aarch64/agcpugas.pas
++++ b/compiler/aarch64/agcpugas.pas
+@@ -113,6 +113,10 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+         for cf in cpu_capabilities[current_settings.cputype] do
+           begin
+             case cf of
++              CPUAARCH64_HAS_LSE:
++                { part of armv8.1-a and higher }
++                if not(current_settings.cputype>=cpu_armv81a) then
++                  Result:=Result+'+lse';
+               CPUAARCH64_HAS_DOTPROD:
+                 Result:=Result+'+dotprod';
+               CPUAARCH64_HAS_AES:
+@@ -139,8 +143,6 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                 Result:=Result+'+profile';
+               CPUAARCH64_HAS_CSSC:
+                 Result:=Result+'+cssc';
+-              else
+-                ;
+             end
+           end;
+       end;
+diff --git a/compiler/options.pas b/compiler/options.pas
+index 31c39dc5..78d7130d 100644
+--- a/compiler/options.pas
++++ b/compiler/options.pas
+@@ -2498,6 +2498,8 @@ procedure TOption.Interpret_C_U(opt, more: TCmdStr);
+   disable: boolean;
+   {$endif}
+   {$ifdef cpucapabilities}
++  cputype : tcputype;
++  namelen : integer;
+   cf   : tcpuflags;
+   cpuflagsstr,
+   extrasettings : string;
+@@ -2718,40 +2720,20 @@ procedure TOption.Interpret_C_U(opt, more: TCmdStr);
+          begin
+            s:=upper(copy(more,j+1));
+ {$ifdef cpucapabilities}
+-           { find first occurrence of + or - }
+-
+-  {$ifdef x86_64}
+-           { Workaround - don't remove the "-" signs from ICELAKE-CLIENT,
+-             ICELAKE-SERVER, SKYLAKE-X, X86-64 and X86-64-V1 etc. }
+-           if (Copy(s,1,8)='ICELAKE-') and
+-             (
+-               (Copy(s,9,6)='CLIENT') or
+-               (Copy(s,9,6)='SERVER')
+-             ) then
++           { the name of a CPU can have a "-" itself, such as X86-64-V3 or ARMV8.1-A:
++             take the longest name that ends where s does or before a + or - }
++           namelen:=0;
++           for cputype:=low(tcputype) to high(tcputype) do
++             if (length(cputypestr[cputype])>namelen) and
++                (Copy(s,1,length(cputypestr[cputype]))=cputypestr[cputype]) and
++                ((length(s)=length(cputypestr[cputype])) or
++                 (s[length(cputypestr[cputype])+1] in ['+','-'])) then
++               namelen:=length(cputypestr[cputype]);
++           if namelen>0 then
+              begin
+-               extrasettings:=Copy(s,15,Length(s));
+-               deletepos:=PosCharset(['+','-'],extrasettings);
+-             end
+-           else if (Copy(s,1,9)='SKYLAKE-X') or
+-             ((Copy(s,1,8)='X86-64-V') and (s[9] in ['1','2','3','4'])) then
+-             begin
+-               extrasettings:=Copy(s,10,Length(s));
+-               deletepos:=PosCharset(['+','-'],extrasettings);
++               extrasettings:=Copy(s,namelen+1,Length(s));
++               Delete(s,namelen+1,Length(s));
+              end
+-           else if (Copy(s,1,6)='X86-64') then
+-             begin
+-               extrasettings:=Copy(s,7,Length(s));
+-               deletepos:=PosCharset(['+','-'],extrasettings);
+-             end
+-           else
+-  {$endif x86_64}
+-             deletepos:=PosCharset(['+','-'],s);
+-
+-           if deletepos<>0 then
+-             begin
+-               extrasettings:=Copy(s,deletepos,Length(s));
+-               Delete(s,deletepos,Length(s));
+-              end
+            else
+              extrasettings:='';
+ {$endif cpucapabilities}
+@@ -2760,12 +2742,11 @@ procedure TOption.Interpret_C_U(opt, more: TCmdStr);
+ {$ifdef cpucapabilities}
+            while extrasettings<>'' do
+              begin
++               includecapability:=extrasettings[1]='+';
+                Delete(extrasettings,1,1);
+-               includecapability:=true;
+                deletepos:=PosCharset(['+','-'],extrasettings);
+                if deletepos<>0 then
+                  begin
+-                   includecapability:=extrasettings[deletepos]='+';
+                    s:=Copy(extrasettings,1,deletepos-1);
+                    Delete(extrasettings,1,deletepos-1);
+                  end
+diff --git a/tests/test/tcpname1.pp b/tests/test/tcpname1.pp
+new file mode 100644
+index 00000000..b0a48654
+--- /dev/null
++++ b/tests/test/tcpname1.pp
+@@ -0,0 +1,9 @@
++{ %CPU=aarch64 }
++{ %NORUN }
++{ %OPT=-Cparmv8.1-a-aes }
++{ -Cp takes a processor name with a "-" of its own, and what follows is taken away }
++{$ifndef CPUAARCH64_HAS_LSE}
++  {$error armv8.1-a has the atomic instructions}
++{$endif}
++begin
++end.
+diff --git a/tests/test/tcpname2.pp b/tests/test/tcpname2.pp
+new file mode 100644
+index 00000000..6182ec27
+--- /dev/null
++++ b/tests/test/tcpname2.pp
+@@ -0,0 +1,9 @@
++{ %CPU=aarch64 }
++{ %NORUN }
++{ %OPT=-Cparmv8.1-a-lse }
++{ the "-" before the first feature takes it away, it does not add it }
++{$ifdef CPUAARCH64_HAS_LSE}
++  {$error -lse takes the atomic instructions away}
++{$endif}
++begin
++end.
+diff --git a/tests/test/tcpname3.pp b/tests/test/tcpname3.pp
+new file mode 100644
+index 00000000..a3463ffb
+--- /dev/null
++++ b/tests/test/tcpname3.pp
+@@ -0,0 +1,12 @@
++{ %CPU=x86_64 }
++{ %NORUN }
++{ %OPT=-Cpx86-64-v3-bmi2 }
++{ -Cp takes a processor name with a "-" of its own, and what follows is taken away }
++{$ifndef CPUX86_HAS_BMI1}
++  {$error x86-64-v3 has the BMI1 instructions}
++{$endif}
++{$ifdef CPUX86_HAS_BMI2}
++  {$error -bmi2 takes the BMI2 instructions away}
++{$endif}
++begin
++end.
+diff --git a/tests/test/tcpname4.pp b/tests/test/tcpname4.pp
+new file mode 100644
+index 00000000..c69f193c
+--- /dev/null
++++ b/tests/test/tcpname4.pp
+@@ -0,0 +1,16 @@
++{ %CPU=aarch64 }
++{ %TARGET=linux }
++{ %OPT=-Cparmv8-a+lse }
++{ the assembler must know the feature too: the atomic functions use its instructions }
++var
++  Value: longint;
++begin
++  Value := 1;
++  if (InterlockedIncrement(Value) <> 2) or (Value <> 2) then
++    halt(1);
++  { the name of the instruction, whether or not this processor has it }
++  if Value < 0 then
++    asm
++      ldadd w0, w1, [x2]
++    end;
++end.

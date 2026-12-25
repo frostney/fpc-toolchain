@@ -620,6 +620,29 @@ and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `t
 `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). `scripts/smoke-relro.pas` checks that
 the method tables of a program stay read-only.
 
+0224 to 0226 fix three faults in the AArch64 compiler, one of them on every CPU with processor features. They were found
+while checking 0204 to 0213 on other systems.
+
+0224 (issue #132) changes `g_proc_exit` in `compiler/aarch64/cgcpu.pas`. From `-O2` on, a leaf routine that needs no
+frame gets no frame pointer. When such a routine saved registers and was compiled for Windows, it still set the stack
+pointer to `x29` at its end, which is its caller's frame pointer. The caller's next calls then wrote over its own
+variables, and Windows could not walk the stack for an exception. The code for other systems does not do this. Test:
+`tests/test/taarch64leaf1.pp`.
+
+0225 (issue #133) changes `compiler/aarch64/cpupara.pas`. A `safecall` function returns an `HRESULT`, and its result is
+its last parameter, by reference. The compiler passed that address in `x8`, where AArch64 passes the address of a
+structure that a function returns, so a COM caller in another language and a Pascal routine did not agree. Where
+`safecall` has no `HRESULT`, as on macOS, nothing changes. Test: `tests/test/tsafecall5.pp`.
+
+0226 (issue #134) changes `compiler/options.pas`. `-Cp` cut the name of a processor at the first `-`, so it refused
+`ARMV8-A` to `ARMV8.9-A` and combinations such as `x86-64-v3-bmi2`. The first feature was always added, also after a `-`.
+The name is now the longest one in the compiler's list that ends before a `+`, a `-` or the end. The patch also tells the
+AArch64 assembler about LSE when the option adds it. Tests: `tests/test/tcpname1.pp` to `tcpname4.pp`.
+
+The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Windows, and `<target>:cpuname`
+(`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
+the Windows ARM64 host runs them.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
