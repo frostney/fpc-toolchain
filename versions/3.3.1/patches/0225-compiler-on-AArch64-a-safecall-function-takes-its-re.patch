@@ -9,10 +9,14 @@ reference. The compiler passed that parameter in x8, the register for the addres
 a structure that a function returns. The C++ caller of such a method, or a Pascal
 caller with the other declaration, passes it in the next parameter register, so the
 function wrote its result to whatever address x8 held.
+
+The version of the unit files goes up, so that a unit compiled before is compiled
+again and not linked to a caller that passes the result elsewhere.
 ---
  compiler/aarch64/cpupara.pas |   9 ++-
+ compiler/ppu.pas             |   2 +-
  tests/test/tsafecall5.pp     | 103 +++++++++++++++++++++++++++++++++++
- 2 files changed, 110 insertions(+), 2 deletions(-)
+ 3 files changed, 111 insertions(+), 3 deletions(-)
  create mode 100644 tests/test/tsafecall5.pp
 
 diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
@@ -36,6 +40,19 @@ index 0e14f12a..a63540a5 100644
                begin
                  hp.paraloc[side].reset;
                  hp.paraloc[side].size:=OS_ADDR;
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index 6f507483..e004a86f 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -48,7 +48,7 @@ interface
+   CurrentPPUVersion = 208;
+   { for any other changes to the ppu format, increase this version number
+     (it's a cardinal) }
+-  CurrentPPULongVersion = 35;
++  CurrentPPULongVersion = 36;
+ 
+ { unit flags }
+   uf_big_endian          = $000004;
 diff --git a/tests/test/tsafecall5.pp b/tests/test/tsafecall5.pp
 new file mode 100644
 index 00000000..0418a63b

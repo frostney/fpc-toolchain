@@ -632,9 +632,10 @@ variables, and Windows could not walk the stack for an exception. The code for o
 0225 (issue #133) changes `compiler/aarch64/cpupara.pas`. A `safecall` function returns an `HRESULT`, and its result is
 its last parameter, by reference. The compiler passed that address in `x8`, where AArch64 passes the address of a
 structure that a function returns, so a COM caller in another language and a Pascal routine did not agree. This holds for
-Linux, Windows, Android and FreeBSD on AArch64. Units compiled before this change that define or call such functions
-must be compiled again, and the compiler does not notice when they are not. Where `safecall` has no `HRESULT`, as on
-macOS, nothing changes. Test: `tests/test/tsafecall5.pp`.
+Linux, Windows, Android and FreeBSD on AArch64. Where `safecall` has no `HRESULT`, as on macOS, nothing changes. The
+patch raises `CurrentPPULongVersion`, so every unit that an earlier 3.3.1 compiled is compiled again, on all CPUs, and a
+unit without its source is refused instead of being linked to a caller that passes the result elsewhere. Test:
+`tests/test/tsafecall5.pp`.
 
 0226 (issue #134) changes `compiler/options.pas`. `-Cp` cut the name of a processor at the first `-`, so it refused
 `ARMV8-A` to `ARMV8.9-A` and combinations such as `x86-64-v3-bmi2`. Each feature was added or taken away by the sign
