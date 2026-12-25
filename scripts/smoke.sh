@@ -715,8 +715,11 @@ PAS
   if ! (cd "$d" && limit 300 $fpc -FU"$d" -o"$d/$name" snlib.pas > snlib.log 2>&1); then
     c=FAIL; l=-; r=-; detail="$(grep -m1 -iE 'error|fatal' "$d/snlib.log" | cut -c1-120)"
   else
-    got=$(LC_ALL=C readelf -d "$d/$name" 2>&1 | sed -n 's/.*(SONAME).*\[\(.*\)\]$/\1/p')
-    if [ "$got" = "$name" ]; then
+    dyn=$(LC_ALL=C readelf -d "$d/$name" 2>&1)
+    got=$(sed -n 's/.*(SONAME).*\[\(.*\)\]$/\1/p' <<< "$dyn")
+    if [ -z "$got" ]; then
+      r=FAIL; detail="no soname read: $(tail -n 1 <<< "$dyn" | cut -c1-120)"
+    elif [ "$got" = "$name" ]; then
       detail="soname ok (${#got} characters)"
     else
       r=FAIL; detail="soname has ${#got} of ${#name} characters: $got"
