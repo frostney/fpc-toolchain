@@ -302,8 +302,8 @@ Notes:
   `__tls_get_addr` more than once for a loop over its thread variables (3.3.1's patches 0204 to 0218, 0221 and 0222,
   issues #117 to #119 and #129).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
-  nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
-  target's class, and the host's own target fails when its row is missing or did not run.
+  nil returns nil, `nestinl` (patch 0004) and `stackcheck` (patch 0009). Such a row fails on any compile, link or run
+  failure, whatever the target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 13:56:08 -0400
+Subject: [PATCH] rtl: on macOS a program's stack check knows the real size of
+ the main thread's stack
+
+StackLength was InitialStkLen, 8 MB, but the system gives the main thread 8176 kB by
+default. So a program built with -Ct ran over the end of its stack before the check
+could report it, and crashed.
+---
+ rtl/bsd/system.pp          | 27 +++++++++++++++++++++++++++
+ tests/test/tstackcheck1.pp | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+ create mode 100644 tests/test/tstackcheck1.pp
+
+diff --git a/rtl/bsd/system.pp b/rtl/bsd/system.pp
+index b8492232..1cd7da4f 100644
+--- a/rtl/bsd/system.pp
++++ b/rtl/bsd/system.pp
+@@ -360,10 +360,37 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+   result := stklen;
+ end;
+ 
++{$ifdef darwin}
++function pthread_self : Pointer; cdecl; external 'c' name 'pthread_self';
++function pthread_get_stackaddr_np(thread : Pointer) : Pointer; cdecl; external 'c' name 'pthread_get_stackaddr_np';
++function pthread_get_stacksize_np(thread : Pointer) : SizeUInt; cdecl; external 'c' name 'pthread_get_stacksize_np';
++
++{ The main thread's stack can be smaller than InitialStkLen: 8176 kB is the
++  usual limit. The check has to report an overflow before its end }
++procedure InitMainStack;
++var
++  bottom : Pointer;
++  length : SizeUInt;
++begin
++  length := pthread_get_stacksize_np(pthread_self());
++  { this address is the end, where the stack starts to grow down }
++  bottom := pthread_get_stackaddr_np(pthread_self())-length;
++  if (bottom>StackBottom) and (bottom<Sptr) then
++    begin
++      StackBottom := bottom;
++      StackLength := length;
++    end;
++end;
++{$endif darwin}
++
+ Begin
+   IsConsole := TRUE;
+   StackLength := CheckInitialStkLen(InitialStkLen);
+   StackBottom := Sptr - StackLength;
++{$ifdef darwin}
++  if not IsLibrary then
++    InitMainStack;
++{$endif darwin}
+ {$ifdef FPC_HAS_SETSYSNR_INC}
+   { This procedure is needed for openbsd system which re-uses
+     the same syscall numbers depending on OS version }
+diff --git a/tests/test/tstackcheck1.pp b/tests/test/tstackcheck1.pp
+new file mode 100644
+index 00000000..82ffc3ce
+--- /dev/null
++++ b/tests/test/tstackcheck1.pp
+@@ -0,0 +1,32 @@
++{ %OPT=-Ct }
++{ %TARGET=linux,darwin }
++{ the main thread's full stack is reported, whatever its size is }
++{$mode objfpc}
++uses
++  SysUtils;
++
++function Descend(Depth: LongInt): LongInt;
++var
++  Block: array[0..1023] of Byte;
++begin
++  FillChar(Block, SizeOf(Block), Depth);
++  Result := Block[Depth and 1023] and 1;
++  if Depth > 1 then
++    Result := Result + Descend(Depth - 1);
++end;
++
++begin
++  if Descend(1000) <> 500 then
++  begin
++    writeln('a wrong sum');
++    halt(1);
++  end;
++  try
++    Descend(High(LongInt));
++    writeln('no overflow');
++    halt(2);
++  except
++    on EStackOverflow do
++      writeln('ok');
++  end;
++end.

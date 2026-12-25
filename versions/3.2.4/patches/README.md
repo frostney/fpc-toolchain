@@ -1,7 +1,8 @@
 # Patches
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
-from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165 and 0201.
+from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165 and 0201. So is 0009,
+which is the part of 3.3.1's patch 0222 for macOS programs.
 
 | patch | upstream | why |
 |---|---|---|
@@ -11,6 +12,7 @@ from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0004 | none | On aarch64 and mips a nested `inline` routine, inlined into its parent, read the parent's stack-passed parameters from other slots of the frame ([#25](https://github.com/frostney/fpc-toolchain/issues/25)). GocciaScript hit it with 3.3.1. aarch64 and mips. |
 | 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
 | 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. No test covers this rule. |
+| 0009 | none | On macOS a program with stack checking (`-Ct`) crashed when its main thread's stack was full, where it should have reported the overflow ([#135](https://github.com/frostney/fpc-toolchain/issues/135)). macOS. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
@@ -62,6 +64,10 @@ other two: x86_64 Linux writes its objects with the internal assembler, and macO
 assembler and the linker itself, built on all three. The smoke row
 `<host>:quotedpath` (`SMOKE_QUOTEDPATH`) builds a unit and a program into a directory named `it's quoted` by default,
 with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
+
+0009 takes the size of the main thread's stack from the system on macOS. The RTL used `InitialStkLen`, 8 MB, but the
+system's default is 8,176 KB, so the stack ended before the check could report it. The smoke row `<target>:stackcheck`
+(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct` on Linux and macOS.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is
