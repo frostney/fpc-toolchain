@@ -623,6 +623,8 @@ the method tables of a program stay read-only.
 0224 to 0226 fix three faults in the AArch64 compiler, one of them on every CPU with processor features. They were found
 while checking 0204 to 0213 on other systems.
 
+## Calls on AArch64 and processor names
+
 0224 (issue #132) changes `g_proc_exit` in `compiler/aarch64/cgcpu.pas`. From `-O2` on, a leaf routine that needs no
 frame gets no frame pointer. When such a routine saved registers and was compiled for Windows, it still set the stack
 pointer to `x29` at its end, which is its caller's frame pointer. The caller's next calls then wrote over its own
