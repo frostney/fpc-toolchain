@@ -25,6 +25,8 @@
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
 # checks what the library does to its host (issue #117).
+# On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
+# file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
 # options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
@@ -688,6 +690,46 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       fi
       detail='library ok (O2 O4lines)'
     done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the soname of a library whose file name is longer than 72 characters (3.3.1's patch 0227, 3.2.4's patch 0008, issue
+# #130). The linker takes such a name, so only the recorded one shows whether the compiler passed all of it. Runs on
+# the hosts listed in SMOKE_SONAME, and needs readelf, which comes with the linker (binutils); --targets selects it by
+# its row name, <host>:soname
+sn="$hostcpu-$hostos:soname"
+snhosts=$(sed -n 's/^SMOKE_SONAME=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$snhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$sn,"*) true ;; *) false ;; esac; }; then
+  d=$out/soname; rm -rf "$d"; mkdir -p "$d"
+  cat > "$d/snlib.pas" <<'PAS'
+library snlib;
+function Answer: LongInt; cdecl;
+begin
+  Answer := 42;
+end;
+exports
+  Answer;
+end.
+PAS
+  t=$sn; c=ok; l=ok; r=ok; detail=
+  name=lib$(printf 'a%.0s' {1..75}).so.1
+  # $fpc is a command and its options: split it on purpose
+  # shellcheck disable=SC2086
+  if ! (cd "$d" && limit 300 $fpc -FU"$d" -o"$d/$name" snlib.pas > snlib.log 2>&1); then
+    c=FAIL; l=-; r=-; detail="$(grep -m1 -iE 'error|fatal' "$d/snlib.log" | cut -c1-120)"
+  else
+    dyn=$(LC_ALL=C readelf -d "$d/$name" 2>&1)
+    got=$(sed -n 's/.*(SONAME).*\[\(.*\)\]$/\1/p' <<< "$dyn")
+    if [ -z "$got" ]; then
+      r=FAIL; detail="no soname read: $(tail -n 1 <<< "$dyn" | cut -c1-120)"
+    elif [ "$got" = "$name" ]; then
+      detail="soname ok (${#got} characters)"
+    else
+      r=FAIL; detail="soname has ${#got} of ${#name} characters: $got"
+    fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2

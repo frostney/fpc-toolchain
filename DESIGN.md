@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165) and of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223) and of long library names cut on Linux and BSD (3.3.1's 0227) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -292,6 +292,9 @@ Notes:
   C compiler (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again. The row fails
   when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
   not come back or, on Linux, it has text relocations (3.3.1's patches 0204 to 0213, issue #117).
+  The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
+  Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
+  is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, `nestinl` (patch 0004) and `atomic` (patch 0007). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
