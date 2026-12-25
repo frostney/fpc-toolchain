@@ -1,7 +1,8 @@
 # Patches
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
-from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165 and 0201.
+from `fixes_3_2`; 0003 to 0007 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201 and
+0223.
 
 | patch | upstream | why |
 |---|---|---|
@@ -11,6 +12,7 @@ from `fixes_3_2`; 0003 to 0006 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0004 | none | On aarch64 and mips a nested `inline` routine, inlined into its parent, read the parent's stack-passed parameters from other slots of the frame ([#25](https://github.com/frostney/fpc-toolchain/issues/25)). GocciaScript hit it with 3.3.1. aarch64 and mips. |
 | 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
 | 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. No test covers this rule. |
+| 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm (ARMv6 and later) and PowerPC. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
@@ -62,6 +64,15 @@ other two: x86_64 Linux writes its objects with the internal assembler, and macO
 assembler and the linker itself, built on all three. The smoke row
 `<host>:quotedpath` (`SMOKE_QUOTEDPATH`) builds a unit and a program into a directory named `it's quoted` by default,
 with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and aarch64 Linux and macOS.
+
+0007 makes the atomic functions and the reference counts of strings, dynamic arrays and interfaces full memory
+barriers, as they are on x86 and MIPS; it is 3.3.1's patch 0223 without LSE and RISC-V, which 3.2.4 does not have.
+aarch64 now uses `stlxr` and `dmb ish`, ARMv6 and later `dmb` or its older form on both sides of the `ldrex`/`strex`
+loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers. On Apple silicon,
+two threads passed values through `InterlockedExchange` one million times: with 3.2.4-rc2+4, 15 of them arrived before
+the data written ahead of them, and with the patch none. It is carried although no project of ours has reported it:
+the fault shows only sometimes and on code that is right, and programs with threads built with 3.2.4 run on Apple
+silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that program on all five hosts and Win32.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is

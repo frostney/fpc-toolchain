@@ -255,10 +255,10 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last nine checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
+  #57). The last ten checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
   `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at
   `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
-  `-O3`), and `relro` (x86_64, arm and aarch64 Linux, with `-Cg`).
+  `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), and `atomic` (all six hosts and Win32).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -276,7 +276,8 @@ Notes:
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111). `relro` checks that
   a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
-  #117).
+  #117). `atomic` checks the results of the atomic functions, and that two threads which pass values through them see
+  what was written before (patch 0223, issue #131).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -292,7 +293,9 @@ Notes:
   when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
   not come back or, on Linux, it has text relocations (3.3.1's patches 0204 to 0213, issue #117).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
-  nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
+  nil returns nil, `nestinl` (patch 0004) and `atomic` (patch 0007). A program that needs the C library, such as
+  `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
+  is built for the host's own only. Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
