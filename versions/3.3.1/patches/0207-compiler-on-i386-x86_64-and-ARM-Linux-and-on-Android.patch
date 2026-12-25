@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thorsten Engler <gitlab@thorsten.engler.id.au>
 Date: Tue, 24 Nov 2026 03:09:44 +1000
-Subject: [PATCH 206/212] compiler: on i386, x86_64 and ARM Linux and on
+Subject: [PATCH 207/213] compiler: on i386, x86_64 and ARM Linux and on
  Android the internal ELF writer puts the read-only data section of position
  independent code in .data.rel.ro
 

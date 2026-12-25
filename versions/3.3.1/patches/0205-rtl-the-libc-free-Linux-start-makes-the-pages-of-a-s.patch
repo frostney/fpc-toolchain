@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thorsten Engler <gitlab@thorsten.engler.id.au>
 Date: Tue, 24 Nov 2026 03:09:42 +1000
-Subject: [PATCH 204/212] rtl: the libc-free Linux start makes the pages of a
+Subject: [PATCH 205/213] rtl: the libc-free Linux start makes the pages of a
  static program's PT_GNU_RELRO ranges read-only
 
 (cherry picked from commit 0cc646c0dc84ce2c98b404d7123dda5805215fba)

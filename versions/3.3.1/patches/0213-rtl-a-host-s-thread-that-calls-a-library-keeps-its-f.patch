@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Fri, 25 Dec 2026 05:27:23 -0400
-Subject: [PATCH 212/212] rtl: a host's thread that calls a library keeps its
+Subject: [PATCH 213/213] rtl: a host's thread that calls a library keeps its
  floating point settings
 
 The unix thread manager sets up a thread that it did not start when that thread
@@ -13,12 +13,12 @@ In a program such a thread still gets the program's settings.
 ---
  rtl/aarch64/aarch64.inc |  9 +++++++++
  rtl/i386/i386.inc       |  7 +++++++
- rtl/inc/generic.inc     | 23 +++++++++++++++++++++++
+ rtl/inc/generic.inc     | 12 ++++++++++++
  rtl/inc/thread.inc      | 32 ++++++++++++++++++++++++++------
  rtl/inc/threadh.inc     |  3 +++
  rtl/unix/cthreads.pp    |  2 +-
  rtl/x86_64/x86_64.inc   |  7 +++++++
- 7 files changed, 76 insertions(+), 7 deletions(-)
+ 7 files changed, 65 insertions(+), 7 deletions(-)
 
 diff --git a/rtl/aarch64/aarch64.inc b/rtl/aarch64/aarch64.inc
 index 3f7f0f09..c0903213 100644
@@ -59,34 +59,23 @@ index 096126f4..8757d67c 100644
  Procedure SysResetFPU;
    var
 diff --git a/rtl/inc/generic.inc b/rtl/inc/generic.inc
-index e00f3e51..635752ed 100644
+index e00f3e51..dc54692d 100644
 --- a/rtl/inc/generic.inc
 +++ b/rtl/inc/generic.inc
-@@ -2497,6 +2497,29 @@ procedure SysInitFpu;{$ifdef SYSTEMINLINE}inline;{$endif}
+@@ -2497,6 +2497,18 @@ procedure SysInitFpu;{$ifdef SYSTEMINLINE}inline;{$endif}
  end;
  
  {$endif FPC_SYSTEM_HAS_SYSINITFPU}
 +
 +{$ifndef FPC_SYSTEM_HAS_SYSADOPTFPU}
 +{ sets up what the RTL keeps for the FPU of the current thread, which has the
-+  settings of another program, and leaves those settings as they are }
++  settings of another program, and leaves those settings as they are: it calls
++  neither SysInitFPU nor SetNativeFPUControlWord, which on some processors also
++  change DefaultFPUControlWord, that all threads share }
 +procedure SysAdoptFPU;
-+{$if declared(DefaultFPUControlWord)}
-+var
-+  cw,defaultcw : TNativeFPUControlWord;
-+{$endif}
 +begin
-+{$if declared(DefaultFPUControlWord)}
-+  cw:=GetNativeFPUControlWord;
-+  { SysInitFPU and SetNativeFPUControlWord change it }
-+  defaultcw:=DefaultFPUControlWord;
-+{$endif}
-+  SysInitFPU;
-+  SysResetFPU;
-+{$if declared(DefaultFPUControlWord)}
-+  SetNativeFPUControlWord(cw);
-+  DefaultFPUControlWord:=defaultcw;
-+{$endif}
++  softfloat_exception_mask:=[float_flag_underflow,float_flag_inexact,float_flag_denormal];
++  softfloat_exception_flags:=[];
 +end;
 +{$endif FPC_SYSTEM_HAS_SYSADOPTFPU}
  {$endif}

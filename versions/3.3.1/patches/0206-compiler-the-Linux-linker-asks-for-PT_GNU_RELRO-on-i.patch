@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Thorsten Engler <gitlab@thorsten.engler.id.au>
 Date: Tue, 24 Nov 2026 03:09:43 +1000
-Subject: [PATCH 205/212] compiler: the Linux linker asks for PT_GNU_RELRO on
+Subject: [PATCH 206/213] compiler: the Linux linker asks for PT_GNU_RELRO on
  i386, x86_64 and ARM, whatever the linker's default
 
 (cherry picked from commit 859bfb38c361770535e23b339aaf4ec7e9b47854)

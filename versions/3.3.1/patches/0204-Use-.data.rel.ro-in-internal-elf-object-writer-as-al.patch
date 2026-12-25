@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pierre Muller <pierre@freepascal.org>
 Date: Wed, 18 Nov 2026 15:06:07 +0000
-Subject: [PATCH 203/212] Use '.data.rel.ro' in internal elf object writer as
+Subject: [PATCH 204/213] Use '.data.rel.ro' in internal elf object writer as
  already done in aggas unit
 
 (cherry picked from commit d220657ca2fcbe0931cfdcf322193ed541e61459)

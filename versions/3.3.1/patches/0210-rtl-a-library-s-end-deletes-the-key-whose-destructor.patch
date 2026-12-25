@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C3=ABl=20Van=20Canneyt?= <michael@freepascal.org>
 Date: Mon, 19 Oct 2026 08:58:45 +0200
-Subject: [PATCH 209/212] rtl: a library's end deletes the key whose destructor
+Subject: [PATCH 210/213] rtl: a library's end deletes the key whose destructor
  runs its code
 
 Backported from Free Pascal 02fa54b931e7d3a2366251484ff65250caec8874

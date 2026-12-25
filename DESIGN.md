@@ -220,7 +220,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty-three: `nestinl` (aarch64
+  3.3.1 has twenty-five: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -252,13 +252,15 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last seven checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
-  `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at `-O3`), and `strength`,
-  `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at `-O3`).
+  #57). The last nine checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
+  `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at
+  `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
+  `-O3`), and `relro` (x86_64, arm and aarch64 Linux, with `-Cg`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
-  raw argument table (patches 0167 and 0168). `mul32to64` computes a 64-bit product beside the 32-bit product of the
-  same operands, and 64-bit products of a loop counter (patches 0169 and 0170, issues #77, #78 and #81). `strength`
+  raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
+  and then with their PPUs (patch 0203, issue #120). `mul32to64` computes a 64-bit product beside the 32-bit product of
+  the same operands, and 64-bit products of a loop counter (patches 0169 and 0170, issues #77, #78 and #81). `strength`
   counts how often a loop evaluates its start value, provokes range and overflow errors in loops, runs loops that must
   not raise one, and changes a factor in the loop that uses it or in its bound (patches 0172 to 0174,
   issues #79, #80 and #83). `constprop` changes a variable that was just set to a constant, through another name and
@@ -269,7 +271,9 @@ Notes:
   in a loop whose condition reads it (patches 0181 to 0187 and 0202, issues #87 to #90, #92, #94, #95 and #115).
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
-  0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111).
+  0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111). `relro` checks that
+  a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
+  #117).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -283,8 +287,7 @@ Notes:
   macOS), builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's
   C compiler (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again. The row fails
   when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
-  not come back or, on Linux, it has text relocations (3.3.1's patches 0203 to 0212, issue #117). `relro` (x86_64,
-  arm and aarch64 Linux) checks that the method tables of a program cannot be written.
+  not come back or, on Linux, it has text relocations (3.3.1's patches 0204 to 0213, issue #117).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

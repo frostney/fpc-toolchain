@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Fri, 25 Dec 2026 05:20:52 -0400
-Subject: [PATCH 211/212] compiler, rtl: a shared library for AArch64 Linux
+Subject: [PATCH 212/213] compiler, rtl: a shared library for AArch64 Linux
  needs no text relocations
 
 Code for AArch64 Linux is position independent with or without -Cg, so any unit
