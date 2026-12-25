@@ -735,7 +735,8 @@ distance between two of them.
 
 The host smoke row `<host>:library` runs routines with 17 thread variables from eight threads of the C program, and
 compares the results with those of the same routines over other variables. On x86_64 Linux it also counts the calls of
-`__tls_get_addr` in a loop. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more cases.
+`__tls_get_addr` in a routine with loops and branches: one. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more
+cases.
 
 ## Updating the series
 

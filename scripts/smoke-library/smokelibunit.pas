@@ -39,7 +39,7 @@ function SmokeCount: LongInt; cdecl;
 
 { Computes with many thread variables, and with ordinary ones for comparison. Returns 1 when the results are equal }
 function SmokeUseThreadVars(Value: LongInt): LongInt; cdecl;
-{ Changes several thread variables Count times }
+{ Changes several thread variables Count times, in branches and an inner loop }
 function SmokeLoop(Count: LongInt): LongInt; cdecl;
 
 implementation
@@ -220,13 +220,32 @@ end;
 
 function SmokeLoop(Count: LongInt): LongInt; cdecl;
 var
-  I: LongInt;
+  I, K: LongInt;
 begin
   Total := 0;
   for I := 1 to Count do
   begin
     Squares[I and 15] := I * I;
-    Total := Total + Squares[(I * 7) and 15];
+    if Total < 0 then
+    begin
+      for K := 0 to I do
+        Inc(Calls, LongInt(Total) + K);
+      raise Exception.Create('negative');
+    end;
+    case I and 7 of
+      0: Total := Total + Squares[(I * 7) and 15];
+      1, 2:
+        begin
+          K := I;
+          while K > 0 do
+          begin
+            Total := Total + Squares[K and 15] and 63;
+            K := K div 3;
+          end;
+        end;
+    else
+      Total := Total xor 5;
+    end;
     if Total > 1000000 then
       Total := Total - 999999;
   end;

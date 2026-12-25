@@ -36,14 +36,14 @@ that start does for all of them.
  compiler/x86/cgx86.pas      |   9 +
  compiler/x86/nx86ld.pas     |  11 +-
  compiler/x86_64/cpuelf.pas  |   2 +
- compiler/x86_64/cpupi.pas   |  10 +
+ compiler/x86_64/cpupi.pas   |  12 ++
  compiler/x86_64/tlsbase.pas | 391 ++++++++++++++++++++++++++++++++++++
  tests/test/opt/ttlsbase1.pp |  43 ++++
  tests/test/opt/ttlsbase2.pp |  43 ++++
  tests/test/opt/utlsbase.inc | 284 ++++++++++++++++++++++++++
  tests/test/opt/utlsbase1.pp |  18 ++
  tests/test/opt/utlsbase2.pp |  18 ++
- 18 files changed, 903 insertions(+), 8 deletions(-)
+ 18 files changed, 905 insertions(+), 8 deletions(-)
  create mode 100644 compiler/x86_64/tlsbase.pas
  create mode 100644 tests/test/opt/ttlsbase1.pp
  create mode 100644 tests/test/opt/ttlsbase2.pp
@@ -347,7 +347,7 @@ index dfea338a..2e50cd9b 100644
            if objrel.size=8 then
              result:=R_X86_64_DTPOFF64
 diff --git a/compiler/x86_64/cpupi.pas b/compiler/x86_64/cpupi.pas
-index 9c08b6f6..fb7f90e2 100644
+index 9c08b6f6..643c9991 100644
 --- a/compiler/x86_64/cpupi.pas
 +++ b/compiler/x86_64/cpupi.pas
 @@ -43,6 +43,7 @@        tcpuprocinfo = class(tpsabiehprocinfo)
@@ -366,7 +366,7 @@ index 9c08b6f6..fb7f90e2 100644
        fmodule;
  
      const
-@@ -110,6 +112,14 @@ implementation
+@@ -110,6 +112,16 @@ implementation
            result:=Align(tg.direction*tg.lasttemp+maxpushedparasize,8);
        end;
  
@@ -374,7 +374,9 @@ index 9c08b6f6..fb7f90e2 100644
 +    procedure tcpuprocinfo.finish_tree;
 +      begin
 +        inherited finish_tree;
++{$ifndef llvm}
 +        place_tls_base(code);
++{$endif llvm}
 +      end;
 +
 +
