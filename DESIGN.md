@@ -221,7 +221,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has thirty-two: `nestinl` (aarch64
+  3.3.1 has thirty-three: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -255,13 +255,13 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last fifteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
+  #57). The last sixteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
   Win32), `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32,
   at `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
   `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
   six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), `cpuname` (aarch64 Linux, macOS and Windows,
-  with `-Cparmv8.1-a-lse`), `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`), and `bigframe` (x86_64 and
-  aarch64 Windows and Win32).
+  with `-Cparmv8.1-a-lse`), `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`), `bigframe` (x86_64 and
+  aarch64 Windows and Win32, at `-O2`), and `noreturn` (all six hosts and Win32, at `-O2`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -290,7 +290,8 @@ Notes:
   `safecall` functions as a C program declares them (patches 0224 and 0225, issues #132 and #133). `cpuname` checks that
   a `-` before a processor feature takes it away (patch 0226, issue #134).
   `bigframe` checks that routines with 9, 20 and 40 KB of local variables report a stack overflow on 25 threads and the
-  main one, and that the caller's registers survive it (patches 0228 and 0229, issue #139).
+  main one, and that the caller's registers survive it (patches 0228 and 0229, issue #139). `noreturn` checks the same
+  for exceptions that leave routines declared `noreturn` (patch 0230, issue #140).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

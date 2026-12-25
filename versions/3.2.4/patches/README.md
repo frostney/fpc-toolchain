@@ -87,9 +87,10 @@ system's default is 8,176 KB, so the stack ended before the check could report i
 
 0010 lets a routine touch the stack's pages before it moves the stack pointer, so that the unwind information is right
 and room is left for the exception. 0011 calls `SetThreadStackGuarantee` for the main thread and for every thread that
-the RTL starts, as 3.3.1 does: 32 KB on x86_64 and 16 KB on i386. They are carried although no project of ours has
-reported it, since a program that ends without a message gives its user nothing to report. The smoke row
-`<target>:bigframe` (`SMOKE_BIGFRAME`) overflows stacks with 9, 20 and 40 KB of local variables.
+the RTL starts, as 3.3.1 does: 32 KB on x86_64 and 16 KB on i386. In a library that is the thread that loads it, which
+keeps the room afterwards. They are carried although no project of ours has reported it, since a program that ends
+without a message gives its user nothing to report. The smoke row `<target>:bigframe` (`SMOKE_BIGFRAME`) overflows
+stacks with 9, 20 and 40 KB of local variables.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is

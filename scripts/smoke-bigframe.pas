@@ -1,8 +1,9 @@
+{ %OPT=-O2 }
 { smoke-bigframe.pas: the smoke row <target>:bigframe (SMOKE_BIGFRAME in toolchain.conf). On Windows a routine whose
   local variables take a page or more touches the stack's pages one after another before it uses them. A stack
   overflow found there must raise EStackOverflow like any other; it could end the program without a message instead
-  (issue #139). Overflows the stacks of 24 threads, with frames of 9, 20 and 40 KB and the end of the stack at
-  different places in the frame, and checks that the caller's registers survive. Prints "bigframe ok". }
+  (issue #139). Overflows the stacks of 25 threads and of the main one, with frames of 9, 20 and 40 KB and the end of
+  the stack at different places in the frame, and checks that the caller's registers survive. Prints "bigframe ok". }
 {$mode objfpc}
 program bigframe;
 

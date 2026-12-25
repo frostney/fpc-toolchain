@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: fpc-toolchain <fpc-toolchain@localhost>
-Date: Fri, 25 Dec 2026 16:05:05 -0400
-Subject: [PATCH 228/229] compiler: on Windows a routine with many local
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 16:44:23 -0400
+Subject: [PATCH 228/230] compiler: on Windows a routine with many local
  variables reports a stack overflow
 
 A routine with a page or more of local variables touches the stack's pages one
@@ -20,16 +20,17 @@ there could end the program without a message instead of raising an exception:
 The accesses now come first and use addresses below the stack pointer, as in
 Microsoft's __chkstk. On AArch64 Windows takes the number of instructions that
 ran in a prologue for the number of its unwind codes that apply, so each of the
-new instructions gets a nop code. An epilogue has none of them, so where there are
-nops it gets unwind codes of its own.
+new instructions gets a nop code. An epilogue has no such instructions, so with
+them it gets unwind codes of its own.
 ---
- compiler/aarch64/agcpugas.pas | 54 +++++++++++++++++++------
+ compiler/aarch64/agcpugas.pas | 52 ++++++++++++++++++------
  compiler/aarch64/cgcpu.pas    | 74 ++++++++++++++++++++++-------------
+ compiler/aasmtai.pas          | 11 ++++--
  compiler/x86/cgx86.pas        | 49 ++++++++++++-----------
- 3 files changed, 112 insertions(+), 65 deletions(-)
+ 4 files changed, 119 insertions(+), 67 deletions(-)
 
 diff --git a/compiler/aarch64/agcpugas.pas b/compiler/aarch64/agcpugas.pas
-index 40d57a0b..e7ee0731 100644
+index 40d57a0b..b84e2b0d 100644
 --- a/compiler/aarch64/agcpugas.pas
 +++ b/compiler/aarch64/agcpugas.pas
 @@ -197,7 +197,9 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
@@ -37,9 +38,9 @@ index 40d57a0b..e7ee0731 100644
      procedure TAArch64ClangGASAssembler.TransformSEHDirectives(list:TAsmList);
  
 -      function convert_unwinddata(list:tasmlist):tdynamicarray;
-+      { appends the unwind codes of the directives to data; returns whether
-+        there are ash_nop directives, which get a code only if nops is set }
-+      function convert_unwinddata(list:tasmlist;data:tdynamicarray;nops:boolean):boolean;
++      { appends the unwind codes of the directives to data, for the epilog
++        without those that only the prolog has; returns whether there are any }
++      function convert_unwinddata(list:tasmlist;data:tdynamicarray;epilog:boolean):boolean;
  
          procedure check_offset(ofs,max:dword);
            begin
@@ -75,63 +76,60 @@ index 40d57a0b..e7ee0731 100644
            hp:=tai(list.last);
            while assigned(hp) do
              begin
-@@ -265,7 +267,11 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
-                 ash_setfp:
+@@ -266,6 +268,12 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
                    writebyte($E1);
                  ash_nop:
--                  writebyte($E3);
+                   writebyte($E3);
++                ash_nop_prolog:
 +                  begin
 +                    result:=true;
-+                    if nops then
++                    if not epilog then
 +                      writebyte($E3);
 +                  end;
                  ash_savefplr:
                    begin
                      check_offset(seh.data.offset,504);
-@@ -357,7 +363,9 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+@@ -357,7 +365,9 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
          sehlist,
          tmplist : TAsmList;
          xdatasym : tasmsymbol;
 -        unwindrec : longword;
 +        unwindrec,
 +        epilogstart : longword;
-+        hasnops : boolean;
++        ownepilog : boolean;
        begin
          if not assigned(list) then
            exit;
-@@ -451,12 +459,30 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+@@ -451,12 +461,27 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
  
                          { only generate xdata and pdata if we have any
                            prologue or a handler is set }
 -                        unwinddata:=convert_unwinddata(sehlist);
 +                        unwinddata:=tdynamicarray.create(0);
 +                        epilogstart:=0;
-+                        hasnops:=convert_unwinddata(sehlist,unwinddata,true);
-+                        { the header has 5 bits for the start of the epilog }
-+                        if hasnops and (unwinddata.size>30) then
-+                          begin
-+                            unwinddata.reset;
-+                            convert_unwinddata(sehlist,unwinddata,false);
-+                            hasnops:=false;
-+                          end;
++                        ownepilog:=convert_unwinddata(sehlist,unwinddata,false);
  
                          if unwinddata.size>0 then
                            begin
                              writebyte($E4);
  
-+                            { an epilog has no counterpart of the instructions
-+                              that nops stand for, so it gets its own codes }
-+                            if hasnops then
++                            { where the epilog is not the mirror of the prolog, it
++                              gets its own codes }
++                            if ownepilog then
 +                              begin
 +                                epilogstart:=unwinddata.size;
-+                                convert_unwinddata(sehlist,unwinddata,false);
++                                { the header has 5 bits for it: enough for a frame
++                                  of less than 256 MB with every register saved }
++                                if epilogstart>31 then
++                                  comment(V_Error,'Too many unwind codes for SEH');
++                                convert_unwinddata(sehlist,unwinddata,true);
 +                                writebyte($E4);
 +                              end;
 +
                              { fill up with NOPs }
                              while unwinddata.size mod 4<>0 do
                                writebyte($E3);
-@@ -508,11 +534,13 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+@@ -508,11 +533,13 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
                                unwindrec:=unwindrec or (1 shl 20);  { X bit - exception data present }
  
                              unwindrec:=unwindrec or (1 shl 21);  { E bit - single epilog }
@@ -140,8 +138,8 @@ index 40d57a0b..e7ee0731 100644
 -                              both from the start of the array. The field is a byte
 -                              index, so a hardcoded 1 addressed the second byte of the
 -                              first code as soon as that code was longer than one byte }
-+                            { the epilog start index is 0 without nops: the epilog is
-+                              the exact mirror of the prolog, so the same unwind codes
++                            { the epilog start index is 0 where the epilog is the
++                              exact mirror of the prolog: the same unwind codes
 +                              describe both from the start of the array. The field is a
 +                              byte index, so a hardcoded 1 addressed the second byte of
 +                              the first code as soon as that code was longer than one
@@ -150,8 +148,16 @@ index 40d57a0b..e7ee0731 100644
  
                              if unwinddata.size div 4<=31 then
                                unwindrec:=unwindrec or ((unwinddata.size div 4) shl 27);  { code_words in bits 27-31 }
+@@ -600,6 +627,7 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                     ash_addfp,
+                     ash_setfp,
+                     ash_nop,
++                    ash_nop_prolog,
+                     ash_savefplr,
+                     ash_savefplr_x,
+                     ash_savereg,
 diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
-index 4eaac78b..c6a57a66 100644
+index 4eaac78b..ad48cadd 100644
 --- a/compiler/aarch64/cgcpu.pas
 +++ b/compiler/aarch64/cgcpu.pas
 @@ -1846,48 +1846,68 @@ implementation
@@ -244,12 +250,48 @@ index 4eaac78b..c6a57a66 100644
 -               handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize,NR_SP,NR_IP0,false,true);
 +                 hp:=list.first;
 +               for i:=1 to count_instructions(hp) do
-+                 list.concat(cai_seh_directive.create(ash_nop));
++                 list.concat(cai_seh_directive.create(ash_nop_prolog));
               end;
 +           handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize,NR_SP,NR_IP0,false,true);
             { the allocation has to be described whichever way it was performed:
               without this the .xdata is missing the frame size, and a function
               that needs no other directive gets no .pdata entry at all, so
+diff --git a/compiler/aasmtai.pas b/compiler/aasmtai.pas
+index 1dd86fe3..2e1a585b 100644
+--- a/compiler/aasmtai.pas
++++ b/compiler/aasmtai.pas
+@@ -456,7 +456,10 @@       tlocaloper = record
+           ash_savexmm,ash_savefreg,ash_savefreg_x,ash_savefregp,ash_savefregp_x,ash_pushframe,
+           ash_setfp,ash_addfp,ash_savefplr,ash_savefplr_x,
+           ash_nop,
+-          ash_pushnv,ash_savenv
++          ash_pushnv,ash_savenv,
++          { a ".seh_nop" for an instruction of the prolog that the epilog has
++            no counterpart of; only the compiler generates it }
++          ash_nop_prolog
+         );
+ 
+ 
+@@ -499,7 +502,8 @@       tlocaloper = record
+         '.seh_savexmm','.seh_savefreg','.seh_savefreg_x','.seh_savefregp','.seh_savefregp_x','.seh_pushframe',
+         '.seh_setfp','.seh_addfp','.seh_savefplr','.seh_savefplr_x',
+         '.seh_nop',
+-        '.pushnv','.savenv'
++        '.pushnv','.savenv',
++        '.seh_nop'
+       );
+       symbolpairkindstr: array[TSymbolPairKind] of string[11]=(
+         '.set', '.set', '.thumb_set', '.localentry'
+@@ -3546,7 +3550,8 @@ implementation
+         sd_offset,     { savefplr_x }
+         sd_none,       { nop }
+         sd_reg,        { pushnv }
+-        sd_none        { savenv }
++        sd_none,       { savenv }
++        sd_none        { nop_prolog }
+       );
+ 
+     constructor tai_seh_directive.create(_kind:TAsmSehDirective);
 diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
 index ecc8b698..70668980 100644
 --- a/compiler/x86/cgx86.pas

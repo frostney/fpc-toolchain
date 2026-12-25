@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: fpc-toolchain <fpc-toolchain@localhost>
+From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Fri, 25 Dec 2026 10:45:22 -0400
 Subject: [PATCH] rtl: a library with stack checking knows the stack of each
  thread that calls it

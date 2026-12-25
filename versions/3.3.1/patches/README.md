@@ -836,11 +836,21 @@ stack pointer before that. On x86_64 the unwind information did not say so, and 
 such routine could report the overflow. On i386 and ARM64 with up to 20 KB, no room was left for the exception, and on
 ARM64 with more, registers of the caller could come back wrong. 0228 lets the accesses come first. On ARM64 the unwind
 data now has a `nop` code for each of their instructions, and codes of its own for the epilogue, which has no such
-instructions (`compiler/aarch64/agcpugas.pas`); a `.seh_nop` in assembler code is treated the same way.
+instructions (`compiler/aarch64/agcpugas.pas`).
 0229 asks Windows to keep room for the exception's handlers on every thread that the RTL starts
 (`SetThreadStackGuarantee` in `rtl/win/systhrd.inc`). The RTL did that only for a thread whose thread variables were not
 set up yet, which is none in an ordinary program. As before, a program can handle one overflow on each thread. The smoke
 row `<target>:bigframe` (`SMOKE_BIGFRAME`) overflows the stacks of 25 threads and of the main thread.
+
+0230 (issue #140) lets an exception leave a routine declared `noreturn` on 64-bit Windows. Such a routine has a stack
+frame but no epilogue. On ARM64 the header of its unwind data said that its last instructions are one, as many as the
+prologue has unwind codes, and for an exception from a call among them Windows undid only part of the prologue. The
+header now gives no epilogue. On x86_64 a call at the end of the routine was its last instruction, so that the call's
+return address was behind the routine. A `nop` and the `ret` now follow it. In both cases Windows did not find the
+handler, and the program ended. A program's main routine is `noreturn` too, so an exception in a unit's finalization ended the
+program without the message for an unhandled exception. Both changes start in `g_proc_exit` (`cgcpu.pas` of the two
+processors). The smoke row `<target>:noreturn` (`SMOKE_NORETURN`) lets exceptions leave such routines on all six hosts
+and Win32.
 
 ## Updating the series
 
