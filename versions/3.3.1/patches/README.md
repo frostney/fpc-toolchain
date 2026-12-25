@@ -620,6 +620,8 @@ and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `t
 `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). `scripts/smoke-relro.pas` checks that
 the method tables of a program stay read-only.
 
+## Memory barriers in the atomic functions
+
 0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,
 `Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
 without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
