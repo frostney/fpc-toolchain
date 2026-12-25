@@ -17,6 +17,9 @@
   its row is missing or did not run. A build without the key gets no row.
   A companion directory smoke-<name>/ provides unit sources only to the first compile.
   The linking compile must load their compiled units from the target output directory.
+  For each target in SMOKE_LIBRARY that is this host's own, or i386-win32 on x64, the row <target>:library builds a DLL
+  and a C program that loads it (smoke-library\) with clang, and runs that program, which checks what the DLL does to
+  its host (issues #117 and #118).
 #>
 param([Parameter(Mandatory)][string]$Fpc, [Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$Out,
       [string]$HostId)
@@ -163,6 +166,43 @@ foreach ($n in $checks.Keys) {
     $rows += "${HostId}:$n`t-`t-`tFAIL`tnot run: no hello world of the host's own target linked"
     Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${HostId}:$n", '-', '-', 'FAIL', "not run: no hello world of the host's own target linked")
   }
+}
+# a DLL in a host that is not a Pascal program: smoke-library\host.c, built with clang, loads, calls and unloads
+# smoke-library\smokelib.pas. The DLL is built twice: with -O2, and with -O4 and line information.
+$triples = @{ 'x86_64-win64' = 'x86_64-pc-windows-msvc'; 'i386-win32' = 'i686-pc-windows-msvc'; 'aarch64-win64' = 'aarch64-pc-windows-msvc' }
+foreach ($t in ConfList 'SMOKE_LIBRARY') {
+  if (-not ($t -eq $HostId -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64'))) { continue }
+  $o = Join-Path $Out "library-$t"; New-Item -ItemType Directory -Force $o | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot 'smoke-library\*') $o
+  $cpu, $os = $t -split '-', 2
+  $c = 'ok'; $lk = 'ok'; $r = 'ok'; $detail = ''
+  $cc = (Get-Command clang -ErrorAction SilentlyContinue).Source
+  Push-Location $o
+  $hostLog = Join-Path $o 'host.log'
+  if (-not $cc) { $c = 'FAIL'; $lk = '-'; $r = '-'; $detail = 'no clang for host.c' }
+  elseif ((Limit 300 $hostLog $cc @("--target=$($triples[$t])", '-O1', '-o', 'host.exe', 'host.c', '-lpsapi')) -ne 0) {
+    $c = 'FAIL'; $lk = '-'; $r = '-'
+    $detail = "host.c: $((Select-String -Path $hostLog -Pattern 'error' | Select-Object -First 1).Line)"
+  } else {
+    foreach ($w in 'O2', 'O4lines') {
+      $wo = if ($w -eq 'O2') { @('-O2') } else { @('-O4', '-g', '-gl') }
+      $dir = Join-Path $o $w; New-Item -ItemType Directory -Force $dir | Out-Null
+      $log = Join-Path $o "$w.log"
+      if ((Limit 300 $log $Fpc (@("-P$cpu", "-T$os", "-FU$dir", "-FE$dir") + $wo + @('smokelib.pas'))) -ne 0) {
+        $c = 'FAIL'; $lk = '-'; $r = '-'
+        $detail = "${w}: $((Select-String -Path $log -Pattern 'Error|Fatal' | Select-Object -First 1).Line)"; break
+      }
+      $runlog = Join-Path $o "$w.run.log"
+      $ec = Limit 120 $runlog (Join-Path $o 'host.exe') @((Join-Path $dir 'smokelib.dll'))
+      $txt = @(Get-Content $runlog)
+      if ($ec -ne 0 -or ($txt -join ' ') -notmatch 'library ok') { $r = 'FAIL'; $detail = "${w}: exit code $ec, $($txt | Select-Object -Last 1)"; break }
+      $detail = 'library ok (O2 O4lines)'
+    }
+  }
+  Pop-Location
+  if ($c -eq 'FAIL' -or $r -eq 'FAIL') { $bad = $true }
+  $rows += "${t}:library`t$c`t$lk`t$r`t$detail"
+  Write-Host ("{0,-24} compile={1,-4} link={2,-5} run={3,-11} {4}" -f "${t}:library", $c, $lk, $r, $detail)
 }
 $rows | Set-Content (Join-Path $Out 'smoke.tsv')
 if ($bad) { Write-Error 'smoke failed'; exit 1 }

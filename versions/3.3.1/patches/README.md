@@ -597,9 +597,8 @@ settings on AArch64, and lets a library take the host's as its default. A librar
 floating-point exceptions that the host enabled, as it already did on x86. A C program enables none, so dividing by zero
 in the library gives infinity and raises no `EZeroDivide`. Call `SetExceptionMask` in the library to have them, where
 the processor can raise them, and restore the old mask before returning to the host. All this holds for x86 and AArch64
-on Linux and macOS. A Windows DLL still gives a host's thread the RTL's settings when it attaches the thread. On other
-processors a host's thread keeps its settings too, and the RTL takes its own default exception mask for that thread
-whatever the host enabled.
+on Linux, macOS and, with 0218, Windows. On other processors a host's thread keeps its settings too, and the RTL takes
+its own default exception mask for that thread whatever the host enabled.
 
 **Thread keys.** `cthreads` keeps thread variables behind one `pthread` key where they are not in TLS sections, and uses
 another to clean up after threads that it did not start, the one that loads a library included. A process has few keys:
@@ -613,12 +612,50 @@ lock stays from the time the library is loaded until it is unloaded, whichever t
 A library for 32-bit ARM Linux with thread variables crashes when it is loaded, with and without these patches. The C
 library's and GNU ld's thread descriptors (`gnu2`) do this to a library that gcc builds with `-mtls-dialect=gnu2` too.
 
-The host smoke row `<host>:library` (`SMOKE_LIBRARY`, `scripts/smoke-library/`) checks all of this on x86_64 and AArch64
-Linux and macOS: a C program loads, calls and unloads a library more than 50 times, on threads with the default settings
-and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0207),
+## Threads of the program that loads a library
+
+0214 to 0218 (issue #118) let any thread of a host call a library, whoever started the thread. A library that uses
+threads on Unix needs the unit `cthreads`, as before.
+
+| Patch | Change |
+| --- | --- |
+| 0214 (`21cf224a58`) | a thread's standard files get their code page |
+| 0215 (`8d624c74ce`) | `InitMultiThreading` prepares the RTL for threads that it does not start |
+| 0216 (`e7e09dc756`) | the end of a thread writes out its standard files before it cleans up |
+| 0217 (`1a3bda4150`) | Windows: run-time error 226 without recursion when a thread's variables find no memory |
+| 0218 | what follows |
+
+**From the start.** A library calls `InitMultiThreading` when it is loaded, since nothing tells it when a second thread
+calls it. Strings and dynamic arrays that threads share count their references with atomic instructions from then on.
+Before, two host threads could lose or double-free such a string on x86. A program still counts without atomic
+instructions until it starts a thread. If other threads than the RTL's run Pascal code in a program, call
+`InitMultiThreading` on the main thread before the first of them does.
+
+**A thread's first call.** The RTL now sets up a thread it does not know when the thread first allocates memory or uses a
+standard file. Where thread variables are in TLS sections, as on x86 Linux, nothing did: `WriteLn(StdErr)` called itself
+until the stack was full, a conversion between code pages crashed, and every thread left memory behind.
+
+**`AttachThread` and `DetachThread`**, in the unit `System`, do this on request. `AttachThread` does nothing for a thread
+that is set up. `DetachThread` frees what the RTL keeps for the calling thread and gives up its thread variables. It does
+not finalize them, so a string in a thread variable has to be cleared before. The thread can call the library again, and
+is then attached again. Neither call is needed for a thread that ends, which is detached by itself on Unix and Windows.
+`DetachThread` is for a thread that lives on, such as one of a thread pool, and for the host's threads before the library
+is unloaded.
+
+**Unloading** gives the library's heap back to the system, also what is still allocated in it, if every other thread has
+detached or ended. Otherwise the memory of the library's threads and, on macOS and AArch64 Linux, a thread key stay.
+
+The host smoke row `<host>:library` (`SMOKE_LIBRARY`, `scripts/smoke-library/`) checks both sections on x86_64 and
+AArch64 Linux, macOS and Windows and on Win32: a C program loads, calls and unloads a library more than 50 times, on
+threads with the default settings and with settings of their own. Threads that the C program starts then call it at
+once, write to the standard error file, come and go, attach and detach, and unload it. The process must not grow.
+`scripts/smoke-hostthread.pas` does the same from the system's own threads in a Pascal program, and checks that the
+program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0207),
 `library/tlibfini1a.pp` and `tlibfini1b.pp` (0208), `units/system/trelro1.pp` (0205) and `trelro2.pp` (0206); in
-`tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). `scripts/smoke-relro.pas` checks that
-the method tables of a program stay read-only.
+`tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). For 0214 to 0218: `webtbs/tw34163.pp`,
+`tbs/tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and in `tests/test`
+`library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
+`scripts/smoke-relro.pas` checks that the method tables of a program stay read-only.
 
 ## Updating the series
 
