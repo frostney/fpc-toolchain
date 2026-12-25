@@ -799,10 +799,10 @@ barriers, such as the `dmb ish` before `casal` or the one after `stlxr`; those f
 and were checked in the generated code. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs
 return the same results under QEMU, which does not show the order.
 
+## Calls on AArch64 and processor names
+
 0224 to 0226 fix three faults in the AArch64 compiler, one of them on every CPU with processor features. They were found
 while checking 0204 to 0213 on other systems.
-
-## Calls on AArch64 and processor names
 
 0224 (issue #132) changes `g_proc_exit` in `compiler/aarch64/cgcpu.pas`. From `-O2` on, a leaf routine that needs no
 frame gets no frame pointer. When such a routine saved registers and was compiled for Windows, it still set the stack
@@ -829,6 +829,16 @@ The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Wind
 (`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
 the Windows ARM64 host runs them.
 
+## Long sonames
+
+0227 (issue #130) records a shared library's whole file name as its soname on Linux and the BSDs. The compiler built the
+linker option in a string of 80 characters, 8 of them for `-soname `, so a file name above 72 characters was cut without
+a message, and a program linked with the library looked for a file that does not exist. The host smoke row
+`<host>:soname` (`SMOKE_SONAME`) reads the soname of a library with a name of 83 characters back on x86_64 and AArch64
+Linux.
+
+## Windows programs that ended without a message
+
 0228 and 0229 (issue #139) make Windows programs report a stack overflow that ended them without a message. A routine
 with 4 KB or more of local variables first touches every page that it is going to use, because Windows guards only the
 next ones. The compiler (`g_stackpointer_alloc` in `compiler/x86/cgx86.pas` and `compiler/aarch64/cgcpu.pas`) moved the
@@ -837,6 +847,7 @@ such routine could report the overflow. On i386 with less than 24 KB and ARM64 w
 for the exception, and on ARM64 with more, registers of the caller could come back wrong. 0228 lets the accesses come
 first. On ARM64 the unwind data now has a `nop` code for each of their instructions, and codes of its own for the
 epilogue, which has no such instructions (`compiler/aarch64/agcpugas.pas`).
+
 0229 asks Windows to keep room for the exception's handlers on every thread that the RTL starts
 (`SetThreadStackGuarantee` in `rtl/win/systhrd.inc`). The RTL did that only for a thread whose thread variables were not
 set up yet, which is none in an ordinary program. As before, a program can handle one overflow on each thread. The smoke
