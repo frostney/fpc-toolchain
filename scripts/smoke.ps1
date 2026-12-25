@@ -15,6 +15,8 @@
   (the hello worlds' too) after 120 s. The
   row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run. A build without the key gets no row.
+  A program whose first line is `{ %NEEDLIBC }` links the C library, which the build has for no Linux target: it is
+  not built for those.
   A companion directory smoke-<name>/ provides unit sources only to the first compile.
   The linking compile must load their compiled units from the target output directory.
 #>
@@ -120,6 +122,7 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     $f = Join-Path $PSScriptRoot "smoke-$n.pas"
     $xo = @()
     $first = Get-Content $f -TotalCount 1
+    if ($first -eq '{ %NEEDLIBC }' -and $t -like '*-linux') { continue }
     if ($first -match '^\{ %OPT=(.*) \}$') { $xo = @($Matches[1] -split ' ' | Where-Object { $_ }) }
     Copy-Item $f (Join-Path $o "$n.pas")
     Push-Location $o

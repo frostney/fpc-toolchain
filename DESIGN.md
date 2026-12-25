@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201) and of long library names cut on Linux and BSD (3.3.1's 0227) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223) and of long library names cut on Linux and BSD (3.3.1's 0227) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -221,7 +221,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty-eight: `nestinl` (aarch64
+  3.3.1 has twenty-nine: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -255,11 +255,11 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last eleven checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
+  #57). The last twelve checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
   `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at
   `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
-  `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `a64calls` (aarch64 Linux and Windows, at `-O2`), and
-  `cpuname` (aarch64 Linux, macOS and Windows, with `-Cparmv8.1-a-lse`).
+  `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `atomic` (all six hosts and Win32), `a64calls` (aarch64
+  Linux and Windows, at `-O2`), and `cpuname` (aarch64 Linux, macOS and Windows, with `-Cparmv8.1-a-lse`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -277,7 +277,9 @@ Notes:
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111). `relro` checks that
   a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
-  #117). `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
+  #117). `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
+  two threads (patch 0223, issue #131).
+  `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
   `safecall` functions as a C program declares them (patches 0224 and 0225, issues #132 and #133). `cpuname` checks that
   a `-` before a processor feature takes it away (patch 0226, issue #134).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
@@ -298,7 +300,9 @@ Notes:
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
-  nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
+  nil returns nil, `nestinl` (patch 0004) and `atomic` (patch 0007). A program that needs the C library, such as
+  `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
+  is built for the host's own only. Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
