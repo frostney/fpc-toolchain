@@ -738,6 +738,31 @@ compares the results with those of the same routines over other variables. On x8
 `__tls_get_addr` in a routine with loops and branches: one. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more
 cases.
 
+## Stack checking in a library
+
+0222 (issue #129) makes stack checks (`-Ct`, `{$S+}`) work in a library. Before, a library built with `-Ct` ended with
+run-time error 202 when it was loaded: the limits of the stack came from the start-up code of a program, and a library
+has none. Threads of the host got a made-up limit.
+
+- **The limits come from the system** in a library, for the thread that loads it, for each thread of the host when the
+  RTL sets it up, and otherwise at a thread's first check: `pthread_getattr_np` on Linux, `pthread_get_stackaddr_np` and
+  `pthread_get_stacksize_np` on macOS, and the thread's own block (TEB) on Windows. A Linux library without the C
+  library, and the other systems, do not know them.
+- **What is not reported:** a check on a stack that the system does not know, such as a coroutine's, and every check on
+  a system that cannot tell. Such a check never fails by itself. Windows knows a fiber's stack.
+- **More than one overflow:** a library reports an overflow again after the thread has left the full part of its stack.
+  A program still reports only the first.
+- **Programs** keep their limits and their check, with one exception. On AArch64 Windows, `StackTop` returned the
+  highest address, so every program with `-Ct` ended with run-time error 202 at its first check. It returns the top of
+  the stack now.
+
+A dynamically linked Linux program has one more weak symbol, `pthread_getattr_np`. The host smoke row
+`<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
+threads with small and large stacks, overflows them more than once, and calls the library from a coroutine's stack, or a fiber's on
+Windows.
+`scripts/smoke-hostthread.pas` runs checks in a program. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover
+a Pascal host.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
