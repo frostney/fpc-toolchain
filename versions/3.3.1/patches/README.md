@@ -650,6 +650,14 @@ The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Wind
 (`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
 the Windows ARM64 host runs them.
 
+## Long sonames
+
+0227 (issue #130) records a shared library's whole file name as its soname on Linux and the BSDs. The compiler built the
+linker option in a string of 80 characters, 8 of them for `-soname `, so a file name above 72 characters was cut without
+a message, and a program linked with the library looked for a file that does not exist. The host smoke row
+`<host>:soname` (`SMOKE_SONAME`) reads the soname of a library with a name of 83 characters back on x86_64 and AArch64
+Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 14:03:31 -0400
+Subject: [PATCH] Linux and BSD: a shared library's soname is its whole file
+ name
+
+TLinkerLinux.MakeSharedLibrary and TLinkerBSD.MakeSharedLibrary built the
+linker option "-soname <file name>" in a string[80]. A file name above 72
+characters was cut there without a message, so the library recorded a
+soname that no file has, and a program linked with it did not start.
+
+SoNameStr is a TCmdStr now, as in the BeOS and Haiku linkers. The other
+options of the same declaration, which are short, become one with it.
+
+3.3.1's patch 0227 is the same change.
+---
+ compiler/systems/t_bsd.pas   | 2 +-
+ compiler/systems/t_linux.pas | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/systems/t_bsd.pas b/compiler/systems/t_bsd.pas
+index 11c7452d..ad552fca 100644
+--- a/compiler/systems/t_bsd.pas
++++ b/compiler/systems/t_bsd.pas
+@@ -586,7 +586,7 @@ function TLinkerBSD.MakeExecutable:boolean;
+ var
+   InitStr,
+   FiniStr,
+-  SoNameStr : string[80];
++  SoNameStr : TCmdStr;
+   linkscript: TAsmScript;
+   binstr,
+   cmdstr,
+diff --git a/compiler/systems/t_linux.pas b/compiler/systems/t_linux.pas
+index 532ae662..765fee06 100644
+--- a/compiler/systems/t_linux.pas
++++ b/compiler/systems/t_linux.pas
+@@ -770,7 +770,7 @@ function TLinkerLinux.MakeExecutable:boolean;
+   InitStr,
+   FiniStr,
+   GCSectionsStr,
+-  SoNameStr : string[80];
++  SoNameStr : TCmdStr;
+   binstr,
+   cmdstr,
+   mapstr : TCmdStr;
