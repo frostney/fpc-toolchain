@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fpc-toolchain <fpc-toolchain@localhost>
+Date: Fri, 25 Dec 2026 16:05:05 -0400
+Subject: [PATCH 228/229] compiler: on Windows a routine with many local
+ variables reports a stack overflow
+
+A routine with a page or more of local variables touches the stack's pages one
+after another, because Windows guards only the next few. It moved the stack
+pointer before it touched them, all at once or page by page. An overflow found
+there could end the program without a message instead of raising an exception:
+
+- x86_64: the unwind information describes one change of the stack pointer, after
+  the accesses. Until then the unwinder looked for the return address in a wrong
+  place and found no handler.
+- i386 and AArch64: up to 20 kB of variables, the stack pointer was so far down
+  when the first page was refused that Windows had no room for the exception.
+- AArch64, more variables: registers that the routine had saved came back with
+  values from a wrong place.
+
+The accesses now come first and use addresses below the stack pointer, as in
+Microsoft's __chkstk. On AArch64 Windows takes the number of instructions that
+ran in a prologue for the number of its unwind codes that apply, so each of the
+new instructions gets a nop code. An epilogue has none of them, so where there are
+nops it gets unwind codes of its own.
+---
+ compiler/aarch64/agcpugas.pas | 54 +++++++++++++++++++------
+ compiler/aarch64/cgcpu.pas    | 74 ++++++++++++++++++++++-------------
+ compiler/x86/cgx86.pas        | 49 ++++++++++++-----------
+ 3 files changed, 112 insertions(+), 65 deletions(-)
+
+diff --git a/compiler/aarch64/agcpugas.pas b/compiler/aarch64/agcpugas.pas
+index 40d57a0b..e7ee0731 100644
+--- a/compiler/aarch64/agcpugas.pas
++++ b/compiler/aarch64/agcpugas.pas
+@@ -197,7 +197,9 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+ 
+     procedure TAArch64ClangGASAssembler.TransformSEHDirectives(list:TAsmList);
+ 
+-      function convert_unwinddata(list:tasmlist):tdynamicarray;
++      { appends the unwind codes of the directives to data; returns whether
++        there are ash_nop directives, which get a code only if nops is set }
++      function convert_unwinddata(list:tasmlist;data:tdynamicarray;nops:boolean):boolean;
+ 
+         procedure check_offset(ofs,max:dword);
+           begin
+@@ -213,19 +215,19 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+ 
+         procedure writebyte(b:byte); inline;
+           begin
+-            result.write(b,sizeof(b));
++            data.write(b,sizeof(b));
+           end;
+ 
+         procedure writeword(w:word);
+           begin
+             w:=NtoBE(w);
+-            result.write(w,sizeof(w));
++            data.write(w,sizeof(w));
+           end;
+ 
+         procedure writedword(dw:dword);
+           begin
+             dw:=NtoBE(dw);
+-            result.write(dw,sizeof(dw));
++            data.write(dw,sizeof(dw));
+           end;
+ 
+         const
+@@ -235,7 +237,7 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+           hp : tai;
+           seh : tai_seh_directive absolute hp;
+         begin
+-          result:=tdynamicarray.create(0);
++          result:=false;
+           hp:=tai(list.last);
+           while assigned(hp) do
+             begin
+@@ -265,7 +267,11 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                 ash_setfp:
+                   writebyte($E1);
+                 ash_nop:
+-                  writebyte($E3);
++                  begin
++                    result:=true;
++                    if nops then
++                      writebyte($E3);
++                  end;
+                 ash_savefplr:
+                   begin
+                     check_offset(seh.data.offset,504);
+@@ -357,7 +363,9 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+         sehlist,
+         tmplist : TAsmList;
+         xdatasym : tasmsymbol;
+-        unwindrec : longword;
++        unwindrec,
++        epilogstart : longword;
++        hasnops : boolean;
+       begin
+         if not assigned(list) then
+           exit;
+@@ -451,12 +459,30 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+ 
+                         { only generate xdata and pdata if we have any
+                           prologue or a handler is set }
+-                        unwinddata:=convert_unwinddata(sehlist);
++                        unwinddata:=tdynamicarray.create(0);
++                        epilogstart:=0;
++                        hasnops:=convert_unwinddata(sehlist,unwinddata,true);
++                        { the header has 5 bits for the start of the epilog }
++                        if hasnops and (unwinddata.size>30) then
++                          begin
++                            unwinddata.reset;
++                            convert_unwinddata(sehlist,unwinddata,false);
++                            hasnops:=false;
++                          end;
+ 
+                         if unwinddata.size>0 then
+                           begin
+                             writebyte($E4);
+ 
++                            { an epilog has no counterpart of the instructions
++                              that nops stand for, so it gets its own codes }
++                            if hasnops then
++                              begin
++                                epilogstart:=unwinddata.size;
++                                convert_unwinddata(sehlist,unwinddata,false);
++                                writebyte($E4);
++                              end;
++
+                             { fill up with NOPs }
+                             while unwinddata.size mod 4<>0 do
+                               writebyte($E3);
+@@ -508,11 +534,13 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                               unwindrec:=unwindrec or (1 shl 20);  { X bit - exception data present }
+ 
+                             unwindrec:=unwindrec or (1 shl 21);  { E bit - single epilog }
+-                            { the epilog start index stays 0: the epilog is the exact
+-                              mirror of the prolog, so the same unwind codes describe
+-                              both from the start of the array. The field is a byte
+-                              index, so a hardcoded 1 addressed the second byte of the
+-                              first code as soon as that code was longer than one byte }
++                            { the epilog start index is 0 without nops: the epilog is
++                              the exact mirror of the prolog, so the same unwind codes
++                              describe both from the start of the array. The field is a
++                              byte index, so a hardcoded 1 addressed the second byte of
++                              the first code as soon as that code was longer than one
++                              byte }
++                            unwindrec:=unwindrec or (epilogstart shl 22);
+ 
+                             if unwinddata.size div 4<=31 then
+                               unwindrec:=unwindrec or ((unwinddata.size div 4) shl 27);  { code_words in bits 27-31 }
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 4eaac78b..c6a57a66 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1846,48 +1846,68 @@ implementation
+ 
+ 
+     procedure tcgaarch64.g_stackpointer_alloc(list : TAsmList;localsize : longint);
++
++        function count_instructions(hp : tlinkedlistitem) : longint;
++          begin
++            result:=0;
++            while assigned(hp) do
++              begin
++                if tai(hp).typ=ait_instruction then
++                  inc(result);
++                hp:=hp.next;
++              end;
++          end;
++
+       var
+         href : treference;
+         i : integer;
+         again : tasmlabel;
++        hp : tlinkedlistitem;
+       begin
+         if localsize>0 then
+          begin
+            { windows guards only a few pages for stack growing,
+-             so we have to access every page first              }
++             so we have to access every page first. The accesses come before
++             the stack pointer moves: an exception raised by one of them, such
++             as a stack overflow, needs room below the stack pointer, and it is
++             unwound with the registers that were saved above it }
+            if (target_info.system=system_aarch64_win64) and
+               (localsize>=winstackpagesize) then
+              begin
+-               if localsize div winstackpagesize<=4 then
++               hp:=list.last;
++               getcpuregister(list,NR_IP0);
++               if localsize div winstackpagesize<=3 then
++                 for i:=1 to localsize div winstackpagesize do
++                   begin
++                     handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,i*winstackpagesize,NR_IP0,NR_IP0,false,true);
++                     reference_reset_base(href,NR_IP0,0,ctempposinvalid,4,[]);
++                     list.concat(Taicpu.op_reg_ref(A_STR,NR_WZR,href));
++                   end
++               else
+                  begin
+-                   handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize,NR_SP,NR_IP0,false,true);
+-                   for i:=1 to localsize div winstackpagesize do
+-                     begin
+-                       reference_reset_base(href,NR_SP,localsize-i*winstackpagesize+4,ctempposinvalid,4,[]);
+-                       list.concat(Taicpu.op_reg_ref(A_STR,NR_WZR,href));
+-                     end;
+-                   reference_reset_base(href,NR_SP,0,ctempposinvalid,4,[]);
++                   current_asmdata.getjumplabel(again);
++                   getcpuregister(list,NR_IP1);
++                   a_load_const_reg(list,OS_ADDR,localsize div winstackpagesize,NR_IP0);
++                   a_load_reg_reg(list,OS_ADDR,OS_ADDR,NR_SP,NR_IP1);
++                   a_label(list,again);
++                   handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_IP1,winstackpagesize,NR_IP1,NR_IP1,false,true);
++                   reference_reset_base(href,NR_IP1,0,ctempposinvalid,4,[]);
+                    list.concat(Taicpu.op_reg_ref(A_STR,NR_WZR,href));
+-                 end
++                   list.concat(setoppostfix(Taicpu.op_reg_reg_const(A_SUB,NR_IP0,NR_IP0,1),PF_S));
++                   a_jmp_cond(list,OC_NE,again);
++                   ungetcpuregister(list,NR_IP1);
++                 end;
++               ungetcpuregister(list,NR_IP0);
++               { an exception in a prologue undoes as many of its directives as
++                 instructions ran before it, so each one here needs its own }
++               if assigned(hp) then
++                 hp:=hp.next
+                else
+-                 begin
+-                    current_asmdata.getjumplabel(again);
+-                    getcpuregister(list,NR_IP0);
+-                    a_load_const_reg(list,OS_ADDR,localsize div winstackpagesize,NR_IP0);
+-                    a_label(list,again);
+-                    handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,winstackpagesize,NR_SP,NR_IP1,false,true);
+-                    reference_reset_base(href,NR_SP,0,ctempposinvalid,4,[]);
+-                    list.concat(Taicpu.op_reg_ref(A_STR,NR_WZR,href));
+-                    list.concat(setoppostfix(Taicpu.op_reg_reg_const(A_SUB,NR_IP0,NR_IP0,1),PF_S));
+-                    a_jmp_cond(list,OC_NE,again);
+-                    handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize mod winstackpagesize,NR_SP,NR_IP1,false,true);
+-                    ungetcpuregister(list,NR_IP0);
+-                 end
+-             end
+-           else
+-             begin
+-               handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize,NR_SP,NR_IP0,false,true);
++                 hp:=list.first;
++               for i:=1 to count_instructions(hp) do
++                 list.concat(cai_seh_directive.create(ash_nop));
+              end;
++           handle_reg_imm12_reg(list,A_SUB,OS_ADDR,NR_SP,localsize,NR_SP,NR_IP0,false,true);
+            { the allocation has to be described whichever way it was performed:
+              without this the .xdata is missing the frame size, and a function
+              that needs no other directive gets no .pdata entry at all, so
+diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
+index ecc8b698..70668980 100644
+--- a/compiler/x86/cgx86.pas
++++ b/compiler/x86/cgx86.pas
+@@ -3355,13 +3355,14 @@       tcgx86 = class(tcg)
+              begin
+                if localsize div winstackpagesize<=5 then
+                  begin
+-                    decrease_sp(localsize-4);
++                    { an exception needs room below the stack pointer, so that
++                      one moves after the accesses }
+                     for i:=1 to localsize div winstackpagesize do
+                       begin
+-                         reference_reset_base(href,NR_ESP,localsize-i*winstackpagesize,ctempposinvalid,4,[]);
++                         reference_reset_base(href,NR_ESP,-i*winstackpagesize,ctempposinvalid,4,[]);
+                          list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+                       end;
+-                    list.concat(Taicpu.op_reg(A_PUSH,S_L,NR_EAX));
++                    decrease_sp(localsize);
+                  end
+                else
+                  begin
+@@ -3393,40 +3394,38 @@       tcgx86 = class(tcg)
+ {$ifdef x86_64}
+ {$ifndef NOTARGETWIN}
+            { windows guards only a few pages for stack growing,
+-             so we have to access every page first              }
++             so we have to access every page first. The accesses come before
++             the stack pointer moves: the unwind information describes that
++             move as one instruction, so an exception raised between, such as
++             the stack overflow that an access reports, would be unwound with
++             a wrong return address and end the program }
+            if (target_info.system=system_x86_64_win64) and
+               (localsize>=winstackpagesize) then
+              begin
+                if localsize div winstackpagesize<=5 then
+-                 begin
+-                    decrease_sp(localsize);
+-                    for i:=1 to localsize div winstackpagesize do
+-                      begin
+-                         reference_reset_base(href,NR_RSP,localsize-i*winstackpagesize+4,ctempposinvalid,4,[]);
+-                         list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                      end;
+-                    reference_reset_base(href,NR_RSP,0,ctempposinvalid,4,[]);
+-                    list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                 end
++                 for i:=1 to localsize div winstackpagesize do
++                   begin
++                     reference_reset_base(href,NR_RSP,-i*winstackpagesize,ctempposinvalid,4,[]);
++                     list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
++                   end
+                else
+                  begin
+                     current_asmdata.getjumplabel(again);
+                     getcpuregister(list,NR_R10);
+-                    list.concat(Taicpu.op_const_reg(A_MOV,S_Q,localsize div winstackpagesize,NR_R10));
++                    list.concat(Taicpu.op_const_reg(A_MOV,S_Q,-winstackpagesize,NR_R10));
+                     a_label(list,again);
+-                    decrease_sp(winstackpagesize);
+                     reference_reset_base(href,NR_RSP,0,ctempposinvalid,4,[]);
++                    href.index:=NR_R10;
++                    href.scalefactor:=1;
+                     list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                    if UseIncDec then
+-                      list.concat(Taicpu.op_reg(A_DEC,S_Q,NR_R10))
+-                    else
+-                      list.concat(Taicpu.op_const_reg(A_SUB,S_Q,1,NR_R10));
+-                    a_jmp_cond(list,OC_NE,again);
+-                    decrease_sp(localsize mod winstackpagesize);
++                    list.concat(Taicpu.op_const_reg(A_SUB,S_Q,winstackpagesize,NR_R10));
++                    a_reg_alloc(list,NR_DEFAULTFLAGS);
++                    list.concat(Taicpu.op_const_reg(A_CMP,S_Q,-(localsize div winstackpagesize)*winstackpagesize,NR_R10));
++                    a_jmp_cond(list,OC_GTE,again);
++                    a_reg_dealloc(list,NR_DEFAULTFLAGS);
+                     ungetcpuregister(list,NR_R10);
+-                 end
+-             end
+-           else
++                 end;
++             end;
+ {$endif NOTARGETWIN}
+ {$endif x86_64}
+             decrease_sp(localsize);

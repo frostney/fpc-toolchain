@@ -828,6 +828,19 @@ The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Wind
 (`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
 the Windows ARM64 host runs them.
 
+0228 and 0229 (issue #139) make Windows programs report a stack overflow that ended them without a message. A routine
+with 4 KB or more of local variables first touches every page that it is going to use, because Windows guards only the
+next ones. The compiler (`g_stackpointer_alloc` in `compiler/x86/cgx86.pas` and `compiler/aarch64/cgcpu.pas`) moved the
+stack pointer before that. On x86_64 the unwind information did not say so, and Windows found no exception handler: no
+such routine could report the overflow. On i386 and ARM64 with up to 20 KB, no room was left for the exception, and on
+ARM64 with more, registers of the caller could come back wrong. 0228 lets the accesses come first. On ARM64 the unwind
+data now has a `nop` code for each of their instructions, and codes of its own for the epilogue, which has no such
+instructions (`compiler/aarch64/agcpugas.pas`); a `.seh_nop` in assembler code is treated the same way.
+0229 asks Windows to keep room for the exception's handlers on every thread that the RTL starts
+(`SetThreadStackGuarantee` in `rtl/win/systhrd.inc`). The RTL did that only for a thread whose thread variables were not
+set up yet, which is none in an ordinary program. As before, a program can handle one overflow on each thread. The smoke
+row `<target>:bigframe` (`SMOKE_BIGFRAME`) overflows the stacks of 25 threads and of the main thread.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 16:05:07 -0400
+Subject: [PATCH 11/11] rtl: on Windows every thread keeps room to handle a
+ stack overflow
+
+Windows leaves one or two pages of a full stack for the exception and its handlers.
+That was too little when the overflow came at an unlucky place, and the process
+ended without a message. The main thread and the threads that the RTL starts now
+ask for more with SetThreadStackGuarantee.
+---
+ rtl/win/sysos.inc   | 24 ++++++++++++++++++++++++
+ rtl/win/systhrd.inc |  4 ++++
+ rtl/win32/system.pp |  2 ++
+ rtl/win64/system.pp |  1 +
+ 4 files changed, 31 insertions(+)
+
+diff --git a/rtl/win/sysos.inc b/rtl/win/sysos.inc
+index 5bcfe518..b3c2d851 100644
+--- a/rtl/win/sysos.inc
++++ b/rtl/win/sysos.inc
+@@ -278,6 +278,30 @@   TSystemInfo = record
+   function GetModuleHandle(p : PChar) : THandle;
+     stdcall;external KernelDLL name 'GetModuleHandleA';
+ 
++{$ifdef win64}
++  function SetThreadStackGuarantee(StackSizeInBytes : PUint32) : longbool;
++    stdcall;external KernelDLL name 'SetThreadStackGuarantee';
++{$else win64}
++var
++  SetThreadStackGuarantee : function(StackSizeInBytes : PUint32) : longbool; stdcall;
++{$endif win64}
++
++  { Room on the calling thread's stack for the code that handles a stack
++    overflow. Without it, Windows leaves one or two pages }
++  procedure GuaranteeStack;
++  var
++    guarantee : uint32;
++  begin
++{$ifdef win64}
++    guarantee:=32768;
++{$else win64}
++    guarantee:=16384;
++    { not in Windows before XP SP2 }
++    if Assigned(SetThreadStackGuarantee) then
++{$endif win64}
++      SetThreadStackGuarantee(@guarantee);
++  end;
++
+ {$else WINCE}
+ 
+    { module functions }
+diff --git a/rtl/win/systhrd.inc b/rtl/win/systhrd.inc
+index 8175a02f..4de2304a 100644
+--- a/rtl/win/systhrd.inc
++++ b/rtl/win/systhrd.inc
+@@ -314,6 +314,10 @@       tthreadinfo = record
+         if ThreadID=TThreadID(0) then
+           InitThread(ti.stklen);
+ 
++{$ifndef wince}
++        GuaranteeStack;
++{$endif wince}
++
+         dispose(pthreadinfo(param));
+ 
+         { Start thread function }
+diff --git a/rtl/win32/system.pp b/rtl/win32/system.pp
+index 5d4f0367..407594da 100644
+--- a/rtl/win32/system.pp
++++ b/rtl/win32/system.pp
+@@ -623,6 +623,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+   { pass dummy value }
+   StackLength := CheckInitialStkLen($1000000);
+   StackBottom := StackTop - StackLength;
++  CodePointer(SetThreadStackGuarantee) := WinGetProcAddress(GetModuleHandle(KernelDLL), 'SetThreadStackGuarantee');
++  GuaranteeStack;
+ 
+   cmdshow:=startupinfo.wshowwindow;
+   { Setup heap and threading, these may be already initialized from TLS callback }
+diff --git a/rtl/win64/system.pp b/rtl/win64/system.pp
+index af6c4b3f..59a90cf0 100644
+--- a/rtl/win64/system.pp
++++ b/rtl/win64/system.pp
+@@ -588,6 +588,7 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+   { pass dummy value }
+   StackLength := CheckInitialStkLen($1000000);
+   StackBottom := StackTop - StackLength;
++  GuaranteeStack;
+   { get some helpful informations }
+   GetStartupInfo(@startupinfo);
+   { some misc Win32 stuff }

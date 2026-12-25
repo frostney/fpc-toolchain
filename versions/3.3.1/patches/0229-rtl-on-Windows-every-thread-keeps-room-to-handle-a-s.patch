@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: fpc-toolchain <fpc-toolchain@localhost>
+Date: Fri, 25 Dec 2026 16:05:06 -0400
+Subject: [PATCH 229/229] rtl: on Windows every thread keeps room to handle a
+ stack overflow
+
+SetThreadStackGuarantee was called only for a thread whose threadvars were not set
+up yet. In a program the TLS callback has set them up before the thread's function
+runs, and in a library DllMain has, so no thread of the RTL got the guarantee.
+Windows then leaves one or two pages for the exception and its handlers, and the
+process ended without a message when the overflow came at an unlucky place.
+---
+ rtl/win/systhrd.inc | 19 ++++++++++---------
+ 1 file changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/rtl/win/systhrd.inc b/rtl/win/systhrd.inc
+index 4f254c75..fdad99fd 100644
+--- a/rtl/win/systhrd.inc
++++ b/rtl/win/systhrd.inc
+@@ -402,15 +402,7 @@       tthreadinfo = record
+           - static threadvars, no callback: ThreadID remains 0 and
+             initialization happens here. }
+         if ThreadID=TThreadID(0) then
+-          begin
+-            InitThread(ti.stklen);
+-{$ifndef wince}
+-{$ifdef win32}
+-            if Assigned(SetThreadStackGuarantee) then
+-{$endif win32}
+-              SetThreadStackGuaranteeTo(StackMargin);
+-{$endif wince}
+-          end
++          InitThread(ti.stklen)
+ {$ifndef FPUNONE}
+         else if IsLibrary then
+           begin
+@@ -421,6 +413,15 @@       tthreadinfo = record
+ {$endif FPUNONE}
+           ;
+ 
++{$ifndef wince}
++        { Room for the code that handles a stack overflow, whoever initialized
++          the thread }
++{$ifdef win32}
++        if Assigned(SetThreadStackGuarantee) then
++{$endif win32}
++          SetThreadStackGuaranteeTo(StackMargin);
++{$endif wince}
++
+         dispose(pthreadinfo(param));
+ 
+         { Start thread function }

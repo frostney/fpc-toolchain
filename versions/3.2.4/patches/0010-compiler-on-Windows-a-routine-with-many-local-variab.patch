@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 16:05:07 -0400
+Subject: [PATCH 10/11] compiler: on Windows a routine with many local
+ variables reports a stack overflow
+
+A routine with a page or more of local variables touches the stack's pages one
+after another, because Windows guards only the next few. It moved the stack
+pointer before it touched them, all at once or page by page. An overflow found
+there could end the program without a message instead of raising an exception:
+
+- x86_64: the unwind information describes one change of the stack pointer, after
+  the accesses. Until then the unwinder looked for the return address in a wrong
+  place and found no handler.
+- i386: up to 20 kB of variables, the stack pointer was so far down
+  when the first page was refused that Windows had no room for the exception.
+
+The accesses now come first and use addresses below the stack pointer, as in
+Microsoft's __chkstk.
+---
+ compiler/x86/cgx86.pas | 49 +++++++++++++++++++++---------------------
+ 1 file changed, 24 insertions(+), 25 deletions(-)
+
+diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
+index 4d29b812..424f3f44 100644
+--- a/compiler/x86/cgx86.pas
++++ b/compiler/x86/cgx86.pas
+@@ -3038,13 +3038,14 @@       tcgx86 = class(tcg)
+              begin
+                if localsize div winstackpagesize<=5 then
+                  begin
+-                    decrease_sp(localsize-4);
++                    { an exception needs room below the stack pointer, so that
++                      one moves after the accesses }
+                     for i:=1 to localsize div winstackpagesize do
+                       begin
+-                         reference_reset_base(href,NR_ESP,localsize-i*winstackpagesize,ctempposinvalid,4,[]);
++                         reference_reset_base(href,NR_ESP,-i*winstackpagesize,ctempposinvalid,4,[]);
+                          list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+                       end;
+-                    list.concat(Taicpu.op_reg(A_PUSH,S_L,NR_EAX));
++                    decrease_sp(localsize);
+                  end
+                else
+                  begin
+@@ -3076,40 +3077,38 @@       tcgx86 = class(tcg)
+ {$ifdef x86_64}
+ {$ifndef NOTARGETWIN}
+            { windows guards only a few pages for stack growing,
+-             so we have to access every page first              }
++             so we have to access every page first. The accesses come before
++             the stack pointer moves: the unwind information describes that
++             move as one instruction, so an exception raised between, such as
++             the stack overflow that an access reports, would be unwound with
++             a wrong return address and end the program }
+            if (target_info.system=system_x86_64_win64) and
+               (localsize>=winstackpagesize) then
+              begin
+                if localsize div winstackpagesize<=5 then
+-                 begin
+-                    decrease_sp(localsize);
+-                    for i:=1 to localsize div winstackpagesize do
+-                      begin
+-                         reference_reset_base(href,NR_RSP,localsize-i*winstackpagesize+4,ctempposinvalid,4,[]);
+-                         list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                      end;
+-                    reference_reset_base(href,NR_RSP,0,ctempposinvalid,4,[]);
+-                    list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                 end
++                 for i:=1 to localsize div winstackpagesize do
++                   begin
++                     reference_reset_base(href,NR_RSP,-i*winstackpagesize,ctempposinvalid,4,[]);
++                     list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
++                   end
+                else
+                  begin
+                     current_asmdata.getjumplabel(again);
+                     getcpuregister(list,NR_R10);
+-                    list.concat(Taicpu.op_const_reg(A_MOV,S_Q,localsize div winstackpagesize,NR_R10));
++                    list.concat(Taicpu.op_const_reg(A_MOV,S_Q,-winstackpagesize,NR_R10));
+                     a_label(list,again);
+-                    decrease_sp(winstackpagesize);
+                     reference_reset_base(href,NR_RSP,0,ctempposinvalid,4,[]);
++                    href.index:=NR_R10;
++                    href.scalefactor:=1;
+                     list.concat(Taicpu.op_reg_ref(A_MOV,S_L,NR_EAX,href));
+-                    if UseIncDec then
+-                      list.concat(Taicpu.op_reg(A_DEC,S_Q,NR_R10))
+-                    else
+-                      list.concat(Taicpu.op_const_reg(A_SUB,S_Q,1,NR_R10));
+-                    a_jmp_cond(list,OC_NE,again);
+-                    decrease_sp(localsize mod winstackpagesize);
++                    list.concat(Taicpu.op_const_reg(A_SUB,S_Q,winstackpagesize,NR_R10));
++                    a_reg_alloc(list,NR_DEFAULTFLAGS);
++                    list.concat(Taicpu.op_const_reg(A_CMP,S_Q,-(localsize div winstackpagesize)*winstackpagesize,NR_R10));
++                    a_jmp_cond(list,OC_GTE,again);
++                    a_reg_dealloc(list,NR_DEFAULTFLAGS);
+                     ungetcpuregister(list,NR_R10);
+-                 end
+-             end
+-           else
++                 end;
++             end;
+ {$endif NOTARGETWIN}
+ {$endif x86_64}
+             decrease_sp(localsize);
