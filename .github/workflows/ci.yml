@@ -18,7 +18,8 @@ jobs:
       - name: actionlint
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color -shellcheck=
+          # actionlint 1.7.12, the newest release, does not know concurrency's queue yet
+          ./actionlint -color -shellcheck= -ignore 'unexpected key "queue" for "concurrency" section'
       - name: shellcheck (errors)
         run: shellcheck -S error scripts/*.sh scripts/fpc-toolchain
       - name: PowerShell parses

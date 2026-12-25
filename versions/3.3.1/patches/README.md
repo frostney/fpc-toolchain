@@ -691,6 +691,57 @@ lives from its first use in the finished code. Four checks in the `optvalue` row
 programs with such branches in and around loops, 177 computed something else at `-O2`, `-O3` or `-O4` than at `-O1`
 before. With 0219 one still did, from another defect (issue #128).
 
+0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,
+`Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
+without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
+AArch64 a thread that took a pointer from `InterlockedExchange` could read what the memory behind it held before the
+other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered LSE instructions with `-Cparmv8+lse`,
+with a `dmb ish` before the compare-exchange, which orders nothing before it when it finds another value. ARMv6 and
+later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`, and RISC-V
+`fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that has the
+barriers. Only a compare-exchange that fails was no barrier there, because it loads the value that it returns after the
+routine. It now calls the kernel's barrier routine too. The patch also gives those units, ARMv6K, ARMv6Z, ARMv6T2 and
+Thumb-2 code the memory barrier procedures (`ReadBarrier`, `WriteBarrier`, `ReadWriteBarrier`), which did nothing there,
+makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old value on RISC-V CPUs without
+atomic instructions. On x86 nothing changes.
+
+The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32. Two threads
+then hand over about one million values, with each of the functions in turn, and set and read flags around them. On
+Apple silicon with 3.3.1+19, in 20 runs, 72,000 to 203,000 of the values arrived before the data written ahead of them,
+and 80,000 to 183,000 times neither thread saw the flag that the other had set before. With the patch neither happened
+in 20 runs. x86 hosts pass this part with and without it. Apple silicon does not show the loss of only one of the two
+barriers, such as the `dmb ish` before `casal` or the one after `stlxr`; those follow from the Arm architecture's rules
+and were checked in the generated code. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs
+return the same results under QEMU, which does not show the order.
+
+0224 to 0226 fix three faults in the AArch64 compiler, one of them on every CPU with processor features. They were found
+while checking 0204 to 0213 on other systems.
+
+0224 (issue #132) changes `g_proc_exit` in `compiler/aarch64/cgcpu.pas`. From `-O2` on, a leaf routine that needs no
+frame gets no frame pointer. When such a routine saved registers and was compiled for Windows, it still set the stack
+pointer to `x29` at its end, which is its caller's frame pointer. The caller's next calls then wrote over its own
+variables, and Windows could not walk the stack for an exception. The code for other systems does not do this. Test:
+`tests/test/taarch64leaf1.pp`.
+
+0225 (issue #133) changes `compiler/aarch64/cpupara.pas`. A `safecall` function returns an `HRESULT`, and its result is
+its last parameter, by reference. The compiler passed that address in `x8`, where AArch64 passes the address of a
+structure that a function returns, so a COM caller in another language and a Pascal routine did not agree. This holds for
+Linux, Windows, Android and FreeBSD on AArch64. Where `safecall` has no `HRESULT`, as on macOS, nothing changes. The
+patch raises `CurrentPPULongVersion`, so every unit that an earlier 3.3.1 compiled is compiled again, on all CPUs, and a
+unit without its source is refused instead of being linked to a caller that passes the result elsewhere. Test:
+`tests/test/tsafecall5.pp`.
+
+0226 (issue #134) changes `compiler/options.pas`. `-Cp` cut the name of a processor at the first `-`, so it refused
+`ARMV8-A` to `ARMV8.9-A` and combinations such as `x86-64-v3-bmi2`. Each feature was added or taken away by the sign
+after it instead of the one before it, and the last one was always added: `-Cparmv8+aes-lse` took AES away and added
+LSE. The name is now the longest one in the compiler's list that ends before a `+`, a `-` or the end, so `-CpISAA+` is
+the m68k processor `ISAA+` and no longer `ISAA`. The patch also tells the AArch64 assembler about LSE when the option
+adds it. Tests: `tests/test/tcpname1.pp` to `tcpname4.pp`.
+
+The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Windows, and `<target>:cpuname`
+(`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
+the Windows ARM64 host runs them.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

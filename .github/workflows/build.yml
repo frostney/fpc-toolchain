@@ -30,6 +30,8 @@ permissions:
 concurrency:
   group: build-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
+  # keep every waiting run: by default a new run cancels the one that already waits (issue #124)
+  queue: max
 
 env:
   WASMTIME: v49.0.3
