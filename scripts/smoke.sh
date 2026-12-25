@@ -22,6 +22,9 @@
 # On a host its build lists in SMOKE_REPEATABLE, the row <host>:repeatable (selectable with --targets) compiles a unit
 # for x86_64-linux, x86_64-win64 and i386-win32, as far as they are installed, with the compiler's memory at chosen
 # addresses, compares each object file with the one it writes otherwise, and runs the host's program (patch 0201, #97).
+# On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
+# library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
+# checks what the library does to its host (issue #117).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
 # options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
@@ -641,6 +644,44 @@ PAS
         detail="repeatable ok (${checked[*]})"
       fi
     fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# a shared library in a host that is not a Pascal program (patches 0203-0212, issue #117): smoke-library/host.c, built
+# with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, and checks that its floating-point
+# control registers stay as they were, that the library's finalization ran, that thread keys come back and, on Linux,
+# that the library has no text relocations. The library is built twice: with -O2, and with -O4 and line information.
+# Runs on the hosts listed in SMOKE_LIBRARY, and fails where there is no C compiler; --targets selects it by its row
+# name, <host>:library.
+lr="$hostcpu-$hostos:library"
+lrhosts=$(sed -n 's/^SMOKE_LIBRARY=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$lr,"*) true ;; *) false ;; esac; }; then
+  d=$out/library; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-library/* "$d/"
+  t=$lr; c=ok; l=ok; r=ok; detail=
+  cc=$(command -v cc || command -v clang || command -v gcc || true)
+  if [ -z "$cc" ]; then
+    c=FAIL; l=-; r=-; detail='no C compiler for host.c'
+  elif ! (cd "$d" && "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl) > host.log 2>&1); then
+    c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 error "$d/host.log" | cut -c1-120)"
+  else
+    for w in O2 O4lines; do
+      case $w in O2) wo=(-O2) ;; O4lines) wo=(-O4 -g -gl) ;; esac
+      mkdir -p "$d/$w"
+      # $fpc is a command and its options: split it on purpose
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && limit 300 $fpc "${wo[@]}" -FU"$d/$w" -FE"$d/$w" smokelib.pas > "$w.log" 2>&1); then
+        c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+      fi
+      lib=$(ls "$d/$w/libsmokelib.so" "$d/$w/libsmokelib.dylib" 2>/dev/null | head -n 1)
+      if ! { txt=$(limit 120 "$d/host" "$lib" 2>&1) && grep -q "library ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+      fi
+      detail='library ok (O2 O4lines)'
+    done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2

@@ -279,6 +279,11 @@ Notes:
   under a `ptrace` helper that places the compiler's memory at addresses whose low half looks like a register number.
   The object files must be identical, and a program linked with the host's normal one must run. The row also fails
   where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
+  The host row `<host>:library`, on the hosts a build lists in `SMOKE_LIBRARY` (3.3.1: x86_64 and aarch64 Linux and
+  macOS), builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's
+  C compiler (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again. The row fails
+  when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
+  not come back or, on Linux, it has text relocations (3.3.1's patches 0203 to 0212, issue #117).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

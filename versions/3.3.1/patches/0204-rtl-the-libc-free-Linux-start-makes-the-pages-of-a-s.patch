@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Tue, 24 Nov 2026 03:09:42 +1000
+Subject: [PATCH 204/212] rtl: the libc-free Linux start makes the pages of a
+ static program's PT_GNU_RELRO ranges read-only
+
+(cherry picked from commit 0cc646c0dc84ce2c98b404d7123dda5805215fba)
+---
+ rtl/linux/system.pp                |  65 +++++++++++--
+ tests/test/units/system/trelro1.pp | 143 +++++++++++++++++++++++++++++
+ 2 files changed, 200 insertions(+), 8 deletions(-)
+ create mode 100644 tests/test/units/system/trelro1.pp
+
+diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
+index 799f4878..6c667bbe 100644
+--- a/rtl/linux/system.pp
++++ b/rtl/linux/system.pp
+@@ -199,8 +199,19 @@ procedure InitTLS; [public,alias:'FPC_INITTLS'];
+   const
+     PT_TLS = 7;
+     PT_DYNAMIC = 2;
++    PT_GNU_RELRO = $6474e552;
++    PROT_READ = 1;
++    AT_NULL = 0;
++    AT_PHDR = 3;
++    AT_PHNUM = 5;
++    AT_PAGESZ = 6;
+ 
+   type
++    tauxv = record
++      a_type,
++      a_val : PtrUInt;
++    end;
++    pauxv = ^tauxv;
+ {$ifdef CPU64}
+     tphdr = record
+       p_type,
+@@ -228,11 +239,16 @@     tphdr = record
+ 
+   var
+     phdr : pphdr;
+-    phnum : dword;
++    phnum : PtrUInt;
+     tls : pointer;
+     auxp : ppointer;
++    auxv : pauxv;
+     found : boolean;
+     size : SizeUInt;
++    relro : boolean;
++    phdrs : pphdr;
++    count, pagesize : PtrUInt;
++    first, last : PtrUInt;
+   begin
+     auxp:=ppointer(envp);
+     { skip environment }
+@@ -241,19 +257,26 @@     tphdr = record
+     inc(auxp);
+     phdr:=nil;
+     phnum:=0;
++    pagesize:=0;
+     { now we are at the auxiliary vector }
+-    while assigned(auxp^) do
++    auxv:=pauxv(auxp);
++    while auxv^.a_type<>AT_NULL do
+       begin
+-        case plongint(auxp)^ of
+-          3:
+-            phdr:=pphdr(ppointer(auxp+1)^);
+-          5:
+-            phnum:=pdword(auxp+1)^;
++        case auxv^.a_type of
++          AT_PHDR:
++            phdr:=pphdr(auxv^.a_val);
++          AT_PHNUM:
++            phnum:=auxv^.a_val;
++          AT_PAGESZ:
++            pagesize:=auxv^.a_val;
+         end;
+-        inc(auxp,2);
++        inc(auxv);
+       end;
+     found:=false;
+     size:=0;
++    relro:=false;
++    phdrs:=phdr;
++    count:=phnum;
+     while phnum>0 do
+       begin
+         case phdr^.p_type of
+@@ -263,6 +286,8 @@     tphdr = record
+               inc(size,phdr^.p_memsz);
+               size:=Align(size,phdr^.p_align);
+             end;
++          PT_GNU_RELRO:
++            relro:=true;
+           PT_DYNAMIC:
+             { if the program header contains a dynamic section, the program
+               is linked dynamically so the dynamic linker takes care of the
+@@ -291,6 +316,30 @@     tphdr = record
+         tls:=Fpmmap(nil,size,3,MAP_PRIVATE+MAP_ANONYMOUS,-1,0);
+         fpset_tls(tls,size);
+       end;
++    { a dynamically linked program's loader makes its PT_GNU_RELRO ranges
++      read-only once it has relocated them. A static program started here
++      gets no relocation applied at run time (this start applies none), so
++      each range is made read-only now, both ends rounded down to the page
++      size as the dynamic loader does. Best effort: an error of mprotect is
++      ignored, so a range can stay writable, wholly or in part, and without a
++      usable AT_PAGESZ nothing is protected. A static program linked with a C
++      library is started by that library, whose start applies PT_GNU_RELRO
++      or not, as for its C programs }
++    if relro and
++       (pagesize<>0) and
++       ((pagesize and (pagesize-1))=0) then
++      while count>0 do
++        begin
++          if phdrs^.p_type=PT_GNU_RELRO then
++            begin
++              first:=phdrs^.p_vaddr and not (pagesize-1);
++              last:=(phdrs^.p_vaddr+phdrs^.p_memsz) and not (pagesize-1);
++              if last>first then
++                Fpmprotect(pointer(first),last-first,PROT_READ);
++            end;
++          inc(phdrs);
++          dec(count);
++        end;
+   end;
+ {$endif INITTLS}
+ 
+diff --git a/tests/test/units/system/trelro1.pp b/tests/test/units/system/trelro1.pp
+new file mode 100644
+index 00000000..04fba7aa
+--- /dev/null
++++ b/tests/test/units/system/trelro1.pp
+@@ -0,0 +1,143 @@
++{ %target=linux }
++{ %cpu=x86_64 }
++{ %opt=-Aelf -Cg }
++
++{ TObject's virtual method table is in the run time library, which is
++  position independent on x86_64-linux, so it is in .data.rel.ro: written by
++  relocation, read-only after that. A static program has no dynamic loader to
++  make it read-only; FPC's own start does, within the PT_GNU_RELRO range the
++  compiler asks the linker for. The program checks that it is static, that the
++  pages holding that table and its own class's are not writable, and that its
++  ordinary data still is. }
++program trelro1;
++
++{$mode objfpc}
++
++const
++  PT_DYNAMIC = 2;
++  PT_INTERP = 3;
++  AT_NULL = 0;
++  AT_PHDR = 3;
++  AT_PHENT = 4;
++  AT_PHNUM = 5;
++
++type
++  TShape = class
++    function Area: double; virtual;
++  end;
++
++  TAuxv = record
++    a_type, a_val: ptruint;
++  end;
++  PAuxv = ^TAuxv;
++
++  TElf64Phdr = packed record
++    p_type: longword;
++    p_flags: longword;
++    p_offset: qword;
++    p_vaddr: qword;
++    p_paddr: qword;
++    p_filesz: qword;
++    p_memsz: qword;
++    p_align: qword;
++  end;
++  PElf64Phdr = ^TElf64Phdr;
++
++var
++  sentinel: longint = 1;
++
++function TShape.Area: double;
++begin
++  Result:=1;
++end;
++
++procedure fail(code: longint; const msg: string);
++begin
++  writeln(msg);
++  halt(code);
++end;
++
++{ reads the program's own headers from the auxiliary vector: fails if the
++  program is linked dynamically }
++procedure CheckStatic;
++var
++  p: ppointer;
++  auxv: PAuxv;
++  phdr: PElf64Phdr;
++  phent, phnum, i: ptruint;
++begin
++  p:=ppointer(envp);
++  while assigned(p^) do
++    inc(p);
++  inc(p);
++  auxv:=PAuxv(p);
++  phdr:=nil;
++  phent:=0;
++  phnum:=0;
++  while auxv^.a_type<>AT_NULL do
++    begin
++      case auxv^.a_type of
++        AT_PHDR: phdr:=PElf64Phdr(auxv^.a_val);
++        AT_PHENT: phent:=auxv^.a_val;
++        AT_PHNUM: phnum:=auxv^.a_val;
++      end;
++      inc(auxv);
++    end;
++  if not assigned(phdr) or (phent<>sizeof(TElf64Phdr)) or (phnum=0) then
++    fail(4,'the auxiliary vector names no program headers');
++  for i:=0 to phnum-1 do
++    begin
++      if (phdr^.p_type=PT_DYNAMIC) or (phdr^.p_type=PT_INTERP) then
++        fail(4,'the program is linked dynamically');
++      inc(phdr);
++    end;
++end;
++
++{ true if the mapping holding p is writable; the program fails if no mapping
++  holds it }
++function MappingWritable(p: pointer): boolean;
++var
++  t: text;
++  s: shortstring;
++  dash, space, code: longint;
++  first, last, a: qword;
++begin
++  a:=qword(ptruint(p));
++  assign(t,'/proc/self/maps');
++  reset(t);
++  while not eof(t) do
++    begin
++      readln(t,s);
++      dash:=pos('-',s);
++      space:=pos(' ',s);
++      if (dash=0) or (space<dash) then
++        continue;
++      val('$'+copy(s,1,dash-1),first,code);
++      if code<>0 then
++        continue;
++      val('$'+copy(s,dash+1,space-dash-1),last,code);
++      if code<>0 then
++        continue;
++      if (a>=first) and (a<last) then
++        begin
++          close(t);
++          MappingWritable:=s[space+2]='w';
++          exit;
++        end;
++    end;
++  close(t);
++  writeln('no mapping holds $',hexstr(p));
++  halt(3);
++end;
++
++begin
++  CheckStatic;
++  if MappingWritable(pointer(TObject)) then
++    fail(1,'TObject''s virtual method table at $'+hexstr(pointer(TObject))+' is writable');
++  if MappingWritable(pointer(TShape)) then
++    fail(2,'TShape''s virtual method table at $'+hexstr(pointer(TShape))+' is writable');
++  if not MappingWritable(@sentinel) then
++    fail(6,'the initialized variable at $'+hexstr(@sentinel)+' is not writable');
++  sentinel:=2;
++  writeln('ok');
++end.

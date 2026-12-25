@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Tue, 24 Nov 2026 03:09:43 +1000
+Subject: [PATCH 205/212] compiler: the Linux linker asks for PT_GNU_RELRO on
+ i386, x86_64 and ARM, whatever the linker's default
+
+(cherry picked from commit 859bfb38c361770535e23b339aaf4ec7e9b47854)
+---
+ compiler/systems.pas               | 11 ++++
+ compiler/systems/t_linux.pas       |  7 +++
+ tests/test/units/system/trelro2.pp | 80 ++++++++++++++++++++++++++++++
+ 3 files changed, 98 insertions(+)
+ create mode 100644 tests/test/units/system/trelro2.pp
+
+diff --git a/compiler/systems.pas b/compiler/systems.pas
+index 8f6a661f..afee74d7 100644
+--- a/compiler/systems.pas
++++ b/compiler/systems.pas
+@@ -395,6 +395,17 @@     tabiinfo = record
+        systems_weak_linking = systems_darwin + systems_solaris + systems_linux + systems_android + systems_bsd +
+                               [system_m68k_sinclairql];
+ 
++       { the systems on which the internal ELF writer puts the read-only data
++         of position independent code in .data.rel.ro, and the Linux linker
++         asks for PT_GNU_RELRO to make it read-only again once relocated: those
++         whose static programs make that range read-only (FPC's own start,
++         InitTLS in rtl/linux/system.pp, for i386, x86_64 and arm Linux, where
++         a static program linked with a C library depends on that library's
++         start; Bionic's start on Android). The gas writer does the same on
++         more systems (aggas.pas), among them the BSDs and 32-bit SPARC Linux,
++         whose static starts leave the range writable }
++       systems_internal_elf_data_rel_ro = [system_i386_linux,system_x86_64_linux,system_arm_linux] + systems_android;
++
+        systems_internal_sysinit = [system_i386_win32,system_x86_64_win64,
+                                    system_i386_linux,system_powerpc64_linux,system_sparc64_linux,system_x86_64_linux,
+                                    system_xtensa_linux,system_mips64_linux,system_mips64el_linux,
+diff --git a/compiler/systems/t_linux.pas b/compiler/systems/t_linux.pas
+index 1532d876..c14eb2d4 100644
+--- a/compiler/systems/t_linux.pas
++++ b/compiler/systems/t_linux.pas
+@@ -508,6 +508,13 @@ procedure TLinkerLinux.SetDefaultInfo;
+   else
+     LdProgram:='ld';
+ 
++  { where the internal ELF writer puts read-only data in .data.rel.ro, ask for
++    PT_GNU_RELRO whatever the linker's own default, so that data becomes
++    read-only again once relocated; a -z norelro of the user's comes later and
++    wins }
++  if target_info.system in systems_internal_elf_data_rel_ro then
++    platformopt:=platformopt+' -z relro';
++
+   with Info do
+    begin
+      ExeCmd[1]:=LdProgram+target_opt+emulation_opt+platformopt+' $OPT $DYNLINK $STATIC $GCSECTIONS $STRIP $MAP $LTO $RPATH -L. -o $EXE';
+diff --git a/tests/test/units/system/trelro2.pp b/tests/test/units/system/trelro2.pp
+new file mode 100644
+index 00000000..d8c8c896
+--- /dev/null
++++ b/tests/test/units/system/trelro2.pp
+@@ -0,0 +1,80 @@
++{ %target=linux }
++{ %cpu=x86_64 }
++{ %opt=-Aelf -Cg -k-z -knorelro }
++
++{ The compiler asks the linker for PT_GNU_RELRO ahead of the user's own linker
++  options, so a -z norelro of the user's still wins: this static program,
++  linked with one, has no PT_GNU_RELRO header (and so its .data.rel.ro stays
++  writable, the cost of opting out). }
++program trelro2;
++
++{$mode objfpc}
++
++const
++  PT_DYNAMIC = 2;
++  PT_INTERP = 3;
++  PT_GNU_RELRO = $6474e552;
++  AT_NULL = 0;
++  AT_PHDR = 3;
++  AT_PHENT = 4;
++  AT_PHNUM = 5;
++
++type
++  TAuxv = record
++    a_type, a_val: ptruint;
++  end;
++  PAuxv = ^TAuxv;
++
++  TElf64Phdr = packed record
++    p_type: longword;
++    p_flags: longword;
++    p_offset: qword;
++    p_vaddr: qword;
++    p_paddr: qword;
++    p_filesz: qword;
++    p_memsz: qword;
++    p_align: qword;
++  end;
++  PElf64Phdr = ^TElf64Phdr;
++
++procedure fail(code: longint; const msg: string);
++begin
++  writeln(msg);
++  halt(code);
++end;
++
++var
++  p: ppointer;
++  auxv: PAuxv;
++  phdr: PElf64Phdr;
++  phent, phnum, i: ptruint;
++begin
++  p:=ppointer(envp);
++  while assigned(p^) do
++    inc(p);
++  inc(p);
++  auxv:=PAuxv(p);
++  phdr:=nil;
++  phent:=0;
++  phnum:=0;
++  while auxv^.a_type<>AT_NULL do
++    begin
++      case auxv^.a_type of
++        AT_PHDR: phdr:=PElf64Phdr(auxv^.a_val);
++        AT_PHENT: phent:=auxv^.a_val;
++        AT_PHNUM: phnum:=auxv^.a_val;
++      end;
++      inc(auxv);
++    end;
++  if not assigned(phdr) or (phent<>sizeof(TElf64Phdr)) or (phnum=0) then
++    fail(4,'the auxiliary vector names no program headers');
++  for i:=0 to phnum-1 do
++    begin
++      if (phdr^.p_type=PT_DYNAMIC) or (phdr^.p_type=PT_INTERP) then
++        fail(4,'the program is linked dynamically');
++      if phdr^.p_type=PT_GNU_RELRO then
++        fail(1,'the program has PT_GNU_RELRO although it was linked with -z norelro');
++      inc(phdr);
++    end;
++  writeln('ok');
++end.

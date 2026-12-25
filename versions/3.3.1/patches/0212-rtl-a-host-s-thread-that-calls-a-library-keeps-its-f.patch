@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 05:27:23 -0400
+Subject: [PATCH 212/212] rtl: a host's thread that calls a library keeps its
+ floating point settings
+
+The unix thread manager sets up a thread that it did not start when that thread
+first uses a thread variable. That included the floating point control register,
+so a function of a library changed the rounding mode, the handling of denormal
+numbers and, where the processor has them, the exceptions of the host program's
+thread. InitForeignThread, which leaves them alone in a library, now does this.
+In a program such a thread still gets the program's settings.
+---
+ rtl/aarch64/aarch64.inc |  9 +++++++++
+ rtl/i386/i386.inc       |  7 +++++++
+ rtl/inc/generic.inc     | 23 +++++++++++++++++++++++
+ rtl/inc/thread.inc      | 32 ++++++++++++++++++++++++++------
+ rtl/inc/threadh.inc     |  3 +++
+ rtl/unix/cthreads.pp    |  2 +-
+ rtl/x86_64/x86_64.inc   |  7 +++++++
+ 7 files changed, 76 insertions(+), 7 deletions(-)
+
+diff --git a/rtl/aarch64/aarch64.inc b/rtl/aarch64/aarch64.inc
+index 3f7f0f09..c0903213 100644
+--- a/rtl/aarch64/aarch64.inc
++++ b/rtl/aarch64/aarch64.inc
+@@ -198,6 +198,15 @@ procedure fpc_cpuinit;
+   end;
+ 
+ 
++{ takes the control word that the current thread has, which is another program's }
++{$define FPC_SYSTEM_HAS_SYSADOPTFPU}
++procedure SysAdoptFPU;
++  begin
++    setfpustate(getfpcr);
++    softfloat_exception_flags:=[];
++  end;
++
++
+ { initializes the FPU of the current thread with the default control word }
+ {$define FPC_SYSTEM_HAS_SYSINITFPU}
+ procedure SysInitFPU;
+diff --git a/rtl/i386/i386.inc b/rtl/i386/i386.inc
+index 096126f4..8757d67c 100644
+--- a/rtl/i386/i386.inc
++++ b/rtl/i386/i386.inc
+@@ -2782,6 +2782,13 @@ function fpc_atomic_cmp_xchg_64 (var Target: int64; NewValue: int64; Comparand:
+   end;
+ 
+ 
++{ the current thread has the settings of another program: there is nothing to do }
++{$define FPC_SYSTEM_HAS_SYSADOPTFPU}
++Procedure SysAdoptFPU;
++  begin
++  end;
++
++
+ {$define FPC_SYSTEM_HAS_SYSRESETFPU}
+ Procedure SysResetFPU;
+   var
+diff --git a/rtl/inc/generic.inc b/rtl/inc/generic.inc
+index e00f3e51..635752ed 100644
+--- a/rtl/inc/generic.inc
++++ b/rtl/inc/generic.inc
+@@ -2497,6 +2497,29 @@ procedure SysInitFpu;{$ifdef SYSTEMINLINE}inline;{$endif}
+ end;
+ 
+ {$endif FPC_SYSTEM_HAS_SYSINITFPU}
++
++{$ifndef FPC_SYSTEM_HAS_SYSADOPTFPU}
++{ sets up what the RTL keeps for the FPU of the current thread, which has the
++  settings of another program, and leaves those settings as they are }
++procedure SysAdoptFPU;
++{$if declared(DefaultFPUControlWord)}
++var
++  cw,defaultcw : TNativeFPUControlWord;
++{$endif}
++begin
++{$if declared(DefaultFPUControlWord)}
++  cw:=GetNativeFPUControlWord;
++  { SysInitFPU and SetNativeFPUControlWord change it }
++  defaultcw:=DefaultFPUControlWord;
++{$endif}
++  SysInitFPU;
++  SysResetFPU;
++{$if declared(DefaultFPUControlWord)}
++  SetNativeFPUControlWord(cw);
++  DefaultFPUControlWord:=defaultcw;
++{$endif}
++end;
++{$endif FPC_SYSTEM_HAS_SYSADOPTFPU}
+ {$endif}
+ 
+ {$ifndef FPC_SYSTEM_HAS_FPC_CPUINIT}
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index f30019d3..39ffd7c3 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -32,13 +32,9 @@
+                            Threadvar initialization
+ *****************************************************************************}
+ 
+-    procedure InitThread(stklen:SizeUInt);
++    { what a thread needs apart from its floating point settings }
++    procedure InitThreadState(stklen:SizeUInt);
+       begin
+-{$ifndef FPUNONE}
+-        SysInitFPU;
+-        { the call to SysResetFPU should not be needed here, but SysInitFPU is not properly implemented for all CPUs yet }
+-        SysResetFPU;
+-{$endif}
+ {$ifndef HAS_MEMORYMANAGER}
+         { initialize this thread's heap }
+         InitHeapThread;
+@@ -70,6 +66,30 @@
+         ThreadID := CurrentTM.GetCurrentThreadID();
+       end;
+ 
++    procedure InitThread(stklen:SizeUInt);
++      begin
++{$ifndef FPUNONE}
++        SysInitFPU;
++        { the call to SysResetFPU should not be needed here, but SysInitFPU is not properly implemented for all CPUs yet }
++        SysResetFPU;
++{$endif}
++        InitThreadState(stklen);
++      end;
++
++    procedure InitForeignThread(stklen:SizeUInt);
++      begin
++{$if not defined(FPUNONE) and defined(FPC_HAS_FEATURE_DYNLIBS)}
++        { the floating point settings are the host program's }
++        if IsLibrary then
++          begin
++            SysAdoptFPU;
++            InitThreadState(stklen);
++            exit;
++          end;
++{$endif}
++        InitThread(stklen);
++      end;
++
+     procedure DoneThread;
+       begin
+ {$ifdef FPC_HAS_FEATURE_WIDESTRINGS}
+diff --git a/rtl/inc/threadh.inc b/rtl/inc/threadh.inc
+index b913ce75..fab45819 100644
+--- a/rtl/inc/threadh.inc
++++ b/rtl/inc/threadh.inc
+@@ -124,6 +124,9 @@ function GetCPUCount: LongWord;
+ }
+ procedure InitThreadVars(RelocProc : TRelocateThreadVarHandler);
+ procedure InitThread(stklen:SizeUInt);
++{ InitThread for a thread that the RTL did not start. In a library such a thread
++  belongs to the host program and keeps its floating point settings }
++procedure InitForeignThread(stklen:SizeUInt);
+ procedure DoneThread;
+ 
+ var
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index bb9f5db1..010d5784 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -276,7 +276,7 @@       TINTRTLEvent = record
+         CAllocateThreadVars;
+         { we cannot know the stack size of the current thread, so pretend it
+           is really large to prevent spurious stack overflow errors }
+-        InitThread(1000000000);
++        InitForeignThread(1000000000);
+         { instruct the pthreads system to clean up this thread when it exits.
+           Use current tlskey as value so that if tlskey is cleared before
+           CleanupKey is called, we still know its value (the order in which
+diff --git a/rtl/x86_64/x86_64.inc b/rtl/x86_64/x86_64.inc
+index 8a68d101..536054bb 100644
+--- a/rtl/x86_64/x86_64.inc
++++ b/rtl/x86_64/x86_64.inc
+@@ -1818,6 +1818,13 @@ procedure fpc_cpuinit;
+ end;
+ 
+ 
++{ the current thread has the settings of another program: there is nothing to do }
++{$define FPC_SYSTEM_HAS_SYSADOPTFPU}
++Procedure SysAdoptFPU;
++  begin
++  end;
++
++
+ {$define FPC_SYSTEM_HAS_SYSRESETFPU}
+ Procedure SysResetFPU;assembler;nostackframe;
+   asm
