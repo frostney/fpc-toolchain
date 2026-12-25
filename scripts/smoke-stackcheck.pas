@@ -8,6 +8,12 @@ program stackcheck;
 uses
   SysUtils;
 
+{$ifdef darwin}
+function pthread_self: Pointer; cdecl; external 'c';
+function pthread_get_stackaddr_np(Thread: Pointer): Pointer; cdecl; external 'c';
+function pthread_get_stacksize_np(Thread: Pointer): SizeUInt; cdecl; external 'c';
+{$endif}
+
 function Descend(Depth: LongInt): LongInt;
 var
   Block: array[0..1023] of Byte;
@@ -19,6 +25,14 @@ begin
 end;
 
 begin
+{$ifdef darwin}
+  { the wrong end can be so close that the check still reports the overflow in time }
+  if StackBottom < pthread_get_stackaddr_np(pthread_self) - pthread_get_stacksize_np(pthread_self) then
+  begin
+    writeln('stackcheck FAIL: the RTL takes the stack for larger than it is');
+    halt(1);
+  end;
+{$endif}
   if Descend(1000) <> 500 then
   begin
     writeln('stackcheck FAIL: a wrong sum');

@@ -15,8 +15,8 @@ overflow of a thread ended the process.
   at its first check (SysThreadStack: pthread_getattr_np on Linux if the C library is
   there, pthread_get_stackaddr_np on macOS, the thread's block on Windows).
 - The system is asked once per thread. A thread that runs on another stack than the
-  system says, such as a coroutine's, and a host's thread on a system that cannot say
-  are not reported. The library's own threads always are.
+  system says, such as a coroutine's, a host's thread on a system that cannot say and
+  a main thread without a limit are not reported. The library's own threads always are.
 - The margin of the check is at most a quarter of a host's thread's stack.
 - In a library an overflow is reported again when the thread has left the full part
   of its stack since the last one. In a program StackError still turns the check off
@@ -31,9 +31,9 @@ overflow of a thread ended the process.
 ---
  rtl/bsd/system.pp                 |  36 ++++++++++
  rtl/inc/except.inc                |   6 ++
- rtl/inc/system.inc                | 111 ++++++++++++++++++++++++++++++
- rtl/inc/thread.inc                |   9 ++-
- rtl/linux/system.pp               |  23 +++++++
+ rtl/inc/system.inc                | 112 ++++++++++++++++++++++++++++++
+ rtl/inc/thread.inc                |  10 ++-
+ rtl/linux/system.pp               |  31 +++++++++
  rtl/win/sysos.inc                 |   3 +
  rtl/win/syswin.inc                |  56 +++++++++++++++
  rtl/win32/seh32.inc               |   9 ++-
@@ -43,7 +43,7 @@ overflow of a thread ended the process.
  tests/test/library/tlibstack1a.pp |  43 ++++++++++++
  tests/test/library/tlibstack1b.pp |  60 ++++++++++++++++
  tests/test/tstackcheck1.pp        |  32 +++++++++
- 14 files changed, 397 insertions(+), 7 deletions(-)
+ 14 files changed, 407 insertions(+), 7 deletions(-)
  create mode 100644 tests/test/library/tlibstack1a.pp
  create mode 100644 tests/test/library/tlibstack1b.pp
  create mode 100644 tests/test/tstackcheck1.pp
@@ -134,7 +134,7 @@ index 5febbea9..f30b6a0f 100644
  {$endif FPC_SYSTEM_HAS_SAFECALLHANDLER}
  
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index bca519c6..4ccabfbd 100644
+index bca519c6..30ff6829 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -131,6 +131,15 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
@@ -153,7 +153,7 @@ index bca519c6..4ccabfbd 100644
  {$endif FPC_HAS_FEATURE_STACKCHECK}
  
  {*****************************************************************************
-@@ -1080,6 +1089,70 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1080,6 +1089,71 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
                           Stack check code
  *****************************************************************************}
  
@@ -163,10 +163,11 @@ index bca519c6..4ccabfbd 100644
 +{$else FPC_HAS_FEATURE_THREADING}
 +var
 +{$endif FPC_HAS_FEATURE_THREADING}
-+  { For the threads that call a library: the limits of the thread's own stack,
-+    asked for once (no length: nobody knows them). Whether StackBottom and
-+    StackLength are these limits, and whether the overflow of the stack is
-+    reported and not over yet }
++  { For the threads that call a library: whether the library started the thread.
++    The limits of the thread's own stack, asked for once (no length: nobody
++    knows them). Whether StackBottom and StackLength are these limits, and
++    whether the overflow of the stack is reported and not over yet }
++  HostStackOwn : Boolean;
 +  HostStackAsked : Boolean;
 +  HostStackBottom : Pointer;
 +  HostStackLength : SizeUInt;
@@ -199,9 +200,9 @@ index bca519c6..4ccabfbd 100644
 +          { the library knows the stacks of the threads that it started itself.
 +            The code that starts a thread has used a bit of the stack before }
 +          bottom:=StackBottom;
-+          length:=StackLength;
-+          if length<>0 then
-+            inc(length,StackMargin);
++          length:=0;
++          if HostStackOwn then
++            length:=StackLength+StackMargin;
 +        end;
 +      HostStackBottom:=bottom;
 +      HostStackLength:=length;
@@ -224,7 +225,7 @@ index bca519c6..4ccabfbd 100644
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1089,6 +1162,36 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1089,6 +1163,36 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
  
  {$PUSH}
  {$S-}
@@ -261,7 +262,7 @@ index bca519c6..4ccabfbd 100644
  procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; compilerproc;
  var
    c : Pointer;
-@@ -1108,6 +1211,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
+@@ -1108,6 +1212,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
  {$endif FPC_STACKALIGNMENT=16}
  {$endif FPC_STACKALIGNMENT}
  {$endif CPUI386}
@@ -277,10 +278,10 @@ index bca519c6..4ccabfbd 100644
      decreased when this routine is called
    }
 diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
-index a32d877d..7c6584b7 100644
+index a32d877d..e05de80a 100644
 --- a/rtl/inc/thread.inc
 +++ b/rtl/inc/thread.inc
-@@ -67,8 +67,13 @@
+@@ -67,8 +67,14 @@
  {$endif FPC_HAS_FEATURE_CONSOLEIO}
  {$ifdef FPC_HAS_FEATURE_STACKCHECK}
          { Stack checking }
@@ -292,12 +293,13 @@ index a32d877d..7c6584b7 100644
 +          begin
 +            StackLength:= CheckInitialStkLen(stkLen);
 +            StackBottom:=Sptr - StackLength;
++            HostStackOwn:=true;
 +          end;
  {$endif FPC_HAS_FEATURE_STACKCHECK}
        end;
  
 diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
-index 612246c9..8afd8356 100644
+index 612246c9..34b06d19 100644
 --- a/rtl/linux/system.pp
 +++ b/rtl/linux/system.pp
 @@ -100,6 +100,7 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
@@ -308,7 +310,7 @@ index 612246c9..8afd8356 100644
  
  {$I system.inc}
  
-@@ -745,6 +746,26 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+@@ -745,6 +746,34 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
      result := stklen;
  end;
  
@@ -329,13 +331,21 @@ index 612246c9..8afd8356 100644
 +    begin
 +      result:=pthread_attr_getstack(@attr,bottom,length)=0;
 +      pthread_attr_destroy(@attr);
++{$if declared(syscall_nr_gettid) and not defined(FPC_USE_LIBC)}
++      { The main thread's stack grows until a limit. glibc says the limit without
++        the program's arguments, which can take a quarter of it. musl says how
++        much is in use, which does not tell where the end is }
++      if result and (length<CheckInitialStkLen(high(SizeUInt)) div 3*2) and
++         (do_syscall(syscall_nr_gettid)=FpGetPID) then
++        result:=false;
++{$endif}
 +    end;
 +end;
 +
  {$if FPC_FULLVERSION>30300}
  {$if defined(CPUI386) or defined(CPUARM)}
  {$I abitag.inc}
-@@ -773,6 +794,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+@@ -773,6 +802,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
  {$ifdef LAST_PAGE_GENERATES_SIGNAL}
    StackBottom:=StackBottom + page_size;
  {$endif}

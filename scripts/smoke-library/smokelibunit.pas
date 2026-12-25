@@ -295,10 +295,11 @@ end;
 
 function SmokeThreadOverflow: LongInt; cdecl;
 var
-  Thread: TThreadID;
+  Thread, Number: TThreadID;
 begin
   Result := 0;
-  BeginThread(@OverflowOnThread, @Result, Thread, 256 * 1024);
+  { on Windows the result is the handle to wait for }
+  Thread := BeginThread(@OverflowOnThread, @Result, Number, 256 * 1024);
   WaitForThreadTerminate(Thread, 0);
   CloseThread(Thread);
 end;

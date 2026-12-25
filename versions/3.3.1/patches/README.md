@@ -751,7 +751,9 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
   because the answer can cost a file read and a memory allocation. A Linux library without the C library, and the other
   systems, know only the stacks of the threads that the library starts itself.
 - **What is not reported:** an overflow of a stack that the system does not know, such as a coroutine's, and on a system
-  that cannot tell, of a stack of the host's threads. Such a check never fails by itself. Windows knows a fiber's stack.
+  that cannot tell, of a stack of the host's threads. On Linux this holds for the main thread too when its stack has no
+  limit (`ulimit -s unlimited`) or the C library says how much is in use and not where the limit is, as musl does. Such
+  a check never fails by itself. Windows knows a fiber's stack.
 - **Small stacks:** a check reports the overflow while 16 KB are left, or 32 KB on x86_64. On a thread of the host with
   less than four times that, it is a quarter of the stack. A routine with more local variables than what is left can
   still run over the end before its check, as in a program.
@@ -767,9 +769,8 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
 A dynamically linked Linux program has one more weak symbol, `pthread_getattr_np`. The host smoke row
 `<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
 threads with small and large stacks, overflows them more than once, as it does with a thread that the library starts,
-and calls the library from a coroutine's stack, or a fiber's on Windows. `scripts/smoke-hostthread.pas` runs checks in a
-program. The row `<target>:stackcheck` (`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and
-macOS. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a
+and calls the library from a coroutine's stack on Linux and from a fiber's on Windows. The row `<target>:stackcheck`
+(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and macOS. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a
 program.
 
 ## Updating the series

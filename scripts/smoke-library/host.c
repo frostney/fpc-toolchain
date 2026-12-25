@@ -509,15 +509,22 @@ static void descend_far(void *data) {
   overflow(l);
 }
 
-#ifndef _WIN32
 /* The stack check keeps 16 or 32 KB free, but on a small stack less. 32 KB are too small for some systems */
-static size_t small_stack(void) { return PTHREAD_STACK_MIN > (32 << 10) ? PTHREAD_STACK_MIN : 32 << 10; }
-
-static void descend_little(void *data) {
-  library *l = data;
-  if (l->descend(4) != 1) fail("4 KB of a small stack were taken for an overflow");
-}
+static size_t small_stack(void) {
+#ifdef _WIN32
+  return 64 << 10;
+#else
+  return PTHREAD_STACK_MIN > (32 << 10) ? PTHREAD_STACK_MIN : 32 << 10;
 #endif
+}
+
+static void small_overflow(void *data) {
+  library *l = data;
+  for (int i = 0; i < 2; i++) {
+    if (l->descend(4) != 1) fail("4 KB of a small stack were taken for an overflow");
+    if (l->overflow() != 1) fail("the overflow of a small stack");
+  }
+}
 
 static library *other_stack_library;
 
@@ -568,9 +575,7 @@ static void check_overflow(void) {
   run_thread(overflow, &l);
   end_thread(begin_thread_with(256 << 10, overflow, &l));
   end_thread(begin_thread_with(64 << 20, descend_far, &l));
-#ifndef _WIN32
-  end_thread(begin_thread_with(small_stack(), descend_little, &l));
-#endif
+  end_thread(begin_thread_with(small_stack(), small_overflow, &l));
   if (l.thread_overflow() != 1) fail("the stack of a thread that the library starts");
   run_on_other_stack();
   overflow(&l);
