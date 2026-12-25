@@ -158,7 +158,7 @@ index b913ce75..fab45819 100644
  
  var
 diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
-index bb9f5db1..010d5784 100644
+index ec851d2b..69d11569 100644
 --- a/rtl/unix/cthreads.pp
 +++ b/rtl/unix/cthreads.pp
 @@ -276,7 +276,7 @@       TINTRTLEvent = record

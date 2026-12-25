@@ -559,42 +559,48 @@ program.
 
 **Text relocations.** The loader writes addresses into a library's read-only data (method tables, type information).
 Written by the internal assembler, that data was in `.rodata`, so the linker had to mark the library `DT_TEXTREL`: its
-read-only pages, code included, become writable while it is loaded, and a system that forbids that refuses the
-library. 0203 and 0206 (Free Pascal `d220657ca2` and `b3851abdac`) put the data in `.data.rel.ro`, as with the GNU
-assembler. 0205 (`859bfb38c3`) asks the linker for `PT_GNU_RELRO`, which makes that range read-only once it is
-relocated, and 0204 (`0cc646c0dc`) does the same at the start of a static program that uses no C library.
+read-only pages, code included, become writable while it is loaded, and a system that forbids that refuses the library.
+0203 and 0206 (Free Pascal `d220657ca2` and `b3851abdac`) put the data in `.data.rel.ro`, as with the GNU assembler.
+0205 (`859bfb38c3`) asks the linker for `PT_GNU_RELRO`, which makes that range read-only once it is relocated, and 0204
+(`0cc646c0dc`) does the same at the start of a static program that uses no C library.
 
 On AArch64 Linux the code is position independent with or without `-Cg`, but the data went to `.data.rel.ro` only with
 `-Cg`, and the RTL and the packages are built without it. 0211 no longer looks at `-Cg` there and adds AArch64 to the
-systems of 0204 and 0205. A library for x86_64 or AArch64 Linux needs no option to be free of text relocations. One
-for i386 or 32-bit ARM Linux still has them, since the RTL is built without `-Cg` for those.
+systems of 0204 and 0205. A library for x86_64 or AArch64 Linux needs no option to be free of text relocations. One for
+i386 or 32-bit ARM Linux still has them, since the RTL is built without `-Cg` for those.
 
 **Finalization on macOS.** The compiler lists the library's end, `FPC_LIB_EXIT`, in the section `__mod_term_func`. macOS
-does not run that list for AArch64, so `dlclose` never ran the `finalization` sections. 0207 (`32a4539458`) registers it with `__cxa_atexit` when the library is loaded.
+does not run that list for AArch64, so `dlclose` never ran the `finalization` sections. 0207 (`32a4539458`) registers it
+with `__cxa_atexit` when the library is loaded.
 
 **Floating-point settings.** On a target whose thread variables are not in TLS sections, such as AArch64, a thread that
 the RTL did not start is set up when it first uses a thread variable. That wrote the RTL's own floating-point control
 register, so a function of a library changed the rounding mode and the handling of denormal numbers of the host's
-thread. 0212 leaves the register alone in a library. 0208 (`2f43c97bbf`) makes the control word the one place for
-these settings on AArch64, and lets a library take the host's as its default. A library's code therefore sees the
+thread. 0212 leaves the register alone in a library. 0208 (`2f43c97bbf`) makes the control word the one place for these
+settings on AArch64, and lets a library take the host's as its default. A library's code therefore sees the
 floating-point exceptions that the host enabled, as it already did on x86. A C program enables none, so dividing by zero
-in the library gives infinity and raises no `EZeroDivide`. Call `SetExceptionMask` in the library to have them, and
-restore the old mask before returning to the host.
+in the library gives infinity and raises no `EZeroDivide`. Call `SetExceptionMask` in the library to have them, where
+the processor can raise them, and restore the old mask before returning to the host. All this holds for x86 and AArch64
+on Linux and macOS. A Windows DLL still gives a host's thread the RTL's settings when it attaches the thread, and other
+processors take the host's rounding mode but not its exceptions.
 
 **Thread keys.** `cthreads` keeps thread variables behind one `pthread` key where they are not in TLS sections, and uses
-another to clean up after threads that it did not start. A process has few keys: 1024 on Linux, 512 on macOS. 0209
-(`02fa54b931`) deletes the second when the library is unloaded, and 0210 the first, together with the memory of the
-unloading thread's thread variables. 0210 also stops using a key that could not be created: the number 0 left in its
-place can be another module's key.
+another to clean up after threads that it did not start, the one that loads a library included. A process has few keys:
+1024 on Linux, 512 on macOS. 0209 (`02fa54b931`) deletes the second when the library is unloaded, and 0210 the first,
+together with the memory of the unloading thread's thread variables. 0210 also stops using a key that could not be
+created: the number 0 left in its place can be another module's key. Without a key for its thread variables a library
+cannot work, so loading it then ends the process with run-time error 226. While another thread that has used the library
+is still running, the first key and that thread's variables stay when the library is unloaded.
 
 A library for 32-bit ARM Linux with thread variables crashes when it is loaded, with and without these patches. The C
 library's and GNU ld's thread descriptors (`gnu2`) do this to a library that gcc builds with `-mtls-dialect=gnu2` too.
 
 The host smoke row `<host>:library` (`SMOKE_LIBRARY`, `scripts/smoke-library/`) checks all of this on x86_64 and AArch64
-Linux and macOS: a C program loads, calls and unloads a library 52 times, on threads with the default settings and with
-settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0206), `library/tlibfini1a.pp` and
-`tlibfini1b.pp` (0207), `units/system/trelro1.pp` (0204); in `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0209) and
-`tw38230.pp` (0208).
+Linux and macOS: a C program loads, calls and unloads a library more than 50 times, on threads with the default settings
+and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0206),
+`library/tlibfini1a.pp` and `tlibfini1b.pp` (0207), `units/system/trelro1.pp` (0204) and `trelro2.pp` (0205); in
+`tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0209) and `tw38230.pp` (0208). `scripts/smoke-relro.pas` checks that
+the method tables of a program stay read-only.
 
 ## Updating the series
 

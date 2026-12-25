@@ -283,7 +283,8 @@ Notes:
   macOS), builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's
   C compiler (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again. The row fails
   when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
-  not come back or, on Linux, it has text relocations (3.3.1's patches 0203 to 0212, issue #117).
+  not come back or, on Linux, it has text relocations (3.3.1's patches 0203 to 0212, issue #117). `relro` (x86_64,
+  arm and aarch64 Linux) checks that the method tables of a program cannot be written.
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

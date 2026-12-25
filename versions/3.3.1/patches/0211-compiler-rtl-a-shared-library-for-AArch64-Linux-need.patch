@@ -66,19 +66,22 @@ index afee74d7..52c8cfc4 100644
         systems_internal_sysinit = [system_i386_win32,system_x86_64_win64,
                                     system_i386_linux,system_powerpc64_linux,system_sparc64_linux,system_x86_64_linux,
 diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
-index 6c667bbe..7d9f89fb 100644
+index 6c667bbe..612246c9 100644
 --- a/rtl/linux/system.pp
 +++ b/rtl/linux/system.pp
-@@ -185,7 +185,12 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
- {$endif not FPC_USE_LIBC}
+@@ -182,10 +182,15 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+ end;
+ {$endif CPULOONGARCH64}
  
- 
--{$ifdef INITTLS}
 +{$ifdef CPUAARCH64}
 +{ no TLS section to set up, only the PT_GNU_RELRO ranges of a static program }
 +{$define INITRELRO}
 +{$endif CPUAARCH64}
 +
+ {$endif not FPC_USE_LIBC}
+ 
+ 
+-{$ifdef INITTLS}
 +{$if defined(INITTLS) or defined(INITRELRO)}
  { This code initialized the TLS segment for single threaded and static programs.
  

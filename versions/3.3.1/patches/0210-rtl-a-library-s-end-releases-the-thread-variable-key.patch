@@ -18,8 +18,8 @@ thread variables in ELF TLS sections do not take that key at all.
 ---
  rtl/inc/system.inc   |  5 ++++
  rtl/inc/threadh.inc  |  5 ++++
- rtl/unix/cthreads.pp | 60 ++++++++++++++++++++++++++++++++++++++++----
- 3 files changed, 65 insertions(+), 5 deletions(-)
+ rtl/unix/cthreads.pp | 66 ++++++++++++++++++++++++++++++++++++++++----
+ 3 files changed, 71 insertions(+), 5 deletions(-)
 
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
 index 0a67e234..90dfbdc0 100644
@@ -54,7 +54,7 @@ index 001eb27b..b913ce75 100644
                           Multithread Handling
  *****************************************************************************}
 diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
-index 90e262cf..bb9f5db1 100644
+index 90e262cf..ec851d2b 100644
 --- a/rtl/unix/cthreads.pp
 +++ b/rtl/unix/cthreads.pp
 @@ -131,8 +131,16 @@       TINTRTLEvent = record
@@ -147,22 +147,28 @@ index 90e262cf..bb9f5db1 100644
          InitThreadVars(@CRelocateThreadvar);
          { used to clean up threads that we did not create ourselves:
             a) the default value for a key (and hence also this one) in
-@@ -394,7 +420,7 @@       tthreadinfo = record
+@@ -394,7 +420,12 @@       tthreadinfo = record
           -> we will set it to 1 if the threadvar relocation routine is
              called from a thread we did not create, so that we can
              clean up everything at the end }
 -        pthread_key_create(@CleanupKey,@CthreadCleanup);
 +        CleanupKeyCreated:=pthread_key_create(@CleanupKey,@CthreadCleanup)=0;
++{$ifndef FPC_SECTION_THREADVARS}
++        { the thread that loads a library is not one that the RTL started either }
++        if IsLibrary and CleanupKeyCreated then
++          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++{$endif FPC_SECTION_THREADVARS}
        end
    end;
  
-@@ -403,10 +429,28 @@       tthreadinfo = record
+@@ -403,10 +434,29 @@       tthreadinfo = record
    Procedure DoneCTLS;
  
    begin
 -    if TLSInitialized then
 +    if CleanupKeyCreated then
        pthread_key_delete(CleanupKey);
++    CleanupKeyCreated:=false;
    end;
  
 +
@@ -186,7 +192,7 @@ index 90e262cf..bb9f5db1 100644
    function CBeginThread(sa : Pointer;stacksize : PtrUInt;
                         ThreadFunction : tthreadfunc;p : pointer;
                         creationFlags : dword; var ThreadId : TThreadId) : TThreadID;
-@@ -1109,7 +1153,13 @@ initialization
+@@ -1109,7 +1159,13 @@ initialization
    SetCThreadManager;
  finalization
    if IsLibrary then

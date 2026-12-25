@@ -3,7 +3,7 @@
    - leaves the floating-point control registers as they are: loaded, called and unloaded by a thread with the default
      settings and by one with settings of its own, and called by a thread other than the one that loaded it
    - runs its finalization once each time it is unloaded
-   - gives its thread keys back when it is unloaded
+   - gives its thread keys back when it is unloaded, also when the thread that loaded it has ended
    - has no text relocations (ELF)
    and prints "library ok". */
 #define _GNU_SOURCE
@@ -146,6 +146,12 @@ static void *work_in_thread(void *l) {
   return NULL;
 }
 
+static void *load_in_thread(void *l) {
+  *(library *)l = load();
+  work(l);
+  return NULL;
+}
+
 static int free_keys(void) {
   static pthread_key_t keys[4096];
   int count = 0;
@@ -177,7 +183,8 @@ int main(int argc, char **argv) {
 
   int keys = free_keys();
   for (int i = 0; i < 50; i++) {
-    library l = load();
+    library l;
+    if (i & 1) run_thread(load_in_thread, &l); else l = load();
     work(&l);
     run_thread(work_in_thread, &l);
     unload(&l);
