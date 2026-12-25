@@ -1,7 +1,8 @@
 { %NEEDLIBC }
 { smoke-atomic.pas: the smoke row <target>:atomic (SMOKE_ATOMIC in toolchain.conf). The results of the atomic functions,
-  and that each is a full memory barrier: two threads pass values through InterlockedExchange (issue #131). Prints
-  "atomic ok". }
+  and that each of them is a full memory barrier, a compare-exchange that finds another value included: two threads hand
+  data over with them and set flags around them (issue #131). x86 processors pass the second part whatever the compiler
+  does. Prints "atomic ok". }
 {$mode objfpc}
 program atomic;
 
@@ -12,17 +13,23 @@ uses
 const
   Lines = 1024;
   Rounds = 1000;
+{$ifdef cpu64}
+  Kinds = 12;
+{$else}
+  Kinds = 6;
+{$endif}
 
 type
   { one value per cache line, or most accesses would hit in the same one }
   TLine = record
-    V: longint;
-    Pad: array[0..62] of longint;
+    case boolean of
+      false: (V: longint);
+      true: (Q: int64; Pad: array[0..61] of longint);
   end;
   TLines = array[0..Lines - 1] of TLine;
 
 var
-  Data, Flag, First, Second: TLines;
+  Data, Flag, First, Second, FirstOwn, SecondOwn: TLines;
   FirstSaw, SecondSaw: array[0..Lines - 1] of longint;
   Arrived, Early, Missed, Wrong: longint;
 
@@ -73,6 +80,50 @@ begin
 {$endif}
 end;
 
+{ One of the atomic functions on Line, which holds 0. All but the
+  compare-exchanges that fail, 5 and 11, leave another value there }
+procedure Change(Kind: longint; var Line: TLine);
+begin
+  case Kind of
+    0: InterlockedExchange(Line.V, 1);
+    1: InterlockedIncrement(Line.V);
+    2: InterlockedDecrement(Line.V);
+    3: InterlockedExchangeAdd(Line.V, 1);
+    4: InterlockedCompareExchange(Line.V, 1, 0);
+    5: InterlockedCompareExchange(Line.V, 1, 2);
+{$ifdef cpu64}
+    6: InterlockedExchange64(Line.Q, 1);
+    7: InterlockedIncrement64(Line.Q);
+    8: InterlockedDecrement64(Line.Q);
+    9: InterlockedExchangeAdd64(Line.Q, 1);
+    10: InterlockedCompareExchange64(Line.Q, 1, 0);
+    11: InterlockedCompareExchange64(Line.Q, 1, 2);
+{$endif}
+  end;
+end;
+
+{ Whether the other thread has changed Line. 1 finds another value then }
+function Changed(Kind: longint; var Line: TLine): boolean;
+begin
+  case Kind mod 6 of
+    0: Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
+    1: Changed := InterlockedCompareExchange(Line.V, 0, 0) <> 0;
+{$ifdef cpu64}
+    2: Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0;
+    3: Changed := InterlockedCompareExchange64(Line.Q, 0, 0) <> 0;
+{$endif}
+    else
+      Changed := InterlockedExchange(Line.V, 0) <> 0;
+  end;
+end;
+
+procedure WaitABit(var Tries: longint);
+begin
+  inc(Tries);
+  if Tries > 10000 then
+    ThreadSwitch;
+end;
+
 { wait until both threads are here, for the Step-th time }
 procedure Meet(Step: longint);
 var
@@ -81,39 +132,47 @@ begin
   InterlockedIncrement(Arrived);
   Tries := 0;
   while InterlockedExchangeAdd(Arrived, 0) < 2 * Step do
+    WaitABit(Tries);
+end;
+
+{ The processor may not let a thread read the other's flag before the other
+  sees its own: at least one of the two sees what the other set }
+procedure SetAndLook(Kind, Round: longint; var Mine, Theirs, Own: TLines; var Saw: array of longint);
+var
+  I: longint;
+begin
+  for I := 0 to Lines - 1 do
     begin
-      inc(Tries);
-      if Tries > 10000 then
-        ThreadSwitch;
+      Mine[I].V := Round;
+      Change(Kind, Own[I]);
+      Saw[I] := Theirs[I].V;
     end;
 end;
 
 function Other(Parameter: pointer): ptrint;
 var
-  Round, I, Value: longint;
+  Round, I, Tries: longint;
 begin
   for Round := 1 to Rounds do
     begin
       Meet(3 * Round - 2);
       for I := 0 to Lines - 1 do
         begin
-          Value := InterlockedExchange(Flag[I].V, 0);
-          if (Value <> 0) and (Data[I].V < Value) then
+          Tries := 0;
+          while not Changed(Round, Flag[I]) do
+            WaitABit(Tries);
+          if Data[I].V <> Round then
             inc(Early);
         end;
       Meet(3 * Round - 1);
-      for I := 0 to Lines - 1 do
-        begin
-          InterlockedExchange(Second[I].V, Round);
-          SecondSaw[I] := First[I].V;
-        end;
+      SetAndLook(Round mod Kinds, Round, Second, First, SecondOwn, SecondSaw);
       Meet(3 * Round);
     end;
   Other := 0;
 end;
 
 var
-  Round, I: longint;
+  Round, Kind, I: longint;
   Thread: TThreadID;
 
 begin
@@ -121,22 +180,23 @@ begin
   Thread := BeginThread(@Other);
   for Round := 1 to Rounds do
     begin
+      { the other thread is not using these now }
+      fillchar(Flag, sizeof(Flag), 0);
+      fillchar(FirstOwn, sizeof(FirstOwn), 0);
+      fillchar(SecondOwn, sizeof(SecondOwn), 0);
       { what this thread wrote before an atomic operation is there for the
         thread that sees the operation's value }
+      Kind := Round mod Kinds;
+      if Kind mod 6 = 5 then
+        dec(Kind);
       Meet(3 * Round - 2);
       for I := 0 to Lines - 1 do
         begin
           Data[I].V := Round;
-          InterlockedExchange(Flag[I].V, Round);
+          Change(Kind, Flag[I]);
         end;
-      { two threads that each set their own value and then read the other's:
-        at least one of them sees what the other set }
       Meet(3 * Round - 1);
-      for I := 0 to Lines - 1 do
-        begin
-          InterlockedExchange(First[I].V, Round);
-          FirstSaw[I] := Second[I].V;
-        end;
+      SetAndLook(Round mod Kinds, Round, First, Second, FirstOwn, FirstSaw);
       Meet(3 * Round);
       for I := 0 to Lines - 1 do
         if (FirstSaw[I] <> Round) and (SecondSaw[I] <> Round) then
@@ -145,8 +205,8 @@ begin
   WaitForThreadTerminate(Thread, 0);
   if Early + Missed + Wrong <> 0 then
     begin
-      writeln('atomic FAIL: ', Early, ' values seen before the data written ahead of them, ', Missed,
-        ' times neither thread saw the other''s value');
+      writeln('atomic FAIL: ', Wrong, ' wrong results, ', Early, ' values seen before the data written ahead of them, ',
+        Missed, ' times neither thread saw the other''s flag');
       halt(1);
     end;
   writeln('atomic ok');

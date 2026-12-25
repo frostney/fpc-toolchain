@@ -9,7 +9,8 @@ strings, dynamic arrays and interfaces, gave no order to the accesses around the
 thread that took a pointer from InterlockedExchange could read what the memory behind
 it held before the other thread wrote it. On x86, MIPS and LoongArch they were barriers.
 
-- aarch64: stlxr and "dmb ish", or ldaddal, swpal and casal where the CPU has LSE.
+- aarch64: stlxr and "dmb ish", or ldaddal and swpal where the CPU has LSE. There is a
+  "dmb ish" before casal, which orders nothing before it when the values differ.
 - arm: a barrier on both sides of each ldrex/strex loop (fullbarr.inc). The kernel's
   helper, which ARMv4 and v5 code calls, has them. ReadBarrier, ReadWriteBarrier and
   WriteBarrier did nothing on ARMv6K, v6Z and v6T2.
@@ -18,24 +19,24 @@ it held before the other thread wrote it. On x86, MIPS and LoongArch they were b
 - riscv32, riscv64: fence rw, rw on both sides. Without atomic instructions,
   InterlockedExchangeAdd returned the new value instead of the old one.
 ---
- rtl/aarch64/aarch64.inc     |  78 ++++++++++++-------
- rtl/arm/arm.inc             |  24 ++++--
- rtl/arm/fullbarr.inc        |  31 ++++++++
- rtl/arm/thumb2.inc          |  10 +++
- rtl/powerpc/powerpc.inc     |  34 ++++++--
- rtl/powerpc64/powerpc64.inc |  46 +++++++++--
- rtl/riscv32/riscv32.inc     |  17 +++-
- rtl/riscv64/riscv64.inc     |  27 ++++++-
- tests/test/tatomicmt2.pp    | 149 ++++++++++++++++++++++++++++++++++++
- 9 files changed, 366 insertions(+), 50 deletions(-)
+ rtl/aarch64/aarch64.inc     |  82 +++++++++-----
+ rtl/arm/arm.inc             |  24 +++--
+ rtl/arm/fullbarr.inc        |  31 ++++++
+ rtl/arm/thumb2.inc          |  10 ++
+ rtl/powerpc/powerpc.inc     |  34 +++++-
+ rtl/powerpc64/powerpc64.inc |  46 ++++++--
+ rtl/riscv32/riscv32.inc     |  17 ++-
+ rtl/riscv64/riscv64.inc     |  31 +++++-
+ tests/test/tatomicmt2.pp    | 209 ++++++++++++++++++++++++++++++++++++
+ 9 files changed, 432 insertions(+), 52 deletions(-)
  create mode 100644 rtl/arm/fullbarr.inc
  create mode 100644 tests/test/tatomicmt2.pp
 
 diff --git a/rtl/aarch64/aarch64.inc b/rtl/aarch64/aarch64.inc
-index c0903213..4eaf7965 100644
+index c0903213..7edee651 100644
 --- a/rtl/aarch64/aarch64.inc
 +++ b/rtl/aarch64/aarch64.inc
-@@ -275,7 +275,13 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler; n
+@@ -275,7 +275,15 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler; n
                               Multithreading
  ****************************************************************************}
  
@@ -45,12 +46,14 @@ index c0903213..4eaf7965 100644
 +  These routines and the atomic functions below are also full memory barriers:
 +  other processors see the loads and stores before the operation before it, and
 +  those after it after it. An instruction with acquire and release semantics
-+  (ldaddal, swpal, casal) is one. After a stlxr, which only keeps the earlier
-+  accesses before it, "dmb ish" (dmb #11) keeps the later ones after it. }
++  (ldaddal, swpal) is one. casal is none when it finds another value than the
++  comparand, because it does not store then: "dmb ish" (dmb #11) keeps the
++  earlier accesses before it. After a stlxr, which does that itself, the same
++  barrier keeps the later ones after it. }
  
  {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
  function declocked(var l : longint) : boolean;assembler;nostackframe;
-@@ -284,15 +290,16 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
+@@ -284,15 +292,16 @@ function declocked(var l : longint) : boolean;assembler;nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    w1,#-1
@@ -69,7 +72,7 @@ index c0903213..4eaf7965 100644
      cset   w0, eq
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -302,13 +309,14 @@ procedure inclocked(var l : longint);assembler;nostackframe;
+@@ -302,13 +311,14 @@ procedure inclocked(var l : longint);assembler;nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    w1,#1
@@ -86,7 +89,7 @@ index c0903213..4eaf7965 100644
    {$endif CPUAARCH64_HAS_LSE}
    end;
  
-@@ -320,15 +328,16 @@ function declocked(var l : int64) : boolean;assembler;nostackframe;
+@@ -320,15 +330,16 @@ function declocked(var l : int64) : boolean;assembler;nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    x1,#-1
@@ -105,7 +108,7 @@ index c0903213..4eaf7965 100644
      cset   w0, eq
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -339,13 +348,14 @@ procedure inclocked(var l : int64);assembler;nostackframe;
+@@ -339,13 +350,14 @@ procedure inclocked(var l : int64);assembler;nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    x1,#1
@@ -122,7 +125,7 @@ index c0903213..4eaf7965 100644
    {$endif CPUAARCH64_HAS_LSE}
    end;
  
-@@ -362,14 +372,15 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
+@@ -362,14 +374,15 @@ function fpc_atomic_dec_32 (var Target: longint) : longint; assembler; nostackfr
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    w1,#-1
@@ -140,7 +143,7 @@ index c0903213..4eaf7965 100644
      mov    w0,w1
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -387,14 +398,15 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
+@@ -387,14 +400,15 @@ function fpc_atomic_inc_32 (var Target: longint) : longint; assembler; nostackfr
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    w1,#1
@@ -158,7 +161,7 @@ index c0903213..4eaf7965 100644
      mov    w0,w1
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -411,12 +423,13 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
+@@ -411,12 +425,13 @@ function fpc_atomic_xchg_32 (var Target: longint;Source : longint) : longint; as
    { side-effect: target := source                 }
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
@@ -174,7 +177,7 @@ index c0903213..4eaf7965 100644
      mov    w0,w2
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -430,13 +443,14 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
+@@ -430,13 +445,14 @@ function fpc_atomic_add_32 (var Target: longint;Value : longint) : longint; asse
  {$endif VER3_2}
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
@@ -191,11 +194,12 @@ index c0903213..4eaf7965 100644
      mov    w0,w2
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -453,15 +467,16 @@ function fpc_atomic_cmp_xchg_32(var Target: longint; NewValue: longint; Comparan
+@@ -453,15 +469,17 @@ function fpc_atomic_cmp_xchg_32(var Target: longint; NewValue: longint; Comparan
    { side-effect: NewValue stored in target if (target = comparand)   }
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
 -    cas    w2,w1,[x0]
++    dmb    #11
 +    casal   w2,w1,[x0]
      mov    w0,w2
    {$else CPUAARCH64_HAS_LSE}
@@ -210,7 +214,7 @@ index c0903213..4eaf7965 100644
      mov    w0,w3
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -476,14 +491,15 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
+@@ -476,14 +494,15 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    x1,#-1
@@ -228,7 +232,7 @@ index c0903213..4eaf7965 100644
      mov    x0,x1
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -498,14 +514,15 @@ function fpc_atomic_inc_64 (var Target: int64) : int64; assembler; nostackframe;
+@@ -498,14 +517,15 @@ function fpc_atomic_inc_64 (var Target: int64) : int64; assembler; nostackframe;
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
      mov    x1,#1
@@ -246,7 +250,7 @@ index c0903213..4eaf7965 100644
      mov    x0,x1
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -519,12 +536,13 @@ function fpc_atomic_xchg_64 (var Target: int64;Source : int64) : int64; assemble
+@@ -519,12 +539,13 @@ function fpc_atomic_xchg_64 (var Target: int64;Source : int64) : int64; assemble
  {$endif VER3_2}
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
@@ -262,7 +266,7 @@ index c0903213..4eaf7965 100644
      mov    x0,x2
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -538,13 +556,14 @@ function fpc_atomic_add_64 (var Target: int64;Value : int64) : int64; assembler;
+@@ -538,13 +559,14 @@ function fpc_atomic_add_64 (var Target: int64;Value : int64) : int64; assembler;
  {$endif VER3_2}
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
@@ -279,11 +283,12 @@ index c0903213..4eaf7965 100644
      mov    x0,x2
    {$endif CPUAARCH64_HAS_LSE}
    end;
-@@ -558,15 +577,16 @@ function fpc_atomic_cmp_xchg_64 (var Target: int64; NewValue, Comparand : int64)
+@@ -558,15 +580,17 @@ function fpc_atomic_cmp_xchg_64 (var Target: int64; NewValue, Comparand : int64)
  {$endif VER3_2}
    asm
    {$ifdef CPUAARCH64_HAS_LSE}
 -    cas    x2,x1,[x0]
++    dmb    #11
 +    casal   x2,x1,[x0]
      mov    x0,x2
    {$else CPUAARCH64_HAS_LSE}
@@ -1020,7 +1025,7 @@ index 9e9ac2be..bef85fd5 100644
  {$endif CPURV_HAS_ATOMIC}
    end;
 diff --git a/rtl/riscv64/riscv64.inc b/rtl/riscv64/riscv64.inc
-index 5cb08dff..0296c4f0 100644
+index 5cb08dff..667d257f 100644
 --- a/rtl/riscv64/riscv64.inc
 +++ b/rtl/riscv64/riscv64.inc
 @@ -39,6 +39,9 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;assembler;
@@ -1080,7 +1085,7 @@ index 5cb08dff..0296c4f0 100644
      addi a0, a3, 0
  {$else CPURV_HAS_ATOMIC}
      lw a3, 0(a0)
-@@ -129,7 +140,9 @@ function fpc_atomic_add_32 (var Target: longint;Value: longint) : longint; assem
+@@ -129,11 +140,13 @@ function fpc_atomic_add_32 (var Target: longint;Value: longint) : longint; assem
  {$endif VER3_2}
    asm
  {$ifdef CPURV_HAS_ATOMIC}
@@ -1089,7 +1094,13 @@ index 5cb08dff..0296c4f0 100644
 +    fence rw, rw
  {$else CPURV_HAS_ATOMIC}
      lw a2, 0(a0)
-     addw a2, a2, a1
+-    addw a2, a2, a1
+-    sw a2, 0(a0)
++    addw a1, a2, a1
++    sw a1, 0(a0)
+     addi a0, a2, 0
+ {$endif CPURV_HAS_ATOMIC}
+   end;
 @@ -147,8 +160,10 @@ function fpc_atomic_dec_64 (var Target: int64) : int64; assembler; nostackframe;
  {$endif VER3_2}
    asm
@@ -1155,12 +1166,13 @@ index 5cb08dff..0296c4f0 100644
    end;
 diff --git a/tests/test/tatomicmt2.pp b/tests/test/tatomicmt2.pp
 new file mode 100644
-index 00000000..c16b9cda
+index 00000000..90f6bbef
 --- /dev/null
 +++ b/tests/test/tatomicmt2.pp
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,209 @@
++{ %skiptarget=$nothread }
 +{ the atomic functions return the old or the new value and are full memory
-+  barriers for two threads that pass values through them }
++  barriers for two threads that hand data over with them }
 +{$mode objfpc}
 +uses
 +  {$ifdef unix}cthreads,{$endif}
@@ -1169,17 +1181,23 @@ index 00000000..c16b9cda
 +const
 +  Lines = 1024;
 +  Rounds = 1000;
++{$ifdef cpu64}
++  Kinds = 12;
++{$else}
++  Kinds = 6;
++{$endif}
 +
 +type
 +  { one value per cache line, or most accesses would hit in the same one }
 +  TLine = record
-+    V: longint;
-+    Pad: array[0..62] of longint;
++    case boolean of
++      false: (V: longint);
++      true: (Q: int64; Pad: array[0..61] of longint);
 +  end;
 +  TLines = array[0..Lines - 1] of TLine;
 +
 +var
-+  Data, Flag, First, Second: TLines;
++  Data, Flag, First, Second, FirstOwn, SecondOwn: TLines;
 +  FirstSaw, SecondSaw: array[0..Lines - 1] of longint;
 +  Arrived, Early, Missed, Wrong: longint;
 +
@@ -1230,6 +1248,50 @@ index 00000000..c16b9cda
 +{$endif}
 +end;
 +
++{ One of the atomic functions on Line, which holds 0. All but the
++  compare-exchanges that fail, 5 and 11, leave another value there }
++procedure Change(Kind: longint; var Line: TLine);
++begin
++  case Kind of
++    0: InterlockedExchange(Line.V, 1);
++    1: InterlockedIncrement(Line.V);
++    2: InterlockedDecrement(Line.V);
++    3: InterlockedExchangeAdd(Line.V, 1);
++    4: InterlockedCompareExchange(Line.V, 1, 0);
++    5: InterlockedCompareExchange(Line.V, 1, 2);
++{$ifdef cpu64}
++    6: InterlockedExchange64(Line.Q, 1);
++    7: InterlockedIncrement64(Line.Q);
++    8: InterlockedDecrement64(Line.Q);
++    9: InterlockedExchangeAdd64(Line.Q, 1);
++    10: InterlockedCompareExchange64(Line.Q, 1, 0);
++    11: InterlockedCompareExchange64(Line.Q, 1, 2);
++{$endif}
++  end;
++end;
++
++{ Whether the other thread has changed Line. 1 finds another value then }
++function Changed(Kind: longint; var Line: TLine): boolean;
++begin
++  case Kind mod 6 of
++    0: Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
++    1: Changed := InterlockedCompareExchange(Line.V, 0, 0) <> 0;
++{$ifdef cpu64}
++    2: Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0;
++    3: Changed := InterlockedCompareExchange64(Line.Q, 0, 0) <> 0;
++{$endif}
++    else
++      Changed := InterlockedExchange(Line.V, 0) <> 0;
++  end;
++end;
++
++procedure WaitABit(var Tries: longint);
++begin
++  inc(Tries);
++  if Tries > 10000 then
++    ThreadSwitch;
++end;
++
 +{ wait until both threads are here, for the Step-th time }
 +procedure Meet(Step: longint);
 +var
@@ -1238,39 +1300,47 @@ index 00000000..c16b9cda
 +  InterlockedIncrement(Arrived);
 +  Tries := 0;
 +  while InterlockedExchangeAdd(Arrived, 0) < 2 * Step do
++    WaitABit(Tries);
++end;
++
++{ The processor may not let a thread read the other's flag before the other
++  sees its own: at least one of the two sees what the other set }
++procedure SetAndLook(Kind, Round: longint; var Mine, Theirs, Own: TLines; var Saw: array of longint);
++var
++  I: longint;
++begin
++  for I := 0 to Lines - 1 do
 +    begin
-+      inc(Tries);
-+      if Tries > 10000 then
-+        ThreadSwitch;
++      Mine[I].V := Round;
++      Change(Kind, Own[I]);
++      Saw[I] := Theirs[I].V;
 +    end;
 +end;
 +
 +function Other(Parameter: pointer): ptrint;
 +var
-+  Round, I, Value: longint;
++  Round, I, Tries: longint;
 +begin
 +  for Round := 1 to Rounds do
 +    begin
 +      Meet(3 * Round - 2);
 +      for I := 0 to Lines - 1 do
 +        begin
-+          Value := InterlockedExchange(Flag[I].V, 0);
-+          if (Value <> 0) and (Data[I].V < Value) then
++          Tries := 0;
++          while not Changed(Round, Flag[I]) do
++            WaitABit(Tries);
++          if Data[I].V <> Round then
 +            inc(Early);
 +        end;
 +      Meet(3 * Round - 1);
-+      for I := 0 to Lines - 1 do
-+        begin
-+          InterlockedExchange(Second[I].V, Round);
-+          SecondSaw[I] := First[I].V;
-+        end;
++      SetAndLook(Round mod Kinds, Round, Second, First, SecondOwn, SecondSaw);
 +      Meet(3 * Round);
 +    end;
 +  Other := 0;
 +end;
 +
 +var
-+  Round, I: longint;
++  Round, Kind, I: longint;
 +  Thread: TThreadID;
 +
 +begin
@@ -1278,22 +1348,23 @@ index 00000000..c16b9cda
 +  Thread := BeginThread(@Other);
 +  for Round := 1 to Rounds do
 +    begin
++      { the other thread is not using these now }
++      fillchar(Flag, sizeof(Flag), 0);
++      fillchar(FirstOwn, sizeof(FirstOwn), 0);
++      fillchar(SecondOwn, sizeof(SecondOwn), 0);
 +      { what this thread wrote before an atomic operation is there for the
 +        thread that sees the operation's value }
++      Kind := Round mod Kinds;
++      if Kind mod 6 = 5 then
++        dec(Kind);
 +      Meet(3 * Round - 2);
 +      for I := 0 to Lines - 1 do
 +        begin
 +          Data[I].V := Round;
-+          InterlockedExchange(Flag[I].V, Round);
++          Change(Kind, Flag[I]);
 +        end;
-+      { two threads that each set their own value and then read the other's:
-+        at least one of them sees what the other set }
 +      Meet(3 * Round - 1);
-+      for I := 0 to Lines - 1 do
-+        begin
-+          InterlockedExchange(First[I].V, Round);
-+          FirstSaw[I] := Second[I].V;
-+        end;
++      SetAndLook(Round mod Kinds, Round, First, Second, FirstOwn, FirstSaw);
 +      Meet(3 * Round);
 +      for I := 0 to Lines - 1 do
 +        if (FirstSaw[I] <> Round) and (SecondSaw[I] <> Round) then
@@ -1302,8 +1373,8 @@ index 00000000..c16b9cda
 +  WaitForThreadTerminate(Thread, 0);
 +  if Early + Missed + Wrong <> 0 then
 +    begin
-+      writeln('atomic FAIL: ', Early, ' values seen before the data written ahead of them, ', Missed,
-+        ' times neither thread saw the other''s value');
++      writeln('atomic FAIL: ', Wrong, ' wrong results, ', Early, ' values seen before the data written ahead of them, ',
++        Missed, ' times neither thread saw the other''s flag');
 +      halt(1);
 +    end;
 +  writeln('atomic ok');

@@ -6,7 +6,7 @@ Free Pascal 3.2.4 and 3.3.1 for Linux, macOS and Windows, with every cross compi
   returned wrong at `-O2`, our fix for an inlined nested routine that read its parent's stack-passed parameters
   from the wrong place on aarch64 and mips, our fix for a single quote in an output path, which broke `ppas.sh`
   (`-s`) on Linux and macOS, our fix for an x86_64 peephole rule that read a memory operand as a register, and our
-  fix for atomic functions that gave no order to memory accesses on aarch64, arm and PowerPC.
+  fix for atomic functions that gave no order to memory accesses on aarch64, PowerPC and ARMv6 and later.
 - **3.3.1**: trunk, with our compiler and wasm32 fixes. On Linux x86_64, i386 and arm, threadvars live in ELF TLS
   sections instead of being looked up through `pthread_getspecific`. On x86_64, the optimiser has more loop
   optimisations and an SLP vectoriser at `-O4`, and outside Windows register variables in procedures with exception

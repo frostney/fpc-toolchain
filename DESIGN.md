@@ -221,7 +221,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty-five: `nestinl` (aarch64
+  3.3.1 has twenty-seven: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -276,8 +276,8 @@ Notes:
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111). `relro` checks that
   a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
-  #117). `atomic` checks the results of the atomic functions, and that two threads which pass values through them see
-  what was written before (patch 0223, issue #131).
+  #117). `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
+  two threads (patch 0223, issue #131).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

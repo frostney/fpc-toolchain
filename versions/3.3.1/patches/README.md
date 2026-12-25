@@ -624,18 +624,20 @@ the method tables of a program stay read-only.
 `Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
 without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
 AArch64 a thread that took a pointer from `InterlockedExchange` could read what the memory behind it held before the
-other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered LSE instructions with `-Cparmv8+lse`.
-ARMv6 and later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`,
-and RISC-V `fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that
-has the barriers, so they were right. The patch also gives ARMv6K, ARMv6Z and ARMv6T2 the memory barrier procedures,
-which did nothing there, makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old
-value on RISC-V CPUs without atomic instructions. On x86 nothing changes.
+other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered LSE instructions with `-Cparmv8+lse`,
+with a `dmb ish` before the compare-exchange, which orders nothing before it when it finds another value. ARMv6 and
+later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`, and RISC-V
+`fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that has the
+barriers, so they were right. The patch also gives ARMv6K, ARMv6Z and ARMv6T2 the memory barrier procedures, which did
+nothing there, makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old value on
+RISC-V CPUs without atomic instructions. On x86 nothing changes.
 
-The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32, and passes
-values between two threads one million times. On Apple silicon with 3.3.1+19, 10,000 to 13,000 of them arrived before
-the data written ahead of them, and more than 500,000 times neither of two threads saw the flag that the other had set
-before. With the patch neither happens. `tests/test/tatomicmt2.pp` is the same program. The functions for the other
-CPUs return the same results under QEMU, which does not show the order.
+The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32. Two threads
+then hand over about one million values, with each of the functions in turn, and set and read flags around them. On
+Apple silicon with 3.3.1+19, 86,000 to 290,000 of the values arrived before the data written ahead of them, and 46,000 to
+131,000 times neither thread saw the flag that the other had set before. With the patch neither happens. x86 hosts pass
+this part with and without it. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs return the
+same results under QEMU, which does not show the order.
 
 ## Updating the series
 

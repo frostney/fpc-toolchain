@@ -68,11 +68,11 @@ with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and 
 0007 makes the atomic functions and the reference counts of strings, dynamic arrays and interfaces full memory
 barriers, as they are on x86 and MIPS; it is 3.3.1's patch 0223 without LSE and RISC-V, which 3.2.4 does not have.
 aarch64 now uses `stlxr` and `dmb ish`, ARMv6 and later `dmb` or its older form on both sides of the `ldrex`/`strex`
-loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers. On Apple silicon,
-two threads passed values through `InterlockedExchange` one million times: with 3.2.4-rc2+4, 15 of them arrived before
-the data written ahead of them, and with the patch none. It is carried although no project of ours has reported it:
-the fault shows only sometimes and on code that is right, and programs with threads built with 3.2.4 run on Apple
-silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that program on all five hosts and Win32.
+loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers. On Apple silicon
+two threads handed over about one million values, with each of the functions in turn: with 3.2.4-rc2+4, 90 to 235 of them
+arrived before the data written ahead of them, and with the patch none. It is carried although no project of ours has
+reported it: the fault shows only sometimes and on code that is right, and programs with threads built with 3.2.4 run on
+Apple silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that program on all five hosts and Win32.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is
