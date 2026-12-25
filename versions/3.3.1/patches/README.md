@@ -505,9 +505,10 @@ arm. Most of the rules below are upstream's.
   `Succ` of the last value of an enumeration and `Trunc(1e30)`. `Ln(0)` and `Sqrt(-1)` gave `-Inf` and `NaN` on x86
   without their exception. Each raises its error now when it runs. 3.2.4 stops at a known value too.
 - 0220, x86 (issue #128): three rules merged what they must not. `shl $1,%a; add %a,%a`, and a `lea` with the shifted
-  register as its base, became a `lea` that adds the value from before the shift, so `V := V shl 1; V := V + V` tripled
-  `V`. A `shr` behind a conditional jump was merged into one before the jump and always ran. `movslq %a,%b; xorl %b,%b`
-  became `xorl %a,%b`, and nothing had set `%b`.
+  register as its base, became a `lea` that adds the value from before the shift, so `V := V shl 1; V := V + V`
+  tripled `V`. A constant that was added between the shift and a scaled `lea` was not scaled. A `shr` behind a
+  conditional jump was merged into one before the jump and always ran. `movslq %a,%b; xorl %b,%b` became `xorl %a,%b`,
+  and nothing had set `%b`.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),

@@ -10,9 +10,9 @@
   on the right and the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as
   for a byte (check 6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the
   compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). A shift was merged
-  with an addition that uses the shifted value twice and with a shift that only runs under a condition, and a sign
-  extension went although the operation behind it uses the extended value twice (checks 40 to 44 on x86, patch 0220,
-  issue 128). Prints "peephole ok". }
+  with an addition that uses the shifted value twice, with a shift that only runs under a condition and with a scaled
+  address that did not scale a constant added in between, and a sign extension went although the operation behind it
+  uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). Prints "peephole ok". }
 {$mode objfpc}{$R-}{$Q-}
 program peephole;
 
@@ -364,6 +364,19 @@ begin
   Result := V;
 end;
 
+function ScaledAdd(X: LongInt): LongInt; noinline;
+var
+  V: LongInt;
+begin
+  V := Pass(X);
+  V := V shl 1;
+  V := V + 5;
+  V := V * 4 + 3;
+  if Pass(V) = 1 then
+    V := Pass(V);
+  Result := V;
+end;
+
 function ShiftIf(X, Y, Z: LongInt): LongInt; noinline;
 var
   V, W: LongInt;
@@ -478,6 +491,7 @@ begin
   Check(ShiftIf(1600, 1, 5), 800, 42);
   Check(ShiftIf(1600, 5, 1), 100, 43);
   Check(XorItself(7), 7, 44);
+  Check(ScaledAdd(10), 103, 45);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');

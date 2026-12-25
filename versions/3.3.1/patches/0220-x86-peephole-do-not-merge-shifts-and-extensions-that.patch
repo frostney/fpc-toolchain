@@ -11,10 +11,10 @@ Subject: [PATCH] x86: peephole: do not merge shifts and extensions that a
 - MovxOp2Op 1 and 2 removed the extension of a register that the operation behind it
   read twice
 ---
- compiler/x86/aoptx86.pas      | 41 +++++++++++++++++++----
- tests/test/opt/tpeepext2.pp   | 23 +++++++++++++
- tests/test/opt/tpeepshift1.pp | 63 +++++++++++++++++++++++++++++++++++
- 3 files changed, 120 insertions(+), 7 deletions(-)
+ compiler/x86/aoptx86.pas      | 41 ++++++++++++++----
+ tests/test/opt/tpeepext2.pp   | 23 ++++++++++
+ tests/test/opt/tpeepshift1.pp | 79 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 136 insertions(+), 7 deletions(-)
  create mode 100644 tests/test/opt/tpeepext2.pp
  create mode 100644 tests/test/opt/tpeepshift1.pp
 
@@ -137,13 +137,14 @@ index 00000000..65ddb66f
 +end.
 diff --git a/tests/test/opt/tpeepshift1.pp b/tests/test/opt/tpeepshift1.pp
 new file mode 100644
-index 00000000..dda13f97
+index 00000000..d9b774f7
 --- /dev/null
 +++ b/tests/test/opt/tpeepshift1.pp
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,79 @@
 +{ %OPT=-O3 }
 +{ The x86 peephole optimizer merged a shift with an addition or a LEA that used the shifted
-+  value twice, and with a shift that only runs if a jump in between isn't taken }
++  value twice, with a shift that only runs if a jump in between isn't taken, and with a scaled
++  LEA without scaling what was added in between }
 +
 +{$mode objfpc}
 +{$R-}{$Q-}
@@ -179,6 +180,19 @@ index 00000000..dda13f97
 +  Result := V;
 +end;
 +
++function ScaledAdd(X: LongInt): LongInt; noinline;
++var
++  V: LongInt;
++begin
++  V := Pass(X);
++  V := V shl 1;
++  V := V + 5;
++  V := V * 4 + 3;
++  if Pass(V) = 1 then
++    V := Pass(V);
++  Result := V;
++end;
++
 +function ShiftIf(X, Y, Z: LongInt): LongInt; noinline;
 +var
 +  V, W: LongInt;
@@ -203,4 +217,6 @@ index 00000000..dda13f97
 +    Halt(3);
 +  if ShiftIf(1600, 5, 1) <> 100 then
 +    Halt(4);
++  if ScaledAdd(10) <> 103 then
++    Halt(5);
 +end.
