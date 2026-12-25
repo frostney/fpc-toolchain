@@ -27,6 +27,7 @@
 #endif
 #else
 #include <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
@@ -231,6 +232,7 @@ typedef struct {
   int (*thread_vars)(int value);
   int (*loop)(int count);
   int (*overflow)(void);
+  int (*thread_overflow)(void);
   int (*descend)(int kilobytes);
 } library;
 
@@ -270,6 +272,7 @@ static library load(void) {
   *(void **)&l.thread_vars = symbol(l.handle, "SmokeUseThreadVars");
   *(void **)&l.loop = symbol(l.handle, "SmokeLoop");
   *(void **)&l.overflow = symbol(l.handle, "SmokeOverflow");
+  *(void **)&l.thread_overflow = symbol(l.handle, "SmokeThreadOverflow");
   *(void **)&l.descend = symbol(l.handle, "SmokeDescend");
   return l;
 }
@@ -506,6 +509,16 @@ static void descend_far(void *data) {
   overflow(l);
 }
 
+#ifndef _WIN32
+/* The stack check keeps 16 or 32 KB free, but on a small stack less. 32 KB are too small for some systems */
+static size_t small_stack(void) { return PTHREAD_STACK_MIN > (32 << 10) ? PTHREAD_STACK_MIN : 32 << 10; }
+
+static void descend_little(void *data) {
+  library *l = data;
+  if (l->descend(4) != 1) fail("4 KB of a small stack were taken for an overflow");
+}
+#endif
+
 static library *other_stack_library;
 
 /* on Windows a fiber's stack is known to the system, a coroutine's elsewhere is not */
@@ -555,6 +568,10 @@ static void check_overflow(void) {
   run_thread(overflow, &l);
   end_thread(begin_thread_with(256 << 10, overflow, &l));
   end_thread(begin_thread_with(64 << 20, descend_far, &l));
+#ifndef _WIN32
+  end_thread(begin_thread_with(small_stack(), descend_little, &l));
+#endif
+  if (l.thread_overflow() != 1) fail("the stack of a thread that the library starts");
   run_on_other_stack();
   overflow(&l);
   run_thread(other_stack_first, &l);

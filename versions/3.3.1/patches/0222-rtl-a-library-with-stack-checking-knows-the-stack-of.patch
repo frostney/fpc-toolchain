@@ -14,8 +14,10 @@ overflow of a thread ended the process.
   thread that loads it, for a host's thread when it is attached, and for any thread
   at its first check (SysThreadStack: pthread_getattr_np on Linux if the C library is
   there, pthread_get_stackaddr_np on macOS, the thread's block on Windows).
-- A thread that runs on another stack than the system says, such as a coroutine's,
-  and one on a system that cannot say is not reported.
+- The system is asked once per thread. A thread that runs on another stack than the
+  system says, such as a coroutine's, and a host's thread on a system that cannot say
+  are not reported. The library's own threads always are.
+- The margin of the check is at most a quarter of a host's thread's stack.
 - In a library an overflow is reported again when the thread has left the full part
   of its stack since the last one. In a program StackError still turns the check off
   for good.
@@ -24,26 +26,30 @@ overflow of a thread ended the process.
   of an overflow is handled.
 - aarch64-win64: StackTop returns the stack's top. It was the highest address, so
   StackBottom was wrong too.
+- macOS, in a program: the check uses the real size of the main thread's stack. It took
+  the stack for 8 MB, 16 kB more than the default, and the program crashed.
 ---
- rtl/bsd/system.pp                 | 17 ++++++
- rtl/inc/except.inc                |  6 +++
- rtl/inc/system.inc                | 88 +++++++++++++++++++++++++++++++
- rtl/inc/thread.inc                |  9 +++-
- rtl/linux/system.pp               | 23 ++++++++
- rtl/win/sysos.inc                 |  3 ++
- rtl/win/syswin.inc                | 53 +++++++++++++++++++
- rtl/win32/seh32.inc               |  9 +++-
- rtl/win32/system.pp               |  5 ++
- rtl/win64/aarch64/cpuwin.inc      |  6 +--
- rtl/win64/system.pp               |  5 ++
- tests/test/library/tlibstack1a.pp | 43 +++++++++++++++
- tests/test/library/tlibstack1b.pp | 60 +++++++++++++++++++++
- 13 files changed, 320 insertions(+), 7 deletions(-)
+ rtl/bsd/system.pp                 |  36 ++++++++++
+ rtl/inc/except.inc                |   6 ++
+ rtl/inc/system.inc                | 111 ++++++++++++++++++++++++++++++
+ rtl/inc/thread.inc                |   9 ++-
+ rtl/linux/system.pp               |  23 +++++++
+ rtl/win/sysos.inc                 |   3 +
+ rtl/win/syswin.inc                |  56 +++++++++++++++
+ rtl/win32/seh32.inc               |   9 ++-
+ rtl/win32/system.pp               |   5 ++
+ rtl/win64/aarch64/cpuwin.inc      |   6 +-
+ rtl/win64/system.pp               |   5 ++
+ tests/test/library/tlibstack1a.pp |  43 ++++++++++++
+ tests/test/library/tlibstack1b.pp |  60 ++++++++++++++++
+ tests/test/tstackcheck1.pp        |  32 +++++++++
+ 14 files changed, 397 insertions(+), 7 deletions(-)
  create mode 100644 tests/test/library/tlibstack1a.pp
  create mode 100644 tests/test/library/tlibstack1b.pp
+ create mode 100644 tests/test/tstackcheck1.pp
 
 diff --git a/rtl/bsd/system.pp b/rtl/bsd/system.pp
-index 71cb8bb5..3f18e74a 100644
+index 71cb8bb5..8d59ba5e 100644
 --- a/rtl/bsd/system.pp
 +++ b/rtl/bsd/system.pp
 @@ -76,6 +76,7 @@
@@ -54,7 +60,7 @@ index 71cb8bb5..3f18e74a 100644
  {$endif darwin}
  
  {$ifdef FPC_HAS_INDIRECT_ENTRY_INFORMATION}
-@@ -392,6 +393,20 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+@@ -392,6 +393,34 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
    result := stklen;
  end;
  
@@ -70,17 +76,36 @@ index 71cb8bb5..3f18e74a 100644
 +  bottom:=pthread_get_stackaddr_np(pthread_self())-length;
 +  result:=true;
 +end;
++
++{ The main thread's stack can be smaller than InitialStkLen: 8176 kB is the
++  usual limit. The check has to report an overflow before its end }
++procedure InitMainStack;
++var
++  bottom : Pointer;
++  length : SizeUInt;
++begin
++  if SysThreadStack(bottom,length) and (bottom>StackBottom) and (bottom<Sptr) then
++    begin
++      StackBottom:=bottom;
++      StackLength:=length;
++    end;
++end;
 +{$endif darwin}
 +
  Begin
  {$ifdef darwin}
    darwin_init_page_size;
-@@ -399,6 +414,8 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+@@ -399,6 +428,13 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
    IsConsole := TRUE;
    StackLength := CheckInitialStkLen(InitialStkLen);
    StackBottom := AlignedStackTop - StackLength;
 +  if IsLibrary then
-+    InitHostStack(Sptr,Sptr);
++    InitHostStack(Sptr,Sptr)
++{$ifdef darwin}
++  else
++    InitMainStack
++{$endif darwin}
++    ;
  {$ifdef FPC_HAS_SETSYSNR_INC}
    { This procedure is needed for openbsd system which re-uses
      the same syscall numbers depending on OS version }
@@ -109,7 +134,7 @@ index 5febbea9..f30b6a0f 100644
  {$endif FPC_SYSTEM_HAS_SAFECALLHANDLER}
  
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index bca519c6..86614311 100644
+index bca519c6..4ccabfbd 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -131,6 +131,15 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
@@ -128,7 +153,7 @@ index bca519c6..86614311 100644
  {$endif FPC_HAS_FEATURE_STACKCHECK}
  
  {*****************************************************************************
-@@ -1080,6 +1089,53 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1080,6 +1089,70 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
                           Stack check code
  *****************************************************************************}
  
@@ -138,42 +163,59 @@ index bca519c6..86614311 100644
 +{$else FPC_HAS_FEATURE_THREADING}
 +var
 +{$endif FPC_HAS_FEATURE_THREADING}
-+  { For the threads that call a library: StackBottom and StackLength come from
-+    the system, and the overflow of the stack is reported and not over yet }
++  { For the threads that call a library: the limits of the thread's own stack,
++    asked for once (no length: nobody knows them). Whether StackBottom and
++    StackLength are these limits, and whether the overflow of the stack is
++    reported and not over yet }
++  HostStackAsked : Boolean;
++  HostStackBottom : Pointer;
++  HostStackLength : SizeUInt;
 +  HostStackKnown, HostStackError : Boolean;
 +
-+{ Whether an address is in the stack that StackBottom and StackLength describe }
-+function InKnownStack(p : Pointer) : Boolean;
++function InStack(p, bottom : Pointer; length : SizeUInt) : Boolean;
 +begin
-+  InKnownStack:=(p>StackBottom) and (ptruint(p-StackBottom)<=StackLength);
++  InStack:=(p>bottom) and (ptruint(p-bottom)<=length);
 +end;
 +
-+{ In a library: the calling thread's stack is the host program's, so ask the
-+  system for its limits. The thread uses the stack from high down to low }
++{ In a library: sets StackBottom and StackLength for the calling thread, which
++  uses its stack from high down to low }
 +procedure InitHostStack(high,low : Pointer);
-+{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
 +var
 +  bottom : Pointer;
 +  length : SizeUInt;
-+{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
 +begin
 +{$ifdef FPC_SYSTEM_HAS_SYSGUARDSTACK}
 +  SysGuardStack;
 +{$endif FPC_SYSTEM_HAS_SYSGUARDSTACK}
-+  HostStackKnown:=false;
-+{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
-+  if SysThreadStack(bottom,length) then
++  if not HostStackAsked then
 +    begin
-+      StackBottom:=bottom;
-+      StackLength:=length;
-+      HostStackKnown:=InKnownStack(high);
-+      if HostStackKnown then
-+        exit;
-+    end;
++      HostStackAsked:=true;
++{$ifdef FPC_SYSTEM_HAS_SYSTHREADSTACK}
++      { the stack is the host program's, so ask the system. That can take time
++        and locks, too much for each switch between coroutines }
++      if not SysThreadStack(bottom,length) then
 +{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
-+  { The system does not know, or the thread runs on another stack, such as a
-+    coroutine's. Only the part in use and a bit more counts as known, so the
-+    thread asks again when it uses more or is back on its own stack }
++        begin
++          { the library knows the stacks of the threads that it started itself.
++            The code that starts a thread has used a bit of the stack before }
++          bottom:=StackBottom;
++          length:=StackLength;
++          if length<>0 then
++            inc(length,StackMargin);
++        end;
++      HostStackBottom:=bottom;
++      HostStackLength:=length;
++    end;
++  HostStackKnown:=InStack(high,HostStackBottom,HostStackLength);
++  if HostStackKnown then
++    begin
++      StackBottom:=HostStackBottom;
++      StackLength:=HostStackLength;
++      exit;
++    end;
++  { Nobody knows, or the thread runs on another stack, such as a coroutine's.
++    Only the part in use and a bit more counts as known, so the next check
++    comes here again when the thread uses more or is back on its own stack }
 +  StackBottom:=low-StackMargin;
 +  StackLength:=high-StackBottom;
 +end;
@@ -182,26 +224,32 @@ index bca519c6..86614311 100644
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1089,6 +1145,30 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -1089,6 +1162,36 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
  
  {$PUSH}
  {$S-}
 +{$ifdef FPC_HAS_FEATURE_STACKCHECK}
 +{ In a library: whether the calling thread is about to leave its stack, for the
-+  first time since it was well inside. c is the stack pointer less the margin }
-+function HostStackOverflow(c : Pointer; stack_size : SizeUInt) : Boolean;
++  first time since it was well inside }
++function HostStackOverflow(sp : Pointer; stack_size : SizeUInt) : Boolean;
 +var
-+  caller : Pointer;
++  margin : SizeUInt;
 +begin
 +  result:=false;
-+  if not InKnownStack(c) then
++  if not InStack(sp-StackMargin,StackBottom,StackLength) then
 +    begin
 +      { when the caller was on this stack too, it is full. Otherwise the thread
 +        has not asked for the limits yet, or runs on another stack than before }
-+      caller:=c+StackMargin+stack_size;
-+      if not HostStackKnown or not InKnownStack(caller) then
-+        InitHostStack(caller,c);
-+      result:=c<=StackBottom;
++      if not HostStackKnown or not InStack(sp+stack_size,StackBottom,StackLength) then
++        InitHostStack(sp+stack_size,sp-StackMargin);
++      if HostStackKnown then
++        begin
++          { a host's thread can have a stack smaller than the margin }
++          margin:=StackMargin;
++          if margin>StackLength div 4 then
++            margin:=StackLength div 4;
++          result:=sp-margin<=StackBottom;
++        end;
 +    end;
 +  if HostStackError=result then
 +    result:=false
@@ -213,21 +261,21 @@ index bca519c6..86614311 100644
  procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; compilerproc;
  var
    c : Pointer;
-@@ -1112,6 +1192,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
-     decreased when this routine is called
-   }
-   c := Sptr - StackMargin;
+@@ -1108,6 +1211,14 @@ procedure fpc_stackcheck(stack_size:SizeUInt);[public,alias:'FPC_STACKCHECK']; c
+ {$endif FPC_STACKALIGNMENT=16}
+ {$endif FPC_STACKALIGNMENT}
+ {$endif CPUI386}
 +{$ifdef FPC_HAS_FEATURE_STACKCHECK}
 +  if IsLibrary then
 +    begin
-+      if HostStackOverflow(c,stack_size) then
++      if HostStackOverflow(Sptr,stack_size) then
 +        HandleError(202);
-+    end
-+  else
++      exit;
++    end;
 +{$endif FPC_HAS_FEATURE_STACKCHECK}
-   if (c <= StackBottom) then
-     begin
-       StackError:=true;
+   { don't use stack_size, since the stack pointer has already been
+     decreased when this routine is called
+   }
 diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
 index a32d877d..7c6584b7 100644
 --- a/rtl/inc/thread.inc
@@ -318,10 +366,10 @@ index b2c9c56b..0f33916a 100644
     { file functions }
     function WriteFile(fh:thandle;buf:pointer;len:longint;var loaded:longint;
 diff --git a/rtl/win/syswin.inc b/rtl/win/syswin.inc
-index 9c0ffa8b..a7e49878 100644
+index 9c0ffa8b..22cbe8d3 100644
 --- a/rtl/win/syswin.inc
 +++ b/rtl/win/syswin.inc
-@@ -38,6 +38,59 @@
+@@ -38,6 +38,62 @@
        Code - is the facility's status code
  }
  
@@ -359,10 +407,12 @@ index 9c0ffa8b..a7e49878 100644
 +  bottom, limit : Pointer;
 +  length : SizeUInt;
 +  guarantee : uint32;
-+  old : DWORD;
++  old, error : DWORD;
 +begin
 +  if not IsLibrary {$ifdef win32} or not Assigned(SetThreadStackGuarantee) {$endif} then
 +    exit;
++  { this runs at the end of an except block, which can read the error after it }
++  error:=GetLastError;
 +  guarantee:=StackMargin;
 +  { returns the guarantee before, and does not make it smaller }
 +  SetThreadStackGuarantee(@guarantee);
@@ -376,6 +426,7 @@ index 9c0ffa8b..a7e49878 100644
 +  inc(bottom,PageSize);
 +  if (limit<=bottom) and (Sptr-PageSize>bottom+guarantee) then
 +    VirtualProtect(bottom,guarantee,PAGE_READWRITE or PAGE_GUARD,@old);
++  SetLastError(error);
 +end;
 +
  const
@@ -585,4 +636,42 @@ index 00000000..6674e67d
 +  waitforthreadterminate(beginthread(@small,nil,id,512*1024),0);
 +  waitforthreadterminate(beginthread(@large,nil,id,64*1024*1024),0);
 +  writeln('ok');
++end.
+diff --git a/tests/test/tstackcheck1.pp b/tests/test/tstackcheck1.pp
+new file mode 100644
+index 00000000..82ffc3ce
+--- /dev/null
++++ b/tests/test/tstackcheck1.pp
+@@ -0,0 +1,32 @@
++{ %OPT=-Ct }
++{ %TARGET=linux,darwin }
++{ the main thread's full stack is reported, whatever its size is }
++{$mode objfpc}
++uses
++  SysUtils;
++
++function Descend(Depth: LongInt): LongInt;
++var
++  Block: array[0..1023] of Byte;
++begin
++  FillChar(Block, SizeOf(Block), Depth);
++  Result := Block[Depth and 1023] and 1;
++  if Depth > 1 then
++    Result := Result + Descend(Depth - 1);
++end;
++
++begin
++  if Descend(1000) <> 500 then
++  begin
++    writeln('a wrong sum');
++    halt(1);
++  end;
++  try
++    Descend(High(LongInt));
++    writeln('no overflow');
++    halt(2);
++  except
++    on EStackOverflow do
++      writeln('ok');
++  end;
 +end.

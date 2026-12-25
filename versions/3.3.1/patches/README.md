@@ -747,22 +747,30 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
 
 - **The limits come from the system** in a library, for the thread that loads it, for each thread of the host when the
   RTL sets it up, and otherwise at a thread's first check: `pthread_getattr_np` on Linux, `pthread_get_stackaddr_np` and
-  `pthread_get_stacksize_np` on macOS, and the thread's own block (TEB) on Windows. A Linux library without the C
-  library, and the other systems, do not know them.
-- **What is not reported:** a check on a stack that the system does not know, such as a coroutine's, and every check on
-  a system that cannot tell. Such a check never fails by itself. Windows knows a fiber's stack.
+  `pthread_get_stacksize_np` on macOS, and the thread's own block (TEB) on Windows. The library asks once per thread,
+  because the answer can cost a file read and a memory allocation. A Linux library without the C library, and the other
+  systems, know only the stacks of the threads that the library starts itself.
+- **What is not reported:** an overflow of a stack that the system does not know, such as a coroutine's, and on a system
+  that cannot tell, of a stack of the host's threads. Such a check never fails by itself. Windows knows a fiber's stack.
+- **Small stacks:** a check reports the overflow while 16 KB are left, or 32 KB on x86_64. On a thread of the host with
+  less than four times that, it is a quarter of the stack. A routine with more local variables than what is left can
+  still run over the end before its check, as in a program.
 - **More than one overflow:** a library reports an overflow again after the thread has left the full part of its stack.
   On Windows, the RTL of a library puts the guard pages at the stack's end back when the exception is handled, as the C
   library's `_resetstkoflw` does. It also keeps as much room for the handler on the host's threads as on its own
   (`SetThreadStackGuarantee`). A program still reports only the first overflow of a thread.
-- **Programs** keep their limits and their check. On AArch64 Windows, `StackTop` returned the highest address, and
-  returns the top of the stack now.
+- **Programs** keep their check. On macOS, a program took its main thread's stack for 8 MB, but the system's default is
+  8,176 KB, so a program with `-Ct` crashed where it should have reported the overflow (issue #135). It now takes the
+  size from the system. On AArch64 Windows, `StackTop` returned the highest address, and returns the top of the stack
+  now.
 
 A dynamically linked Linux program has one more weak symbol, `pthread_getattr_np`. The host smoke row
 `<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
-threads with small and large stacks, overflows them more than once, and calls the library from a coroutine's stack, or a
-fiber's on Windows. `scripts/smoke-hostthread.pas` runs checks in a program. `tests/test/library/tlibstack1a.pp` and
-`tlibstack1b.pp` cover a Pascal host.
+threads with small and large stacks, overflows them more than once, as it does with a thread that the library starts,
+and calls the library from a coroutine's stack, or a fiber's on Windows. `scripts/smoke-hostthread.pas` runs checks in a
+program. The row `<target>:stackcheck` (`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and
+macOS. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a
+program.
 
 ## Updating the series
 

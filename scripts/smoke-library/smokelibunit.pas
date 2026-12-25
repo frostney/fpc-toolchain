@@ -44,6 +44,8 @@ function SmokeLoop(Count: LongInt): LongInt; cdecl;
 
 { Calls a routine with stack checking until the stack is full. Returns 1 when that is reported }
 function SmokeOverflow: LongInt; cdecl;
+{ The same on a thread that the library starts, with 256 KB of stack }
+function SmokeThreadOverflow: LongInt; cdecl;
 { Uses at least Kilobytes of the stack, with stack checking. Returns 1 when that is not reported as an overflow }
 function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
 
@@ -281,6 +283,24 @@ begin
     on EStackOverflow do
       Result := 1;
   end;
+end;
+
+function OverflowOnThread(Data: Pointer): PtrInt;
+begin
+  { 100 KB are fine, before and after the overflow }
+  PLongInt(Data)^ := Ord((SmokeDescend(100) = 1) and (SmokeOverflow = 1) and (SmokeDescend(100) = 1) and
+    (SmokeOverflow = 1));
+  Result := 0;
+end;
+
+function SmokeThreadOverflow: LongInt; cdecl;
+var
+  Thread: TThreadID;
+begin
+  Result := 0;
+  BeginThread(@OverflowOnThread, @Result, Thread, 256 * 1024);
+  WaitForThreadTerminate(Thread, 0);
+  CloseThread(Thread);
 end;
 
 function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;

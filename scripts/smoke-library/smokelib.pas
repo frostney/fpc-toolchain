@@ -25,6 +25,7 @@ exports
   SmokeUseThreadVars,
   SmokeLoop,
   SmokeOverflow,
+  SmokeThreadOverflow,
   SmokeDescend;
 
 end.
