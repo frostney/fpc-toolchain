@@ -9,6 +9,9 @@
   assigned variable under another name (check 14; patch 0186, issue 94). A variable with an Initialize operator in an
   inlined routine kept its value from one call to the next (check 15; patch 0187, issue 95). On x86_64 a while loop that
   counts a field down tested the register for that field before it was loaded (checks 16 to 18; patch 0202, issue 115).
+  On x86_64 Linux and macOS a loop in a branch that ends in raise lost what its next pass needs (check 19), took the
+  register of a variable that is used further down (check 20, without DFA), or gave a branch inside it that raises as well
+  other values (checks 21 and 22; patch 0219, issue 127).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -25,6 +28,10 @@ type
   TCounter = record
     Count: LongInt;
     class operator Initialize(var ACounter: TCounter);
+  end;
+  TFailure = class
+    Value: LongInt;
+    constructor Create(AValue: LongInt);
   end;
   TStack = class
     Scopes: TDyn;
@@ -269,6 +276,113 @@ begin
   Stack.Free;
 end;
 
+constructor TFailure.Create(AValue: LongInt);
+begin
+  Value := AValue;
+end;
+
+function Weighted(A, B, C, D: LongInt): LongInt; noinline;
+begin
+  Weighted := A + 2 * B + 3 * C + 4 * D;
+end;
+
+procedure LoopThenRaise(X, Y, Z, N: LongInt; P: PLongInt); noinline;
+var
+  I, T, U, V, W: LongInt;
+begin
+  if N > 3 then
+    begin
+      T := 0;
+      for I := 1 to N do
+        begin
+          T := T + Weighted(X, Y, Z, I);
+          U := P[I] * 3;
+          V := P[I + 1] * 5;
+          W := P[I + 2] * 7;
+          T := T xor Weighted(U, V, W, T);
+          T := T + U * V - W * Weighted(V, W, U, T);
+        end;
+      raise TFailure.Create(T);
+    end;
+end;
+
+function Triple(A, B: LongInt): LongInt; noinline;
+begin
+  Triple := A * 3 + B;
+end;
+
+{$push}{$optimization nodfa}
+function LoopAfterRaise(N: LongInt; P: PLongInt): LongInt; noinline;
+var
+  I, S, U, A, B: LongInt;
+begin
+  S := 0;
+  if N > 100 then
+    begin
+      for I := 1 to N do
+        begin
+          U := P[I];
+          S := S + U;
+        end;
+      raise TFailure.Create(S);
+    end;
+  for I := 1 to N do
+    begin
+      U := P[I] * 3;
+      A := Triple(U, I);
+      B := Triple(A, U);
+      S := S + A * B + U;
+    end;
+  LoopAfterRaise := S;
+end;
+{$pop}
+
+procedure RaiseInLoopThenRaise(N: LongInt; P: PLongInt); noinline;
+var
+  I, S, X: LongInt;
+begin
+  if N > 5 then
+    begin
+      S := 0;
+      for I := 1 to N do
+        begin
+          X := P[I] * 3 + S;
+          if X > 1000 then
+            raise TFailure.Create((I * 7 + S * 5) xor (X * 3 + I));
+          S := S + X;
+        end;
+      raise TFailure.Create(S);
+    end;
+end;
+
+procedure RaisedAfterLoop;
+var
+  Squares: array[0..20] of LongInt;
+  I: LongInt;
+begin
+  for I := 0 to 20 do
+    Squares[I] := I * I + 1;
+  try
+    LoopThenRaise(11, 13, 17, 10, @Squares);
+  except
+    on Failure: TFailure do
+      Check(Failure.Value, -541502831, 19);
+  end;
+  Check(LoopAfterRaise(10, @Squares), 7228410, 20);
+  try
+    RaiseInLoopThenRaise(6, @Squares);
+  except
+    on Failure: TFailure do
+      Check(Failure.Value, 1143, 21);
+  end;
+  try
+    RaiseInLoopThenRaise(20, @Squares);
+  except
+    on Failure: TFailure do
+      Check(Failure.Value, 5764 xor 3886, 22);
+  end;
+end;
+
 var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
@@ -305,5 +419,6 @@ begin
   ResultOverArgument;
   InitializedAtEveryCall;
   CountDown;
+  RaisedAfterLoop;
   WriteLn('optvalue ok');
 end.

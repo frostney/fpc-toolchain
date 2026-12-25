@@ -35,7 +35,8 @@ handling) and 0121 (`LeaOp2Op` at `-O1` dropped the `@tpoff` relocation of a thr
 threadvars of this build reach). 0122 fixes 0107: a register that a branch placed out of line used first (the
 counter of a loop in a raise or halt branch near the start of a routine, which a later loop uses again) had its
 live range start in that code, after the routine's end, so the register allocator gave its register to other values
-everywhere before (wrong code at `-O2` and above). 0123 fixes trunk's internal x86 assembler: it took an
+everywhere before (wrong code at `-O2` and above). 0219 fixes it once more, see
+[Registers in a branch placed out of line](#registers-in-a-branch-placed-out-of-line). 0123 fixes trunk's internal x86 assembler: it took an
 instruction's segment override only from `segprefix`, which `loadref` sets, and an optimisation that puts a reference
 in place without it (MovLea2Add folds `mov %fs:B@tpoff,%edx; lea (%edx,%eax),%eax` into an `add`) lost the `%fs` of
 a section threadvar, so adding two threadvars at `-O1` read the second at an absolute address (runtime error 216).
@@ -662,6 +663,26 @@ program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to
 `tbs/tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and in `tests/test`
 `library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
 `scripts/smoke-relro.pas` checks that the method tables of a program stay read-only.
+
+## Registers in a branch placed out of line
+
+0219 (issue #127) fixes 0107 on x86_64 Linux and macOS at `-O2` and above. 0107 moves a branch that ends in `raise`, or
+in another call that does not return, to the end of the routine. The register allocator takes the live range of a
+register from the first to the last use in the order of code generation, so each use in such a branch has to be
+registered again. 0107 and 0122 missed three cases, and the code then crashed or computed a wrong result:
+
+- **A loop in the branch.** Behind its last instruction, a loop marks the registers that its next pass needs (a sync).
+  The mark was dropped, so the register was free after its last use in the loop's body
+  (`tests/test/opt/tcoldraise3.pp`).
+- **A variable that such a loop sets first.** Its live range began at the mark in front of the loop, at the end of the
+  routine, and stayed there. Code before used the same register for other values (`tcoldraise4.pp`, at `-O2`).
+- **A branch inside a loop of another one**, such as a `raise` in a loop whose own branch ends in `raise`. It was placed
+  in front of the branch around it, where the loop's values had no register yet (`tcoldraise5.pp`).
+
+An inner branch now follows the one around it, the marks count as uses, and a register that such a branch uses first
+lives from its first use in the finished code. Four checks in the `optvalue` row cover the three cases. Of 40 random
+programs with such branches in and around loops, many computed something else at `-O2` or above than at `-O1` before.
+With 0219, 399 of 400 computed the same; the last one is another defect (issue #128).
 
 ## Updating the series
 
