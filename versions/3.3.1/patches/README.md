@@ -663,6 +663,8 @@ program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to
 `library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
 `scripts/smoke-relro.pas` checks that the method tables of a program stay read-only.
 
+## Memory barriers in the atomic functions
+
 0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,
 `Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
 without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
