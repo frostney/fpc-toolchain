@@ -1,0 +1,1124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 07:30:35 -0400
+Subject: [PATCH] x86_64-linux: position independent code finds its module's
+ thread variables with one call per routine
+
+With the global dynamic TLS model each access of a thread variable called
+__tls_get_addr. A variable that the module itself defines lies at a fixed offset
+from the start of the module's TLS block (the local dynamic model), so one call for
+that start does for all of them.
+
+- The call is placed before the first statement with such a variable, in the
+  innermost list of statements that has all of them, and never in a loop
+  (tlsbase.pas). A branch that ends in raise does not count. A routine with one
+  such access calls where the access is.
+- With labels the call goes to the start of the routine, with non-local goto each
+  access calls for itself.
+- Variables of other modules (external, weak external) still use the global dynamic
+  model. Programs, which use the local exec model, keep their code.
+- The internal assembler writes R_X86_64_TLSLD and R_X86_64_DTPOFF32, and the
+  assembler writer @tlsld and @dtpoff.
+- The peephole optimizer keeps a base register alive when it moves a reference with
+  the relocation of a thread variable, and does not take such a reference for
+  one that cannot overlap with a pointer's.
+---
+ compiler/cgbase.pas         |   2 +
+ compiler/ogbase.pas         |   1 +
+ compiler/ogelf.pas          |   2 +-
+ compiler/psub.pas           |  10 +
+ compiler/x86/aasmcpu.pas    |  20 +-
+ compiler/x86/agx86att.pas   |   6 +-
+ compiler/x86/aoptx86.pas    |  15 +-
+ compiler/x86/cgx86.pas      |   9 +
+ compiler/x86/nx86ld.pas     |  11 +-
+ compiler/x86_64/cpuelf.pas  |   2 +
+ compiler/x86_64/cpupi.pas   |  10 +
+ compiler/x86_64/tlsbase.pas | 391 ++++++++++++++++++++++++++++++++++++
+ tests/test/opt/ttlsbase1.pp |  43 ++++
+ tests/test/opt/ttlsbase2.pp |  43 ++++
+ tests/test/opt/utlsbase.inc | 239 ++++++++++++++++++++++
+ tests/test/opt/utlsbase1.pp |  18 ++
+ tests/test/opt/utlsbase2.pp |  18 ++
+ 17 files changed, 832 insertions(+), 8 deletions(-)
+ create mode 100644 compiler/x86_64/tlsbase.pas
+ create mode 100644 tests/test/opt/ttlsbase1.pp
+ create mode 100644 tests/test/opt/ttlsbase2.pp
+ create mode 100644 tests/test/opt/utlsbase.inc
+ create mode 100644 tests/test/opt/utlsbase1.pp
+ create mode 100644 tests/test/opt/utlsbase2.pp
+
+diff --git a/compiler/cgbase.pas b/compiler/cgbase.pas
+index 7b23da08..b1835742 100644
+--- a/compiler/cgbase.pas
++++ b/compiler/cgbase.pas
+@@ -164,6 +164,8 @@ interface
+ {$ifdef x86_64}
+           ,addr_tpoff
+           ,addr_tlsgd
++          ,addr_tlsld
++          ,addr_dtpoff
+ {$endif x86_64}
+ {$ifdef wasm32}
+           ,addr_got_tls
+diff --git a/compiler/ogbase.pas b/compiler/ogbase.pas
+index 16af7e1e..36d07d1a 100644
+--- a/compiler/ogbase.pas
++++ b/compiler/ogbase.pas
+@@ -63,6 +63,7 @@       TExeOutput  = class;
+          RELOC_REX_GOTPCRELX,
+          RELOC_PLT32,
+          RELOC_TLSGD,
++         RELOC_TLSLD,
+          RELOC_TPOFF,
+ {$endif x86_64}
+ {$ifdef i386}
+diff --git a/compiler/ogelf.pas b/compiler/ogelf.pas
+index c37a15f1..b926c122 100644
+--- a/compiler/ogelf.pas
++++ b/compiler/ogelf.pas
+@@ -737,7 +737,7 @@         multi = record
+             { RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX] need special handling
+               this is done in x86/aasmcpu unit }
+             if reltype in [RELOC_RELATIVE{$ifdef x86},RELOC_PLT32{$endif}
+-               {$ifdef x86_64}, RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX,RELOC_TLSGD{$endif}] then
++               {$ifdef x86_64}, RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX,RELOC_TLSGD,RELOC_TLSLD{$endif}] then
+               dec(data,len);
+             if ElfTarget.relocs_use_addend then
+               begin
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index d66e1053..ee3450ce 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -85,6 +85,9 @@         ttempinfo_flags_entry = record
+         procedure convert_captured_syms;
+         procedure generate_exceptfilter(nestedpi: tcgprocinfo);
+         procedure generate_exit_label(list: tasmlist); virtual;
++        { the last change of the tree before code is generated for it: it has the
++          entry and exit code, and the first pass is done }
++        procedure finish_tree; virtual;
+         procedure resetprocdef;
+         procedure add_to_symtablestack;
+         procedure remove_from_symtablestack;
+@@ -1763,6 +1766,11 @@               if (def.typ=recorddef) and
+       end;
+ {$endif DEBUG_NODE_XML}
+ 
++    procedure tcgprocinfo.finish_tree;
++      begin
++      end;
++
++
+     procedure tcgprocinfo.generate_code_tree;
+       var
+         hpi : tcgprocinfo;
+@@ -2336,6 +2344,8 @@               if (def.typ=recorddef) and
+           end
+         else
+           begin
++            finish_tree;
++
+             create_hlcodegen(nil);
+ 
+             setup_eh;
+diff --git a/compiler/x86/aasmcpu.pas b/compiler/x86/aasmcpu.pas
+index f261532d..f705fb2a 100644
+--- a/compiler/x86/aasmcpu.pas
++++ b/compiler/x86/aasmcpu.pas
+@@ -1578,7 +1578,7 @@ implementation
+                 end;
+               top_ref :
+                 begin
+-                  if (ref^.refaddr in [addr_no{$ifdef x86_64},addr_tpoff{$endif x86_64}{$ifdef i386},addr_ntpoff{$endif i386}])
++                  if (ref^.refaddr in [addr_no{$ifdef x86_64},addr_tpoff,addr_dtpoff{$endif x86_64}{$ifdef i386},addr_ntpoff{$endif i386}])
+ {$ifdef i386}
+                      or (
+                          (ref^.refaddr in [addr_pic,addr_tlsgd]) and
+@@ -1587,7 +1587,7 @@ implementation
+ {$endif i386}
+ {$ifdef x86_64}
+                      or (
+-                         (ref^.refaddr in [addr_pic,addr_pic_no_got,addr_tlsgd]) and
++                         (ref^.refaddr in [addr_pic,addr_pic_no_got,addr_tlsgd,addr_tlsld]) and
+                          (ref^.base<>NR_NO)
+                         )
+ {$endif x86_64}
+@@ -3775,6 +3775,18 @@ implementation
+                       currabsreloc:=RELOC_TPOFF;
+                       currabsreloc32:=RELOC_TPOFF;
+                     end
++                  else if oper[opidx]^.ref^.refaddr=addr_dtpoff then
++                    begin
++                      currrelreloc:=RELOC_DTPOFF;
++                      currabsreloc:=RELOC_DTPOFF;
++                      currabsreloc32:=RELOC_DTPOFF;
++                    end
++                  else if oper[opidx]^.ref^.refaddr=addr_tlsld then
++                    begin
++                      currrelreloc:=RELOC_TLSLD;
++                      currabsreloc:=RELOC_TLSLD;
++                      currabsreloc32:=RELOC_TLSLD;
++                    end
+                   else if oper[opidx]^.ref^.refaddr=addr_tlsgd then
+                     begin
+                       currrelreloc:=RELOC_TLSGD;
+@@ -4784,6 +4796,10 @@ implementation
+                            currabsreloc:=RELOC_TLSGD
+                          else if oper[opidx]^.ref^.refaddr=addr_tpoff then
+                            currabsreloc:=RELOC_TPOFF
++                         else if oper[opidx]^.ref^.refaddr=addr_tlsld then
++                           currabsreloc:=RELOC_TLSLD
++                         else if oper[opidx]^.ref^.refaddr=addr_dtpoff then
++                           currabsreloc:=RELOC_DTPOFF
+                          else
+                            if oper[opidx]^.ref^.base=NR_RIP then
+                              begin
+diff --git a/compiler/x86/agx86att.pas b/compiler/x86/agx86att.pas
+index 67cc8184..607ccc7a 100644
+--- a/compiler/x86/agx86att.pas
++++ b/compiler/x86/agx86att.pas
+@@ -190,6 +190,10 @@      Tx86InstrWriter=class(TCPUInstrWriter)
+                owner.writer.AsmWrite('@tpoff');
+              addr_tlsgd:
+                owner.writer.AsmWrite('@tlsgd');
++             addr_tlsld:
++               owner.writer.AsmWrite('@tlsld');
++             addr_dtpoff:
++               owner.writer.AsmWrite('@dtpoff');
+ {$endif x86_64}
+              else
+                ;
+@@ -256,7 +260,7 @@      Tx86InstrWriter=class(TCPUInstrWriter)
+           top_ref :
+             if o.ref^.refaddr in [addr_no,addr_pic,addr_pic_no_got
+               {$ifdef i386},addr_ntpoff,addr_tlsgd{$endif i386}
+-              {$ifdef x86_64},addr_tpoff,addr_tlsgd{$endif x86_64}
++              {$ifdef x86_64},addr_tpoff,addr_tlsgd,addr_tlsld,addr_dtpoff{$endif x86_64}
+               ] then
+               WriteReference(o.ref^)
+             else
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index cf8c9837..20a36d88 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -538,6 +538,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+     function RefsMightOverlap(const r1, r2: treference; const Range: asizeint): boolean;
+       begin
++{$ifdef x86_64}
++        { a thread variable at its offset from the start of the block can also
++          be reached through its address }
++        if (r1.refaddr<>r2.refaddr) and
++           ((r1.refaddr=addr_dtpoff) or (r2.refaddr=addr_dtpoff)) then
++          exit(true);
++{$endif x86_64}
+         if (r1.symbol<>r2.symbol) then
+           { If the index registers are different, there's a chance one could
+             be set so it equals the other symbol }
+@@ -3532,7 +3539,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+         if (ref.index<>NR_NO) then
+           AllocRegBetween(ref.index,p,hp1,UsedRegs);
+ 
+-        if (ref.refaddr=addr_no) then
++        { the symbol of a thread variable (@tpoff, @dtpoff) is an offset from the
++          base }
++        if (ref.refaddr in [addr_no{$ifdef x86_64},addr_tpoff,addr_dtpoff{$endif x86_64}]) then
+           begin
+             if
+               (ref.base<>NR_NO) and
+@@ -3543,8 +3552,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               (ref.base<>current_procinfo.framepointer) and
+               (ref.base<>ref.index) then
+               AllocRegBetween(ref.base,p,hp1,UsedRegs);
+-          end
+-        else if correct_symrefs then
++          end;
++        if (ref.refaddr<>addr_no) and correct_symrefs then
+           begin
+             { loadref increases the reference count, so decrement it again }
+             if Assigned(ref.symbol) then
+diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
+index a1b31ae4..ecc8b698 100644
+--- a/compiler/x86/cgx86.pas
++++ b/compiler/x86/cgx86.pas
+@@ -463,6 +463,15 @@       tcgx86 = class(tcg)
+         if (ref.refaddr in [addr_pic,addr_pic_no_got]) then
+           exit;
+ 
++{$ifdef x86_64}
++        { the symbol stands for its offset from the base, which is known when
++          the module is linked. Only an offset too large for an instruction
++          needs work }
++        if (ref.refaddr=addr_dtpoff) and
++           (ref.offset>=low(longint)) and (ref.offset<=high(longint)) then
++          exit;
++{$endif x86_64}
++
+         { handle indirect symbols first }
+         if not isdirect then
+             make_direct_ref(list,ref);
+diff --git a/compiler/x86/nx86ld.pas b/compiler/x86/nx86ld.pas
+index 774addd1..7cf54d7f 100644
+--- a/compiler/x86/nx86ld.pas
++++ b/compiler/x86/nx86ld.pas
+@@ -44,7 +44,7 @@ implementation
+       cgutils,cgobj,
+       symconst,symdef,symtable,
+       cgbase,cpubase,parabase,paramgr,
+-      procinfo;
++      procinfo{$ifdef x86_64},tlsbase{$endif x86_64};
+ 
+ {*****************************************************************************
+                            TX86LOADNODE
+@@ -133,6 +133,15 @@ implementation
+                         location.reference.refaddr:=addr_tpoff;
+                       end;
+                     tlsm_global_dynamic:
++                      if threadvar_uses_tls_base(gvs) then
++                        begin
++                          hregister:=current_procinfo.tlsoffset;
++                          if hregister=NR_NO then
++                            hregister:=load_tls_base(current_asmdata.CurrAsmList,gvs);
++                          location.reference.base:=hregister;
++                          location.reference.refaddr:=addr_dtpoff;
++                        end
++                      else
+                       begin
+                         current_asmdata.CurrAsmList.concat(tai_const.Create_8bit($66));
+                         reference_reset(href,0,[]);
+diff --git a/compiler/x86_64/cpuelf.pas b/compiler/x86_64/cpuelf.pas
+index dfea338a..2e50cd9b 100644
+--- a/compiler/x86_64/cpuelf.pas
++++ b/compiler/x86_64/cpuelf.pas
+@@ -186,6 +186,8 @@     TRelocProp=record
+             InternalError(2019091701);
+         RELOC_TLSGD:
+           result:=R_X86_64_TLSGD;
++        RELOC_TLSLD:
++          result:=R_X86_64_TLSLD;
+         RELOC_DTPOFF:
+           if objrel.size=8 then
+             result:=R_X86_64_DTPOFF64
+diff --git a/compiler/x86_64/cpupi.pas b/compiler/x86_64/cpupi.pas
+index 9c08b6f6..fb7f90e2 100644
+--- a/compiler/x86_64/cpupi.pas
++++ b/compiler/x86_64/cpupi.pas
+@@ -43,6 +43,7 @@        tcpuprocinfo = class(tpsabiehprocinfo)
+          procedure set_first_temp_offset;override;
+          procedure generate_parameter_info;override;
+          function calc_stackframe_size:longint;override;
++         procedure finish_tree;override;
+          procedure add_finally_scope(startlabel,endlabel,handler:TAsmSymbol;implicit:Boolean);
+          procedure add_except_scope(trylabel,exceptlabel,endlabel,filter:TAsmSymbol);
+          procedure dump_scopes(list:TAsmList);
+@@ -61,6 +62,7 @@ implementation
+       symtable,
+       aasmtai,
+       tgobj,
++      tlsbase,
+       fmodule;
+ 
+     const
+@@ -110,6 +112,14 @@ implementation
+           result:=Align(tg.direction*tg.lasttemp+maxpushedparasize,8);
+       end;
+ 
++
++    procedure tcpuprocinfo.finish_tree;
++      begin
++        inherited finish_tree;
++        place_tls_base(code);
++      end;
++
++
+     procedure tcpuprocinfo.add_finally_scope(startlabel,endlabel,handler:TAsmSymbol;implicit:Boolean);
+       begin
+         unwindflags:=unwindflags or 2;
+diff --git a/compiler/x86_64/tlsbase.pas b/compiler/x86_64/tlsbase.pas
+new file mode 100644
+index 00000000..e24a59a4
+--- /dev/null
++++ b/compiler/x86_64/tlsbase.pas
+@@ -0,0 +1,391 @@
++{
++    Copyright (c) 2026 by Johannes Stein
++
++    One call per routine for the thread variables of a shared library
++
++    This program is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published by
++    the Free Software Foundation; either version 2 of the License, or
++    (at your option) any later version.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++    GNU General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with this program; if not, write to the Free Software
++    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++
++ ****************************************************************************
++}
++{
++  Position independent code finds a thread variable through a call of
++  __tls_get_addr. For a variable of the shared library (or program) that the
++  code itself belongs to, the call need not name the variable: it can ask for
++  the start of the module's block, and the variable lies at an offset from
++  it that the linker knows (the "local dynamic" model). That start is the
++  same for the whole routine, so one call is enough for all its variables.
++
++  place_tls_base looks for the innermost list of statements that has all uses
++  of such variables in a routine, never inside a loop, and puts a node before
++  the first of them that loads the start of the block into a register
++  (current_procinfo.tlsoffset), and a node behind the last of them that ends
++  its use. The value never changes, so it does not matter that an exception
++  brings registers back as they were when its try block began.
++
++  A variable outside that range loads the start for itself.
++}
++unit tlsbase;
++
++{$i fpcdefs.inc}
++
++  interface
++
++    uses
++      node,symsym,cgbase,aasmdata;
++
++    { true if the thread variable is found through the start of the module's
++      block }
++    function threadvar_uses_tls_base(gvs: tstaticvarsym): boolean;
++
++    { loads the start of the module's block into a new register; gvs is any
++      variable of the block }
++    function load_tls_base(list: TAsmList; gvs: tstaticvarsym): tregister;
++
++    procedure place_tls_base(code: tnode);
++
++  implementation
++
++    uses
++      globtype,globals,systems,
++      symconst,symtype,symdef,
++      aasmbase,aasmcpu,
++      cpubase,
++      cgutils,cgobj,
++      nutils,nbas,nld,nflw,nset,ncal,
++      procinfo;
++
++    type
++      ttlsbasenode = class(tnothingnode)
++        { nil: the end of the base's use }
++        gvs : tstaticvarsym;
++        constructor create_tls_base(agvs: tstaticvarsym);
++        function dogetcopy: tnode;override;
++        procedure pass_generate_code;override;
++      end;
++      ttlsbasenodeclass = class of ttlsbasenode;
++
++      ttlsuses = record
++        { a variable that is used }
++        gvs : tstaticvarsym;
++        count : longint;
++        { a jump can lead backwards }
++        jumps,
++        inloop : boolean;
++      end;
++      ptlsuses = ^ttlsuses;
++
++    const
++      { as for the other nodes; tnode has a method that no node has }
++      ctlsbasenode : ttlsbasenodeclass = ttlsbasenode;
++
++
++    function threadvar_uses_tls_base(gvs: tstaticvarsym): boolean;
++      begin
++        result:=
++          (target_info.system=system_x86_64_linux) and
++          (tf_section_threadvars in target_info.flags) and
++          (current_settings.tlsmodel=tlsm_global_dynamic) and
++          (vo_is_thread_var in gvs.varoptions) and
++          (gvs.varoptions*[vo_is_external,vo_is_weak_external,vo_is_dll_var]=[]);
++      end;
++
++
++    function load_tls_base(list: TAsmList; gvs: tstaticvarsym): tregister;
++      var
++        href: treference;
++      begin
++        { the linker looks for exactly these two instructions when it turns
++          them into a load from %fs:0 for a program }
++        reference_reset_symbol(href,current_asmdata.RefAsmSymbol(gvs.mangledname,AT_TLS),0,1,[]);
++        href.base:=NR_RIP;
++        href.refaddr:=addr_tlsld;
++        cg.getcpuregister(list,NR_RDI);
++        list.concat(taicpu.op_ref_reg(A_LEA,S_Q,href,NR_RDI));
++        cg.g_call(list,'__tls_get_addr');
++        cg.ungetcpuregister(list,NR_RDI);
++        cg.ungetcpuregister(list,NR_RAX);
++        result:=cg.getaddressregister(list);
++        cg.a_load_reg_reg(list,OS_ADDR,OS_ADDR,NR_RAX,result);
++      end;
++
++
++{*****************************************************************************
++                              TTLSBASENODE
++*****************************************************************************}
++
++    constructor ttlsbasenode.create_tls_base(agvs: tstaticvarsym);
++      begin
++        inherited create;
++        gvs:=agvs;
++      end;
++
++
++    function ttlsbasenode.dogetcopy: tnode;
++      begin
++        result:=inherited dogetcopy;
++        ttlsbasenode(result).gvs:=gvs;
++      end;
++
++
++    procedure ttlsbasenode.pass_generate_code;
++      begin
++        location_reset(location,LOC_VOID,OS_NO);
++        if assigned(gvs) then
++          current_procinfo.tlsoffset:=load_tls_base(current_asmdata.CurrAsmList,gvs)
++        else
++          begin
++            { a loop needs the register up to its end, not up to the last
++              use in it }
++            cg.a_reg_sync(current_asmdata.CurrAsmList,current_procinfo.tlsoffset);
++            current_procinfo.tlsoffset:=NR_NO;
++          end;
++      end;
++
++
++{*****************************************************************************
++                               Placement
++*****************************************************************************}
++
++    { a branch that ends in a call that never returns, such as raise }
++    function never_returns(n: tnode): boolean;
++      begin
++        n:=GetLastStatement(n);
++        result:=
++          assigned(n) and
++          (n.nodetype=calln) and
++          (cnf_call_never_returns in tcallnode(n).callnodeflags);
++      end;
++
++
++    { finds the labels and jumps of the source. A block of assembler can hold
++      a jump to a label, too }
++    function find_jumps(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          goton:
++            ptlsuses(arg)^.jumps:=true;
++          labeln:
++            { an internal label marks an address, nothing jumps to it }
++            if not(nf_internal in n.flags) then
++              ptlsuses(arg)^.jumps:=true;
++          else
++            ;
++        end;
++        if ptlsuses(arg)^.jumps then
++          result:=fen_norecurse_true;
++      end;
++
++
++    { @count_uses inside count_uses is not its address }
++    function count_uses(var n: tnode; arg: pointer): foreachnoderesult;forward;
++
++    procedure count_uses_in(var n: tnode; arg: pointer);
++      begin
++        foreachnodestatic(n,@count_uses,arg);
++      end;
++
++
++    function count_uses(var n: tnode; arg: pointer): foreachnoderesult;
++
++      procedure count_branch(var branch: tnode);
++        begin
++          { what is only needed on the way to an exception does not make the
++            other ways pay }
++          if assigned(branch) and
++             not never_returns(branch) then
++            count_uses_in(branch,arg);
++        end;
++
++      var
++        i: longint;
++        uses_before: longint;
++        uses_all: ptlsuses absolute arg;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          loadn:
++            if (tloadnode(n).symtableentry.typ=staticvarsym) and
++               threadvar_uses_tls_base(tstaticvarsym(tloadnode(n).symtableentry)) then
++              begin
++                uses_all^.gvs:=tstaticvarsym(tloadnode(n).symtableentry);
++                inc(uses_all^.count);
++              end;
++          ifn:
++            begin
++              count_uses_in(tifnode(n).left,arg);
++              count_branch(tifnode(n).right);
++              count_branch(tifnode(n).t1);
++              result:=fen_norecurse_false;
++            end;
++          casen:
++            begin
++              count_uses_in(tcasenode(n).left,arg);
++              for i:=0 to tcasenode(n).blocks.count-1 do
++                count_branch(pcaseblock(tcasenode(n).blocks[i])^.statement);
++              count_branch(tcasenode(n).elseblock);
++              result:=fen_norecurse_false;
++            end;
++          whilerepeatn,
++          forn:
++            if not uses_all^.inloop then
++              begin
++                uses_before:=uses_all^.count;
++                uses_all^.inloop:=true;
++                count_uses_in(n,arg);
++                uses_all^.inloop:=uses_all^.count>uses_before;
++                result:=fen_norecurse_false;
++              end;
++          else
++            ;
++        end;
++      end;
++
++
++    function get_uses(n: tnode): ttlsuses;
++      begin
++        fillchar(result,sizeof(result),0);
++        if assigned(n) then
++          foreachnodestatic(n,@count_uses,@result);
++      end;
++
++
++    { the uses are all in list, a list of statements }
++    procedure place_in_list(list: tstatementnode; const all: ttlsuses);forward;
++
++
++    { a node for a statement that is made after the passes over the tree }
++    function passed(n: tnode; const fileinfo: tfileposinfo): tnode;
++      begin
++        n.fileinfo:=fileinfo;
++        n.resultdef:=voidtype;
++        n.expectloc:=LOC_VOID;
++        include(n.transientflags,tnf_pass1_done);
++        result:=n;
++      end;
++
++
++    { places the base inside statement n, which has all uses, unless that
++      would put it in a loop or the statement has no list of statements with
++      all of them }
++    function place_in_statement(n: tnode; const all: ttlsuses): boolean;
++
++      function place_in_body(var body: tnode): boolean;
++        begin
++          result:=false;
++          if get_uses(body).count<>all.count then
++            exit;
++          if body.nodetype<>blockn then
++            body:=passed(cblocknode.create(
++              passed(cstatementnode.create(body,nil),body.fileinfo)),body.fileinfo);
++          result:=place_in_statement(body,all);
++        end;
++
++      function place_in_branch(var branch: tnode): boolean;
++        begin
++          { count_uses left these out }
++          result:=
++            assigned(branch) and
++            not never_returns(branch) and
++            place_in_body(branch);
++        end;
++
++      var
++        i: longint;
++      begin
++        result:=false;
++        case n.nodetype of
++          blockn:
++            if assigned(tblocknode(n).left) then
++              begin
++                place_in_list(tstatementnode(tblocknode(n).left),all);
++                result:=true;
++              end;
++          ifn:
++            result:=
++              place_in_branch(tifnode(n).right) or
++              place_in_branch(tifnode(n).t1);
++          casen:
++            begin
++              for i:=0 to tcasenode(n).blocks.count-1 do
++                if place_in_branch(pcaseblock(tcasenode(n).blocks[i])^.statement) then
++                  exit(true);
++              result:=place_in_branch(tcasenode(n).elseblock);
++            end;
++          tryfinallyn:
++            result:=place_in_body(ttryfinallynode(n).left);
++          tryexceptn:
++            result:=place_in_body(ttryexceptnode(n).left);
++          else
++            ;
++        end;
++      end;
++
++
++    procedure place_in_list(list: tstatementnode; const all: ttlsuses);
++
++      var
++        stat,first,last: tstatementnode;
++      begin
++        first:=nil;
++        last:=nil;
++        stat:=list;
++        while assigned(stat) do
++          begin
++            if get_uses(stat.left).count>0 then
++              begin
++                if not assigned(first) then
++                  first:=stat;
++                last:=stat;
++              end;
++            stat:=tstatementnode(stat.right);
++          end;
++        if (first=last) and
++           not all.jumps and
++           place_in_statement(first.left,all) then
++          exit;
++        { behind the last one }
++        last.right:=passed(cstatementnode.create(
++          passed(ctlsbasenode.create_tls_base(nil),last.left.fileinfo),last.right),
++          last.left.fileinfo);
++        { before the first one, which moves to a new statement: first is what
++          the list's start or the statement before it points to }
++        first.right:=passed(cstatementnode.create(first.left,first.right),first.left.fileinfo);
++        first.left:=passed(ctlsbasenode.create_tls_base(all.gvs),first.left.fileinfo);
++      end;
++
++
++    procedure place_tls_base(code: tnode);
++      var
++        all: ttlsuses;
++      begin
++        if (current_settings.optimizerswitches*[cs_opt_level1,cs_opt_size]=[]) or
++           { another routine can jump into this one }
++           (m_non_local_goto in current_settings.modeswitches) or
++           (code.nodetype<>blockn) then
++          exit;
++        all:=get_uses(code);
++        if all.count=0 then
++          exit;
++        foreachnodestatic(code,@find_jumps,@all);
++        if all.jumps then
++          { the outermost list: the source's labels are all in one of its
++            statements }
++          place_in_list(tstatementnode(tblocknode(code).left),all)
++        else if (all.count>1) or all.inloop then
++          place_in_statement(code,all);
++      end;
++
++end.
+diff --git a/tests/test/opt/ttlsbase1.pp b/tests/test/opt/ttlsbase1.pp
+new file mode 100644
+index 00000000..213d6038
+--- /dev/null
++++ b/tests/test/opt/ttlsbase1.pp
+@@ -0,0 +1,43 @@
++{ %CPU=x86_64 }
++{ %TARGET=linux }
++{ %OPT=-O1 -Cg -CVglobal-dynamic }
++{ position independent code finds the thread variables of its own module through one
++  call per routine: the result is the same as with other variables, in several
++  threads at once. The linker turns the calls into loads here. ttlsbase2.pp does the
++  same with -O4 }
++program ttlsbase1;
++
++{$mode objfpc}
++
++uses
++  cthreads, utlsbase1, utlsbase2;
++
++var
++  expected: array[0..20] of longint;
++
++function work(p: pointer): ptrint;
++var
++  i,n: longint;
++begin
++  result:=0;
++  for i:=0 to 3 do
++    for n:=0 to high(expected) do
++      if utlsbase1.run(n)<>expected[n] then
++        inc(result);
++end;
++
++var
++  threads: array[0..3] of tthreadid;
++  i: longint;
++begin
++  for i:=0 to high(expected) do
++    expected[i]:=utlsbase2.run(i);
++  if work(nil)<>0 then
++    halt(1);
++  for i:=0 to high(threads) do
++    threads[i]:=beginthread(@work);
++  for i:=0 to high(threads) do
++    if waitforthreadterminate(threads[i],0)<>0 then
++      halt(2);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/ttlsbase2.pp b/tests/test/opt/ttlsbase2.pp
+new file mode 100644
+index 00000000..31fef804
+--- /dev/null
++++ b/tests/test/opt/ttlsbase2.pp
+@@ -0,0 +1,43 @@
++{ %CPU=x86_64 }
++{ %TARGET=linux }
++{ %OPT=-O4 -Cg -CVglobal-dynamic }
++{ position independent code finds the thread variables of its own module through one
++  call per routine: the result is the same as with other variables, in several
++  threads at once. The linker turns the calls into loads here. ttlsbase1.pp does the
++  same with -O1 }
++program ttlsbase2;
++
++{$mode objfpc}
++
++uses
++  cthreads, utlsbase1, utlsbase2;
++
++var
++  expected: array[0..20] of longint;
++
++function work(p: pointer): ptrint;
++var
++  i,n: longint;
++begin
++  result:=0;
++  for i:=0 to 3 do
++    for n:=0 to high(expected) do
++      if utlsbase1.run(n)<>expected[n] then
++        inc(result);
++end;
++
++var
++  threads: array[0..3] of tthreadid;
++  i: longint;
++begin
++  for i:=0 to high(expected) do
++    expected[i]:=utlsbase2.run(i);
++  if work(nil)<>0 then
++    halt(1);
++  for i:=0 to high(threads) do
++    threads[i]:=beginthread(@work);
++  for i:=0 to high(threads) do
++    if waitforthreadterminate(threads[i],0)<>0 then
++      halt(2);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/utlsbase.inc b/tests/test/opt/utlsbase.inc
+new file mode 100644
+index 00000000..287b3973
+--- /dev/null
++++ b/tests/test/opt/utlsbase.inc
+@@ -0,0 +1,239 @@
++{ The routines of utlsbase1.pp (with thread variables) and utlsbase2.pp (with
++  variables, for the expected result). VarKind is threadvar or var }
++
++type
++  TPart = record
++    Small: ShortInt;
++    Large: Int64;
++    Real: Double;
++    Items: array[0..6] of Word;
++  end;
++  TKind = (KindA, KindB, KindC, KindD, KindE);
++  TKinds = set of TKind;
++
++VarKind
++  A, B, C, D: LongInt;
++  E, F: Int64;
++  G: Byte;
++  H: Double;
++  J: Single;
++  Kinds: TKinds;
++  Part: TPart;
++  Parts: array[0..9] of TPart;
++  Text: string;
++  Texts: array[0..3] of string;
++  List: array of LongInt;
++  Numbers: array[0..4999] of LongInt;
++  Last: QWord;
++
++procedure Add(var Sum: LongInt; Value: Int64); noinline;
++begin
++  Sum := LongInt((Int64(Sum) * 31 + Value) and $3FFFFFFF);
++end;
++
++function Overlay(N: LongInt): LongInt;
++var
++  Low: Word absolute Last;
++begin
++  Last := QWord(N) * $100000001;
++  Inc(Low, 3);
++  Result := LongInt(Last shr 32) + Low;
++end;
++
++{ one use, on a path of its own }
++function Once(N: LongInt): LongInt;
++begin
++  if N > 3 then
++    Exit(A + N);
++  Result := N;
++end;
++
++{ uses only in two branches, one of them raises }
++procedure Refuse(N: LongInt);
++begin
++  if N = 7 then
++    raise Exception.Create(Text + IntToStr(A) + IntToStr(B));
++  if N > 7 then
++    Inc(C, D)
++  else
++    case N of
++      0: Inc(D);
++      1, 2: begin Inc(D, A); Dec(A, 2); end;
++      3: raise EAbort.Create(Texts[1]);
++    else
++      Inc(E, N);
++    end;
++end;
++
++{ loops, inside each other and beside each other }
++function Loops(N: LongInt): LongInt;
++var
++  I, K: LongInt;
++begin
++  Result := 0;
++  for I := 0 to N do
++  begin
++    Numbers[I * 7] := Numbers[I * 7 + 1] + I + A;
++    for K := High(Parts) downto 0 do
++      with Parts[K] do
++      begin
++        Items[K mod 7] := Items[K mod 7] + I;
++        Large := Large + Items[I mod 7] * Int64(I);
++        Real := Real + Small * 0.5;
++        Add(Result, Large);
++      end;
++  end;
++  A := A and 63;
++  B := B and 255;
++  while A < 100 do
++    Inc(A, 7);
++  repeat
++    Dec(B);
++  until B < A;
++end;
++
++{ more values at once than there are registers }
++function Pressure(N1, N2, N3, N4, N5, N6: LongInt): LongInt;
++var
++  I, V1, V2, V3, V4, V5, V6, V7: LongInt;
++begin
++  V1 := N1 + A; V2 := N2 * B; V3 := N3 xor C; V4 := N4 - D; V5 := N5 + G; V6 := N6 * 3; V7 := N1 xor N6;
++  for I := 1 to 20 do
++  begin
++    A := A + V1 - V7; B := B xor V2; C := C + V3 * I; D := D - V4;
++    V1 := V1 + V5; V2 := V2 + V6; V3 := V3 xor V1; V4 := V4 + V2; V5 := V5 + I; V6 := V6 - V3; V7 := V7 + Numbers[I];
++    Numbers[I] := V1 + V2 + V3 + V4 + V5 + V6 + V7 + N1 + N2 + N3 + N4 + N5 + N6;
++  end;
++  Result := V1 xor V2 xor V3 xor V4 xor V5 xor V6 xor V7;
++end;
++
++{ exceptions that leave some of the blocks early, and Exit through a finally block }
++function Blocks(N: LongInt): LongInt;
++var
++  I: LongInt;
++begin
++  Result := N;
++  for I := 0 to N do
++    try
++      try
++        Text := Text + Chr(Ord('a') + I);
++        Refuse(I);
++        Texts[I and 3] := Text;
++        if (I > 8) and (B < 0) then
++          Exit;
++      finally
++        Inc(B, Length(Text));
++        Text := Copy(Text, Length(Text) - 5, 6);
++      end;
++      Inc(E, B);
++    except
++      on X: EAbort do
++        Add(Result, Length(X.Message) + A);
++      on X: Exception do
++      begin
++        Add(Result, Length(X.Message) + E);
++        Inc(F, Result);
++      end;
++    end;
++end;
++
++{ a nested routine, and a jump back }
++function Jumps(N: LongInt): LongInt;
++label
++  Again;
++
++  procedure Inner(M: LongInt);
++  begin
++    Inc(A, M);
++    Inc(N, A and 1);
++    if M > 0 then
++      Inner(M - 1);
++    Dec(B);
++  end;
++
++begin
++  Result := 0;
++Again:
++  Inc(Result, B and 15);
++  Inner(2);
++  Dec(N, 2);
++  if N > 0 then
++    goto Again;
++  Add(Result, A);
++end;
++
++{ floating point and sets }
++function Reals(N: LongInt): LongInt;
++var
++  I: LongInt;
++begin
++  H := N; J := 0.5;
++  Kinds := [KindB];
++  for I := 1 to N do
++  begin
++    H := H * 1.25 + J;
++    J := J + H * 0.125;
++    if I and 1 = 0 then
++      Include(Kinds, TKind(I mod 5))
++    else
++      Exclude(Kinds, KindC);
++    if TKind(I mod 5) in Kinds then
++      Inc(G);
++  end;
++  Result := Trunc(H) + Trunc(J) + LongInt(Kinds);
++end;
++
++function Lists(N: LongInt): LongInt;
++var
++  I: LongInt;
++begin
++  SetLength(List, N);
++  for I := 0 to High(List) do
++    List[I] := I * 3 + LongInt(E and 7);
++  Result := Length(List);
++  for I in List do
++    Add(Result, I);
++  Part := Parts[N mod 10];
++  Inc(Part.Large);
++  Parts[(N + 1) mod 10] := Part;
++end;
++
++procedure Reset;
++var
++  I: LongInt;
++begin
++  A := 1; B := 2; C := 3; D := 4; E := 5; F := 6; G := 7; H := 8; J := 9; Kinds := []; Last := 0;
++  FillChar(Parts, SizeOf(Parts), 1);
++  for I := 0 to High(Parts) do
++    Parts[I].Real := I;
++  FillChar(Numbers, SizeOf(Numbers), 0);
++  Part := Parts[0];
++  Text := 'text';
++  for I := 0 to High(Texts) do
++    Texts[I] := Text;
++  List := nil;
++end;
++
++function Run(N: LongInt): LongInt;
++var
++  I: LongInt;
++begin
++  Reset;
++  Result := N;
++  for I := 0 to N mod 5 + 8 do
++  begin
++    Add(Result, Once(I));
++    Add(Result, Overlay(I));
++    Add(Result, Loops(I));
++    Add(Result, Pressure(I, N, I + 1, N + 1, I + 2, N + 2));
++    Add(Result, Blocks(I + 3));
++    Add(Result, Jumps(I));
++    Add(Result, Reals(I));
++    Add(Result, Lists(I));
++    Add(Result, Int64(A) + B + C + D + E + F + G + Part.Large + PtrInt(@Numbers[100]) - PtrInt(@Numbers[99]));
++  end;
++  Text := '';
++  for I := 0 to High(Texts) do
++    Texts[I] := '';
++  List := nil;
++end;
+diff --git a/tests/test/opt/utlsbase1.pp b/tests/test/opt/utlsbase1.pp
+new file mode 100644
+index 00000000..c87760a1
+--- /dev/null
++++ b/tests/test/opt/utlsbase1.pp
+@@ -0,0 +1,18 @@
++{ Thread variables in every kind of statement }
++unit utlsbase1;
++
++{$mode objfpc}{$h+}{$q-}{$r-}{$goto on}{$macro on}
++
++interface
++
++function Run(N: LongInt): LongInt;
++
++implementation
++
++uses
++  sysutils;
++
++{$define VarKind := threadvar}
++{$i utlsbase.inc}
++
++end.
+diff --git a/tests/test/opt/utlsbase2.pp b/tests/test/opt/utlsbase2.pp
+new file mode 100644
+index 00000000..5124160f
+--- /dev/null
++++ b/tests/test/opt/utlsbase2.pp
+@@ -0,0 +1,18 @@
++{ The same routines with variables that all threads share }
++unit utlsbase2;
++
++{$mode objfpc}{$h+}{$q-}{$r-}{$goto on}{$macro on}
++
++interface
++
++function Run(N: LongInt): LongInt;
++
++implementation
++
++uses
++  sysutils;
++
++{$define VarKind := var}
++{$i utlsbase.inc}
++
++end.

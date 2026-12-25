@@ -287,12 +287,14 @@ Notes:
   The object files must be identical, and a program linked with the host's normal one must run. The row also fails
   where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
   The host row `<host>:library`, on the hosts a build lists in `SMOKE_LIBRARY` (3.3.1: all six, and Win32 on x64),
-  builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's C
-  compiler, `clang` on Windows (`scripts/smoke-library/`). The program loads, calls and unloads the library again and
-  again, from threads of its own too. The row fails when the host's floating-point control registers change, the
-  library's finalization does not run, its thread keys or its memory do not come back, a string that threads share gets
-  a wrong reference count, a thread's first call fails or, on Linux, the library has text relocations (3.3.1's patches
-  0204 to 0218, issues #117 and #118).
+  builds a shared library at `-O2`, at `-O4` with line information and, except on Windows, at `-O1` and on Linux with
+  the GNU assembler, and a C program with the host's C compiler, `clang` on Windows (`scripts/smoke-library/`). The
+  program loads, calls and unloads the library again and again, from threads of its own too. The row fails when the
+  host's floating-point control registers change, the library's finalization does not run, its thread keys or its memory
+  do not come back, a string that threads share gets a wrong reference count, a thread's first call fails, a routine
+  computes something else with thread variables than with other variables or, on Linux, the library has text relocations
+  or (x86_64) calls `__tls_get_addr` more than once for a loop over its thread variables (3.3.1's patches 0204 to 0218
+  and 0221, issues #117 to #119).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
   nil returns nil, and `nestinl` (patch 0004). Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.

@@ -7,6 +7,7 @@
    - has no text relocations (ELF)
    - works in threads that this program starts, whatever they call first, also when several call at once, and gives
      back what it kept for a thread that ended or detached
+   - keeps many thread variables apart and, on x86_64 Linux, does not call the C library for them in a loop
    and prints "library ok". */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
@@ -213,6 +214,8 @@ typedef struct {
   void (*attach)(void);
   void (*detach)(void);
   int (*count)(void);
+  int (*thread_vars)(int value);
+  int (*loop)(int count);
 } library;
 
 static void *symbol(void *handle, const char *name) {
@@ -248,6 +251,8 @@ static library load(void) {
   *(void **)&l.attach = symbol(l.handle, "SmokeAttach");
   *(void **)&l.detach = symbol(l.handle, "SmokeDetach");
   *(void **)&l.count = symbol(l.handle, "SmokeCount");
+  *(void **)&l.thread_vars = symbol(l.handle, "SmokeUseThreadVars");
+  *(void **)&l.loop = symbol(l.handle, "SmokeLoop");
   return l;
 }
 
@@ -436,6 +441,38 @@ static void check_crowd(void) {
   unload(&crowd_library);
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+/* stands in for the C library's own, as the program's symbols come first (it is linked with -rdynamic) */
+static _Thread_local long tls_calls;
+void *__tls_get_addr(void *index) {
+  static void *(*real)(void *);
+  if (!real) *(void **)&real = dlsym(RTLD_NEXT, "__tls_get_addr");
+  tls_calls++;
+  return real(index);
+}
+#endif
+
+static void use_thread_vars(void *data) {
+  library *l = data;
+  for (int i = 0; i < 40; i++)
+    if (l->thread_vars(i) != 1) fail("thread variables: the wrong result for %d", i);
+}
+
+static void check_thread_vars(void) {
+  thread threads[CROWD];
+  library l = load();
+  for (int i = 0; i < CROWD; i++) threads[i] = begin_thread(use_thread_vars, &l);
+  use_thread_vars(&l);
+  for (int i = 0; i < CROWD; i++) end_thread(threads[i]);
+#if defined(__linux__) && defined(__x86_64__)
+  l.loop(1);
+  tls_calls = 0;
+  l.loop(1000);
+  if (tls_calls != 1) fail("a loop over thread variables called __tls_get_addr %ld times", tls_calls);
+#endif
+  unload(&l);
+}
+
 /* a conversion right after detaching, while the memory of the converters that the thread had is in use for something
    else */
 static void convert_after_detaching(library *l) {
@@ -582,6 +619,7 @@ int main(int argc, char **argv) {
   check_standard_error();
   check_crowd();
   check_passing_on();
+  check_thread_vars();
   check_levels();
   check_detached_threads();
   printf("library ok\n");

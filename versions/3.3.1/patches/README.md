@@ -691,6 +691,50 @@ lives from its first use in the finished code. Four checks in the `optvalue` row
 programs with such branches in and around loops, 177 computed something else at `-O2`, `-O3` or `-O4` than at `-O1`
 before. With 0219 one still did, from another defect (issue #128).
 
+## Thread variables of an x86_64 Linux library
+
+0221 (issue #119) makes position independent code on x86_64 Linux ask for its module's thread variables once per
+routine. Before, each access called `__tls_get_addr` for its variable (the global dynamic TLS model). A variable that
+the module defines itself lies at a fixed offset from the start of the module's TLS block. One call can return that
+start, and it serves all such variables of the routine (the local dynamic model).
+
+- **Where the call goes** (`compiler/x86_64/tlsbase.pas`): before the first statement with such a variable, in the
+  innermost list of statements that has all of them, and never in a loop. Uses in a branch that ends in `raise` or
+  another call that does not return do not count, so the usual path does not pay for them. A routine with `goto` calls
+  at its start. One with non-local `goto`, and code built with `-O-` (and without `-Os`), calls for each access. The
+  start of the block does not change while the routine runs, so a `try` block that brings registers back finds the
+  right value.
+- **Not changed:** a program (local exec model, no call), a library built with another TLS model, a variable of
+  another module (an `external` one), and other systems and processors.
+- **Relocations:** the internal assembler writes `R_X86_64_TLSLD` and `R_X86_64_DTPOFF32`; with `-Aas` the compiler
+  writes `@tlsld` and `@dtpoff`. The system's linker links them. No Linux target of this compiler uses the internal
+  linker.
+- **Peephole optimizer:** it now keeps the base register of a reference to a thread variable alive when it moves the
+  reference, and takes such a reference as one that may overlap with a pointer's.
+
+GocciaScript's engine as a shared library, built with `-O4` by the compiler without and with 0221:
+
+| | Without | With |
+| --- | ---: | ---: |
+| `call __tls_get_addr` instructions | 12,834 | 1,969 |
+| Relocations for thread variables | 817 | 1 |
+| Size of the code (bytes) | 7,514,320 | 7,385,968 |
+| Number loop, instructions more than in the program | 30.0 % | 9.5 % |
+| Object loop, instructions more than in the program | 70.8 % | 16.6 % |
+
+The instructions were counted with `valgrind --tool=cachegrind`. The 218 object files of the program have the same code
+with and without 0221.
+
+AArch64 Linux keeps its code. This compiler uses no TLS sections there: each access to a thread variable calls the
+RTL, in a program as in a library. Measured on an arm64 host, a loop over four thread variables took 27 ns per pass at
+`-O2`, and 2 ns with their addresses taken once before the loop. So one call per routine would pay there too, but this
+patch cannot give it: the RTL gives each variable its place when the program starts, so the compiler does not know the
+distance between two of them.
+
+The host smoke row `<host>:library` runs routines with 17 thread variables from eight threads of the C program, and
+compares the results with those of the same routines over other variables. On x86_64 Linux it also counts the calls of
+`__tls_get_addr` in a loop. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more cases.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
