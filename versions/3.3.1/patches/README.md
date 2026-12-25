@@ -672,7 +672,7 @@ program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to
 
 ## Registers in a branch placed out of line
 
-0219 (issue #127) fixes 0107 on x86_64 Linux and macOS at `-O2` and above. 0107 moves a branch that ends in `raise`, or
+0219 (issue #127) fixes 0107 on x86_64 targets other than Windows, at `-O2` and above. 0107 moves a branch that ends in `raise`, or
 in another call that does not return, to the end of the routine. The register allocator takes the live range of a
 register from the first to the last use in the order of code generation, so each use in such a branch has to be
 registered again. 0107 and 0122 missed three cases, and the code then crashed or computed a wrong result:
@@ -686,9 +686,9 @@ registered again. 0107 and 0122 missed three cases, and the code then crashed or
   in front of the branch around it, where the loop's values had no register yet (`tcoldraise5.pp`).
 
 An inner branch now follows the one around it, the marks count as uses, and a register that such a branch uses first
-lives from its first use in the finished code. Four checks in the `optvalue` row cover the three cases. Of 40 random
-programs with such branches in and around loops, many computed something else at `-O2` or above than at `-O1` before.
-With 0219, 399 of 400 computed the same; the last one is another defect (issue #128).
+lives from its first use in the finished code. Four checks in the `optvalue` row cover the three cases. Of 400 random
+programs with such branches in and around loops, 177 computed something else at `-O2`, `-O3` or `-O4` than at `-O1`
+before. With 0219 one still did, from another defect (issue #128).
 
 ## Updating the series
 
