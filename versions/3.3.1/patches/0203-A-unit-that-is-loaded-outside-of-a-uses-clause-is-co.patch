@@ -16,21 +16,25 @@ current module is saved before and restored after, and a unit that needs a
 module that is still being compiled gives a circular unit reference error.
 Issue #42101.
 ---
- compiler/ctask.pas                            | 64 ++++++++++++++-----
- tests/tppu/autounits1/autounits1_ant.pas      | 20 ++++++
- tests/tppu/autounits1/autounits1_ns.cat.pas   | 16 +++++
- tests/tppu/autounits1/autounits1_prg.pas      |  9 +++
+ compiler/ctask.pas                            | 65 ++++++++++---
+ tests/tppu/autounits1/autounits1_ant.pas      | 20 ++++
+ tests/tppu/autounits1/autounits1_ns.cat.pas   | 16 ++++
+ tests/tppu/autounits1/autounits1_prg.pas      |  9 ++
  tests/tppu/autounits1/ppus/.gitignore         |  1 +
- .../tppu/autounits1/src1/autounits1_bird.pas  | 21 ++++++
- .../tppu/autounits1/src2/autounits1_bird.pas  | 21 ++++++
+ .../tppu/autounits1/src1/autounits1_bird.pas  | 21 +++++
+ .../tppu/autounits1/src2/autounits1_bird.pas  | 21 +++++
  tests/tppu/defaultunit1/defaultunit1_prg.pas  |  3 +
- tests/tppu/defaultunit1/heaptrc.pas           |  9 +++
+ tests/tppu/defaultunit1/heaptrc.pas           |  9 ++
  tests/tppu/defaultunit1/ppus/.gitignore       |  1 +
- tests/tppu/tcrecompile.pas                    | 55 ++++++++++++++++
- tests/webtbs/tw42101.pp                       | 19 ++++++
- tests/webtbs/uw42101a.pp                      | 26 ++++++++
- tests/webtbs/uw42101b.pp                      | 19 ++++++
- 14 files changed, 268 insertions(+), 16 deletions(-)
+ tests/tppu/defaultunit2/defaultunit2_ant.pas  |  7 ++
+ tests/tppu/defaultunit2/defaultunit2_prg.pas  |  3 +
+ tests/tppu/defaultunit2/heaptrc.pas           | 13 +++
+ tests/tppu/defaultunit2/ppus/.gitignore       |  1 +
+ tests/tppu/tcrecompile.pas                    | 94 ++++++++++++++++++-
+ tests/webtbs/tw42101.pp                       | 19 ++++
+ tests/webtbs/uw42101a.pp                      | 26 +++++
+ tests/webtbs/uw42101b.pp                      | 19 ++++
+ 18 files changed, 332 insertions(+), 16 deletions(-)
  create mode 100644 tests/tppu/autounits1/autounits1_ant.pas
  create mode 100644 tests/tppu/autounits1/autounits1_ns.cat.pas
  create mode 100644 tests/tppu/autounits1/autounits1_prg.pas
@@ -40,12 +44,16 @@ Issue #42101.
  create mode 100644 tests/tppu/defaultunit1/defaultunit1_prg.pas
  create mode 100644 tests/tppu/defaultunit1/heaptrc.pas
  create mode 100644 tests/tppu/defaultunit1/ppus/.gitignore
+ create mode 100644 tests/tppu/defaultunit2/defaultunit2_ant.pas
+ create mode 100644 tests/tppu/defaultunit2/defaultunit2_prg.pas
+ create mode 100644 tests/tppu/defaultunit2/heaptrc.pas
+ create mode 100644 tests/tppu/defaultunit2/ppus/.gitignore
  create mode 100644 tests/webtbs/tw42101.pp
  create mode 100644 tests/webtbs/uw42101a.pp
  create mode 100644 tests/webtbs/uw42101b.pp
 
 diff --git a/compiler/ctask.pas b/compiler/ctask.pas
-index c059ba9283..7fdfaa2af3 100644
+index c059ba9283..4837442c1a 100644
 --- a/compiler/ctask.pas
 +++ b/compiler/ctask.pas
 @@ -67,7 +67,7 @@   ttask_handler = class
@@ -67,7 +75,7 @@ index c059ba9283..7fdfaa2af3 100644
    public
      constructor create;
      destructor destroy; override;
-@@ -227,8 +230,10 @@ procedure ttask_handler.freetask(t: ttask);
+@@ -227,8 +230,13 @@ procedure ttask_handler.freetask(t: ttask);
  end;
  
  procedure ttask_handler.finishmodule(m: tmodule);
@@ -77,10 +85,13 @@ index c059ba9283..7fdfaa2af3 100644
 +  itself adds, e.g. variants, one given with -Fa or one that a package contains.
 +  The current module uses it at once and cannot wait for processqueue, so what m needs
 +  is compiled here if it has no ppu or an outdated one. }
++
++var
++  caller: tmodule;
  
    function find_cancontinue(root: tmodule): tmodule;
    var
-@@ -241,12 +246,14 @@ procedure ttask_handler.finishmodule(m: tmodule);
+@@ -241,12 +249,14 @@ procedure ttask_handler.finishmodule(m: tmodule);
  
      if root.do_recompile then
        begin
@@ -94,18 +105,15 @@ index c059ba9283..7fdfaa2af3 100644
 +        exit(root);
 +      end;
 +    if root.state in [ms_compile,ms_compiling_wait,ms_compiling_waitintf,ms_compiling_waitimpl,ms_compiling_waitfinish] then
-+      { root is being compiled and waits for the module that needs it here }
-+      Message2(unit_f_circular_unit_reference,root.realmodulename^,current_module.realmodulename^);
++      { root is still being compiled, so the caller cannot use it yet }
++      Message2(unit_f_circular_unit_reference,root.realmodulename^,caller.realmodulename^);
 +    if not (root.state in [ms_registered,ms_load,ms_compiled,ms_processed]) then
        begin
          writeln('ttask_handler.finishmodule ',root.modulename^,' ',root.statestr);
          Internalerror(2026030401);
-@@ -304,11 +311,13 @@ procedure ttask_handler.finishmodule(m: tmodule);
-   end;
- 
+@@ -306,9 +316,11 @@ procedure ttask_handler.finishmodule(m: tmodule);
  var
--  next: tmodule;
-+  next, caller: tmodule;
+   next: tmodule;
    state: tglobalstate;
 +  old_namespacelist, old_premodule_namespacelist: TCmdStrList;
  begin
@@ -115,7 +123,7 @@ index c059ba9283..7fdfaa2af3 100644
    state:=nil;
    repeat
      tmodule.increase_cycle_stamp;
-@@ -316,6 +325,21 @@ procedure ttask_handler.finishmodule(m: tmodule);
+@@ -316,6 +328,21 @@ procedure ttask_handler.finishmodule(m: tmodule);
      if next=nil then break;
      if state=nil then
        state:=tglobalstate.create(true);
@@ -137,7 +145,7 @@ index c059ba9283..7fdfaa2af3 100644
      {$IF defined(DEBUG_CTASK) or defined(Debug_FreeParseMem)}Writeln('CTASK-finish: continuing ',next.ToString,' state=',next.statestr,' total-units=',loaded_units.Count,' tasks=',taskcount);{$ENDIF}
      continue_module(next);
    until false;
-@@ -1058,7 +1082,7 @@ function ttask_handler.recompile_module(m: tmodule): ttask;
+@@ -1058,7 +1085,7 @@ function ttask_handler.recompile_module(m: tmodule): ttask;
    tglobalstate.clear_state;
  end;
  
@@ -146,7 +154,7 @@ index c059ba9283..7fdfaa2af3 100644
  var
    {$IFDEF DEBUG_PPU_CYCLES}
    grp_cnt: integer;
-@@ -1155,7 +1179,7 @@ procedure ttask_handler.update_circular_unit_groups;
+@@ -1155,7 +1182,7 @@ procedure ttask_handler.update_circular_unit_groups;
  begin
    cnt:=0;
    tmodule.increase_cycle_stamp;
@@ -155,7 +163,7 @@ index c059ba9283..7fdfaa2af3 100644
    stack:=[];
    SetLength(stack,cnt);
    stackindex:=0;
-@@ -1164,13 +1188,18 @@ procedure ttask_handler.update_circular_unit_groups;
+@@ -1164,13 +1191,18 @@ procedure ttask_handler.update_circular_unit_groups;
    grp_cnt:=0;
    {$ENDIF}
    cur_index:=0;
@@ -175,7 +183,7 @@ index c059ba9283..7fdfaa2af3 100644
  
  var
    firstwaiting, m, scc_root, best: tmodule;
-@@ -1194,21 +1223,24 @@ procedure ttask_handler.processqueue;
+@@ -1194,21 +1226,24 @@ procedure ttask_handler.processqueue;
        recompile_pending(scc_root);
  
      { compute circular unit groups aka scc (strongly connected components) }
@@ -359,53 +367,127 @@ index 0000000000..e698116392
 +++ b/tests/tppu/defaultunit1/ppus/.gitignore
 @@ -0,0 +1 @@
 +defaultunit1_prg
+diff --git a/tests/tppu/defaultunit2/defaultunit2_ant.pas b/tests/tppu/defaultunit2/defaultunit2_ant.pas
+new file mode 100644
+index 0000000000..03854de6c1
+--- /dev/null
++++ b/tests/tppu/defaultunit2/defaultunit2_ant.pas
+@@ -0,0 +1,7 @@
++unit defaultunit2_ant;
++
++interface
++
++implementation
++
++end.
+diff --git a/tests/tppu/defaultunit2/defaultunit2_prg.pas b/tests/tppu/defaultunit2/defaultunit2_prg.pas
+new file mode 100644
+index 0000000000..66044d5f75
+--- /dev/null
++++ b/tests/tppu/defaultunit2/defaultunit2_prg.pas
+@@ -0,0 +1,3 @@
++begin
++  writeln('defaultunit2');
++end.
+diff --git a/tests/tppu/defaultunit2/heaptrc.pas b/tests/tppu/defaultunit2/heaptrc.pas
+new file mode 100644
+index 0000000000..92c86df87f
+--- /dev/null
++++ b/tests/tppu/defaultunit2/heaptrc.pas
+@@ -0,0 +1,13 @@
++unit heaptrc;
++
++{ takes the place of the RTL's heaptrc unit, which -gc loads into every unit
++  that does not switch it off }
++{$checkpointer off}
++
++interface
++
++implementation
++
++uses defaultunit2_ant;
++
++end.
+diff --git a/tests/tppu/defaultunit2/ppus/.gitignore b/tests/tppu/defaultunit2/ppus/.gitignore
+new file mode 100644
+index 0000000000..9021da2414
+--- /dev/null
++++ b/tests/tppu/defaultunit2/ppus/.gitignore
+@@ -0,0 +1 @@
++defaultunit2_prg
 diff --git a/tests/tppu/tcrecompile.pas b/tests/tppu/tcrecompile.pas
-index de54115786..8c9e2fe02f 100644
+index de54115786..957fcb1007 100644
 --- a/tests/tppu/tcrecompile.pas
 +++ b/tests/tppu/tcrecompile.pas
-@@ -16,6 +16,7 @@   TTestRecompile = class(TTestCase)
+@@ -14,8 +14,10 @@ interface
+   TTestRecompile = class(TTestCase)
+   private
      FCompiled: TStringList;
++    FExpectedError: string;
      FIncPath: string;
      FMainSrc: string;
 +    FOption: string;
      FOptionUr: boolean;
      FOutDir: string;
      FPP: string;
-@@ -37,6 +38,7 @@   TTestRecompile = class(TTestCase)
+@@ -37,6 +39,8 @@   TTestRecompile = class(TTestCase)
      property OutDir: string read FOutDir write FOutDir;
      property MainSrc: string read FMainSrc write FMainSrc;
      property Compiled: TStringList read FCompiled write FCompiled;
++    property ExpectedError: string read FExpectedError write FExpectedError;
 +    property Option: string read FOption write FOption;
      property OptionUr: boolean read FOptionUr write FOptionUr;
      property Step: string read FStep write FStep;
    public
-@@ -51,6 +53,8 @@   TTestRecompile = class(TTestCase)
+@@ -51,6 +55,9 @@   TTestRecompile = class(TTestCase)
      procedure TestChangeInner1; // prog->ant->bird, change ant, keep bird.ppu
      procedure TestPrgVariant; // loading implicit variant ppu after parsing program
      procedure TestUnitVariant; // loading implicit variant ppu after parsing unit
 +    procedure TestAutoUnits; // -Fa ant,bird, bird.impl->ant, ant.impl->bird, change bird
 +    procedure TestDefaultUnit; // -gh loads heaptrc, which has no ppu
++    procedure TestDefaultUnitCycle; // -gc loads heaptrc, heaptrc.impl->ant, ant loads heaptrc
  
      // cycles
      procedure TestCycle2_ChangeB; // prog->ant->bird, bird.impl->ant, change bird, same crc
-@@ -108,6 +112,7 @@ procedure TTestRecompile.SetUp;
+@@ -108,6 +115,8 @@ procedure TTestRecompile.SetUp;
    IncPath:='';
    OutDir:='';
    MainSrc:='';
++  ExpectedError:='';
 +  Option:='';
    OptionUr:=false;
    Compiled:=TStringList.Create;
  end;
-@@ -192,6 +197,8 @@ procedure TTestRecompile.Compile;
+@@ -168,6 +177,7 @@ procedure TTestRecompile.Compile;
+   Params, Lines: TStringList;
+   i: Integer;
+   Line, Filename: String;
++  Success: Boolean;
+ begin
+   Compiled.Clear;
+   if UnitPath='' then
+@@ -192,8 +202,19 @@ procedure TTestRecompile.Compile;
      Params.Add('-FE'+OutDir);
      if OptionUr then
        Params.Add('-Ur');
 +    if Option>'' then
 +      Params.Add(Option);
      Params.Add(MainSrc);
-     if not RunTool(PP,Params,'',false,true,Lines) then
+-    if not RunTool(PP,Params,'',false,true,Lines) then
++    Success:=RunTool(PP,Params,'',false,ExpectedError='',Lines);
++    if ExpectedError>'' then
++    begin
++      if Success then
++        Fail('compile succeeded, expected "'+ExpectedError+'", Step='+Step);
++      if Pos(ExpectedError,Lines.Text)<1 then
++        Fail('missing "'+ExpectedError+'" in "'+Lines.Text+'", Step='+Step);
++      exit;
++    end;
++    if not Success then
        Fail('compile failed, Step='+Step);
-@@ -437,6 +444,54 @@ procedure TTestRecompile.TestUnitVariant;
+ 
+     for i:=0 to Lines.Count-1 do
+@@ -437,6 +458,77 @@ procedure TTestRecompile.TestUnitVariant;
    CheckCompiled(['unitvariant1.pas']);
  end;
  
@@ -436,8 +518,8 @@ index de54115786..8c9e2fe02f 100644
 +  Step:='Third compile';
 +  UnitPath:=Dir+';'+Dir+PathDelim+'src2';
 +  Compile;
-+  // ant uses bird only in its implementation, and bird's interface did not change
-+  CheckCompiled(['autounits1_prg.pas','autounits1_bird.pas'],['autounits1_ant.pas']);
++  // bird changed same crc, so ant is kept
++  CheckCompiled(['autounits1_prg.pas','autounits1_bird.pas']);
 +end;
 +
 +procedure TTestRecompile.TestDefaultUnit;
@@ -455,6 +537,29 @@ index de54115786..8c9e2fe02f 100644
 +  CleanOutputDir;
 +  Compile;
 +  CheckCompiled(['defaultunit1_prg.pas','heaptrc.pas']);
++end;
++
++procedure TTestRecompile.TestDefaultUnitCycle;
++// -gc loads heaptrc into every unit, heaptrc.impl->ant
++var
++  Dir: String;
++begin
++  Dir:='defaultunit2';
++  UnitPath:=Dir;
++  OutDir:=Dir+PathDelim+'ppus';
++  Option:='-ghc';
++
++  Step:='Program'; // prg loads heaptrc, which is still being compiled when ant loads it
++  MainSrc:=Dir+PathDelim+'defaultunit2_prg.pas';
++  ExpectedError:='Circular unit reference between heaptrc and defaultunit2_ant';
++  CleanOutputDir;
++  Compile;
++
++  Step:='Unit'; // ant loads heaptrc, which needs ant
++  MainSrc:=Dir+PathDelim+'defaultunit2_ant.pas';
++  ExpectedError:='Circular unit reference between heaptrc and defaultunit2_ant';
++  CleanOutputDir;
++  Compile;
 +end;
 +
  procedure TTestRecompile.TestPrgNameClash1;

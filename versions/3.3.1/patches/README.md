@@ -565,8 +565,8 @@ module that waits. A unit that needs a module that is still being compiled gives
 reference. Upstream has the same bug, open as of 25 December 2026:
 [FPC #42101](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42101).
 
-`tests/webtbs/tw42101.pp`, `TestAutoUnits` and `TestDefaultUnit` in `tests/tppu` and the smoke row `<target>:autounit`
-(`SMOKE_AUTOUNIT`) on all six hosts cover it.
+`tests/webtbs/tw42101.pp`, `TestAutoUnits`, `TestDefaultUnit` and `TestDefaultUnitCycle` in `tests/tppu` and the smoke
+row `<target>:autounit` (`SMOKE_AUTOUNIT`) on all six hosts cover it.
 
 ## Updating the series
 
