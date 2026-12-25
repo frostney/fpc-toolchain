@@ -644,17 +644,21 @@ is unloaded.
 
 **Unloading** gives the library's heap back to the system, also what is still allocated in it, if every other thread has
 detached or ended. Otherwise the memory of the library's threads and, on macOS and AArch64 Linux, a thread key stay.
+A host must not use memory that it got from the library after that. On Unix the same happens at the end of the process,
+since a library cannot tell the two apart there: code of the host that runs after the library's end, such as the
+destructor of a static object, must not read such memory either. Windows does tell them apart, and there the heap stays
+until the process is gone.
 
 The host smoke row `<host>:library` (`SMOKE_LIBRARY`, `scripts/smoke-library/`) checks both sections on x86_64 and
 AArch64 Linux, macOS and Windows and on Win32: a C program loads, calls and unloads a library more than 50 times, on
 threads with the default settings and with settings of their own. Threads that the C program starts then call it at
-once, write to the standard error file, come and go, attach and detach, and unload it. The process must not grow.
-`scripts/smoke-hostthread.pas` does the same from the system's own threads in a Pascal program, and checks that the
-program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0207),
-`library/tlibfini1a.pp` and `tlibfini1b.pp` (0208), `units/system/trelro1.pp` (0205) and `trelro2.pp` (0206); in
-`tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). For 0214 to 0218: `webtbs/tw34163.pp`,
-`tbs/tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and in `tests/test`
-`library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
+once, write to the standard error file, come and go, attach and detach, and unload it, also while a thread that detached
+is still running. The process must not grow. `scripts/smoke-hostthread.pas` does the same from the system's own threads
+in a Pascal program, and checks that the program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp`
+to `tlib9c.pp` (0207), `library/tlibfini1a.pp` and `tlibfini1b.pp` (0208), `units/system/trelro1.pp` (0205) and
+`trelro2.pp` (0206); in `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). For 0214 to
+0218: `webtbs/tw34163.pp`, `tbs/tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and
+in `tests/test` `library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
 `scripts/smoke-relro.pas` checks that the method tables of a program stay read-only.
 
 ## Updating the series

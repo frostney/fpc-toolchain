@@ -26,6 +26,8 @@ function SmokeSharedCount: LongInt; cdecl;
 procedure SmokeAllocate(Count: LongInt); cdecl;
 { Leaves Size bytes allocated }
 procedure SmokeLeak(Size: LongInt); cdecl;
+{ Makes a string longer that another thread allocated. Meant as the first call of a thread }
+procedure SmokeGrow; cdecl;
 
 { AttachThread and DetachThread }
 procedure SmokeAttach; cdecl;
@@ -49,7 +51,7 @@ threadvar
 var
   FinalizationCounter: PLongInt;
   Names: TStringList;
-  Shared: string;
+  Shared, Grown: string;
   Slots: array[0..SlotCount - 1] of Pointer;
 
 function IncOwnCalls(Data: Pointer): PtrInt;
@@ -156,6 +158,14 @@ end;
 procedure SmokeLeak(Size: LongInt); cdecl;
 begin
   FillChar(GetMem(Size)^, Size, 1);
+end;
+
+procedure SmokeGrow; cdecl;
+begin
+  if Length(Grown) > 100000 then
+    SetLength(Grown, 3000)
+  else
+    SetLength(Grown, Length(Grown) + 1000);
 end;
 
 procedure SmokeAttach; cdecl;

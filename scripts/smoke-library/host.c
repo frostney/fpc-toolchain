@@ -208,6 +208,7 @@ typedef struct {
   int (*shared_count)(void);
   void (*allocate)(int count);
   void (*leak)(int size);
+  void (*grow)(void);
   void (*attach)(void);
   void (*detach)(void);
   int (*count)(void);
@@ -241,6 +242,7 @@ static library load(void) {
   *(void **)&l.shared_count = symbol(l.handle, "SmokeSharedCount");
   *(void **)&l.allocate = symbol(l.handle, "SmokeAllocate");
   *(void **)&l.leak = symbol(l.handle, "SmokeLeak");
+  *(void **)&l.grow = symbol(l.handle, "SmokeGrow");
   *(void **)&l.attach = symbol(l.handle, "SmokeAttach");
   *(void **)&l.detach = symbol(l.handle, "SmokeDetach");
   *(void **)&l.count = symbol(l.handle, "SmokeCount");
@@ -285,8 +287,15 @@ static void own_settings(void *unused) {
   load_and_unload("the host's own");
 }
 
+/* what a thread starts with while no library is loaded */
+static fp_control thread_fp;
+static void get_thread_fp(void *unused) { (void)unused; thread_fp = get_fp(); }
+
 static void work_in_thread(void *l) {
   fp_control own = own_fp;
+  expect_fp(thread_fp, "starting a thread");
+  work(l);
+  expect_fp(thread_fp, "the first call of a thread");
   set_fp(own);
   work(l);
   expect_fp(own, "calling from another thread");
@@ -296,6 +305,7 @@ static void load_in_thread(void *l) { *(library *)l = load(); }
 
 static void check_keys(void) {
   int keys = free_keys(), now;
+  run_thread(get_thread_fp, NULL);
   for (int i = 0; i < 50; i++) {
     library l;
     if (i & 1) run_thread(load_in_thread, &l); else l = load();
@@ -427,6 +437,32 @@ static void attach_and_detach(void *data) {
   }
 }
 
+static void grow(void *l) { ((library *)l)->grow(); }
+
+static library left;
+static flag leaked, gone;
+static int round_number;
+
+/* leaves memory allocated in the library and stays, but detached */
+static void leak_and_stay(void *unused) {
+  (void)unused;
+  left.leak(1000000);
+  left.detach();
+  set_flag(&leaked);
+  wait_flag(&gone, round_number);
+}
+
+static void unload_under_detached_thread(void) {
+  thread other;
+  round_number++;
+  left = load();
+  other = begin_thread(leak_and_stay, NULL);
+  wait_flag(&leaked, round_number);
+  unload(&left);
+  set_flag(&gone);
+  end_thread(other);
+}
+
 static void check_levels(void) {
   library l = load();
   long level;
@@ -434,6 +470,8 @@ static void check_levels(void) {
   level = memory_level();
   for (int i = 0; i < 500; i++) run_thread(short_life, &l);
   expect_level(level, 4096, "starting 500 threads");
+  for (int i = 0; i < 500; i++) run_thread(grow, &l);
+  expect_level(level, 4096, "growing a string in 500 threads");
   run_thread(attach_and_detach, &l);
   level = memory_level();
   run_thread(attach_and_detach, &l);
@@ -447,6 +485,10 @@ static void check_levels(void) {
     unload(&l);
   }
   expect_level(level, 4096, "loading and unloading 200 times");
+  unload_under_detached_thread();
+  level = memory_level();
+  for (int i = 0; i < 20; i++) unload_under_detached_thread();
+  expect_level(level, 4096, "unloading 20 times under a thread that detached");
 }
 
 /* one thread loads the library and ends, another uses it, a third unloads it while a fourth is still attached */

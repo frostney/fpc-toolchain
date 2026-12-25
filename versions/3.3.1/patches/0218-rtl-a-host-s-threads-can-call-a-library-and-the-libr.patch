@@ -19,31 +19,53 @@ A library is loaded by a program whose threads the RTL did not start.
 - AttachThread and DetachThread do the same on request. A thread that ends
   without DetachThread is detached where the system reports its end.
 - The end of a library gives the heap memory of its finished threads back to the
-  system, whatever is still allocated in it. If another thread is still attached,
-  the memory stays.
+  system, whatever is still allocated in it, large blocks included: a library
+  lists those. If another thread is still attached, the memory stays.
 - A Windows DLL leaves the floating point settings of the host's threads alone,
   like a library on Unix, and gives its own threads the RTL's.
 - Attaching a thread in the middle of its work keeps its exception handlers and
   its I/O result.
 ---
- rtl/inc/heap.inc                    |  60 +++++++++++++-
+ rtl/inc/heap.inc                    | 134 +++++++++++++++++++++++++++-
  rtl/inc/system.inc                  |   8 +-
- rtl/inc/text.inc                    |  60 ++++++++------
- rtl/inc/thread.inc                  |  51 ++++++++----
+ rtl/inc/text.inc                    |  60 ++++++++-----
+ rtl/inc/thread.inc                  |  51 ++++++++---
  rtl/inc/threadh.inc                 |  30 ++++++-
- rtl/unix/cthreads.pp                | 107 ++++++++++++++++++-------
- rtl/unix/cwstring.pp                |  27 ++++---
- rtl/win/systhrd.inc                 |  35 ++++++++-
+ rtl/unix/cthreads.pp                | 107 ++++++++++++++++------
+ rtl/unix/cwstring.pp                |  27 +++---
+ rtl/win/systhrd.inc                 |  35 +++++++-
  rtl/win/syswin.inc                  |   5 +-
- tests/test/units/system/tattach1.pp | 116 ++++++++++++++++++++++++++++
- 10 files changed, 410 insertions(+), 89 deletions(-)
+ tests/test/units/system/tattach1.pp | 116 ++++++++++++++++++++++++
+ 10 files changed, 484 insertions(+), 89 deletions(-)
  create mode 100644 tests/test/units/system/tattach1.pp
 
 diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
-index 22e837a8..c1238521 100644
+index 22e837a8..1e8f233f 100644
 --- a/rtl/inc/heap.inc
 +++ b/rtl/inc/heap.inc
-@@ -558,6 +558,7 @@     FreeVarHugeTail = record
+@@ -490,6 +490,11 @@     FreeVarTail = record
+   {$ifdef HAS_SYSOSFREE}
+     pHugeChunk = ^HugeChunk;
+     HugeChunk = object(OSChunkBase)
++    {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++      prev, next: pHugeChunk; { In gs.libraryHuge. }
++      procedure AddToLibrary;
++      procedure RemoveFromLibrary;
++    {$endif FPC_HAS_FEATURE_DYNLIBS}
+     end;
+   {$else HAS_SYSOSFREE}
+     { Is SysOSFree is unavailable, manage huge chunks like variable chunks but with own specifics. }
+@@ -547,6 +552,9 @@     FreeVarHugeTail = record
+                             Atomic, but can be read unprotected if unreliability is tolerable.
+                             Huge chunks don’t have thread affinity, so are tracked here. Presently, this value is added to all memory statistics.
+                             Not a good idea and makes multithreaded statistics a strange and unreliable mix, but alternatives are even worse. }
++    {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++      libraryHuge: pHugeChunk; { All huge chunks of a library, for DoneLibraryHeap; a program keeps no such list. Protected by gs.lock. }
++    {$endif FPC_HAS_FEATURE_DYNLIBS}
+     {$endif HAS_SYSOSFREE}
+ 
+     {$ifdef FPC_HAS_FEATURE_THREADING}
+@@ -558,6 +566,7 @@     FreeVarHugeTail = record
  
        { Like ThreadState.varFree but over orphaned OS chunks. Protected by gs.lock. }
        varFree: VarFreeMap;
@@ -51,7 +73,7 @@ index 22e837a8..c1238521 100644
      {$if defined(SUPPORT_INIT_HEAP_PROCESS_WIDE) and defined(HAS_SYSOSFREE)}
        threads: pThreadState;
      {$endif SUPPORT_INIT_HEAP_PROCESS_WIDE and HAS_SYSOSFREE}
-@@ -1293,6 +1294,13 @@     FreeVarHugeTail = record
+@@ -1293,6 +1302,13 @@     FreeVarHugeTail = record
        end;
  
      {$ifdef FPC_HAS_FEATURE_THREADING}
@@ -65,7 +87,100 @@ index 22e837a8..c1238521 100644
        { Try reusing an orphaned chunk. }
        fv := gs.varFree.Find(binIndex); { Preliminary search without blocking, assuming varFree.Find doesn’t do anything that can go wrong. }
        if Assigned(fv) then
-@@ -1730,6 +1738,10 @@     FreeVarHugeTail = record
+@@ -1462,6 +1478,11 @@     FreeVarHugeTail = record
+     begin
+       if Assigned(pts^) then { Pretest to avoid acquiring the lock. }
+         exit;
++    {$ifdef FPC_SECTION_THREADVARS}
++      { As in AllocVar: the chunk is this thread's from here on. }
++      if ThreadID = TThreadID(0) then
++        AttachThread;
++    {$endif FPC_SECTION_THREADVARS}
+       EnterCriticalSection(gs.lock);
+       if Assigned(pts^) then
+       begin
+@@ -1604,6 +1625,39 @@     FreeVarHugeTail = record
+     result := SizeUint(delta + InterlockedExchangeAdd(SizeInt(gs.hugeUsed), delta));
+   {$endif}
+   end;
++
++{$ifdef FPC_HAS_FEATURE_DYNLIBS}
++  procedure HeapInc.HugeChunk.AddToLibrary;
++  begin
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    EnterCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++    prev := nil;
++    next := gs.libraryHuge;
++    if Assigned(next) then
++      next^.prev := @self;
++    gs.libraryHuge := @self;
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    LeaveCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++  end;
++
++  procedure HeapInc.HugeChunk.RemoveFromLibrary;
++  begin
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    EnterCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++    if Assigned(prev) then
++      prev^.next := next
++    else
++      gs.libraryHuge := next;
++    if Assigned(next) then
++      next^.prev := prev;
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    LeaveCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++  end;
++{$endif FPC_HAS_FEATURE_DYNLIBS}
+ {$endif HAS_SYSOSFREE}
+ 
+   function HeapInc.ThreadState.AllocHuge(size: SizeUint): pointer;
+@@ -1618,6 +1672,10 @@     FreeVarHugeTail = record
+     if not Assigned(result) then
+       exit(AllocFailed);
+     pHugeChunk(result)^.size := size;
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(result)^.AddToLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     pVarHeader(result + HugeChunkDataOffset)[-1].sizeFlags := 1; { See the comment on CommonHeader. }
+     inc(result, HugeChunkDataOffset);
+     UpdateMaxStats(AddToHugeUsed(size));
+@@ -1635,6 +1693,10 @@     FreeVarHugeTail = record
+     dec(p, HugeChunkDataOffset);
+     result := pHugeChunk(p)^.size;
+     AddToHugeUsed(-SizeInt(result));
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(p)^.RemoveFromLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     SysOSFree(p, result);
+     dec(result, HugeChunkDataOffset);
+   {$else}
+@@ -1656,7 +1718,18 @@     FreeVarHugeTail = record
+     if size = oldSize then
+       exit(p);
+   {$ifdef FPC_SYSTEM_HAS_SYSOSREALLOC}
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(p - HugeChunkDataOffset)^.RemoveFromLibrary; { The chunk can move. }
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     result := SysOSRealloc(p - HugeChunkDataOffset, oldSize, size);
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      if Assigned(result) then
++        pHugeChunk(result)^.AddToLibrary
++      else
++        pHugeChunk(p - HugeChunkDataOffset)^.AddToLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     if Assigned(result) then
+     begin
+       UpdateMaxStats(AddToHugeUsed(SizeInt(size) - SizeInt(oldSize)));
+@@ -1730,6 +1803,10 @@     FreeVarHugeTail = record
  
    function HeapInc.ThreadState.PushOutgoingToFree(p: pointer; size: SizeUint): SizeUint;
    begin
@@ -76,7 +191,7 @@ index 22e837a8..c1238521 100644
      inc(outgoingToFreeBytes, size);
      pFreeChunk(p)^.next := outgoingToFree;
      outgoingToFree := p;
-@@ -1814,10 +1826,19 @@     FreeVarHugeTail = record
+@@ -1814,10 +1891,19 @@     FreeVarHugeTail = record
      next := nil;
  {$endif SUPPORT_INIT_HEAP_PROCESS_WIDE and HAS_SYSOSFREE}
      vOs := varOS;
@@ -99,7 +214,7 @@ index 22e837a8..c1238521 100644
      end;
      varOS := nil;
      gs.varFree.Consume(varFree);
-@@ -1827,6 +1848,13 @@     FreeVarHugeTail = record
+@@ -1827,6 +1913,13 @@     FreeVarHugeTail = record
        LeaveCriticalSection(gs.lock);
  
      ReplaceFreeOS1(nil); { Does not require gs.lock. }
@@ -113,7 +228,7 @@ index 22e837a8..c1238521 100644
    end;
  
    procedure HeapInc.ThreadState.AdoptArena(arena: pFixedArena);
-@@ -1860,6 +1888,14 @@     FreeVarHugeTail = record
+@@ -1860,6 +1953,14 @@     FreeVarHugeTail = record
      vOs := p + pVarHeader(p)[-1].ofsToOs;
      vOs^.threadState := @self;
  
@@ -128,7 +243,7 @@ index 22e837a8..c1238521 100644
      { Add OS chunk to varOS. }
      vOs^.prev := nil;
      osNext := varOS;
-@@ -2616,11 +2652,27 @@ procedure DoneHeapLockUse;
+@@ -2616,11 +2717,36 @@ procedure DoneHeapLockUse;
  end;
  
  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
@@ -139,6 +254,7 @@ index 22e837a8..c1238521 100644
 +{$ifdef HAS_SYSOSFREE}
 +var
 +  vOs, next: HeapInc.pVarOSChunk;
++  huge, nextHuge: HeapInc.pHugeChunk;
 +{$endif HAS_SYSOSFREE}
  begin
    if (errorcode=203) or (errorcode=204) then
@@ -153,12 +269,20 @@ index 22e837a8..c1238521 100644
 +    SysOSFree(vOs, vOs^.size);
 +    vOs := next;
 +  end;
++  huge := HeapInc.gs.libraryHuge;
++  HeapInc.gs.libraryHuge := nil;
++  while Assigned(huge) do
++  begin
++    nextHuge := huge^.next;
++    SysOSFree(huge, huge^.size);
++    huge := nextHuge;
++  end;
 +{$endif HAS_SYSOSFREE}
    DoneHeapLockUse;
  end;
  {$endif FPC_HAS_FEATURE_DYNLIBS}
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index 6f9cb7d3..88a31097 100644
+index 6f9cb7d3..bca519c6 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -1376,9 +1376,11 @@ procedure internal_do_exit; external name 'FPC_DO_EXIT';
@@ -169,8 +293,8 @@ index 6f9cb7d3..88a31097 100644
 -  if assigned(LibraryDoneProc) then
 -    LibraryDoneProc();
 +  { last: nothing may use a thread variable after it. While another thread uses
-+    the library, because the process ends or the host unloads the library under
-+    it, the heap stays }
++    the library, the heap stays. Otherwise it goes, also at the end of the
++    process, which looks the same from here on Unix (Windows says which it is) }
 +  if assigned(LibraryDoneProc) and not LibraryDoneProc() then
 +    exit;
  {$ifdef HAS_DONELIBRARYHEAP}
