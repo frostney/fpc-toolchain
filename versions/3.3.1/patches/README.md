@@ -508,7 +508,8 @@ arm. Most of the rules below are upstream's.
   register as its base, became a `lea` that adds the value from before the shift, so `V := V shl 1; V := V + V`
   tripled `V`. A constant that was added between the shift and a scaled `lea` was not scaled. A `shr` behind a
   conditional jump was merged into one before the jump and always ran. `movslq %a,%b; xorl %b,%b` became `xorl %a,%b`,
-  and nothing had set `%b`.
+  and nothing had set `%b`. The same check in the rule for `and` and `test` is a precaution without a test: the
+  compiler removes `V and V` before, and no source was found that reaches it.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),

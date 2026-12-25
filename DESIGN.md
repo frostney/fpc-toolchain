@@ -272,11 +272,11 @@ Notes:
   0219, issues #87 to #90, #92, #94, #95, #115 and #127).
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
-  0, leaves the errors of known values to run time and adds to a shifted value (patches 0188 to 0200 and 0220,
-  issues #102 to #111 and #128). `relro` checks that
-  a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
-  #117). `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of
-  the operating system can use the RTL after it (patches 0215 and 0218, issue #118).
+  0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an
+  extended value twice (patches 0188 to 0200 and 0220, issues #102 to #111 and #128). `relro` checks that a program
+  cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue #117).
+  `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of the
+  operating system can use the RTL after it (patches 0215 and 0218, issue #118).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
