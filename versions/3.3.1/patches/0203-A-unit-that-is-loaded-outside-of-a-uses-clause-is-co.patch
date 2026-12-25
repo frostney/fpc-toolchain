@@ -12,24 +12,25 @@ error 2026032615.
 
 processqueue's loop works on any module and what it needs now, not only on the
 main module, so finishmodule lets it compile such a unit. The state of the
-current module is saved before and restored after, and a unit that needs the
-current module gives a circular unit reference error. Issue #42101.
+current module is saved before and restored after, and a unit that needs a
+module that is still being compiled gives a circular unit reference error.
+Issue #42101.
 ---
- compiler/ctask.pas                            | 61 ++++++++++++++-----
+ compiler/ctask.pas                            | 64 ++++++++++++++-----
  tests/tppu/autounits1/autounits1_ant.pas      | 20 ++++++
  tests/tppu/autounits1/autounits1_ns.cat.pas   | 16 +++++
  tests/tppu/autounits1/autounits1_prg.pas      |  9 +++
  tests/tppu/autounits1/ppus/.gitignore         |  1 +
- .../tppu/autounits1/src1/autounits1_bird.pas  | 21 +++++++
- .../tppu/autounits1/src2/autounits1_bird.pas  | 21 +++++++
+ .../tppu/autounits1/src1/autounits1_bird.pas  | 21 ++++++
+ .../tppu/autounits1/src2/autounits1_bird.pas  | 21 ++++++
  tests/tppu/defaultunit1/defaultunit1_prg.pas  |  3 +
  tests/tppu/defaultunit1/heaptrc.pas           |  9 +++
  tests/tppu/defaultunit1/ppus/.gitignore       |  1 +
- tests/tppu/tcrecompile.pas                    | 55 +++++++++++++++++
+ tests/tppu/tcrecompile.pas                    | 55 ++++++++++++++++
  tests/webtbs/tw42101.pp                       | 19 ++++++
  tests/webtbs/uw42101a.pp                      | 26 ++++++++
  tests/webtbs/uw42101b.pp                      | 19 ++++++
- 14 files changed, 265 insertions(+), 16 deletions(-)
+ 14 files changed, 268 insertions(+), 16 deletions(-)
  create mode 100644 tests/tppu/autounits1/autounits1_ant.pas
  create mode 100644 tests/tppu/autounits1/autounits1_ns.cat.pas
  create mode 100644 tests/tppu/autounits1/autounits1_prg.pas
@@ -44,7 +45,7 @@ current module gives a circular unit reference error. Issue #42101.
  create mode 100644 tests/webtbs/uw42101b.pp
 
 diff --git a/compiler/ctask.pas b/compiler/ctask.pas
-index c059ba9283..c08210b5b7 100644
+index c059ba9283..7fdfaa2af3 100644
 --- a/compiler/ctask.pas
 +++ b/compiler/ctask.pas
 @@ -67,7 +67,7 @@   ttask_handler = class
@@ -79,7 +80,7 @@ index c059ba9283..c08210b5b7 100644
  
    function find_cancontinue(root: tmodule): tmodule;
    var
-@@ -241,12 +246,11 @@ procedure ttask_handler.finishmodule(m: tmodule);
+@@ -241,12 +246,14 @@ procedure ttask_handler.finishmodule(m: tmodule);
  
      if root.do_recompile then
        begin
@@ -92,11 +93,14 @@ index c059ba9283..c08210b5b7 100644
 -    else if not (root.state in [ms_registered,ms_load,ms_compiled,ms_processed]) then
 +        exit(root);
 +      end;
++    if root.state in [ms_compile,ms_compiling_wait,ms_compiling_waitintf,ms_compiling_waitimpl,ms_compiling_waitfinish] then
++      { root is being compiled and waits for the module that needs it here }
++      Message2(unit_f_circular_unit_reference,root.realmodulename^,current_module.realmodulename^);
 +    if not (root.state in [ms_registered,ms_load,ms_compiled,ms_processed]) then
        begin
          writeln('ttask_handler.finishmodule ',root.modulename^,' ',root.statestr);
          Internalerror(2026030401);
-@@ -304,11 +308,13 @@ procedure ttask_handler.finishmodule(m: tmodule);
+@@ -304,11 +311,13 @@ procedure ttask_handler.finishmodule(m: tmodule);
    end;
  
  var
@@ -111,7 +115,7 @@ index c059ba9283..c08210b5b7 100644
    state:=nil;
    repeat
      tmodule.increase_cycle_stamp;
-@@ -316,6 +322,21 @@ procedure ttask_handler.finishmodule(m: tmodule);
+@@ -316,6 +325,21 @@ procedure ttask_handler.finishmodule(m: tmodule);
      if next=nil then break;
      if state=nil then
        state:=tglobalstate.create(true);
@@ -133,7 +137,7 @@ index c059ba9283..c08210b5b7 100644
      {$IF defined(DEBUG_CTASK) or defined(Debug_FreeParseMem)}Writeln('CTASK-finish: continuing ',next.ToString,' state=',next.statestr,' total-units=',loaded_units.Count,' tasks=',taskcount);{$ENDIF}
      continue_module(next);
    until false;
-@@ -1058,7 +1079,7 @@ function ttask_handler.recompile_module(m: tmodule): ttask;
+@@ -1058,7 +1082,7 @@ function ttask_handler.recompile_module(m: tmodule): ttask;
    tglobalstate.clear_state;
  end;
  
@@ -142,7 +146,7 @@ index c059ba9283..c08210b5b7 100644
  var
    {$IFDEF DEBUG_PPU_CYCLES}
    grp_cnt: integer;
-@@ -1155,7 +1176,7 @@ procedure ttask_handler.update_circular_unit_groups;
+@@ -1155,7 +1179,7 @@ procedure ttask_handler.update_circular_unit_groups;
  begin
    cnt:=0;
    tmodule.increase_cycle_stamp;
@@ -151,7 +155,7 @@ index c059ba9283..c08210b5b7 100644
    stack:=[];
    SetLength(stack,cnt);
    stackindex:=0;
-@@ -1164,13 +1185,18 @@ procedure ttask_handler.update_circular_unit_groups;
+@@ -1164,13 +1188,18 @@ procedure ttask_handler.update_circular_unit_groups;
    grp_cnt:=0;
    {$ENDIF}
    cur_index:=0;
@@ -171,7 +175,7 @@ index c059ba9283..c08210b5b7 100644
  
  var
    firstwaiting, m, scc_root, best: tmodule;
-@@ -1194,21 +1220,24 @@ procedure ttask_handler.processqueue;
+@@ -1194,21 +1223,24 @@ procedure ttask_handler.processqueue;
        recompile_pending(scc_root);
  
      { compute circular unit groups aka scc (strongly connected components) }

@@ -561,9 +561,9 @@ It could only finish a unit that loads from its PPU. One without a PPU, or with 
 with internal error 2026032615. 3.2.4 compiles it.
 
 `finishmodule` hands such a unit to the scheduler now, which compiles it and what it needs and then returns to the
-module that waits. A unit that needs that module gives the error for a circular unit reference. Upstream has the same
-bug, open as of 25 December 2026:
-[freepascal.org/fpc/source#42101](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42101).
+module that waits. A unit that needs a module that is still being compiled gives the error for a circular unit
+reference. Upstream has the same bug, open as of 25 December 2026:
+[FPC #42101](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42101).
 
 `tests/webtbs/tw42101.pp`, `TestAutoUnits` and `TestDefaultUnit` in `tests/tppu` and the smoke row `<target>:autounit`
 (`SMOKE_AUTOUNIT`) on all six hosts cover it.
