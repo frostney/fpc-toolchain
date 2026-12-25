@@ -6,8 +6,9 @@ Subject: [PATCH 226/226] compiler: -Cp takes every processor name it lists,
 
 -Cp looked for the first "+" or "-" to find where the name ends, so ARMV8-A,
 ARMV8.1-A and every other name with a "-" was refused, apart from a few for x86-64
-that were special cases. The first feature was always added, also after a "-", and on
-x86-64 the features after one of the special names were cut at the wrong place.
+that were special cases. Each feature was added or taken away by the sign after it, not
+the one before it, and the last one was always added. On x86-64 the features after one
+of the special names were cut at the wrong place.
 
 The name is now the longest one that ends where the option does or before a "+" or
 "-". On AArch64 the assembler is also told about LSE when a processor older than

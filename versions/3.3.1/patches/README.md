@@ -631,13 +631,17 @@ variables, and Windows could not walk the stack for an exception. The code for o
 
 0225 (issue #133) changes `compiler/aarch64/cpupara.pas`. A `safecall` function returns an `HRESULT`, and its result is
 its last parameter, by reference. The compiler passed that address in `x8`, where AArch64 passes the address of a
-structure that a function returns, so a COM caller in another language and a Pascal routine did not agree. Where
-`safecall` has no `HRESULT`, as on macOS, nothing changes. Test: `tests/test/tsafecall5.pp`.
+structure that a function returns, so a COM caller in another language and a Pascal routine did not agree. This holds for
+Linux, Windows, Android and FreeBSD on AArch64. Units compiled before this change that define or call such functions
+must be compiled again, and the compiler does not notice when they are not. Where `safecall` has no `HRESULT`, as on
+macOS, nothing changes. Test: `tests/test/tsafecall5.pp`.
 
 0226 (issue #134) changes `compiler/options.pas`. `-Cp` cut the name of a processor at the first `-`, so it refused
-`ARMV8-A` to `ARMV8.9-A` and combinations such as `x86-64-v3-bmi2`. The first feature was always added, also after a `-`.
-The name is now the longest one in the compiler's list that ends before a `+`, a `-` or the end. The patch also tells the
-AArch64 assembler about LSE when the option adds it. Tests: `tests/test/tcpname1.pp` to `tcpname4.pp`.
+`ARMV8-A` to `ARMV8.9-A` and combinations such as `x86-64-v3-bmi2`. Each feature was added or taken away by the sign
+after it instead of the one before it, and the last one was always added: `-Cparmv8+aes-lse` took AES away and added
+LSE. The name is now the longest one in the compiler's list that ends before a `+`, a `-` or the end, so `-CpISAA+` is
+the m68k processor `ISAA+` and no longer `ISAA`. The patch also tells the AArch64 assembler about LSE when the option
+adds it. Tests: `tests/test/tcpname1.pp` to `tcpname4.pp`.
 
 The smoke rows `<target>:a64calls` (`SMOKE_A64CALLS`), on aarch64 Linux and Windows, and `<target>:cpuname`
 (`SMOKE_CPUNAME`), on macOS too, check the three. A smoke run on Linux builds the Windows programs without running them;
