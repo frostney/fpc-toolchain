@@ -628,16 +628,18 @@ other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered L
 with a `dmb ish` before the compare-exchange, which orders nothing before it when it finds another value. ARMv6 and
 later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`, and RISC-V
 `fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that has the
-barriers, so they were right. The patch also gives ARMv6K, ARMv6Z and ARMv6T2 the memory barrier procedures, which did
-nothing there, makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old value on
-RISC-V CPUs without atomic instructions. On x86 nothing changes.
+barriers, so they were right. The patch also gives ARMv6K, ARMv6Z, ARMv6T2 and Thumb-2 code the memory barrier
+procedures, which did nothing there, makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return
+the old value on RISC-V CPUs without atomic instructions. On x86 nothing changes.
 
 The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32. Two threads
 then hand over about one million values, with each of the functions in turn, and set and read flags around them. On
-Apple silicon with 3.3.1+19, 86,000 to 290,000 of the values arrived before the data written ahead of them, and 46,000 to
-131,000 times neither thread saw the flag that the other had set before. With the patch neither happens. x86 hosts pass
-this part with and without it. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs return the
-same results under QEMU, which does not show the order.
+Apple silicon with 3.3.1+19, in 20 runs, 72,000 to 203,000 of the values arrived before the data written ahead of them,
+and 80,000 to 183,000 times neither thread saw the flag that the other had set before. With the patch neither happened
+in 20 runs. x86 hosts pass this part with and without it. Apple silicon does not show the loss of only one of the two
+barriers, such as the `dmb ish` before `casal` or the one after `stlxr`; those follow from the Arm architecture's rules
+and were checked in the generated code. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs
+return the same results under QEMU, which does not show the order.
 
 ## Updating the series
 

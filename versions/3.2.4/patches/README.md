@@ -69,8 +69,8 @@ with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and 
 barriers, as they are on x86 and MIPS; it is 3.3.1's patch 0223 without LSE and RISC-V, which 3.2.4 does not have.
 aarch64 now uses `stlxr` and `dmb ish`, ARMv6 and later `dmb` or its older form on both sides of the `ldrex`/`strex`
 loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers. On Apple silicon
-two threads handed over about one million values, with each of the functions in turn: with 3.2.4-rc2+4, 90 to 235 of them
-arrived before the data written ahead of them, and with the patch none. It is carried although no project of ours has
+two threads handed over about one million values, with each of the functions in turn, in 20 runs: with 3.2.4-rc2+4, 40 to
+164 of them arrived before the data written ahead of them, and with the patch none. It is carried although no project of ours has
 reported it: the fault shows only sometimes and on code that is right, and programs with threads built with 3.2.4 run on
 Apple silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that program on all five hosts and Win32.
 

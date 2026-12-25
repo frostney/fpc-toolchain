@@ -13,6 +13,7 @@ uses
 const
   Lines = 1024;
   Rounds = 1000;
+  Much = 1 shl 30;
 {$ifdef cpu64}
   Kinds = 12;
 {$else}
@@ -102,18 +103,37 @@ begin
   end;
 end;
 
-{ Whether the other thread has changed Line. 1 finds another value then }
+{ Whether the other thread has changed Line with Change }
 function Changed(Kind: longint; var Line: TLine): boolean;
 begin
-  case Kind mod 6 of
-    0: Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
-    1: Changed := InterlockedCompareExchange(Line.V, 0, 0) <> 0;
 {$ifdef cpu64}
-    2: Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0;
-    3: Changed := InterlockedCompareExchange64(Line.Q, 0, 0) <> 0;
+  if Kind >= 6 then
+    Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0
+  else
 {$endif}
-    else
-      Changed := InterlockedExchange(Line.V, 0) <> 0;
+    Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
+end;
+
+{ One of the atomic functions on Line. Returns whether the other thread has
+  added Much to it }
+function SeesMuch(Kind: longint; var Line: TLine): boolean;
+begin
+  SeesMuch := false;
+  case Kind of
+    0: SeesMuch := InterlockedExchange(Line.V, 0) = Much;
+    1: SeesMuch := InterlockedIncrement(Line.V) > Much div 2;
+    2: SeesMuch := InterlockedDecrement(Line.V) > Much div 2;
+    3: SeesMuch := InterlockedExchangeAdd(Line.V, 1) > Much div 2;
+    4: SeesMuch := InterlockedCompareExchange(Line.V, 1, Much) = Much;
+    5: SeesMuch := InterlockedCompareExchange(Line.V, 0, 0) = Much;
+{$ifdef cpu64}
+    6: SeesMuch := InterlockedExchange64(Line.Q, 0) = Much;
+    7: SeesMuch := InterlockedIncrement64(Line.Q) > Much div 2;
+    8: SeesMuch := InterlockedDecrement64(Line.Q) > Much div 2;
+    9: SeesMuch := InterlockedExchangeAdd64(Line.Q, 1) > Much div 2;
+    10: SeesMuch := InterlockedCompareExchange64(Line.Q, 1, Much) = Much;
+    11: SeesMuch := InterlockedCompareExchange64(Line.Q, 0, 0) = Much;
+{$endif}
   end;
 end;
 
@@ -151,16 +171,23 @@ end;
 
 function Other(Parameter: pointer): ptrint;
 var
-  Round, I, Tries: longint;
+  Round, Kind, I, Tries: longint;
+  Seen: boolean;
 begin
   for Round := 1 to Rounds do
     begin
+      Kind := Round mod Kinds;
       Meet(3 * Round - 2);
       for I := 0 to Lines - 1 do
         begin
           Tries := 0;
-          while not Changed(Round, Flag[I]) do
+          repeat
+            if odd(Round div Kinds) then
+              Seen := SeesMuch(Kind, Flag[I])
+            else
+              Seen := Changed(Kind, Flag[I]);
             WaitABit(Tries);
+          until Seen;
           if Data[I].V <> Round then
             inc(Early);
         end;
@@ -185,15 +212,22 @@ begin
       fillchar(FirstOwn, sizeof(FirstOwn), 0);
       fillchar(SecondOwn, sizeof(SecondOwn), 0);
       { what this thread wrote before an atomic operation is there for the
-        thread that sees the operation's value }
+        thread that sees the operation's value. Each function takes the side of
+        this thread in some rounds, and the other side in others }
       Kind := Round mod Kinds;
-      if Kind mod 6 = 5 then
-        dec(Kind);
       Meet(3 * Round - 2);
       for I := 0 to Lines - 1 do
         begin
           Data[I].V := Round;
-          Change(Kind, Flag[I]);
+          if not odd(Round div Kinds) then
+            { a compare-exchange that fails changes nothing: take the other }
+            Change(Kind - ord(Kind mod 6 = 5), Flag[I])
+{$ifdef cpu64}
+          else if Kind >= 6 then
+            InterlockedExchangeAdd64(Flag[I].Q, Much)
+{$endif}
+          else
+            InterlockedExchangeAdd(Flag[I].V, Much);
         end;
       Meet(3 * Round - 1);
       SetAndLook(Round mod Kinds, Round, First, Second, FirstOwn, FirstSaw);

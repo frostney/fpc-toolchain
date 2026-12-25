@@ -12,18 +12,18 @@ it held before the other thread wrote it. On x86 and MIPS they were barriers.
 - aarch64: stlxr and "dmb ish".
 - arm: a barrier on both sides of each ldrex/strex loop (fullbarr.inc). The kernel's
   helper, which ARMv4 and v5 code calls, has them. ReadBarrier, ReadWriteBarrier and
-  WriteBarrier did nothing on ARMv6K, v6Z and v6T2.
+  WriteBarrier did nothing on ARMv6K, v6Z and v6T2 and in Thumb-2 code.
 - powerpc, powerpc64: sync on both sides. ReadWriteBarrier was "isync", which orders no
   stores; the barriers are sync and lwsync now.
 ---
- rtl/aarch64/aarch64.inc     |  49 ++++++---
- rtl/arm/arm.inc             |  24 +++--
- rtl/arm/fullbarr.inc        |  31 ++++++
- rtl/arm/thumb2.inc          |  10 ++
- rtl/powerpc/powerpc.inc     |  34 +++++-
- rtl/powerpc64/powerpc64.inc |  46 ++++++--
- tests/test/tatomicmt2.pp    | 209 ++++++++++++++++++++++++++++++++++++
- 7 files changed, 371 insertions(+), 32 deletions(-)
+ rtl/aarch64/aarch64.inc     |  49 +++++---
+ rtl/arm/arm.inc             |  24 +++-
+ rtl/arm/fullbarr.inc        |  31 +++++
+ rtl/arm/thumb2.inc          |  31 +++++
+ rtl/powerpc/powerpc.inc     |  34 ++++-
+ rtl/powerpc64/powerpc64.inc |  46 ++++++-
+ tests/test/tatomicmt2.pp    | 243 ++++++++++++++++++++++++++++++++++++
+ 7 files changed, 426 insertions(+), 32 deletions(-)
  create mode 100644 rtl/arm/fullbarr.inc
  create mode 100644 tests/test/tatomicmt2.pp
 
@@ -369,7 +369,7 @@ index 00000000..9c8d4c28
 +{$endif CPUARM_HAS_DMB}
 +{$endif CPUTHUMB2}
 diff --git a/rtl/arm/thumb2.inc b/rtl/arm/thumb2.inc
-index 248744d8..5eaa14cb 100644
+index 248744d8..407dbc44 100644
 --- a/rtl/arm/thumb2.inc
 +++ b/rtl/arm/thumb2.inc
 @@ -503,12 +503,14 @@ function fpc_Pchar_length(p:Pchar):sizeint;assembler;nostackframe;[public,alias:
@@ -437,7 +437,7 @@ index 248744d8..5eaa14cb 100644
  .Lloop:
    ldrex ip, [r0]
    cmp ip, r2
-@@ -560,6 +569,7 @@ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comp
+@@ -560,10 +569,32 @@ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comp
    movne r3, #0
    cmp r3, #0
    bne .Lloop
@@ -445,6 +445,31 @@ index 248744d8..5eaa14cb 100644
  
    mov r0, ip
  end;
+ 
++{$define FPC_SYSTEM_HAS_MEM_BARRIER}
++procedure ReadBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
++procedure ReadDependencyBarrier;
++begin
++  { reads imply barrier on earlier reads depended on }
++end;
++
++procedure ReadWriteBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
++procedure WriteBarrier; assembler; nostackframe;
++asm
++{$i fullbarr.inc}
++end;
++
+ {$define FPC_SYSTEM_HAS_DECLOCKED_LONGINT}
+ function declocked(var l: longint) : boolean; inline;
+ begin
 diff --git a/rtl/powerpc/powerpc.inc b/rtl/powerpc/powerpc.inc
 index da60831a..311ec370 100644
 --- a/rtl/powerpc/powerpc.inc
@@ -842,10 +867,10 @@ index dbbfa18a..8ed32a0b 100644
  
 diff --git a/tests/test/tatomicmt2.pp b/tests/test/tatomicmt2.pp
 new file mode 100644
-index 00000000..90f6bbef
+index 00000000..afd62d5d
 --- /dev/null
 +++ b/tests/test/tatomicmt2.pp
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,243 @@
 +{ %skiptarget=$nothread }
 +{ the atomic functions return the old or the new value and are full memory
 +  barriers for two threads that hand data over with them }
@@ -857,6 +882,7 @@ index 00000000..90f6bbef
 +const
 +  Lines = 1024;
 +  Rounds = 1000;
++  Much = 1 shl 30;
 +{$ifdef cpu64}
 +  Kinds = 12;
 +{$else}
@@ -946,18 +972,37 @@ index 00000000..90f6bbef
 +  end;
 +end;
 +
-+{ Whether the other thread has changed Line. 1 finds another value then }
++{ Whether the other thread has changed Line with Change }
 +function Changed(Kind: longint; var Line: TLine): boolean;
 +begin
-+  case Kind mod 6 of
-+    0: Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
-+    1: Changed := InterlockedCompareExchange(Line.V, 0, 0) <> 0;
 +{$ifdef cpu64}
-+    2: Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0;
-+    3: Changed := InterlockedCompareExchange64(Line.Q, 0, 0) <> 0;
++  if Kind >= 6 then
++    Changed := InterlockedExchangeAdd64(Line.Q, 0) <> 0
++  else
 +{$endif}
-+    else
-+      Changed := InterlockedExchange(Line.V, 0) <> 0;
++    Changed := InterlockedExchangeAdd(Line.V, 0) <> 0;
++end;
++
++{ One of the atomic functions on Line. Returns whether the other thread has
++  added Much to it }
++function SeesMuch(Kind: longint; var Line: TLine): boolean;
++begin
++  SeesMuch := false;
++  case Kind of
++    0: SeesMuch := InterlockedExchange(Line.V, 0) = Much;
++    1: SeesMuch := InterlockedIncrement(Line.V) > Much div 2;
++    2: SeesMuch := InterlockedDecrement(Line.V) > Much div 2;
++    3: SeesMuch := InterlockedExchangeAdd(Line.V, 1) > Much div 2;
++    4: SeesMuch := InterlockedCompareExchange(Line.V, 1, Much) = Much;
++    5: SeesMuch := InterlockedCompareExchange(Line.V, 0, 0) = Much;
++{$ifdef cpu64}
++    6: SeesMuch := InterlockedExchange64(Line.Q, 0) = Much;
++    7: SeesMuch := InterlockedIncrement64(Line.Q) > Much div 2;
++    8: SeesMuch := InterlockedDecrement64(Line.Q) > Much div 2;
++    9: SeesMuch := InterlockedExchangeAdd64(Line.Q, 1) > Much div 2;
++    10: SeesMuch := InterlockedCompareExchange64(Line.Q, 1, Much) = Much;
++    11: SeesMuch := InterlockedCompareExchange64(Line.Q, 0, 0) = Much;
++{$endif}
 +  end;
 +end;
 +
@@ -995,16 +1040,23 @@ index 00000000..90f6bbef
 +
 +function Other(Parameter: pointer): ptrint;
 +var
-+  Round, I, Tries: longint;
++  Round, Kind, I, Tries: longint;
++  Seen: boolean;
 +begin
 +  for Round := 1 to Rounds do
 +    begin
++      Kind := Round mod Kinds;
 +      Meet(3 * Round - 2);
 +      for I := 0 to Lines - 1 do
 +        begin
 +          Tries := 0;
-+          while not Changed(Round, Flag[I]) do
++          repeat
++            if odd(Round div Kinds) then
++              Seen := SeesMuch(Kind, Flag[I])
++            else
++              Seen := Changed(Kind, Flag[I]);
 +            WaitABit(Tries);
++          until Seen;
 +          if Data[I].V <> Round then
 +            inc(Early);
 +        end;
@@ -1029,15 +1081,22 @@ index 00000000..90f6bbef
 +      fillchar(FirstOwn, sizeof(FirstOwn), 0);
 +      fillchar(SecondOwn, sizeof(SecondOwn), 0);
 +      { what this thread wrote before an atomic operation is there for the
-+        thread that sees the operation's value }
++        thread that sees the operation's value. Each function takes the side of
++        this thread in some rounds, and the other side in others }
 +      Kind := Round mod Kinds;
-+      if Kind mod 6 = 5 then
-+        dec(Kind);
 +      Meet(3 * Round - 2);
 +      for I := 0 to Lines - 1 do
 +        begin
 +          Data[I].V := Round;
-+          Change(Kind, Flag[I]);
++          if not odd(Round div Kinds) then
++            { a compare-exchange that fails changes nothing: take the other }
++            Change(Kind - ord(Kind mod 6 = 5), Flag[I])
++{$ifdef cpu64}
++          else if Kind >= 6 then
++            InterlockedExchangeAdd64(Flag[I].Q, Much)
++{$endif}
++          else
++            InterlockedExchangeAdd(Flag[I].V, Much);
 +        end;
 +      Meet(3 * Round - 1);
 +      SetAndLook(Round mod Kinds, Round, First, Second, FirstOwn, FirstSaw);
