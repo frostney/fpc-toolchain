@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Fri, 4 Dec 2026 01:29:31 +1000
+Subject: [PATCH 208/213] Darwin/AArch64: register library finalization with
+ __cxa_atexit
+
+(cherry picked from commit 32a4539458fdf2e8b312e51ce6a635346981659c)
+---
+ rtl/darwin/sysinit.pas           |  31 ++++
+ rtl/inc/system.inc               |  12 ++
+ tests/test/library/tlibfini1a.pp | 116 +++++++++++++++
+ tests/test/library/tlibfini1b.pp | 234 +++++++++++++++++++++++++++++++
+ 4 files changed, 393 insertions(+)
+ create mode 100644 tests/test/library/tlibfini1a.pp
+ create mode 100644 tests/test/library/tlibfini1b.pp
+
+diff --git a/rtl/darwin/sysinit.pas b/rtl/darwin/sysinit.pas
+index e005fed0..d1505a5d 100644
+--- a/rtl/darwin/sysinit.pas
++++ b/rtl/darwin/sysinit.pas
+@@ -20,8 +20,19 @@ implementation
+ 
+ procedure PascalMain; external name '_PASCALMAIN';
+ procedure SysEntry(constref info: TEntryInformation); external name 'FPC_SysEntry';
++{$ifdef CPUAARCH64}
++type
++  TLibExitCallback = procedure(arg: pointer); cdecl;
++
++procedure LibExit; external name 'FPC_LIB_EXIT';
++function cxa_atexit(func: TLibExitCallback; arg, dso: pointer): longint; cdecl; external 'c' name '__cxa_atexit';
++{$endif}
+ 
+ var
++{$ifdef CPUAARCH64}
++  { the Mach-O header of the image this unit is linked into }
++  DsoHandle : record end; external name '___dso_handle';
++{$endif}
+   InitFinalTable : record end; external name 'INITFINAL';
+   ThreadvarTablesTable : record end; external name 'FPC_THREADVARTABLES';
+   {$ifndef FPC_WIDESTRING_EQUAL_UNICODESTRING}
+@@ -68,8 +79,28 @@ procedure FPC_SYSTEMMAIN(argcparam: Longint; argvparam: PPAnsiChar; envpparam: P
+   SysEntry(SysInitEntryInformation);
+ end;
+ 
++{$ifdef CPUAARCH64}
++procedure LibExitCallback(arg: pointer); cdecl;
++begin
++  LibExit;
++end;
++{$endif}
++
+ procedure FPC_LIBMAIN; cdecl; [public];
+ begin
++{$ifdef CPUAARCH64}
++  { the dynamic linker of macOS 27.2.1 ran the __mod_term_func entry of no
++    arm64 image tested, so the library's finalization is also registered with
++    the C library, which, if the registration succeeds, calls it when the
++    library is unloaded or the process ends; registered before the units'
++    initialization, so that, where this registration finalizes the library,
++    the C library calls the exit handlers they register before it (newest
++    first). Where the entry runs as well, or an LLVM code generator registers
++    it through the C library itself (normally the newer registration, which
++    then finalizes first), after a completed pass the later call finds no unit
++    left and does nothing (fpc_lib_exit) }
++  cxa_atexit(@LibExitCallback,nil,@DsoHandle);
++{$endif}
+   SysEntry(SysInitEntryInformation);
+ end;
+ 
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index 56d8f2f6..0a67e234 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -1358,6 +1358,18 @@ procedure internal_do_exit; external name 'FPC_DO_EXIT';
+ 
+ Procedure fpc_lib_exit;[Public,Alias:'FPC_LIB_EXIT'];
+ begin
++{$if defined(darwin) and defined(cpuaarch64) and defined(FPC_HAS_INDIRECT_ENTRY_INFORMATION)}
++  { a library on Darwin/AArch64 calls this from its __cxa_atexit registration
++    (rtl/darwin/sysinit.pas), and also from its __mod_term_func entry where
++    the dynamic linker runs it, or from the registration an LLVM code
++    generator makes of that entry, in any order, also after a halt in the
++    library. It returns at once while the unit table is not set up or its
++    cursor is 0, as after a completed pass, or when the finalizer of the
++    table's first slot (the last one run) did not return }
++  if not assigned(EntryInformation.InitFinalTable) or
++     (PInitFinalTable(EntryInformation.InitFinalTable)^.InitCount=0) then
++    exit;
++{$endif}
+   InternalExit;
+ end;
+ 
+diff --git a/tests/test/library/tlibfini1a.pp b/tests/test/library/tlibfini1a.pp
+new file mode 100644
+index 00000000..92505425
+--- /dev/null
++++ b/tests/test/library/tlibfini1a.pp
+@@ -0,0 +1,116 @@
++{ %target=darwin }
++{ %cpu=aarch64 }
++{ %needlibrary }
++{ %norun }
++{ %neededafter }
++
++{ a library with its own run time library, loaded by the program of
++  tlibfini1b.pp; its finalization counts its runs in the program, once
++  watch was called, and writes a line; its initialization registers a C exit
++  handler for this image, as a C++ library's static object does, which writes
++  a line }
++library tlibfini1a;
++
++{$mode objfpc}
++
++uses
++  baseunix;
++
++const
++  done: array[0..20] of AnsiChar = 'tlibfini1a finalized'#10;
++  handled: array[0..18] of AnsiChar = 'tlibfini1a handler'#10;
++
++type
++  TExitHandler = procedure(arg: pointer); cdecl;
++
++function cxa_atexit(func: TExitHandler; arg, dso: pointer): longint; cdecl; external 'c' name '__cxa_atexit';
++
++var
++  count: plongint;
++  { the Mach-O header of this library }
++  dsohandle: record end; external name '___dso_handle';
++
++procedure exithandler(arg: pointer); cdecl;
++begin
++  fpwrite(1,@handled,sizeof(handled));
++end;
++
++procedure watch(p: plongint); cdecl;
++begin
++  count:=p;
++end;
++
++procedure fail; cdecl;
++begin
++  RunError(201);
++end;
++
++const
++  late: array[0..15] of AnsiChar = 'tlibfini1a late'#10;
++  pending: array[0..18] of AnsiChar = 'tlibfini1a pending'#10;
++  queued: array[0..17] of AnsiChar = 'tlibfini1a queued'#10;
++
++var
++  failedlate: boolean;
++
++procedure lateexit;
++begin
++  fpwrite(1,@late,sizeof(late));
++end;
++
++{ a run-time error; the finalization then assigns an exit procedure, which
++  is pending once the halt's own exit procedures have run }
++procedure faillate; cdecl;
++begin
++  failedlate:=true;
++  RunError(201);
++end;
++
++type
++  ELeaveHalt = class
++  end;
++
++procedure leave;
++begin
++  raise ELeaveHalt.Create;
++end;
++
++{ halts, and leaves the halt from its exit procedure by an exception before
++  any unit is finalized: 1 once that exception is caught; a halt that went on
++  ends the process with 10 }
++function haltleft: longint; cdecl;
++begin
++  haltleft:=0;
++  ExitProc:=@leave;
++  try
++    Halt(10);
++  except
++    on ELeaveHalt do
++      haltleft:=1;
++  end;
++end;
++
++exports
++  watch,
++  fail,
++  faillate,
++  haltleft;
++
++initialization
++  cxa_atexit(@exithandler,nil,@dsohandle);
++finalization
++  if assigned(count) then
++    inc(count^);
++  fpwrite(1,@done,sizeof(done));
++  { buffered: as in a program, nothing flushes Output after the finalization;
++    the "queued" line, written directly, says the line is in the buffer }
++  writeln('tlibfini1a buffered');
++  if TextRec(Output).BufPos>0 then
++    fpwrite(1,@queued,sizeof(queued));
++  if failedlate then
++    begin
++      ExitProc:=@lateexit;
++      if ExitProc=CodePointer(@lateexit) then
++        fpwrite(1,@pending,sizeof(pending));
++    end;
++end.
+diff --git a/tests/test/library/tlibfini1b.pp b/tests/test/library/tlibfini1b.pp
+new file mode 100644
+index 00000000..87f855fc
+--- /dev/null
++++ b/tests/test/library/tlibfini1b.pp
+@@ -0,0 +1,234 @@
++{ %target=darwin }
++{ %cpu=aarch64 }
++{ %needlibrary }
++{ %result=42 }
++
++{ A library's finalization runs once: when the program unloads the library,
++  also after a halt in the library that an exception left before any unit was
++  finalized; when the program ends with the library still loaded, where the
++  C exit handler the library's initialization registered also runs once;
++  when a run-time error in the library ends the process, which reports the
++  error once and, as in a program, does not write the line the finalization
++  left in Output's buffer; and when the finalization of such a run assigns an
++  exit procedure, which, as in a program, is not run. The last three run this
++  program again with an argument, each in a process of its own whose exit code
++  and output are checked; only the lines after the child says it loaded the
++  library count. The program ends with 42 once every check passed. }
++program tlibfini1b;
++
++{$mode objfpc}{$h+}
++
++uses
++  dynlibs, sysutils, baseunix, unix;
++
++const
++  libname = 'libtlibfini1a.dylib';
++  loadedline = 'tlibfini1b loaded';
++  doneline = 'tlibfini1a finalized';
++  handlerline = 'tlibfini1a handler';
++  pendingline = 'tlibfini1a pending';
++  lateline = 'tlibfini1a late';
++  bufferedline = 'tlibfini1a buffered';
++  queuedline = 'tlibfini1a queued';
++  errorline = 'Runtime error ';
++  error201line = 'Runtime error 201 at ';
++
++type
++  { what a child wrote after its "loaded" line: the number of each kind of
++    line; errors counts every run-time error report, errors201 those of 201 }
++  TChildLines = record
++    done, errors, errors201, pending, handlers, late, buffered, queued: longint;
++  end;
++
++var
++  h: TLibHandle;
++
++procedure load;
++begin
++  h:=LoadLibrary(ExtractFilePath(ParamStr(0))+libname);
++  if h=NilHandle then
++    begin
++      writeln('the library was not loaded');
++      halt(1);
++    end;
++end;
++
++function proc(const name: string): pointer;
++begin
++  result:=GetProcAddress(h,name);
++  if not assigned(result) then
++    begin
++      writeln(name,' was not found');
++      halt(2);
++    end;
++end;
++
++procedure loaded;
++begin
++  writeln(loadedline);
++  flush(output);
++end;
++
++function quoted(const s: string): string;
++begin
++  result:=''''+StringReplace(s,'''','''\''''',[rfReplaceAll])+'''';
++end;
++
++{ runs this program again with arg; returns its exit code and what it wrote }
++function child(const arg: string; out lines: TChildLines): longint;
++var
++  capture, s: string;
++  status: cint;
++  f: textfile;
++  seen: boolean;
++begin
++  capture:='tlibfini1b.'+IntToStr(GetProcessID)+'.'+arg;
++  status:=fpsystem(quoted(ParamStr(0))+' '+arg+' > '+quoted(capture)+' 2>&1');
++  if wifexited(status) then
++    result:=wexitstatus(status)
++  else
++    result:=-1;
++  lines:=Default(TChildLines);
++  seen:=false;
++  assignfile(f,capture);
++  {$i-}
++  reset(f);
++  {$i+}
++  if ioresult<>0 then
++    begin
++      writeln(arg,': no output was captured');
++      halt(8);
++    end;
++  while not eof(f) do
++    begin
++      readln(f,s);
++      if s=loadedline then
++        seen:=true
++      else if seen then
++        begin
++          if s=doneline then
++            inc(lines.done)
++          else if s=handlerline then
++            inc(lines.handlers)
++          else if s=pendingline then
++            inc(lines.pending)
++          else if s=lateline then
++            inc(lines.late)
++          else if s=bufferedline then
++            inc(lines.buffered)
++          else if s=queuedline then
++            inc(lines.queued)
++          else if copy(s,1,length(errorline))=errorline then
++            begin
++              inc(lines.errors);
++              if copy(s,1,length(error201line))=error201line then
++                inc(lines.errors201);
++            end;
++        end;
++    end;
++  closefile(f);
++  deletefile(capture);
++end;
++
++var
++  watch: procedure(p: plongint); cdecl;
++  fail, faillate: procedure; cdecl;
++  haltleft: function: longint; cdecl;
++  finalized, code: longint;
++  lines: TChildLines;
++begin
++  if ParamStr(1)='keep' then
++    begin
++      load;
++      loaded;
++      exit;
++    end;
++  if ParamStr(1)='fail' then
++    begin
++      load;
++      pointer(fail):=proc('fail');
++      loaded;
++      fail();
++      exit;
++    end;
++  if ParamStr(1)='late' then
++    begin
++      load;
++      pointer(faillate):=proc('faillate');
++      loaded;
++      faillate();
++      exit;
++    end;
++  load;
++  pointer(watch):=proc('watch');
++  finalized:=0;
++  watch(@finalized);
++  if not UnloadLibrary(h) then
++    begin
++      writeln('the library was not unloaded');
++      halt(3);
++    end;
++  if finalized<>1 then
++    begin
++      writeln('unloaded: the library was finalized ',finalized,' times');
++      halt(4);
++    end;
++  load;
++  pointer(watch):=proc('watch');
++  pointer(haltleft):=proc('haltleft');
++  finalized:=0;
++  watch(@finalized);
++  if haltleft()<>1 then
++    begin
++      writeln('interrupted halt: the exit procedure''s exception was not caught');
++      halt(11);
++    end;
++  if finalized<>0 then
++    begin
++      writeln('interrupted halt: the library was finalized ',finalized,' times before it was unloaded');
++      halt(7);
++    end;
++  if not UnloadLibrary(h) then
++    begin
++      writeln('the library was not unloaded after the interrupted halt');
++      halt(13);
++    end;
++  if finalized<>1 then
++    begin
++      writeln('unloaded after an interrupted halt: the library was finalized ',finalized,' times');
++      halt(9);
++    end;
++  code:=child('keep',lines);
++  if (code<>0) or (lines.done<>1) or (lines.errors<>0) then
++    begin
++      writeln('kept to the end: exit code ',code,', finalized ',lines.done,' times, ',lines.errors,' errors');
++      halt(5);
++    end;
++  { counted, not ordered: the handler runs after the finalization where the
++    library's __mod_term_func entry, or a registration of that entry that an
++    LLVM code generator makes after the handler's, is called before it }
++  if lines.handlers<>1 then
++    begin
++      writeln('kept to the end: the C exit handler ran ',lines.handlers,' times');
++      halt(16);
++    end;
++  code:=child('fail',lines);
++  if (code<>201) or (lines.done<>1) or (lines.errors<>1) or (lines.errors201<>1) then
++    begin
++      writeln('run-time error: exit code ',code,', finalized ',lines.done,' times, reported ',lines.errors,' times, ',lines.errors201,' of them as 201');
++      halt(6);
++    end;
++  if (lines.queued<>1) or (lines.buffered<>0) then
++    begin
++      writeln('run-time error: the finalization''s line was in the buffer ',lines.queued,' times and written after it ',lines.buffered,' times');
++      halt(15);
++    end;
++  code:=child('late',lines);
++  if (code<>201) or (lines.done<>1) or (lines.errors<>1) or (lines.errors201<>1) or (lines.pending<>1) or (lines.late<>0) then
++    begin
++      writeln('run-time error, an exit procedure assigned by the finalization: exit code ',code,', finalized ',lines.done,' times, reported ',lines.errors,' times, ',lines.errors201,' of them as 201, the exit procedure pending ',lines.pending,' times, run ',lines.late,' times');
++      halt(17);
++    end;
++  writeln('ok');
++  halt(42);
++end.

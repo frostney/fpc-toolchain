@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 05:12:18 -0400
+Subject: [PATCH 211/213] rtl: a library's end releases the thread variable key
+ and the unloading thread's block
+
+cthreads kept its thread variables behind a pthread key that no one deleted, and
+the thread that unloads a library kept its block of them. A process that loads
+and unloads a library again and again ran out of keys, which are few: 1024 on
+Linux, 512 on macOS. The key goes as the last step of fpc_lib_exit, since the
+clean-up before it still uses thread variables. While another thread has a block
+the key stays: the process may be ending with that thread still in the library.
+
+A failed pthread_key_create left the key at 0, which can be another module's.
+The clean-up key is now used only if it was created, and without a key for thread
+variables the thread manager stops with run-time error 226. Targets that keep
+thread variables in ELF TLS sections do not take that key at all.
+
+A thread that loads a library and ends is now cleaned up like any other, which
+could bring the use count of the heap's lock to 0 and delete the lock while the
+next thread initialized it. A library holds one use of its own until its end.
+---
+ rtl/inc/heap.inc     | 37 +++++++++++++++++++++----
+ rtl/inc/system.inc   | 12 ++++++++
+ rtl/inc/threadh.inc  |  5 ++++
+ rtl/unix/cthreads.pp | 66 ++++++++++++++++++++++++++++++++++++++++----
+ 4 files changed, 109 insertions(+), 11 deletions(-)
+
+diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
+index af157497..22e837a8 100644
+--- a/rtl/inc/heap.inc
++++ b/rtl/inc/heap.inc
+@@ -2582,6 +2582,13 @@ procedure RelocateHeap;
+   if HeapInc.gs.lockUse <> 0 then
+     exit;
+   InitHeapThread; { Initializes the lock and sets lockUse = 1 (or maybe LockInitializedProcessWide). }
++{$ifdef FPC_HAS_FEATURE_DYNLIBS}
++  { The threads of a library come and go with the program that loads it, the one that loaded the library included.
++    One use of the lock is the library's own: without it a thread that ends would delete the lock just as the next
++    one initializes it. Ended by DoneLibraryHeap. }
++  if IsLibrary and (HeapInc.gs.lockUse > 0) then
++    inc(HeapInc.gs.lockUse);
++{$endif FPC_HAS_FEATURE_DYNLIBS}
+ {$ifndef FPC_SECTION_THREADVARS}
+   { threadState pointers still point to main thread's thisTs, but they
+     have a reference to the global main thisTs, fix them to point
+@@ -2595,13 +2602,10 @@ procedure RelocateHeap;
+ {$endif FPC_HAS_FEATURE_THREADING}
+ end;
+ 
+-procedure FinalizeHeap;
+-begin
+-  { Do not try to do anything if the heap manager already reported an error }
+-  if (errorcode=203) or (errorcode=204) then
+-    exit;
+ {$ifdef FPC_HAS_FEATURE_THREADING}
+-  HeapInc.thisTs.Orphan;
++{ Ends one use of the heap's lock, and the lock with its last use. }
++procedure DoneHeapLockUse;
++begin
+   if (HeapInc.gs.lockUse > 0) and ({$ifdef VER3_2} InterlockedDecrement {$else} AtomicDecrement {$endif} (HeapInc.gs.lockUse) = 0) then
+   begin
+   {$ifndef HAS_SYSOSFREE}
+@@ -2609,6 +2613,27 @@ procedure FinalizeHeap;
+   {$endif not HAS_SYSOSFREE}
+     DoneCriticalSection(HeapInc.gs.lock);
+   end;
++end;
++
++{$ifdef FPC_HAS_FEATURE_DYNLIBS}
++{ The end of a library, after its last use of the heap. }
++procedure DoneLibraryHeap;
++begin
++  if (errorcode=203) or (errorcode=204) then
++    exit;
++  DoneHeapLockUse;
++end;
++{$endif FPC_HAS_FEATURE_DYNLIBS}
++{$endif FPC_HAS_FEATURE_THREADING}
++
++procedure FinalizeHeap;
++begin
++  { Do not try to do anything if the heap manager already reported an error }
++  if (errorcode=203) or (errorcode=204) then
++    exit;
++{$ifdef FPC_HAS_FEATURE_THREADING}
++  HeapInc.thisTs.Orphan;
++  DoneHeapLockUse;
+ {$else FPC_HAS_FEATURE_THREADING}
+   HeapInc.thisTs.FreeEmptyArenas;
+   HeapInc.thisTs.ReplaceFreeOS1(nil);
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index 0a67e234..6f9cb7d3 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -1245,6 +1245,10 @@ procedure SetNativeFPUControlWord(const cw: TNativeFPUControlWord); {$if defined
+ {$if defined(FPC_HAS_FEATURE_HEAP) and not defined(HAS_MEMORYMANAGER)}
+ //not needed if independant memory manager
+ Procedure FinalizeHeap;forward;
++{$if defined(FPC_HAS_FEATURE_THREADING) and defined(FPC_HAS_FEATURE_DYNLIBS) and not defined(LEGACYHEAP)}
++{$define HAS_DONELIBRARYHEAP}
++Procedure DoneLibraryHeap;forward;
++{$endif}
+ {$endif FPC_HAS_FEATURE_HEAP and not HAS_MEMORYMANAGER}
+ 
+ {$ifdef FPC_HAS_FEATURE_CONSOLEIO}
+@@ -1371,6 +1375,14 @@ procedure internal_do_exit; external name 'FPC_DO_EXIT';
+     exit;
+ {$endif}
+   InternalExit;
++{$ifdef FPC_HAS_FEATURE_THREADING}
++  { last: nothing may use a thread variable after it }
++  if assigned(LibraryDoneProc) then
++    LibraryDoneProc();
++{$ifdef HAS_DONELIBRARYHEAP}
++  DoneLibraryHeap;
++{$endif HAS_DONELIBRARYHEAP}
++{$endif FPC_HAS_FEATURE_THREADING}
+ end;
+ 
+ 
+diff --git a/rtl/inc/threadh.inc b/rtl/inc/threadh.inc
+index 001eb27b..b913ce75 100644
+--- a/rtl/inc/threadh.inc
++++ b/rtl/inc/threadh.inc
+@@ -126,6 +126,11 @@ procedure InitThreadVars(RelocProc : TRelocateThreadVarHandler);
+ procedure InitThread(stklen:SizeUInt);
+ procedure DoneThread;
+ 
++var
++  { Set by the thread manager of a library at its end: releases what thread
++    variables need. Called when nothing uses them any more }
++  LibraryDoneProc : TProcedure;
++
+ {*****************************************************************************
+                          Multithread Handling
+ *****************************************************************************}
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index 90e262cf..ec851d2b 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -131,8 +131,16 @@       TINTRTLEvent = record
+ 
+ 
+     var
++{$ifndef FPC_SECTION_THREADVARS}
+       TLSKey,
++{$endif FPC_SECTION_THREADVARS}
+       CleanupKey : pthread_key_t;
++      { false if the C library had no key left: 0 can be another module's key }
++      CleanupKeyCreated : boolean;
++{$ifndef FPC_SECTION_THREADVARS}
++      { the number of threads that have a block of thread variables }
++      ThreadvarBlocks : longint;
++{$endif FPC_SECTION_THREADVARS}
+ 
+     procedure CInitThreadvar(var offset : dword;size : dword);
+       begin
+@@ -225,6 +233,7 @@       TINTRTLEvent = record
+         DataIndex:=Pointer(Fpmmap(nil,threadvarblocksize,3,MAP_PRIVATE+MAP_ANONYMOUS,-1,0));
+         FillChar(DataIndex^,threadvarblocksize,0);
+         pthread_setspecific(tlskey,dataindex);
++        InterlockedIncrement(ThreadvarBlocks);
+ {$endif FPC_SECTION_THREADVARS}
+       end;
+ 
+@@ -245,16 +254,21 @@       TINTRTLEvent = record
+             b) accesses to threadvars from DoneThread or anything it
+                calls would allocate new threadvar memory
+         }
++{$ifndef FPC_SECTION_THREADVARS}
+         pthread_setspecific(tlskey,p);
++{$endif FPC_SECTION_THREADVARS}
+         { clean up }
+         DoneThread;
+         { the pthread routine that calls us is supposed to do this, but doesn't
+           at least on Mac OS X 10.6 }
+         pthread_setspecific(CleanupKey,nil);
++{$ifndef FPC_SECTION_THREADVARS}
+         pthread_setspecific(tlskey,nil);
++{$endif FPC_SECTION_THREADVARS}
+       end;
+ 
+ 
++{$ifndef FPC_SECTION_THREADVARS}
+     procedure HookThread;
+       begin
+         { Allocate local thread vars, this must be the first thing,
+@@ -268,7 +282,8 @@       TINTRTLEvent = record
+           CleanupKey is called, we still know its value (the order in which
+           pthread tls data is zeroed by pthreads is undefined, and under some
+           systems the tlskey is cleared first) }
+-        pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++        if CleanupKeyCreated then
++          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
+       end;
+ 
+ 
+@@ -286,12 +301,20 @@       TINTRTLEvent = record
+           end;
+         CRelocateThreadvar:=P+Offset;
+       end;
++{$else FPC_SECTION_THREADVARS}
++    { never called: the compiler does not relocate thread variables in sections }
++    function CRelocateThreadvar(offset : dword) : pointer;
++      begin
++        CRelocateThreadvar:=nil;
++      end;
++{$endif FPC_SECTION_THREADVARS}
+ 
+ 
+     procedure CReleaseThreadVars;
+       begin
+ {$ifndef FPC_SECTION_THREADVARS}
+         Fpmunmap(pointer(pthread_getspecific(tlskey)),threadvarblocksize);
++        InterlockedDecrement(ThreadvarBlocks);
+ {$endif FPC_SECTION_THREADVARS}
+       end;
+ 
+@@ -383,7 +406,10 @@       tthreadinfo = record
+     if (InterLockedExchange(longint(TLSInitialized),ord(true)) = 0) then
+       begin
+         { We're still running in single thread mode, setup the TLS }
+-        pthread_key_create(@TLSKey,nil);
++{$ifndef FPC_SECTION_THREADVARS}
++        if pthread_key_create(@TLSKey,nil)<>0 then
++          RunError(226);
++{$endif FPC_SECTION_THREADVARS}
+         InitThreadVars(@CRelocateThreadvar);
+         { used to clean up threads that we did not create ourselves:
+            a) the default value for a key (and hence also this one) in
+@@ -394,7 +420,12 @@       tthreadinfo = record
+          -> we will set it to 1 if the threadvar relocation routine is
+             called from a thread we did not create, so that we can
+             clean up everything at the end }
+-        pthread_key_create(@CleanupKey,@CthreadCleanup);
++        CleanupKeyCreated:=pthread_key_create(@CleanupKey,@CthreadCleanup)=0;
++{$ifndef FPC_SECTION_THREADVARS}
++        { the thread that loads a library is not one that the RTL started either }
++        if IsLibrary and CleanupKeyCreated then
++          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++{$endif FPC_SECTION_THREADVARS}
+       end
+   end;
+ 
+@@ -403,10 +434,29 @@       tthreadinfo = record
+   Procedure DoneCTLS;
+ 
+   begin
+-    if TLSInitialized then
++    if CleanupKeyCreated then
+       pthread_key_delete(CleanupKey);
++    CleanupKeyCreated:=false;
+   end;
+ 
++
++{$ifndef FPC_SECTION_THREADVARS}
++  { Releases the calling thread's block of thread variables and, if no other
++    thread has one, their key. While one has, the process may be ending with that
++    thread still running in the library, which would then lose its variables }
++  Procedure ReleaseThreadvarKey;
++
++  begin
++    if pthread_getspecific(tlskey)<>nil then
++      begin
++        CReleaseThreadVars;
++        pthread_setspecific(tlskey,nil);
++      end;
++    if ThreadvarBlocks=0 then
++      pthread_key_delete(tlskey);
++  end;
++{$endif FPC_SECTION_THREADVARS}
++
+   function CBeginThread(sa : Pointer;stacksize : PtrUInt;
+                        ThreadFunction : tthreadfunc;p : pointer;
+                        creationFlags : dword; var ThreadId : TThreadId) : TThreadID;
+@@ -1109,7 +1159,13 @@ initialization
+   SetCThreadManager;
+ finalization
+   if IsLibrary then
+-    DoneCTLS;
++    begin
++      DoneCTLS;
++{$ifndef FPC_SECTION_THREADVARS}
++      if TLSInitialized then
++        LibraryDoneProc:=@ReleaseThreadvarKey;
++{$endif FPC_SECTION_THREADVARS}
++    end;
+   // Release the dynamically loaded pthread library.
+   CDoneThreads;
+ end.

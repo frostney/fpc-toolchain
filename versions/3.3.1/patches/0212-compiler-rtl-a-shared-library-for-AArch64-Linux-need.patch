@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 05:20:52 -0400
+Subject: [PATCH 212/213] compiler, rtl: a shared library for AArch64 Linux
+ needs no text relocations
+
+Code for AArch64 Linux is position independent with or without -Cg, so any unit
+can go into a shared library. Its read-only data was in .rodata unless -Cg was
+given, and the addresses in it (method tables, type information) then had to be
+written into read-only pages when the library was loaded. That data is now in
+.data.rel.ro, as it is on x86_64, where all units are built with -Cg.
+
+The linker is asked for PT_GNU_RELRO there too, and the start of a static program
+that uses no C library makes the range read-only, as on x86_64, i386 and ARM.
+---
+ compiler/aggas.pas   |  4 +++-
+ compiler/systems.pas | 10 ++++++++--
+ rtl/linux/system.pp  | 15 +++++++++++++--
+ 3 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/aggas.pas b/compiler/aggas.pas
+index e30b3d84..d4822f6e 100644
+--- a/compiler/aggas.pas
++++ b/compiler/aggas.pas
+@@ -386,7 +386,9 @@ implementation
+           secname:='.rodata';
+ 
+         { Use '.rodata' and '.data.rel.ro' section on systems supporting this section types }
+-        if (target_info.system in systems_support_data_rel_ro) and (cs_create_pic in current_settings.moduleswitches) then
++        if (target_info.system in systems_support_data_rel_ro) and
++           ((cs_create_pic in current_settings.moduleswitches) or
++            (target_info.system in systems_always_position_independent)) then
+           begin
+             case atype of
+               sec_rodata:
+diff --git a/compiler/systems.pas b/compiler/systems.pas
+index afee74d7..52c8cfc4 100644
+--- a/compiler/systems.pas
++++ b/compiler/systems.pas
+@@ -338,6 +338,11 @@     tabiinfo = record
+        { systems that support '.data.rel.ro' sections }
+        systems_support_data_rel_ro = systems_android + systems_linux + systems_bsd;
+ 
++       { systems whose code is position independent whether or not cs_create_pic
++         is set, so any unit can go into a shared library there: their
++         .data.rel.ro section does not depend on that switch }
++       systems_always_position_independent = [system_aarch64_linux];
++
+        { all symbian systems }
+        systems_symbian = [system_i386_symbian,system_arm_symbian];
+ 
+@@ -399,12 +404,13 @@     tabiinfo = record
+          of position independent code in .data.rel.ro, and the Linux linker
+          asks for PT_GNU_RELRO to make it read-only again once relocated: those
+          whose static programs make that range read-only (FPC's own start,
+-         InitTLS in rtl/linux/system.pp, for i386, x86_64 and arm Linux, where
++         InitTLS in rtl/linux/system.pp, for i386, x86_64, arm and aarch64
++         Linux, the last of which has no internal ELF writer, where
+          a static program linked with a C library depends on that library's
+          start; Bionic's start on Android). The gas writer does the same on
+          more systems (aggas.pas), among them the BSDs and 32-bit SPARC Linux,
+          whose static starts leave the range writable }
+-       systems_internal_elf_data_rel_ro = [system_i386_linux,system_x86_64_linux,system_arm_linux] + systems_android;
++       systems_internal_elf_data_rel_ro = [system_i386_linux,system_x86_64_linux,system_arm_linux,system_aarch64_linux] + systems_android;
+ 
+        systems_internal_sysinit = [system_i386_win32,system_x86_64_win64,
+                                    system_i386_linux,system_powerpc64_linux,system_sparc64_linux,system_x86_64_linux,
+diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
+index 6c667bbe..612246c9 100644
+--- a/rtl/linux/system.pp
++++ b/rtl/linux/system.pp
+@@ -182,10 +182,15 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+ end;
+ {$endif CPULOONGARCH64}
+ 
++{$ifdef CPUAARCH64}
++{ no TLS section to set up, only the PT_GNU_RELRO ranges of a static program }
++{$define INITRELRO}
++{$endif CPUAARCH64}
++
+ {$endif not FPC_USE_LIBC}
+ 
+ 
+-{$ifdef INITTLS}
++{$if defined(INITTLS) or defined(INITRELRO)}
+ { This code initialized the TLS segment for single threaded and static programs.
+ 
+   In case of multithreaded and/or dynamically linked programs it is assumed that they
+@@ -301,6 +306,7 @@     tphdr = record
+         inc(phdr);
+         dec(phnum);
+       end;
++{$ifdef INITTLS}
+     if found then
+       begin
+ {$ifdef CPUI386}
+@@ -316,6 +322,7 @@     tphdr = record
+         tls:=Fpmmap(nil,size,3,MAP_PRIVATE+MAP_ANONYMOUS,-1,0);
+         fpset_tls(tls,size);
+       end;
++{$endif INITTLS}
+     { a dynamically linked program's loader makes its PT_GNU_RELRO ranges
+       read-only once it has relocated them. A static program started here
+       gets no relocation applied at run time (this start applies none), so
+@@ -341,7 +348,7 @@     tphdr = record
+           dec(count);
+         end;
+   end;
+-{$endif INITTLS}
++{$endif defined(INITTLS) or defined(INITRELRO)}
+ 
+ {*****************************************************************************
+                        Indirect Entry Point
+@@ -748,6 +755,10 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+ {$if defined(i386) and not defined(FPC_USE_LIBC)}
+   InitSyscallIntf;
+ {$endif}
++{$ifdef INITRELRO}
++  if not IsLibrary then
++    InitTLS;
++{$endif INITRELRO}
+ 
+ {$ifndef FPUNONE}
+ {$if defined(cpupowerpc)}

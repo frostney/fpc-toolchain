@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C3=ABl=20Van=20Canneyt?= <michael@freepascal.org>
+Date: Mon, 19 Oct 2026 08:58:45 +0200
+Subject: [PATCH 210/213] rtl: a library's end deletes the key whose destructor
+ runs its code
+
+Backported from Free Pascal 02fa54b931e7d3a2366251484ff65250caec8874
+("* Fix crash in TLS handling. Fixes issue #36880"). On this base Darwin
+looks the pthread functions up (patch 0161), so pthread_key_delete is
+looked up as well.
+---
+ rtl/aix/pthread.inc       |  1 +
+ rtl/beos/pthread.inc      |  1 +
+ rtl/darwin/pthread.inc    |  2 +
+ rtl/dragonfly/pthread.inc |  1 +
+ rtl/freebsd/pthread.inc   |  1 +
+ rtl/haiku/pthread.inc     |  1 +
+ rtl/netbsd/pthread.inc    |  1 +
+ rtl/openbsd/pthread.inc   |  1 +
+ rtl/solaris/pthread.inc   |  1 +
+ rtl/unix/cthreads.pp      | 11 +++++
+ tests/webtbs/tw36880a.pp  | 27 ++++++++++++
+ tests/webtbs/tw36880b.pp  | 86 +++++++++++++++++++++++++++++++++++++++
+ 12 files changed, 134 insertions(+)
+ create mode 100644 tests/webtbs/tw36880a.pp
+ create mode 100644 tests/webtbs/tw36880b.pp
+
+diff --git a/rtl/aix/pthread.inc b/rtl/aix/pthread.inc
+index 1c8abe20..b57d1ea4 100644
+--- a/rtl/aix/pthread.inc
++++ b/rtl/aix/pthread.inc
+@@ -85,6 +85,7 @@     pthread_barrier_t = record
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external 'c';
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external 'c';
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external 'c';
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external 'c';
+ function  pthread_attr_init           (p : ppthread_key_t):cint; cdecl; external 'c';
+ function  pthread_attr_destroy(_para1:Ppthread_attr_t):cint;cdecl;external 'c';
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external 'c';
+diff --git a/rtl/beos/pthread.inc b/rtl/beos/pthread.inc
+index 436255bb..a0a28c07 100644
+--- a/rtl/beos/pthread.inc
++++ b/rtl/beos/pthread.inc
+@@ -46,6 +46,7 @@
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external;
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external;
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external;
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external;
+ function  pthread_attr_init           (p : ppthread_attr_t):cint; cdecl; external;
+ //function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external;
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external;
+diff --git a/rtl/darwin/pthread.inc b/rtl/darwin/pthread.inc
+index 9c3d2b7e..b952f4c2 100644
+--- a/rtl/darwin/pthread.inc
++++ b/rtl/darwin/pthread.inc
+@@ -45,6 +45,7 @@
+   pthread_getspecific: function(t : pthread_key_t):pointer; cdecl;
+   pthread_setspecific: function(t : pthread_key_t;p:pointer):cint; cdecl;
+   pthread_key_create: function(p : ppthread_key_t;f: __destr_func_t):cint; cdecl;
++  pthread_key_delete: function(k : pthread_key_t):cint; cdecl;
+   pthread_attr_init: function(p : ppthread_attr_t):cint; cdecl;
+   pthread_attr_setinheritsched: function(p : ppthread_attr_t;i:cint):cint; cdecl;
+   pthread_attr_setscope: function(p : ppthread_attr_t;i:cint):cint; cdecl;
+@@ -144,6 +145,7 @@ function LoadPthreads: Boolean;
+   pointer(pthread_getspecific):=PthreadFunction(lib,'pthread_getspecific',Result);
+   pointer(pthread_setspecific):=PthreadFunction(lib,'pthread_setspecific',Result);
+   pointer(pthread_key_create):=PthreadFunction(lib,'pthread_key_create',Result);
++  pointer(pthread_key_delete):=PthreadFunction(lib,'pthread_key_delete',Result);
+   pointer(pthread_attr_init):=PthreadFunction(lib,'pthread_attr_init',Result);
+   pointer(pthread_attr_setinheritsched):=PthreadFunction(lib,'pthread_attr_setinheritsched',Result);
+   pointer(pthread_attr_setscope):=PthreadFunction(lib,'pthread_attr_setscope',Result);
+diff --git a/rtl/dragonfly/pthread.inc b/rtl/dragonfly/pthread.inc
+index 429d19d8..4c85bbf5 100644
+--- a/rtl/dragonfly/pthread.inc
++++ b/rtl/dragonfly/pthread.inc
+@@ -79,6 +79,7 @@     sem_t = record
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external;
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external;
+ function  pthread_key_create         (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external;
++function  pthread_key_delete         (k : pthread_key_t):cint; cdecl;external;
+ function  pthread_attr_init          (p : ppthread_attr_t):cint; cdecl; external;
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external;
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external;
+diff --git a/rtl/freebsd/pthread.inc b/rtl/freebsd/pthread.inc
+index ff3d49d2..3368edea 100644
+--- a/rtl/freebsd/pthread.inc
++++ b/rtl/freebsd/pthread.inc
+@@ -79,6 +79,7 @@     sem_t = record
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external;
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external;
+ function  pthread_key_create         (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external;
++function  pthread_key_delete         (k : pthread_key_t):cint; cdecl;external;
+ function  pthread_attr_init          (p : ppthread_attr_t):cint; cdecl; external;
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external;
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external;
+diff --git a/rtl/haiku/pthread.inc b/rtl/haiku/pthread.inc
+index eab59973..79dc50bc 100644
+--- a/rtl/haiku/pthread.inc
++++ b/rtl/haiku/pthread.inc
+@@ -44,6 +44,7 @@
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external;
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external;
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external;
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external;
+ function  pthread_attr_init           (p : ppthread_attr_t):cint; cdecl; external;
+ //function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external;
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external;
+diff --git a/rtl/netbsd/pthread.inc b/rtl/netbsd/pthread.inc
+index dd198447..5ddd9a16 100644
+--- a/rtl/netbsd/pthread.inc
++++ b/rtl/netbsd/pthread.inc
+@@ -45,6 +45,7 @@
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external 'c';
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external 'c';
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external 'c';
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external 'c';
+ function  pthread_attr_init           (p : ppthread_attr_t):cint; cdecl; external 'c';
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external 'c';
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external 'c';
+diff --git a/rtl/openbsd/pthread.inc b/rtl/openbsd/pthread.inc
+index b00870d1..b568e39e 100644
+--- a/rtl/openbsd/pthread.inc
++++ b/rtl/openbsd/pthread.inc
+@@ -81,6 +81,7 @@     sem_t = record
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external;
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external;
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external;
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external;
+ function  pthread_attr_init           (p : ppthread_attr_t):cint; cdecl; external;
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external;
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external;
+diff --git a/rtl/solaris/pthread.inc b/rtl/solaris/pthread.inc
+index 9ff685d1..14cb2906 100644
+--- a/rtl/solaris/pthread.inc
++++ b/rtl/solaris/pthread.inc
+@@ -81,6 +81,7 @@     pthread_barrierattr_t = record
+ function  pthread_getspecific      (t : pthread_key_t):pointer; cdecl; external 'c';
+ function  pthread_setspecific      (t : pthread_key_t;p:pointer):cint; cdecl; external 'c';
+ function  pthread_key_create       (p : ppthread_key_t;f: __destr_func_t):cint; cdecl;external 'c';
++function  pthread_key_delete       (k : pthread_key_t):cint; cdecl;external 'c';
+ function  pthread_attr_init           (p : ppthread_key_t):cint; cdecl; external 'c';
+ function  pthread_attr_setinheritsched(p : ppthread_attr_t;i:cint):cint; cdecl; external 'c';
+ function  pthread_attr_setscope      (p : ppthread_attr_t;i:cint):cint;cdecl;external 'c';
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index 4737badd..90e262cf 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -398,6 +398,15 @@       tthreadinfo = record
+       end
+   end;
+ 
++
++  // Deletes the key whose destructor finalizes threads not started by the RTL
++  Procedure DoneCTLS;
++
++  begin
++    if TLSInitialized then
++      pthread_key_delete(CleanupKey);
++  end;
++
+   function CBeginThread(sa : Pointer;stacksize : PtrUInt;
+                        ThreadFunction : tthreadfunc;p : pointer;
+                        creationFlags : dword; var ThreadId : TThreadId) : TThreadID;
+@@ -1099,6 +1108,8 @@ initialization
+     end;
+   SetCThreadManager;
+ finalization
++  if IsLibrary then
++    DoneCTLS;
+   // Release the dynamically loaded pthread library.
+   CDoneThreads;
+ end.
+diff --git a/tests/webtbs/tw36880a.pp b/tests/webtbs/tw36880a.pp
+new file mode 100644
+index 00000000..04324961
+--- /dev/null
++++ b/tests/webtbs/tw36880a.pp
+@@ -0,0 +1,27 @@
++{ %norun }
++{ %needlibrary }
++{ %target=linux }
++
++library tw36880a;
++
++{$mode objfpc}
++
++uses
++  cthreads;
++
++threadvar
++  tvCounter: Integer;
++
++// Increments a threadvar of the calling thread and returns its new value
++function TouchThreadVar: Integer; cdecl;
++
++begin
++  Inc(tvCounter);
++  Result:=tvCounter;
++end;
++
++
++exports
++  TouchThreadVar;
++
++end.
+diff --git a/tests/webtbs/tw36880b.pp b/tests/webtbs/tw36880b.pp
+new file mode 100644
+index 00000000..f02d3697
+--- /dev/null
++++ b/tests/webtbs/tw36880b.pp
+@@ -0,0 +1,86 @@
++{ %needlibrary }
++{ %target=linux }
++{ %delfiles=tw36880a }
++
++{ Unloads a library using cthreads while a thread it did not start still uses its threadvars }
++program tw36880b;
++
++{$mode objfpc}
++
++uses
++  baseunix, dynlibs;
++
++type
++  TTouchThreadVar = function: Integer; cdecl;
++
++function pthread_create(aThread: PPtrUInt; aAttr: Pointer; aStart: Pointer; aArg: Pointer): cint; cdecl; external 'pthread';
++function pthread_join(aThread: PtrUInt; aResult: PPointer): cint; cdecl; external 'pthread';
++
++const
++  libname = './libtw36880a.'+SharedSuffix;
++
++var
++  Touch: TTouchThreadVar;
++  TouchResult: Integer;
++  Touched, Unloaded: LongInt;
++
++// Waits a millisecond
++procedure Pause;
++
++var
++  lDelay: TTimeSpec;
++
++begin
++  lDelay.tv_sec:=0;
++  lDelay.tv_nsec:=1000000;
++  fpnanosleep(@lDelay,nil);
++end;
++
++
++// Thread function: uses a threadvar of the library and ends after the library is unloaded
++function Worker(aArg: Pointer): Pointer; cdecl;
++
++begin
++  TouchResult:=Touch();
++  InterlockedExchange(Touched,1);
++  while Unloaded=0 do
++    Pause;
++  Result:=nil;
++end;
++
++
++var
++  lCycle: Integer;
++  lLib: TLibHandle;
++  lThread: PtrUInt;
++
++begin
++  for lCycle:=1 to 3 do
++    begin
++    lLib:=LoadLibrary(libname);
++    if lLib=NilHandle then
++      begin
++      Writeln('Could not load ',libname);
++      Halt(1);
++      end;
++    Touch:=TTouchThreadVar(GetProcAddress(lLib,'TouchThreadVar'));
++    if not Assigned(Touch) then
++      Halt(2);
++    Touched:=0;
++    Unloaded:=0;
++    if pthread_create(@lThread,nil,@Worker,nil)<>0 then
++      Halt(3);
++    while Touched=0 do
++      Pause;
++    if TouchResult<>1 then
++      begin
++      Writeln('Cycle ',lCycle,': threadvar is ',TouchResult,', expected 1');
++      Halt(4);
++      end;
++    if not UnloadLibrary(lLib) then
++      Halt(5);
++    InterlockedExchange(Unloaded,1);
++    pthread_join(lThread,nil);
++    end;
++  Writeln('ok');
++end.
