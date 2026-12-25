@@ -552,6 +552,22 @@ that fails without the patch.
 
 3.2.4 has one such rule, `add; shr $1`: its patch 0006.
 
+## Units loaded outside of a uses clause
+
+0203 (issue #120) changes `compiler/ctask.pas`. The compiler loads some units although no `uses` clause names them:
+those given with `-Fa`, those that an option or a language mode adds, such as `heaptrc` for `-gh`, and those that a
+package contains. The module that is being parsed uses such a unit at once, so `finishmodule` finishes it on the spot.
+It could only finish a unit that loads from its PPU. One without a PPU, or with an outdated one, stopped the compiler
+with internal error 2026032615. 3.2.4 compiles it.
+
+`finishmodule` hands such a unit to the scheduler now, which compiles it and what it needs and then returns to the
+module that waits. A unit that needs that module gives the error for a circular unit reference. Upstream has the same
+bug, open as of 25 December 2026:
+[freepascal.org/fpc/source#42101](https://gitlab.com/freepascal.org/fpc/source/-/work_items/42101).
+
+`tests/webtbs/tw42101.pp`, `TestAutoUnits` and `TestDefaultUnit` in `tests/tppu` and the smoke row `<target>:autounit`
+(`SMOKE_AUTOUNIT`) on all six hosts cover it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

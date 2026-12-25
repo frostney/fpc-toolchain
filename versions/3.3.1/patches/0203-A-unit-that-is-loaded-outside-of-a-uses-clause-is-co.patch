@@ -1,0 +1,540 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 05:16:07 -0400
+Subject: [PATCH] A unit that is loaded outside of a uses clause is compiled if
+ it has no ppu
+
+finishmodule finishes the units that the compiler adds itself, those given
+with -Fa and those that a package contains, because the current module uses
+them at once. It could only finish units that load from their ppus: a unit
+without a ppu, or with an outdated one, stopped the compiler with internal
+error 2026032615.
+
+processqueue's loop works on any module and what it needs now, not only on the
+main module, so finishmodule lets it compile such a unit. The state of the
+current module is saved before and restored after, and a unit that needs the
+current module gives a circular unit reference error. Issue #42101.
+---
+ compiler/ctask.pas                            | 61 ++++++++++++++-----
+ tests/tppu/autounits1/autounits1_ant.pas      | 20 ++++++
+ tests/tppu/autounits1/autounits1_ns.cat.pas   | 16 +++++
+ tests/tppu/autounits1/autounits1_prg.pas      |  9 +++
+ tests/tppu/autounits1/ppus/.gitignore         |  1 +
+ .../tppu/autounits1/src1/autounits1_bird.pas  | 21 +++++++
+ .../tppu/autounits1/src2/autounits1_bird.pas  | 21 +++++++
+ tests/tppu/defaultunit1/defaultunit1_prg.pas  |  3 +
+ tests/tppu/defaultunit1/heaptrc.pas           |  9 +++
+ tests/tppu/defaultunit1/ppus/.gitignore       |  1 +
+ tests/tppu/tcrecompile.pas                    | 55 +++++++++++++++++
+ tests/webtbs/tw42101.pp                       | 19 ++++++
+ tests/webtbs/uw42101a.pp                      | 26 ++++++++
+ tests/webtbs/uw42101b.pp                      | 19 ++++++
+ 14 files changed, 265 insertions(+), 16 deletions(-)
+ create mode 100644 tests/tppu/autounits1/autounits1_ant.pas
+ create mode 100644 tests/tppu/autounits1/autounits1_ns.cat.pas
+ create mode 100644 tests/tppu/autounits1/autounits1_prg.pas
+ create mode 100644 tests/tppu/autounits1/ppus/.gitignore
+ create mode 100644 tests/tppu/autounits1/src1/autounits1_bird.pas
+ create mode 100644 tests/tppu/autounits1/src2/autounits1_bird.pas
+ create mode 100644 tests/tppu/defaultunit1/defaultunit1_prg.pas
+ create mode 100644 tests/tppu/defaultunit1/heaptrc.pas
+ create mode 100644 tests/tppu/defaultunit1/ppus/.gitignore
+ create mode 100644 tests/webtbs/tw42101.pp
+ create mode 100644 tests/webtbs/uw42101a.pp
+ create mode 100644 tests/webtbs/uw42101b.pp
+
+diff --git a/compiler/ctask.pas b/compiler/ctask.pas
+index c059ba9283..c08210b5b7 100644
+--- a/compiler/ctask.pas
++++ b/compiler/ctask.pas
+@@ -67,7 +67,7 @@   ttask_handler = class
+     function restore_state(m: tmodule): ttask;
+     function reload_module(m: tmodule): ttask;
+     function recompile_module(m: tmodule): ttask;
+-    procedure update_circular_unit_groups;
++    procedure update_circular_unit_groups(root: tmodule);
+     procedure search_finished_scc(m: tmodule{$IFDEF DEBUG_PPU_CYCLES}; const Indent: string = ''{$ENDIF});
+     function find_unfinished_leaf_scc(m: tmodule): tmodule;
+     function is_uses_waiting(m: tmodule; uu: tused_unit): boolean;
+@@ -77,6 +77,9 @@   ttask_handler = class
+     function recompile_pending(scc_root: tmodule): boolean;
+     procedure recompile_scc(scc_root: tmodule);
+     function check_compiled_uses(dst: tmodule): tmodule;
++    { continue root and the modules that it needs until all are done or one has errors.
++      caller is the module that is being parsed and needs root to go on, nil for the main module }
++    procedure processmodules(root, caller: tmodule);
+   public
+     constructor create;
+     destructor destroy; override;
+@@ -227,8 +230,10 @@ procedure ttask_handler.freetask(t: ttask);
+ end;
+ 
+ procedure ttask_handler.finishmodule(m: tmodule);
+-{ finish loading special units added by the compiler itself, e.g. variants.ppu
+-  No reloads, no recompiles }
++{ finish a unit that the current module loads outside of a uses clause: one that the compiler
++  itself adds, e.g. variants, one given with -Fa or one that a package contains.
++  The current module uses it at once and cannot wait for processqueue, so what m needs
++  is compiled here if it has no ppu or an outdated one. }
+ 
+   function find_cancontinue(root: tmodule): tmodule;
+   var
+@@ -241,12 +246,11 @@ procedure ttask_handler.finishmodule(m: tmodule);
+ 
+     if root.do_recompile then
+       begin
+-        // e.g. system.ppu not found
++        { stop with an error at the caller's position if there are no sources, e.g. system.ppu not found }
+         tppumodule(root).check_sources_for_recompile;
+-        writeln('ttask_handler.finishmodule ',root.modulename^,' ',root.statestr);
+-        Internalerror(2026032615);
+-      end
+-    else if not (root.state in [ms_registered,ms_load,ms_compiled,ms_processed]) then
++        exit(root);
++      end;
++    if not (root.state in [ms_registered,ms_load,ms_compiled,ms_processed]) then
+       begin
+         writeln('ttask_handler.finishmodule ',root.modulename^,' ',root.statestr);
+         Internalerror(2026030401);
+@@ -304,11 +308,13 @@ procedure ttask_handler.finishmodule(m: tmodule);
+   end;
+ 
+ var
+-  next: tmodule;
++  next, caller: tmodule;
+   state: tglobalstate;
++  old_namespacelist, old_premodule_namespacelist: TCmdStrList;
+ begin
+   if m.scc_finished then exit;
+ 
++  caller:=current_module;
+   state:=nil;
+   repeat
+     tmodule.increase_cycle_stamp;
+@@ -316,6 +322,21 @@ procedure ttask_handler.finishmodule(m: tmodule);
+     if next=nil then break;
+     if state=nil then
+       state:=tglobalstate.create(true);
++    if next.do_recompile then
++      begin
++        { state keeps the caller's symbol tables and scanner, clear_state detaches them. The
++          namespaces that the caller has read so far must not go to the units compiled now. }
++        old_namespacelist:=current_namespacelist;
++        old_premodule_namespacelist:=premodule_namespacelist;
++        current_namespacelist:=nil;
++        premodule_namespacelist:=TCmdStrList.Create;
++        tglobalstate.clear_state;
++        processmodules(m,caller);
++        premodule_namespacelist.free;
++        premodule_namespacelist:=old_premodule_namespacelist;
++        current_namespacelist:=old_namespacelist;
++        break;
++      end;
+     {$IF defined(DEBUG_CTASK) or defined(Debug_FreeParseMem)}Writeln('CTASK-finish: continuing ',next.ToString,' state=',next.statestr,' total-units=',loaded_units.Count,' tasks=',taskcount);{$ENDIF}
+     continue_module(next);
+   until false;
+@@ -1058,7 +1079,7 @@ function ttask_handler.recompile_module(m: tmodule): ttask;
+   tglobalstate.clear_state;
+ end;
+ 
+-procedure ttask_handler.update_circular_unit_groups;
++procedure ttask_handler.update_circular_unit_groups(root: tmodule);
+ var
+   {$IFDEF DEBUG_PPU_CYCLES}
+   grp_cnt: integer;
+@@ -1155,7 +1176,7 @@ procedure ttask_handler.update_circular_unit_groups;
+ begin
+   cnt:=0;
+   tmodule.increase_cycle_stamp;
+-  scc_clear(main_module);
++  scc_clear(root);
+   stack:=[];
+   SetLength(stack,cnt);
+   stackindex:=0;
+@@ -1164,13 +1185,18 @@ procedure ttask_handler.update_circular_unit_groups;
+   grp_cnt:=0;
+   {$ENDIF}
+   cur_index:=0;
+-  scc_traverse(main_module);
++  scc_traverse(root);
+   {$IFDEF DEBUG_PPU_CYCLES}
+   writeln('tmodule.update_circular_unit_groups modulecnt=',cnt,' grp_cnt=',grp_cnt);
+   {$ENDIF}
+ end;
+ 
+ procedure ttask_handler.processqueue;
++begin
++  processmodules(main_module,nil);
++end;
++
++procedure ttask_handler.processmodules(root, caller: tmodule);
+ 
+ var
+   firstwaiting, m, scc_root, best: tmodule;
+@@ -1194,21 +1220,24 @@ procedure ttask_handler.processqueue;
+       recompile_pending(scc_root);
+ 
+     { compute circular unit groups aka scc (strongly connected components) }
+-    update_circular_unit_groups;
++    update_circular_unit_groups(root);
+ 
+     { compute scc_tree_unfinished and other_scc_unfinished, and mark finished scc }
+     tmodule.increase_cycle_stamp;
+-    search_finished_scc(main_module);
++    search_finished_scc(root);
++    if assigned(caller) and (caller.cycle_search_stamp=tmodule.cycle_stamp) then
++      { root needs the module that waits for it }
++      Message2(unit_f_circular_unit_reference,root.realmodulename^,caller.realmodulename^);
+     { now each scc root module has scc_tree_unfinished and other_scc_unfinished:
+         scc_tree_unfinished=true means at least one module is not yet finished (do_reload or not ms_compiled)
+         other_scc_unfinished=true means at least one sub scc has one unfinished module }
+ 
+-    if not main_module.scc_tree_unfinished then
++    if not root.scc_tree_unfinished then
+       exit;
+ 
+     { find a scc with at least one unfinished module and all sub scc are finished }
+     tmodule.increase_cycle_stamp;
+-    scc_root:=find_unfinished_leaf_scc(main_module);
++    scc_root:=find_unfinished_leaf_scc(root);
+     if scc_root=nil then
+     begin
+       write_scc;
+diff --git a/tests/tppu/autounits1/autounits1_ant.pas b/tests/tppu/autounits1/autounits1_ant.pas
+new file mode 100644
+index 0000000000..7cd020e40f
+--- /dev/null
++++ b/tests/tppu/autounits1/autounits1_ant.pas
+@@ -0,0 +1,20 @@
++unit autounits1_ant;
++
++{$mode objfpc}
++
++interface
++
++uses SysUtils;
++
++function Crawl(w : word): word;
++
++implementation
++
++uses autounits1_bird;
++
++function Crawl(w : word): word;
++begin
++  Result:=StrToInt(IntToStr(Fly(w)));
++end;
++
++end.
+diff --git a/tests/tppu/autounits1/autounits1_ns.cat.pas b/tests/tppu/autounits1/autounits1_ns.cat.pas
+new file mode 100644
+index 0000000000..5433666368
+--- /dev/null
++++ b/tests/tppu/autounits1/autounits1_ns.cat.pas
+@@ -0,0 +1,16 @@
++unit autounits1_ns.cat;
++
++{$mode objfpc}
++
++interface
++
++function Purr: word;
++
++implementation
++
++function Purr: word;
++begin
++  Result:=3;
++end;
++
++end.
+diff --git a/tests/tppu/autounits1/autounits1_prg.pas b/tests/tppu/autounits1/autounits1_prg.pas
+new file mode 100644
+index 0000000000..71f77d82db
+--- /dev/null
++++ b/tests/tppu/autounits1/autounits1_prg.pas
+@@ -0,0 +1,9 @@
++{$mode objfpc}
++{$NAMESPACES autounits1_ns}
++
++{ autounits1_ant and autounits1_bird come from -Fa }
++uses cat;
++
++begin
++  writeln(Crawl(2),Fly(3),autounits1_ns.cat.Purr);
++end.
+diff --git a/tests/tppu/autounits1/ppus/.gitignore b/tests/tppu/autounits1/ppus/.gitignore
+new file mode 100644
+index 0000000000..70775c08ec
+--- /dev/null
++++ b/tests/tppu/autounits1/ppus/.gitignore
+@@ -0,0 +1 @@
++autounits1_prg
+diff --git a/tests/tppu/autounits1/src1/autounits1_bird.pas b/tests/tppu/autounits1/src1/autounits1_bird.pas
+new file mode 100644
+index 0000000000..2076cfc960
+--- /dev/null
++++ b/tests/tppu/autounits1/src1/autounits1_bird.pas
+@@ -0,0 +1,21 @@
++unit autounits1_bird;
++
++{$mode objfpc}
++
++interface
++
++function Fly(w : word): word;
++
++implementation
++
++uses autounits1_ant;
++
++function Fly(w : word): word;
++begin
++  if w>100 then
++    Result:=Crawl(w-100)
++  else
++    Result:=w*7;
++end;
++
++end.
+diff --git a/tests/tppu/autounits1/src2/autounits1_bird.pas b/tests/tppu/autounits1/src2/autounits1_bird.pas
+new file mode 100644
+index 0000000000..d80ab3d130
+--- /dev/null
++++ b/tests/tppu/autounits1/src2/autounits1_bird.pas
+@@ -0,0 +1,21 @@
++unit autounits1_bird;
++
++{$mode objfpc}
++
++interface
++
++function Fly(w : word): word;
++
++implementation
++
++uses autounits1_ant;
++
++function Fly(w : word): word;
++begin
++  if w>100 then
++    Result:=Crawl(w-100)
++  else
++    Result:=w*5; // changed
++end;
++
++end.
+diff --git a/tests/tppu/defaultunit1/defaultunit1_prg.pas b/tests/tppu/defaultunit1/defaultunit1_prg.pas
+new file mode 100644
+index 0000000000..da1f0d6958
+--- /dev/null
++++ b/tests/tppu/defaultunit1/defaultunit1_prg.pas
+@@ -0,0 +1,3 @@
++begin
++  writeln('defaultunit1');
++end.
+diff --git a/tests/tppu/defaultunit1/heaptrc.pas b/tests/tppu/defaultunit1/heaptrc.pas
+new file mode 100644
+index 0000000000..97362b1575
+--- /dev/null
++++ b/tests/tppu/defaultunit1/heaptrc.pas
+@@ -0,0 +1,9 @@
++unit heaptrc;
++
++{ takes the place of the RTL's heaptrc unit, which -gh loads }
++
++interface
++
++implementation
++
++end.
+diff --git a/tests/tppu/defaultunit1/ppus/.gitignore b/tests/tppu/defaultunit1/ppus/.gitignore
+new file mode 100644
+index 0000000000..e698116392
+--- /dev/null
++++ b/tests/tppu/defaultunit1/ppus/.gitignore
+@@ -0,0 +1 @@
++defaultunit1_prg
+diff --git a/tests/tppu/tcrecompile.pas b/tests/tppu/tcrecompile.pas
+index de54115786..8c9e2fe02f 100644
+--- a/tests/tppu/tcrecompile.pas
++++ b/tests/tppu/tcrecompile.pas
+@@ -16,6 +16,7 @@   TTestRecompile = class(TTestCase)
+     FCompiled: TStringList;
+     FIncPath: string;
+     FMainSrc: string;
++    FOption: string;
+     FOptionUr: boolean;
+     FOutDir: string;
+     FPP: string;
+@@ -37,6 +38,7 @@   TTestRecompile = class(TTestCase)
+     property OutDir: string read FOutDir write FOutDir;
+     property MainSrc: string read FMainSrc write FMainSrc;
+     property Compiled: TStringList read FCompiled write FCompiled;
++    property Option: string read FOption write FOption;
+     property OptionUr: boolean read FOptionUr write FOptionUr;
+     property Step: string read FStep write FStep;
+   public
+@@ -51,6 +53,8 @@   TTestRecompile = class(TTestCase)
+     procedure TestChangeInner1; // prog->ant->bird, change ant, keep bird.ppu
+     procedure TestPrgVariant; // loading implicit variant ppu after parsing program
+     procedure TestUnitVariant; // loading implicit variant ppu after parsing unit
++    procedure TestAutoUnits; // -Fa ant,bird, bird.impl->ant, ant.impl->bird, change bird
++    procedure TestDefaultUnit; // -gh loads heaptrc, which has no ppu
+ 
+     // cycles
+     procedure TestCycle2_ChangeB; // prog->ant->bird, bird.impl->ant, change bird, same crc
+@@ -108,6 +112,7 @@ procedure TTestRecompile.SetUp;
+   IncPath:='';
+   OutDir:='';
+   MainSrc:='';
++  Option:='';
+   OptionUr:=false;
+   Compiled:=TStringList.Create;
+ end;
+@@ -192,6 +197,8 @@ procedure TTestRecompile.Compile;
+     Params.Add('-FE'+OutDir);
+     if OptionUr then
+       Params.Add('-Ur');
++    if Option>'' then
++      Params.Add(Option);
+     Params.Add(MainSrc);
+     if not RunTool(PP,Params,'',false,true,Lines) then
+       Fail('compile failed, Step='+Step);
+@@ -437,6 +444,54 @@ procedure TTestRecompile.TestUnitVariant;
+   CheckCompiled(['unitvariant1.pas']);
+ end;
+ 
++procedure TTestRecompile.TestAutoUnits;
++// -Fa ant,bird, bird.impl->ant, ant.impl->bird, change bird
++// prog->cat, which is found in the namespace of prog, although ant and bird are compiled first
++var
++  Dir: String;
++begin
++  Dir:='autounits1';
++  UnitPath:=Dir+';'+Dir+PathDelim+'src1';
++  OutDir:=Dir+PathDelim+'ppus';
++  MainSrc:=Dir+PathDelim+'autounits1_prg.pas';
++  Option:='-Faautounits1_ant,autounits1_bird';
++  MakeDateDiffer(
++    Dir+PathDelim+'src1'+PathDelim+'autounits1_bird.pas',
++    Dir+PathDelim+'src2'+PathDelim+'autounits1_bird.pas');
++
++  Step:='First compile';
++  CleanOutputDir;
++  Compile;
++  CheckCompiled(['autounits1_prg.pas','autounits1_ant.pas','autounits1_bird.pas','autounits1_ns.cat.pas']);
++
++  Step:='Second compile';
++  Compile;
++  CheckCompiled(['autounits1_prg.pas']);
++
++  Step:='Third compile';
++  UnitPath:=Dir+';'+Dir+PathDelim+'src2';
++  Compile;
++  // ant uses bird only in its implementation, and bird's interface did not change
++  CheckCompiled(['autounits1_prg.pas','autounits1_bird.pas'],['autounits1_ant.pas']);
++end;
++
++procedure TTestRecompile.TestDefaultUnit;
++// prog, -gh loads heaptrc from its source
++var
++  Dir: String;
++begin
++  Dir:='defaultunit1';
++  UnitPath:=Dir;
++  OutDir:=Dir+PathDelim+'ppus';
++  MainSrc:=Dir+PathDelim+'defaultunit1_prg.pas';
++  Option:='-gh';
++
++  Step:='First compile';
++  CleanOutputDir;
++  Compile;
++  CheckCompiled(['defaultunit1_prg.pas','heaptrc.pas']);
++end;
++
+ procedure TTestRecompile.TestPrgNameClash1;
+ // prog->ant->bird, prg name clash with bird
+ var
+diff --git a/tests/webtbs/tw42101.pp b/tests/webtbs/tw42101.pp
+new file mode 100644
+index 0000000000..96a4fef1b2
+--- /dev/null
++++ b/tests/webtbs/tw42101.pp
+@@ -0,0 +1,19 @@
++{ %OPT=-Fauw42101a,uw42101b }
++
++{ The units given with -Fa come from their sources, which use each other,
++  and the program goes on after them: internal error 2026032615. }
++
++{$mode objfpc}
++
++program tw42101;
++
++uses
++  sysutils;
++
++begin
++  if initorder<>'ba' then
++    halt(1);
++  if inttostr(bvalue)<>'42' then
++    halt(2);
++  writeln('ok');
++end.
+diff --git a/tests/webtbs/uw42101a.pp b/tests/webtbs/uw42101a.pp
+new file mode 100644
+index 0000000000..c26a11e503
+--- /dev/null
++++ b/tests/webtbs/uw42101a.pp
+@@ -0,0 +1,26 @@
++{$mode objfpc}
++
++unit uw42101a;
++
++interface
++
++var
++  initorder : string[8];
++
++function avalue : longint;
++
++implementation
++
++uses
++  sysutils,uw42101b;
++
++function avalue : longint;
++  begin
++    result:=strtoint('40');
++  end;
++
++initialization
++  if bvalue<>42 then
++    halt(3);
++  initorder:=initorder+'a';
++end.
+diff --git a/tests/webtbs/uw42101b.pp b/tests/webtbs/uw42101b.pp
+new file mode 100644
+index 0000000000..a6f1e418ee
+--- /dev/null
++++ b/tests/webtbs/uw42101b.pp
+@@ -0,0 +1,19 @@
++unit uw42101b;
++
++interface
++
++function bvalue : longint;
++
++implementation
++
++uses
++  uw42101a;
++
++function bvalue : longint;
++  begin
++    bvalue:=avalue+2;
++  end;
++
++initialization
++  initorder:=initorder+'b';
++end.
