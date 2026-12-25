@@ -12,7 +12,7 @@ from `fixes_3_2`; 0003 to 0007 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0004 | none | On aarch64 and mips a nested `inline` routine, inlined into its parent, read the parent's stack-passed parameters from other slots of the frame ([#25](https://github.com/frostney/fpc-toolchain/issues/25)). GocciaScript hit it with 3.3.1. aarch64 and mips. |
 | 0005 | none | A single quote in an output path, such as `O'Brien/`, broke the shell commands the compiler writes: `ppas.sh` (`-s`) stopped with a syntax error, and so did the assembler pipe (`-ap`) where the compiler pipes to an external assembler, as on aarch64 Linux ([#70](https://github.com/frostney/fpc-toolchain/issues/70)). Unix hosts. |
 | 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. No test covers this rule. |
-| 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm (ARMv6 and later) and PowerPC. |
+| 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm and PowerPC. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
@@ -68,11 +68,14 @@ with `-ap` and with `-s` and its `ppas.sh`, and runs the program, on x86_64 and 
 0007 makes the atomic functions and the reference counts of strings, dynamic arrays and interfaces full memory
 barriers, as they are on x86 and MIPS; it is 3.3.1's patch 0223 without LSE and RISC-V, which 3.2.4 does not have.
 aarch64 now uses `stlxr` and `dmb ish`, ARMv6 and later `dmb` or its older form on both sides of the `ldrex`/`strex`
-loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers. On Apple silicon
-two threads handed over about one million values, with each of the functions in turn, in 20 runs: with 3.2.4-rc2+4, 40 to
-164 of them arrived before the data written ahead of them, and with the patch none. It is carried although no project of ours has
-reported it: the fault shows only sometimes and on code that is right, and programs with threads built with 3.2.4 run on
-Apple silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that program on all five hosts and Win32.
+loop, and PowerPC `sync`. The shipped arm units for Linux call a kernel routine that has the barriers; there only a
+compare-exchange that fails was no barrier. `ReadBarrier`, `WriteBarrier` and `ReadWriteBarrier` did nothing in those
+units, on ARMv6K, ARMv6Z and ARMv6T2 and in Thumb-2 code, and PowerPC's `ReadWriteBarrier` ordered no stores; they work
+now. On Apple silicon two threads handed over about one million values, with each of the functions in turn, in 20 runs:
+with 3.2.4-rc2+4, 40 to 164 of them arrived before the data written ahead of them, and with the patch none. It is
+carried although no project of ours has reported it: the fault shows only sometimes and on code that is right, and
+programs with threads built with 3.2.4 run on Apple silicon. The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) runs that
+program on all five hosts and Win32.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is

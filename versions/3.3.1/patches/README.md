@@ -628,9 +628,11 @@ other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered L
 with a `dmb ish` before the compare-exchange, which orders nothing before it when it finds another value. ARMv6 and
 later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`, and RISC-V
 `fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that has the
-barriers, so they were right. The patch also gives ARMv6K, ARMv6Z, ARMv6T2 and Thumb-2 code the memory barrier
-procedures, which did nothing there, makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return
-the old value on RISC-V CPUs without atomic instructions. On x86 nothing changes.
+barriers. Only a compare-exchange that fails was no barrier there, because it loads the value that it returns after the
+routine. It now calls the kernel's barrier routine too. The patch also gives those units, ARMv6K, ARMv6Z, ARMv6T2 and
+Thumb-2 code the memory barrier procedures (`ReadBarrier`, `WriteBarrier`, `ReadWriteBarrier`), which did nothing there,
+makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old value on RISC-V CPUs without
+atomic instructions. On x86 nothing changes.
 
 The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32. Two threads
 then hand over about one million values, with each of the functions in turn, and set and read flags around them. On

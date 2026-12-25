@@ -11,19 +11,21 @@ it held before the other thread wrote it. On x86 and MIPS they were barriers.
 
 - aarch64: stlxr and "dmb ish".
 - arm: a barrier on both sides of each ldrex/strex loop (fullbarr.inc). The kernel's
-  helper, which ARMv4 and v5 code calls, has them. ReadBarrier, ReadWriteBarrier and
-  WriteBarrier did nothing on ARMv6K, v6Z and v6T2 and in Thumb-2 code.
+  helper, which ARMv4 and v5 code calls, has them, but a compare-exchange that fails
+  loads the value after it and needs one more. ReadBarrier, ReadWriteBarrier and
+  WriteBarrier did nothing there, on ARMv6K, v6Z and v6T2 and in Thumb-2 code.
 - powerpc, powerpc64: sync on both sides. ReadWriteBarrier was "isync", which orders no
   stores; the barriers are sync and lwsync now.
 ---
  rtl/aarch64/aarch64.inc     |  49 +++++---
- rtl/arm/arm.inc             |  24 +++-
+ rtl/arm/arm.inc             |  44 +++++--
+ rtl/arm/armdefines.inc      |   8 +-
  rtl/arm/fullbarr.inc        |  31 +++++
  rtl/arm/thumb2.inc          |  31 +++++
  rtl/powerpc/powerpc.inc     |  34 ++++-
  rtl/powerpc64/powerpc64.inc |  46 ++++++-
  tests/test/tatomicmt2.pp    | 243 ++++++++++++++++++++++++++++++++++++
- 7 files changed, 426 insertions(+), 32 deletions(-)
+ 8 files changed, 445 insertions(+), 41 deletions(-)
  create mode 100644 rtl/arm/fullbarr.inc
  create mode 100644 tests/test/tatomicmt2.pp
 
@@ -200,19 +202,20 @@ index 2fa2d066..87b251d1 100644
    end;
  
 diff --git a/rtl/arm/arm.inc b/rtl/arm/arm.inc
-index c9373ba0..aa2394c1 100644
+index c9373ba0..97c5b23e 100644
 --- a/rtl/arm/arm.inc
 +++ b/rtl/arm/arm.inc
-@@ -647,6 +647,8 @@ function fpc_Pchar_length(p:Pchar):sizeint;assembler;nostackframe;[public,alias:
+@@ -647,6 +647,9 @@ function fpc_Pchar_length(p:Pchar):sizeint;assembler;nostackframe;[public,alias:
  {$endif not darwin}
  
  // --- InterLocked functions begin
 +// They are full memory barriers: ldrex and strex order nothing but themselves, so fullbarr.inc
-+// stands on both sides of each loop. The kernel's kuser_cmpxchg has the barriers it needs.
++// stands on both sides of each loop. The kernel's kuser_cmpxchg has these barriers. A load after it
++// needs one more.
  
  {$if not defined(CPUARM_HAS_LDREX) and not defined(SYSTEM_HAS_KUSER_CMPXCHG) }
    // Use generic interlock implementation
-@@ -669,12 +671,14 @@ function fpc_Pchar_length(p:Pchar):sizeint;assembler;nostackframe;[public,alias:
+@@ -669,12 +672,14 @@ function fpc_Pchar_length(p:Pchar):sizeint;assembler;nostackframe;[public,alias:
  function InterLockedDecrement (var Target: longint) : longint; assembler; nostackframe;
  asm
  {$ifdef CPUARM_HAS_LDREX}
@@ -227,7 +230,7 @@ index c9373ba0..aa2394c1 100644
    movs r0, r1
    bx  lr
  {$else}
-@@ -752,12 +756,14 @@ function InterLockedDecrement (var Target: longint) : longint; assembler; nostac
+@@ -752,12 +757,14 @@ function InterLockedDecrement (var Target: longint) : longint; assembler; nostac
  function InterLockedIncrement (var Target: longint) : longint; assembler; nostackframe;
  asm
  {$ifdef CPUARM_HAS_LDREX}
@@ -242,7 +245,7 @@ index c9373ba0..aa2394c1 100644
    mov r0, r1
    bx  lr
  {$else}
-@@ -834,11 +840,13 @@ function InterLockedExchange (var Target: longint;Source : longint) : longint; a
+@@ -834,11 +841,13 @@ function InterLockedExchange (var Target: longint;Source : longint) : longint; a
  asm
  {$ifdef CPUARM_HAS_LDREX}
  // swp is deprecated on ARMv6 and above
@@ -256,7 +259,7 @@ index c9373ba0..aa2394c1 100644
    mov r0, r2
    bx  lr
  {$else}
-@@ -914,12 +922,14 @@ function InterLockedExchange (var Target: longint;Source : longint) : longint; a
+@@ -914,12 +923,14 @@ function InterLockedExchange (var Target: longint;Source : longint) : longint; a
  function InterLockedExchangeAdd (var Target: longint;Source : longint) : longint; assembler; nostackframe;
  asm
  {$ifdef CPUARM_HAS_LDREX}
@@ -271,7 +274,7 @@ index c9373ba0..aa2394c1 100644
    mov  r0, r2
    bx  lr
  {$else}
-@@ -1002,6 +1012,7 @@ function InterLockedExchangeAdd (var Target: longint;Source : longint) : longint
+@@ -1002,6 +1013,7 @@ function InterLockedExchangeAdd (var Target: longint;Source : longint) : longint
  function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comperand: longint): longint; assembler; nostackframe;
  asm
  {$ifdef CPUARM_HAS_LDREX}
@@ -279,7 +282,7 @@ index c9373ba0..aa2394c1 100644
  .Lloop:
    ldrex    r3, [r0]
    mov      r12, #0
-@@ -1009,6 +1020,7 @@ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comp
+@@ -1009,6 +1021,7 @@ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comp
    strexeq  r12, r1, [r0]
    cmp      r12, #0
    bne      .Lloop
@@ -287,7 +290,33 @@ index c9373ba0..aa2394c1 100644
    mov      r0, r3
    bx       lr
  {$else}
-@@ -1228,10 +1240,10 @@ procedure barrier; assembler; nostackframe;
+@@ -1045,9 +1058,22 @@ function InterlockedCompareExchange(var Target: longint; NewValue: longint; Comp
+   // would have the set the value to our comperand
+   ldr   r0, [r2] // Load the currently set value
+   cmp   r0, r4   // Return if Comperand != current value, otherwise loop again
+-  ldmnefd r13!, {r4, pc}
+-  // If we need to loop here, we have to
+-  b    .Linterlocked_compare_exchange_loop
++  beq   .Linterlocked_compare_exchange_loop
++  // The value was loaded after kuser_cmpxchg and its barriers. Call kuser_memory_barrier at
++  // 0xffff0fa0, which changes no register but lr
++  mvn   r3, #0x0000f000
++  sub   r3, r3, #0x5F
++{$ifdef CPUARM_HAS_BLX}
++  blx r3
++{$else}
++  mov lr, pc
++{$ifdef CPUARM_HAS_BX}
++  bx  r3
++{$else}
++  mov pc, r3
++{$endif}
++{$endif}
++  ldmfd r13!, {r4, pc}
+ 
+ {$else}
+ // lock
+@@ -1228,10 +1254,10 @@ procedure barrier; assembler; nostackframe;
  {$ifdef CPUARM_HAS_DMB}
    .long 0xf57ff05f  // dmb sy
  {$else CPUARM_HAS_DMB}
@@ -300,7 +329,7 @@ index c9373ba0..aa2394c1 100644
  {$ifdef SYSTEM_HAS_KUSER_MEMORY_BARRIER}
    stmfd r13!, {lr}
    mvn   r0, #0x0000f000
-@@ -1248,7 +1260,7 @@ procedure barrier; assembler; nostackframe;
+@@ -1248,7 +1274,7 @@ procedure barrier; assembler; nostackframe;
  {$endif CPUARM_HAS_BLX}
    ldmfd r13!, {pc}
  {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
@@ -309,7 +338,7 @@ index c9373ba0..aa2394c1 100644
  {$endif CPUARM_HAS_DMB}
  end;
  
-@@ -1274,10 +1286,10 @@ procedure WriteBarrier; assembler; nostackframe;
+@@ -1274,10 +1300,10 @@ procedure WriteBarrier; assembler; nostackframe;
  {$ifdef CPUARM_HAS_DMB}
    .long 0xf57ff05e  // dmb st
  {$else CPUARM_HAS_DMB}
@@ -322,7 +351,7 @@ index c9373ba0..aa2394c1 100644
  {$ifdef SYSTEM_HAS_KUSER_MEMORY_BARRIER}
    stmfd r13!, {lr}
    mvn   r0, #0x0000f000
-@@ -1294,7 +1306,7 @@ procedure WriteBarrier; assembler; nostackframe;
+@@ -1294,7 +1320,7 @@ procedure WriteBarrier; assembler; nostackframe;
  {$endif CPUARM_HAS_BLX}
    ldmfd r13!, {pc}
  {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
@@ -331,6 +360,24 @@ index c9373ba0..aa2394c1 100644
  {$endif CPUARM_HAS_DMB}
  end;
  
+diff --git a/rtl/arm/armdefines.inc b/rtl/arm/armdefines.inc
+index 18af8df3..1a9842c2 100644
+--- a/rtl/arm/armdefines.inc
++++ b/rtl/arm/armdefines.inc
+@@ -17,11 +17,7 @@
+ {$if defined(LINUX) or defined(ANDROID)}
+   {$if defined(CPUARMEL) or defined(CPUARMHF)}
+     {$define SYSTEM_HAS_KUSER_CMPXCHG} // system has kuser_cmpxchg method
+-  {$endif}
+-{$endif}
+-
+-{$if defined(ANDROID)}
+-  {$if defined(CPUARMEL) or defined(CPUARMHF)}
+-    {$define SYSTEM_HAS_KUSER_MEMORY_BARRIER} // system has kuser_memory_barrier method
++    // system has kuser_memory_barrier method: since Linux 2.6.15, and the EABI needs 2.6.16
++    {$define SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+   {$endif}
+ {$endif}
 diff --git a/rtl/arm/fullbarr.inc b/rtl/arm/fullbarr.inc
 new file mode 100644
 index 00000000..9c8d4c28
