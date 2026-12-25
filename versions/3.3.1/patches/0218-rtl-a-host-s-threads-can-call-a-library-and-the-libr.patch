@@ -20,27 +20,28 @@ A library is loaded by a program whose threads the RTL did not start.
   without DetachThread is detached where the system reports its end.
 - The end of a library gives the heap memory of its finished threads back to the
   system, whatever is still allocated in it, large blocks included: a library
-  lists those. If another thread is still attached, the memory stays.
+  lists those. On Unix the memory stays if another thread is still attached.
+- A thread that detached and calls again opens its converters again.
 - A Windows DLL leaves the floating point settings of the host's threads alone,
   like a library on Unix, and gives its own threads the RTL's.
 - Attaching a thread in the middle of its work keeps its exception handlers and
   its I/O result.
 ---
- rtl/inc/heap.inc                    | 134 +++++++++++++++++++++++++++-
+ rtl/inc/heap.inc                    | 138 +++++++++++++++++++++++++++-
  rtl/inc/system.inc                  |   8 +-
- rtl/inc/text.inc                    |  60 ++++++++-----
- rtl/inc/thread.inc                  |  51 ++++++++---
- rtl/inc/threadh.inc                 |  30 ++++++-
- rtl/unix/cthreads.pp                | 107 ++++++++++++++++------
- rtl/unix/cwstring.pp                |  27 +++---
- rtl/win/systhrd.inc                 |  35 +++++++-
+ rtl/inc/text.inc                    |  60 +++++++-----
+ rtl/inc/thread.inc                  |  51 +++++++---
+ rtl/inc/threadh.inc                 |  31 ++++++-
+ rtl/unix/cthreads.pp                | 107 +++++++++++++++------
+ rtl/unix/cwstring.pp                |  32 +++++--
+ rtl/win/systhrd.inc                 |  35 ++++++-
  rtl/win/syswin.inc                  |   5 +-
- tests/test/units/system/tattach1.pp | 116 ++++++++++++++++++++++++
- 10 files changed, 484 insertions(+), 89 deletions(-)
+ tests/test/units/system/tattach1.pp | 116 +++++++++++++++++++++++
+ 10 files changed, 494 insertions(+), 89 deletions(-)
  create mode 100644 tests/test/units/system/tattach1.pp
 
 diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
-index 22e837a8..1e8f233f 100644
+index 22e837a8..1bcb4bc4 100644
 --- a/rtl/inc/heap.inc
 +++ b/rtl/inc/heap.inc
 @@ -490,6 +490,11 @@     FreeVarTail = record
@@ -99,7 +100,7 @@ index 22e837a8..1e8f233f 100644
        EnterCriticalSection(gs.lock);
        if Assigned(pts^) then
        begin
-@@ -1604,6 +1625,39 @@     FreeVarHugeTail = record
+@@ -1604,6 +1625,43 @@     FreeVarHugeTail = record
      result := SizeUint(delta + InterlockedExchangeAdd(SizeInt(gs.hugeUsed), delta));
    {$endif}
    end;
@@ -108,7 +109,8 @@ index 22e837a8..1e8f233f 100644
 +  procedure HeapInc.HugeChunk.AddToLibrary;
 +  begin
 +  {$ifdef FPC_HAS_FEATURE_THREADING}
-+    EnterCriticalSection(gs.lock);
++    if gs.lockUse <> 0 then { As in Orphan. }
++      EnterCriticalSection(gs.lock);
 +  {$endif FPC_HAS_FEATURE_THREADING}
 +    prev := nil;
 +    next := gs.libraryHuge;
@@ -116,14 +118,16 @@ index 22e837a8..1e8f233f 100644
 +      next^.prev := @self;
 +    gs.libraryHuge := @self;
 +  {$ifdef FPC_HAS_FEATURE_THREADING}
-+    LeaveCriticalSection(gs.lock);
++    if gs.lockUse <> 0 then
++      LeaveCriticalSection(gs.lock);
 +  {$endif FPC_HAS_FEATURE_THREADING}
 +  end;
 +
 +  procedure HeapInc.HugeChunk.RemoveFromLibrary;
 +  begin
 +  {$ifdef FPC_HAS_FEATURE_THREADING}
-+    EnterCriticalSection(gs.lock);
++    if gs.lockUse <> 0 then { As in Orphan. }
++      EnterCriticalSection(gs.lock);
 +  {$endif FPC_HAS_FEATURE_THREADING}
 +    if Assigned(prev) then
 +      prev^.next := next
@@ -132,14 +136,15 @@ index 22e837a8..1e8f233f 100644
 +    if Assigned(next) then
 +      next^.prev := prev;
 +  {$ifdef FPC_HAS_FEATURE_THREADING}
-+    LeaveCriticalSection(gs.lock);
++    if gs.lockUse <> 0 then
++      LeaveCriticalSection(gs.lock);
 +  {$endif FPC_HAS_FEATURE_THREADING}
 +  end;
 +{$endif FPC_HAS_FEATURE_DYNLIBS}
  {$endif HAS_SYSOSFREE}
  
    function HeapInc.ThreadState.AllocHuge(size: SizeUint): pointer;
-@@ -1618,6 +1672,10 @@     FreeVarHugeTail = record
+@@ -1618,6 +1676,10 @@     FreeVarHugeTail = record
      if not Assigned(result) then
        exit(AllocFailed);
      pHugeChunk(result)^.size := size;
@@ -150,7 +155,7 @@ index 22e837a8..1e8f233f 100644
      pVarHeader(result + HugeChunkDataOffset)[-1].sizeFlags := 1; { See the comment on CommonHeader. }
      inc(result, HugeChunkDataOffset);
      UpdateMaxStats(AddToHugeUsed(size));
-@@ -1635,6 +1693,10 @@     FreeVarHugeTail = record
+@@ -1635,6 +1697,10 @@     FreeVarHugeTail = record
      dec(p, HugeChunkDataOffset);
      result := pHugeChunk(p)^.size;
      AddToHugeUsed(-SizeInt(result));
@@ -161,7 +166,7 @@ index 22e837a8..1e8f233f 100644
      SysOSFree(p, result);
      dec(result, HugeChunkDataOffset);
    {$else}
-@@ -1656,7 +1718,18 @@     FreeVarHugeTail = record
+@@ -1656,7 +1722,18 @@     FreeVarHugeTail = record
      if size = oldSize then
        exit(p);
    {$ifdef FPC_SYSTEM_HAS_SYSOSREALLOC}
@@ -180,7 +185,7 @@ index 22e837a8..1e8f233f 100644
      if Assigned(result) then
      begin
        UpdateMaxStats(AddToHugeUsed(SizeInt(size) - SizeInt(oldSize)));
-@@ -1730,6 +1803,10 @@     FreeVarHugeTail = record
+@@ -1730,6 +1807,10 @@     FreeVarHugeTail = record
  
    function HeapInc.ThreadState.PushOutgoingToFree(p: pointer; size: SizeUint): SizeUint;
    begin
@@ -191,7 +196,7 @@ index 22e837a8..1e8f233f 100644
      inc(outgoingToFreeBytes, size);
      pFreeChunk(p)^.next := outgoingToFree;
      outgoingToFree := p;
-@@ -1814,10 +1891,19 @@     FreeVarHugeTail = record
+@@ -1814,10 +1895,19 @@     FreeVarHugeTail = record
      next := nil;
  {$endif SUPPORT_INIT_HEAP_PROCESS_WIDE and HAS_SYSOSFREE}
      vOs := varOS;
@@ -214,7 +219,7 @@ index 22e837a8..1e8f233f 100644
      end;
      varOS := nil;
      gs.varFree.Consume(varFree);
-@@ -1827,6 +1913,13 @@     FreeVarHugeTail = record
+@@ -1827,6 +1917,13 @@     FreeVarHugeTail = record
        LeaveCriticalSection(gs.lock);
  
      ReplaceFreeOS1(nil); { Does not require gs.lock. }
@@ -228,7 +233,7 @@ index 22e837a8..1e8f233f 100644
    end;
  
    procedure HeapInc.ThreadState.AdoptArena(arena: pFixedArena);
-@@ -1860,6 +1953,14 @@     FreeVarHugeTail = record
+@@ -1860,6 +1957,14 @@     FreeVarHugeTail = record
      vOs := p + pVarHeader(p)[-1].ofsToOs;
      vOs^.threadState := @self;
  
@@ -243,7 +248,7 @@ index 22e837a8..1e8f233f 100644
      { Add OS chunk to varOS. }
      vOs^.prev := nil;
      osNext := varOS;
-@@ -2616,11 +2717,36 @@ procedure DoneHeapLockUse;
+@@ -2616,11 +2721,36 @@ procedure DoneHeapLockUse;
  end;
  
  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
@@ -635,7 +640,7 @@ index bebc38c6..a32d877d 100644
  
      procedure DoneThread;
 diff --git a/rtl/inc/threadh.inc b/rtl/inc/threadh.inc
-index 9ec83fba..13102052 100644
+index 9ec83fba..c10f554e 100644
 --- a/rtl/inc/threadh.inc
 +++ b/rtl/inc/threadh.inc
 @@ -133,9 +133,13 @@ procedure InitForeignThread(stklen:SizeUInt);
@@ -655,7 +660,7 @@ index 9ec83fba..13102052 100644
  
  {*****************************************************************************
                           Multithread Handling
-@@ -156,6 +160,26 @@ function BeginThread(ThreadFunction : tthreadfunc;p : pointer;
+@@ -156,6 +160,27 @@ function BeginThread(ThreadFunction : tthreadfunc;p : pointer;
  // Switch the RTL to multithreaded mode; returns whether it already was. Call from a thread started by the RTL.
  function InitMultiThreading : Boolean;
  
@@ -670,9 +675,10 @@ index 9ec83fba..13102052 100644
 +  DetachThread frees all that the RTL keeps for the thread and gives up its thread
 +  variables without finalizing them, as the end of a thread does. The thread can
 +  attach again; whether its thread variables are zero then depends on the system.
-+  A thread that ends is detached if the system reports its end. The heap and the
-+  thread variables of a library are given back when it is unloaded if every other
-+  thread has detached or ended by then.
++  A thread that ends is detached if the system reports its end. The heap of a
++  library is given back when the library is unloaded, on Unix only if every other
++  thread has detached or ended by then. The thread variables of a thread that has
++  done neither stay on every system.
 +
 +  In a program, call InitMultiThreading on the main thread before another thread
 +  attaches. A library does that itself. On Unix both need the unit cthreads. }
@@ -887,10 +893,10 @@ index d1e4fc14..da331e06 100644
    // Release the dynamically loaded pthread library.
    CDoneThreads;
 diff --git a/rtl/unix/cwstring.pp b/rtl/unix/cwstring.pp
-index 632e3ba9..d37ad01f 100644
+index 632e3ba9..c6eed719 100644
 --- a/rtl/unix/cwstring.pp
 +++ b/rtl/unix/cwstring.pp
-@@ -302,13 +302,26 @@ procedure InitThread;
+@@ -302,10 +302,28 @@ procedure InitThread;
  
  procedure FiniThread;
  begin
@@ -900,9 +906,14 @@ index 632e3ba9..d37ad01f 100644
 -  if (iconv_ansi2wide <> iconv_t(-1)) then
 +  if (iconv_ansi2wide <> iconv_t(-1)) and (iconv_ansi2wide <> nil) then
      iconv_close(iconv_ansi2wide);
- end;
- 
- 
++  { a thread that detaches keeps its thread variables on some systems, and can
++    convert again }
++  iconv_wide2ansi:=iconv_t(-1);
++  iconv_ansi2wide:=iconv_t(-1);
++  current_DefaultSystemCodePage:=0;
++end;
++
++
 +{ Opens the converters of the calling thread again if DefaultSystemCodePage has
 +  changed, or for the first time if the RTL did not start the thread }
 +procedure UpdateConverters;
@@ -913,13 +924,10 @@ index 632e3ba9..d37ad01f 100644
 +      FiniThread;
 +      InitThread;
 +    end;
-+end;
-+
-+
- {$if defined(beos) and not defined(haiku)}
- function nl_langinfo(__item:nl_item):PAnsiChar;
- begin
-@@ -403,10 +416,7 @@ procedure Wide2AnsiMove(source:pwidechar; var dest:RawByteString; cp:TSystemCode
+ end;
+ 
+ 
+@@ -403,10 +421,7 @@ procedure Wide2AnsiMove(source:pwidechar; var dest:RawByteString; cp:TSystemCode
          { update iconv converter in case the DefaultSystemCodePage has been
            changed }
          if current_DefaultSystemCodePage<>DefaultSystemCodePage then
@@ -931,7 +939,7 @@ index 632e3ba9..d37ad01f 100644
          use_iconv:=iconv_wide2ansi;
          free_iconv:=false;
        end
-@@ -509,10 +519,7 @@ procedure Ansi2WideMove(source:PAnsiChar; cp:TSystemCodePage; var dest:widestrin
+@@ -509,10 +524,7 @@ procedure Ansi2WideMove(source:PAnsiChar; cp:TSystemCodePage; var dest:widestrin
          { update iconv converter in case the DefaultSystemCodePage has been
            changed }
          if current_DefaultSystemCodePage<>DefaultSystemCodePage then

@@ -209,6 +209,7 @@ typedef struct {
   void (*allocate)(int count);
   void (*leak)(int size);
   void (*grow)(void);
+  void (*fill)(void);
   void (*attach)(void);
   void (*detach)(void);
   int (*count)(void);
@@ -243,6 +244,7 @@ static library load(void) {
   *(void **)&l.allocate = symbol(l.handle, "SmokeAllocate");
   *(void **)&l.leak = symbol(l.handle, "SmokeLeak");
   *(void **)&l.grow = symbol(l.handle, "SmokeGrow");
+  *(void **)&l.fill = symbol(l.handle, "SmokeFill");
   *(void **)&l.attach = symbol(l.handle, "SmokeAttach");
   *(void **)&l.detach = symbol(l.handle, "SmokeDetach");
   *(void **)&l.count = symbol(l.handle, "SmokeCount");
@@ -303,12 +305,18 @@ static void work_in_thread(void *l) {
 
 static void load_in_thread(void *l) { *(library *)l = load(); }
 
+/* the settings that the library then takes for its own threads must not reach a thread of this program */
+static void load_with_own_settings(void *l) {
+  set_fp(own_fp);
+  load_in_thread(l);
+}
+
 static void check_keys(void) {
   int keys = free_keys(), now;
   run_thread(get_thread_fp, NULL);
   for (int i = 0; i < 50; i++) {
     library l;
-    if (i & 1) run_thread(load_in_thread, &l); else l = load();
+    if (i % 3 == 0) l = load(); else run_thread(i % 3 == 1 ? load_in_thread : load_with_own_settings, &l);
     work(&l);
     run_thread(work_in_thread, &l);
     unload(&l);
@@ -428,13 +436,60 @@ static void check_crowd(void) {
   unload(&crowd_library);
 }
 
+/* a conversion right after detaching, while the memory of the converters that the thread had is in use for something
+   else */
+static void convert_after_detaching(library *l) {
+  void *blocks[64];
+  for (int i = 0; i < 64; i++) {
+    size_t size = 16 * (size_t)(i + 1);
+    if (!(blocks[i] = malloc(size))) fail("malloc");
+    memset(blocks[i], 0xff, size);
+  }
+  if (l->convert() != 1) fail("a conversion failed after detaching");
+  for (int i = 0; i < 64; i++) free(blocks[i]);
+}
+
 static void attach_and_detach(void *data) {
   library *l = data;
   for (int i = 0; i < 2000; i++) {
     if (i & 1) l->attach();
     short_life(l);
     l->detach();
+    convert_after_detaching(l);
+    l->detach();
   }
+}
+
+enum { IDLE = 100 };
+static library idle_library;
+static flag idle_ready, idle_turn, idle_end;
+
+/* uses the library when its turn comes, detaches and lives on */
+static void use_and_stay(void *turn) {
+  /* a thread's first use of C's heap can reserve a lot */
+  free(malloc(1));
+  set_flag(&idle_ready);
+  wait_flag(&idle_turn, (int)(intptr_t)turn);
+  idle_library.fill();
+  idle_library.count();
+  idle_library.detach();
+  set_flag(&idle_turn);
+  wait_flag(&idle_end, 1);
+}
+
+static void check_detached_threads(void) {
+  thread threads[IDLE];
+  long level;
+  idle_library = load();
+  for (int i = 0; i < IDLE; i++) threads[i] = begin_thread(use_and_stay, (void *)(intptr_t)(i + 1));
+  wait_flag(&idle_ready, IDLE);
+  level = memory_level();
+  set_flag(&idle_turn);
+  wait_flag(&idle_turn, IDLE + 1);
+  expect_level(level, 4096, "100 threads that used the library and detached");
+  set_flag(&idle_end);
+  for (int i = 0; i < IDLE; i++) end_thread(threads[i]);
+  unload(&idle_library);
 }
 
 static void grow(void *l) { ((library *)l)->grow(); }
@@ -447,6 +502,7 @@ static int round_number;
 static void leak_and_stay(void *unused) {
   (void)unused;
   left.leak(1000000);
+  left.leak(100000);
   left.detach();
   set_flag(&leaked);
   wait_flag(&gone, round_number);
@@ -527,6 +583,7 @@ int main(int argc, char **argv) {
   check_crowd();
   check_passing_on();
   check_levels();
+  check_detached_threads();
   printf("library ok\n");
   return 0;
 }

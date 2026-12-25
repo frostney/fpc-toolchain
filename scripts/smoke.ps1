@@ -188,7 +188,7 @@ foreach ($t in ConfList 'SMOKE_LIBRARY') {
       $wo = if ($w -eq 'O2') { @('-O2') } else { @('-O4', '-g', '-gl') }
       $dir = Join-Path $o $w; New-Item -ItemType Directory -Force $dir | Out-Null
       $log = Join-Path $o "$w.log"
-      if ((Limit 300 $log $Fpc (@("-P$cpu", "-T$os", "-FU$dir", "-FE$dir") + $wo + @('smokelib.pas'))) -ne 0) {
+      if ((Limit 300 $log $Fpc (@("-P$cpu", "-T$os", "-FU$dir", "-FE$dir", '-B') + $wo + @('smokelib.pas'))) -ne 0) {
         $c = 'FAIL'; $lk = '-'; $r = '-'
         $detail = "${w}: $((Select-String -Path $log -Pattern 'Error|Fatal' | Select-Object -First 1).Line)"; break
       }

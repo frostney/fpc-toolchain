@@ -26,6 +26,8 @@ function SmokeSharedCount: LongInt; cdecl;
 procedure SmokeAllocate(Count: LongInt); cdecl;
 { Leaves Size bytes allocated }
 procedure SmokeLeak(Size: LongInt); cdecl;
+{ Allocates 1 MB in ten blocks, writes to it and frees it }
+procedure SmokeFill; cdecl;
 { Makes a string longer that another thread allocated. Meant as the first call of a thread }
 procedure SmokeGrow; cdecl;
 
@@ -158,6 +160,20 @@ end;
 procedure SmokeLeak(Size: LongInt); cdecl;
 begin
   FillChar(GetMem(Size)^, Size, 1);
+end;
+
+procedure SmokeFill; cdecl;
+var
+  Blocks: array[0..9] of Pointer;
+  I: LongInt;
+begin
+  for I := 0 to High(Blocks) do
+  begin
+    GetMem(Blocks[I], 100000);
+    FillChar(Blocks[I]^, 100000, I);
+  end;
+  for I := 0 to High(Blocks) do
+    FreeMem(Blocks[I]);
 end;
 
 procedure SmokeGrow; cdecl;

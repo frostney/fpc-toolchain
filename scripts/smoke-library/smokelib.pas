@@ -17,6 +17,7 @@ exports
   SmokeSharedCount,
   SmokeAllocate,
   SmokeLeak,
+  SmokeFill,
   SmokeGrow,
   SmokeAttach,
   SmokeDetach,
