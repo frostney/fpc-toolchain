@@ -833,10 +833,10 @@ the Windows ARM64 host runs them.
 with 4 KB or more of local variables first touches every page that it is going to use, because Windows guards only the
 next ones. The compiler (`g_stackpointer_alloc` in `compiler/x86/cgx86.pas` and `compiler/aarch64/cgcpu.pas`) moved the
 stack pointer before that. On x86_64 the unwind information did not say so, and Windows found no exception handler: no
-such routine could report the overflow. On i386 and ARM64 with up to 20 KB, no room was left for the exception, and on
-ARM64 with more, registers of the caller could come back wrong. 0228 lets the accesses come first. On ARM64 the unwind
-data now has a `nop` code for each of their instructions, and codes of its own for the epilogue, which has no such
-instructions (`compiler/aarch64/agcpugas.pas`).
+such routine could report the overflow. On i386 with less than 24 KB and ARM64 with less than 20 KB, no room was left
+for the exception, and on ARM64 with more, registers of the caller could come back wrong. 0228 lets the accesses come
+first. On ARM64 the unwind data now has a `nop` code for each of their instructions, and codes of its own for the
+epilogue, which has no such instructions (`compiler/aarch64/agcpugas.pas`).
 0229 asks Windows to keep room for the exception's handlers on every thread that the RTL starts
 (`SetThreadStackGuarantee` in `rtl/win/systhrd.inc`). The RTL did that only for a thread whose thread variables were not
 set up yet, which is none in an ordinary program. As before, a program can handle one overflow on each thread. The smoke
@@ -847,10 +847,10 @@ frame but no epilogue. On ARM64 the header of its unwind data said that its last
 prologue has unwind codes, and for an exception from a call among them Windows undid only part of the prologue. The
 header now gives no epilogue. On x86_64 a call at the end of the routine was its last instruction, so that the call's
 return address was behind the routine. A `nop` and the `ret` now follow it. In both cases Windows did not find the
-handler, and the program ended. A program's main routine is `noreturn` too, so an exception in a unit's finalization ended the
-program without the message for an unhandled exception. Both changes start in `g_proc_exit` (`cgcpu.pas` of the two
-processors). The smoke row `<target>:noreturn` (`SMOKE_NORETURN`) lets exceptions leave such routines on all six hosts
-and Win32.
+handler, and the program ended. A program's main routine is `noreturn` too, so an exception in a unit's finalization
+ended the program without the message for an unhandled exception. Both changes start in `g_proc_exit` (`cgcpu.pas` of
+the two processors). The smoke row `<target>:noreturn` (`SMOKE_NORETURN`) lets exceptions leave such routines and a
+unit's finalization on all six hosts and Win32.
 
 ## Updating the series
 

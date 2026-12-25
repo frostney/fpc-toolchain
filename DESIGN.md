@@ -291,7 +291,8 @@ Notes:
   a `-` before a processor feature takes it away (patch 0226, issue #134).
   `bigframe` checks that routines with 9, 20 and 40 KB of local variables report a stack overflow on 25 threads and the
   main one, and that the caller's registers survive it (patches 0228 and 0229, issue #139). `noreturn` checks the same
-  for exceptions that leave routines declared `noreturn` (patch 0230, issue #140).
+  for exceptions that leave routines declared `noreturn`, and that one from a unit's finalization reaches the handler
+  for unhandled exceptions (patch 0230, issue #140).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

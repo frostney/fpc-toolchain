@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 25 Dec 2026 17:21:06 -0400
+Date: Fri, 25 Dec 2026 17:37:55 -0400
 Subject: [PATCH 230/230] compiler: on 64-bit Windows an exception can leave a
  routine declared noreturn
 

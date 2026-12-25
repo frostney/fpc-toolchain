@@ -3,13 +3,14 @@
   gives control back to nobody, but an exception may still leave it. On 64-bit Windows it has no epilogue, and Windows
   did not find its caller when the exception came from the routine's end: the program ended without a message (issue
   #140). Lets exceptions leave noreturn routines that save few and many registers, one with a finally block and one
-  that ends with a call of another, and checks that the handler runs and that the caller's registers survive. Prints
-  "noreturn ok". }
+  that ends with a call of another, and checks that the handler runs and that the caller's registers survive. At last
+  the finalization of a unit (smoke-noreturn/noretfin.pas) raises an exception that nothing catches. It leaves the
+  program's main routine, which is noreturn too, and the handler for unhandled exceptions prints "noreturn ok". }
 {$mode objfpc}
 program noret;
 
 uses
-  SysUtils;
+  SysUtils, noretfin;
 
 const
   Kinds = 5;
@@ -130,9 +131,19 @@ begin
   end;
 end;
 
+procedure Unhandled(Obj: TObject; Addr: CodePointer; FrameCount: LongInt; Frames: PCodePointer);
+begin
+  if (Obj is Exception) and (Exception(Obj).Message = 'from the finalization') then
+  begin
+    writeln('noreturn ok');
+    halt(0);
+  end;
+  Fail('another exception was not caught');
+end;
+
 begin
   Keep(ParamCount + 5);
   if Finals <> 1 then
     Fail('the finally block did not run once');
-  writeln('noreturn ok');
+  ExceptProc := @Unhandled;
 end.

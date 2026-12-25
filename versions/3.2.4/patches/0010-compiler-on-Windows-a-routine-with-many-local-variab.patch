@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 25 Dec 2026 16:05:07 -0400
+Date: Fri, 25 Dec 2026 17:37:55 -0400
 Subject: [PATCH 10/11] compiler: on Windows a routine with many local
  variables reports a stack overflow
 
@@ -12,8 +12,8 @@ there could end the program without a message instead of raising an exception:
 - x86_64: the unwind information describes one change of the stack pointer, after
   the accesses. Until then the unwinder looked for the return address in a wrong
   place and found no handler.
-- i386: up to 20 kB of variables, the stack pointer was so far down
-  when the first page was refused that Windows had no room for the exception.
+- i386 with less than 24 kB of variables: the stack pointer was so far down when
+  the first page was refused that Windows had no room for the exception.
 
 The accesses now come first and use addresses below the stack pointer, as in
 Microsoft's __chkstk.
