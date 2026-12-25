@@ -684,6 +684,8 @@ lives from its first use in the finished code. Four checks in the `optvalue` row
 programs with such branches in and around loops, 177 computed something else at `-O2`, `-O3` or `-O4` than at `-O1`
 before. With 0219 one still did, from another defect (issue #128).
 
+## Memory barriers in the atomic functions
+
 0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,
 `Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
 without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
@@ -709,6 +711,8 @@ return the same results under QEMU, which does not show the order.
 
 0224 to 0226 fix three faults in the AArch64 compiler, one of them on every CPU with processor features. They were found
 while checking 0204 to 0213 on other systems.
+
+## Calls on AArch64 and processor names
 
 0224 (issue #132) changes `g_proc_exit` in `compiler/aarch64/cgcpu.pas`. From `-O2` on, a leaf routine that needs no
 frame gets no frame pointer. When such a routine saved registers and was compiled for Windows, it still set the stack
