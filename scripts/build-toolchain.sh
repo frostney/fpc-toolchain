@@ -99,8 +99,12 @@ hostopt=''
 for d in ${FPC_COMPILER_DEFINES:-}; do hostopt="${hostopt:+$hostopt }-d$d"; done
 
 run_make() { # run_make LOGFILE make-args...
-  local lf=$1; shift
-  [ -n "$hostopt" ] && set -- "$@" OPT="$hostopt"
+  local lf=$1 a args=(); shift
+  if [ -n "$hostopt" ]; then
+    # compiler/Makefile takes LOCALOPT, where one is given, in place of OPT (issue #121)
+    for a in "$@"; do case $a in LOCALOPT=*) a="$a $hostopt" ;; esac; args+=("$a"); done
+    set -- "${args[@]}" OPT="$hostopt"
+  fi
   if [ -n "$memcap" ] && [ "$host_os" = linux ]; then
     systemd-run --user --scope -q -p MemoryMax="$memcap" -p MemorySwapMax=0 -- make "$@" >>"$lf" 2>&1
   else
