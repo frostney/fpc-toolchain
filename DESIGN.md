@@ -46,7 +46,8 @@ A tag builds only its version (`3.2.4-rc2-b1` builds 3.2.4), and each version ha
 `SHA256SUMS`.
 
 `FPC_COMPILER_DEFINES` in `toolchain.conf` names the defines every compiler is built with, native, cross and
-canadian alike (make `OPT=-d<name>`; the RTL and packages builds see them too and ignore them). With
+canadian alike (make `OPT=-d<name>`, added to `LOCALOPT` where that is given, since `compiler/Makefile` then ignores
+`OPT`; the RTL and packages builds see them too and ignore them). With
 `tls_threadvars`, the compilers for Linux x86_64, i386 and arm and for FreeBSD i386 put threadvars in ELF TLS
 sections (`%fs`/`%gs` on x86) instead of finding each one through `pthread_getspecific`
 (`compiler/systems/i_linux.pas`, `i_bsd.pas`). Programs use the local-exec model and libraries global-dynamic:
@@ -240,7 +241,9 @@ Notes:
   the end of a `try` block or managed-local procedure whose peephole pass skips non-instruction nodes (patch 0156);
   `a64flags` (aarch64 Linux, macOS and Windows, at `-O3`), an `and`/`cmp ..., #0` pair with another comparison in
   between, whose `cmp` the peephole pass keeps (patch 0157); `tlsarr` (wasm32-wasip1threads, linked only),
-  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `wasipath` (wasm32-wasip1),
+  elements of threadvar arrays reached through a variable index (patch 0158, issue #54); `tlssect` (x86_64, i386 and
+  arm Linux), a program that compiles only if the compiler keeps threadvars in TLS sections, as the shipped units do,
+  whatever host it runs on (issue #121); `wasipath` (wasm32-wasip1),
   `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171);
   `wasidrive` (wasm32-wasip1), files read by relative and full names below directories that the host names `C:/smoke`,
   `E:\smoke\` and `D:`, and `ExpandFileName` of paths with a drive (patch 0180, issue #85); `recpromo`
