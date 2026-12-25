@@ -766,7 +766,8 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
   size from the system. On AArch64 Windows, `StackTop` returned the highest address, and returns the top of the stack
   now.
 
-A dynamically linked Linux program has one more weak symbol, `pthread_getattr_np`. The host smoke row
+A dynamically linked Linux program has four more weak symbols: `pthread_self`, `pthread_getattr_np`,
+`pthread_attr_getstack` and `pthread_attr_destroy`. The host smoke row
 `<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
 threads with small and large stacks, overflows them more than once, as it does with a thread that the library starts,
 and calls the library from a coroutine's stack on Linux and from a fiber's on Windows. The row `<target>:stackcheck`
