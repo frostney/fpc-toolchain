@@ -13,10 +13,12 @@ that start does for all of them.
   innermost list of statements that has all of them, and never in a loop
   (tlsbase.pas). A branch that ends in raise does not count. A routine with one
   such access calls where the access is.
+- A branch that never returns and is generated after the routine keeps the register
+  with the start to its end (ncgflw.pas): a loop in it needs the start in each pass.
 - With labels the call goes to the start of the routine, with non-local goto each
   access calls for itself.
 - Variables of other modules (external, weak external) still use the global dynamic
-  model. Programs, which use the local exec model, keep their code.
+  model. Programs built without -Cg use the local exec model and keep their code.
 - The internal assembler writes R_X86_64_TLSLD and R_X86_64_DTPOFF32, and the
   assembler writer @tlsld and @dtpoff.
 - The peephole optimizer keeps a base register alive when it moves a reference with
@@ -24,6 +26,7 @@ that start does for all of them.
   one that cannot overlap with a pointer's.
 ---
  compiler/cgbase.pas         |   2 +
+ compiler/ncgflw.pas         |  26 +++
  compiler/ogbase.pas         |   1 +
  compiler/ogelf.pas          |   2 +-
  compiler/psub.pas           |  10 +
@@ -37,10 +40,10 @@ that start does for all of them.
  compiler/x86_64/tlsbase.pas | 391 ++++++++++++++++++++++++++++++++++++
  tests/test/opt/ttlsbase1.pp |  43 ++++
  tests/test/opt/ttlsbase2.pp |  43 ++++
- tests/test/opt/utlsbase.inc | 239 ++++++++++++++++++++++
+ tests/test/opt/utlsbase.inc | 284 ++++++++++++++++++++++++++
  tests/test/opt/utlsbase1.pp |  18 ++
  tests/test/opt/utlsbase2.pp |  18 ++
- 17 files changed, 832 insertions(+), 8 deletions(-)
+ 18 files changed, 903 insertions(+), 8 deletions(-)
  create mode 100644 compiler/x86_64/tlsbase.pas
  create mode 100644 tests/test/opt/ttlsbase1.pp
  create mode 100644 tests/test/opt/ttlsbase2.pp
@@ -61,6 +64,50 @@ index 7b23da08..b1835742 100644
  {$endif x86_64}
  {$ifdef wasm32}
            ,addr_got_tls
+diff --git a/compiler/ncgflw.pas b/compiler/ncgflw.pas
+index 3a024c2c..94c72516 100644
+--- a/compiler/ncgflw.pas
++++ b/compiler/ncgflw.pas
+@@ -267,6 +267,31 @@ implementation
+       end;
+ 
+ 
++    { a loop in a cold branch needs the base of the thread variables up to its
++      end, not up to the last use in it }
++    procedure keep_tls_base(list: TAsmList);
++      var
++        hp: tai;
++        i: longint;
++      begin
++        if current_procinfo.tlsoffset=NR_NO then
++          exit;
++        hp:=tai(list.first);
++        while assigned(hp) do
++          begin
++            if hp.typ=ait_instruction then
++              for i:=0 to tai_cpu_abstract(hp).ops-1 do
++                if (tai_cpu_abstract(hp).oper[i]^.typ=top_ref) and
++                   (tai_cpu_abstract(hp).oper[i]^.ref^.base=current_procinfo.tlsoffset) then
++                  begin
++                    cg.a_reg_sync(list,current_procinfo.tlsoffset);
++                    exit;
++                  end;
++            hp:=tai(hp.next);
++          end;
++      end;
++
++
+     procedure tcgifnode.pass_generate_code;
+ 
+       var
+@@ -330,6 +355,7 @@ implementation
+                  hlcg.a_label(current_asmdata.CurrAsmList,left.location.falselabel);
+                  secondpass(t1);
+                end;
++             keep_tls_base(coldlist);
+              current_asmdata.CurrAsmList:=oldlist;
+              coldcode.concatlist(coldlist);
+              coldlist.free;
 diff --git a/compiler/ogbase.pas b/compiler/ogbase.pas
 index 16af7e1e..36d07d1a 100644
 --- a/compiler/ogbase.pas
@@ -831,10 +878,10 @@ index 00000000..31fef804
 +end.
 diff --git a/tests/test/opt/utlsbase.inc b/tests/test/opt/utlsbase.inc
 new file mode 100644
-index 00000000..287b3973
+index 00000000..af4daec1
 --- /dev/null
 +++ b/tests/test/opt/utlsbase.inc
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,284 @@
 +{ The routines of utlsbase1.pp (with thread variables) and utlsbase2.pp (with
 +  variables, for the expected result). VarKind is threadvar or var }
 +
@@ -974,6 +1021,50 @@ index 00000000..287b3973
 +    end;
 +end;
 +
++function Middle(I: LongInt): LongInt; noinline;
++begin
++  Result := I * 5 + 1;
++end;
++
++{ loops in branches that end in raise: a call comes after the last use of a thread variable }
++procedure Report(N: LongInt);
++var
++  I, K: LongInt;
++begin
++  A := N;
++  C := N;
++  if N > 3 then
++  begin
++    for I := 0 to N do
++    begin
++      Inc(C, I);
++      if Middle(I) > 30 then
++      begin
++        for K := 0 to 3 do
++        begin
++          Inc(D, K);
++          Middle(Middle(K));
++        end;
++        raise EAbort.Create('inner');
++      end;
++      Middle(Middle(I));
++    end;
++    raise Exception.Create('outer');
++  end;
++  Inc(B, C);
++end;
++
++function Reported(N: LongInt): LongInt;
++begin
++  Result := N;
++  try
++    Report(N);
++  except
++    on X: Exception do
++      Add(Result, C + D + Length(X.ClassName));
++  end;
++end;
++
 +{ a nested routine, and a jump back }
 +function Jumps(N: LongInt): LongInt;
 +label
@@ -1065,6 +1156,7 @@ index 00000000..287b3973
 +    Add(Result, Pressure(I, N, I + 1, N + 1, I + 2, N + 2));
 +    Add(Result, Blocks(I + 3));
 +    Add(Result, Jumps(I));
++    Add(Result, Reported(I));
 +    Add(Result, Reals(I));
 +    Add(Result, Lists(I));
 +    Add(Result, Int64(A) + B + C + D + E + F + G + Part.Large + PtrInt(@Numbers[100]) - PtrInt(@Numbers[99]));

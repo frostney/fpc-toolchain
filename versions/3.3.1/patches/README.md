@@ -704,8 +704,10 @@ start, and it serves all such variables of the routine (the local dynamic model)
   at its start. One with non-local `goto`, and code built with `-O-` (and without `-Os`), calls for each access. The
   start of the block does not change while the routine runs, so a `try` block that brings registers back finds the
   right value.
-- **Not changed:** a program (local exec model, no call), a library built with another TLS model, a variable of
-  another module (an `external` one), and other systems and processors.
+- **Branches moved out of line** (0107, 0219): the register with the start of the block stays reserved to the end of
+  such a branch if the branch uses it. A loop in the branch needs it in each pass, also after its last use.
+- **Not changed:** a program built without `-Cg` (local exec model, no call), a library built with another TLS model,
+  a variable of another module (an `external` one), and other systems and processors.
 - **Relocations:** the internal assembler writes `R_X86_64_TLSLD` and `R_X86_64_DTPOFF32`; with `-Aas` the compiler
   writes `@tlsld` and `@dtpoff`. The system's linker links them. No Linux target of this compiler uses the internal
   linker.

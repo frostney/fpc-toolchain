@@ -137,6 +137,50 @@ begin
     end;
 end;
 
+function Middle(I: LongInt): LongInt; noinline;
+begin
+  Result := I * 5 + 1;
+end;
+
+{ loops in branches that end in raise: a call comes after the last use of a thread variable }
+procedure Report(N: LongInt);
+var
+  I, K: LongInt;
+begin
+  A := N;
+  C := N;
+  if N > 3 then
+  begin
+    for I := 0 to N do
+    begin
+      Inc(C, I);
+      if Middle(I) > 30 then
+      begin
+        for K := 0 to 3 do
+        begin
+          Inc(D, K);
+          Middle(Middle(K));
+        end;
+        raise EAbort.Create('inner');
+      end;
+      Middle(Middle(I));
+    end;
+    raise Exception.Create('outer');
+  end;
+  Inc(B, C);
+end;
+
+function Reported(N: LongInt): LongInt;
+begin
+  Result := N;
+  try
+    Report(N);
+  except
+    on X: Exception do
+      Add(Result, C + D + Length(X.ClassName));
+  end;
+end;
+
 { a nested routine, and a jump back }
 function Jumps(N: LongInt): LongInt;
 label
@@ -228,6 +272,7 @@ begin
     Add(Result, Pressure(I, N, I + 1, N + 1, I + 2, N + 2));
     Add(Result, Blocks(I + 3));
     Add(Result, Jumps(I));
+    Add(Result, Reported(I));
     Add(Result, Reals(I));
     Add(Result, Lists(I));
     Add(Result, Int64(A) + B + C + D + E + F + G + Part.Large + PtrInt(@Numbers[100]) - PtrInt(@Numbers[99]));
