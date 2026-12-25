@@ -620,6 +620,14 @@ and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `t
 `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). `scripts/smoke-relro.pas` checks that
 the method tables of a program stay read-only.
 
+## Long sonames
+
+0227 (issue #130) records a shared library's whole file name as its soname on Linux and the BSDs. The compiler built the
+linker option in a string of 80 characters, 8 of them for `-soname `, so a file name above 72 characters was cut without
+a message, and a program linked with the library looked for a file that does not exist. The host smoke row
+`<host>:soname` (`SMOKE_SONAME`) reads the soname of a library with a name of 83 characters back on x86_64 and AArch64
+Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
