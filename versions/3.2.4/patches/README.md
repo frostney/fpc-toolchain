@@ -2,7 +2,7 @@
 
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
 from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201, 0223 and
-0227, and so is 0009, the part of 0222 for macOS programs.
+0227. So are 0009, which is the part of 0222 for macOS programs, and 0010 and 0011, the ports of 0228 and 0229.
 
 | patch | upstream | why |
 |---|---|---|
@@ -15,6 +15,8 @@ from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm and PowerPC. |
 | 0008 | none | A shared library whose file name has more than 72 characters recorded only the first 72 as its soname, without a message, so a program linked with it looked for a file that does not exist ([#130](https://github.com/frostney/fpc-toolchain/issues/130)). The smoke row `<host>:soname` (`SMOKE_SONAME`) reads such a soname back. Linux and BSD. |
 | 0009 | none | On macOS a program with stack checking (`-Ct`) crashed when its main thread's stack was full, where it should have reported the overflow, and on x86_64 it reported one after 256 KB ([#135](https://github.com/frostney/fpc-toolchain/issues/135)). macOS. |
+| 0010 | none | On Windows a stack overflow found in a routine with 4 KB or more of local variables could end the program without a message, on x86_64 always ([#139](https://github.com/frostney/fpc-toolchain/issues/139)). Windows. |
+| 0011 | none | The same end when the overflow came at an unlucky place, because the RTL never asked Windows to keep room for the exception's handlers. Windows. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
@@ -84,6 +86,13 @@ system's default is 8,176 KB, so the stack ended before the check could report i
 `InitialStkLen` to 256 KB, so the check reported an overflow when most of the stack was free; it is 8 MB there too now.
 The smoke row `<target>:stackcheck` (`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct`
 on Linux and macOS.
+
+0010 lets a routine touch the stack's pages before it moves the stack pointer, so that the unwind information is right
+and room is left for the exception. 0011 calls `SetThreadStackGuarantee` for the main thread and for every thread that
+the RTL starts, as 3.3.1 does: 32 KB on x86_64 and 16 KB on i386. In a library that is the thread that loads it, which
+keeps the room afterwards. They are carried although no project of ours has reported it, since a program that ends
+without a message gives its user nothing to report. The smoke row `<target>:bigframe` (`SMOKE_BIGFRAME`) overflows
+stacks with 9, 20 and 40 KB of local variables.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is

@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 17:37:55 -0400
+Subject: [PATCH 230/230] compiler: on 64-bit Windows an exception can leave a
+ routine declared noreturn
+
+Such a routine has a stack frame but no epilogue. Windows did not find its caller
+when an exception left it, and the program ended without a message:
+
+- AArch64: the header of its unwind data said that its last instructions are an
+  epilogue, as many as the prologue has unwind codes. For an exception from a call
+  among them only part of the prologue was undone. The header now gives no
+  epilogue.
+- x86_64: when it ends with a call, the ret behind that was removed, so that the
+  return address was behind the routine. A nop now follows the call, as in a
+  routine with an epilogue, and the ret stays.
+
+A program's main routine is noreturn too, so an exception in a unit's
+finalization ended the program without the message for an unhandled exception.
+---
+ compiler/aarch64/agcpugas.pas | 16 +++++++++++++---
+ compiler/aarch64/cgcpu.pas    |  6 +++++-
+ compiler/aasmtai.pas          | 11 ++++++++---
+ compiler/x86_64/cgcpu.pas     |  7 ++++++-
+ 4 files changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/aarch64/agcpugas.pas b/compiler/aarch64/agcpugas.pas
+index b84e2b0d..970b66e9 100644
+--- a/compiler/aarch64/agcpugas.pas
++++ b/compiler/aarch64/agcpugas.pas
+@@ -367,7 +367,8 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+         xdatasym : tasmsymbol;
+         unwindrec,
+         epilogstart : longword;
+-        ownepilog : boolean;
++        ownepilog,
++        noepilog : boolean;
+       begin
+         if not assigned(list) then
+           exit;
+@@ -380,6 +381,7 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+         datacount:=0;
+         unwinddata:=nil;
+         inprologue:=false;
++        noepilog:=false;
+         handlerdata:=nil;
+         handlerdataidx:=0;
+         handlerdatacount:=nil;
+@@ -447,6 +449,7 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                         handlername:='';
+                         sehlist:=tasmlist.create;
+                         inprologue:=true;
++                        noepilog:=false;
+                       end;
+                     ash_endproc:
+                       begin
+@@ -471,7 +474,7 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+ 
+                             { where the epilog is not the mirror of the prolog, it
+                               gets its own codes }
+-                            if ownepilog then
++                            if ownepilog and not noepilog then
+                               begin
+                                 epilogstart:=unwinddata.size;
+                                 { the header has 5 bits for it: enough for a frame
+@@ -532,7 +535,12 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                             if handlerflags<>0 then
+                               unwindrec:=unwindrec or (1 shl 20);  { X bit - exception data present }
+ 
+-                            unwindrec:=unwindrec or (1 shl 21);  { E bit - single epilog }
++                            { without an epilog the count of them, which then takes the
++                              place of the start index, is 0. If the header claimed one,
++                              the unwinder would take the last instructions of the
++                              routine for it and leave registers unrestored }
++                            if not noepilog then
++                              unwindrec:=unwindrec or (1 shl 21);  { E bit - single epilog }
+                             { the epilog start index is 0 where the epilog is the
+                               exact mirror of the prolog: the same unwind codes
+                               describe both from the start of the array. The field is a
+@@ -592,6 +600,8 @@       TAArch64ClangGASAssembler=class(TAArch64Assembler)
+                       end;
+                     ash_endprologue:
+                       inprologue:=false;
++                    ash_no_epilog:
++                      noepilog:=true;
+                     ash_handler:
+                       begin
+                         handlername:=seh.data.name^;
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index ad48cadd..8f79ec5f 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -2252,7 +2252,11 @@ implementation
+                 ref.addressmode:=AM_POSTINDEXED;
+                 list.concat(taicpu.op_reg_reg_ref(A_LDP,NR_FP,NR_LR,ref));
+               end;
+-          end;
++          end
++        else if not(nostackframe) and (pi_has_unwind_info in current_procinfo.flags) then
++          { an exception that leaves the routine must not take its last
++            instructions for an epilog }
++          list.concat(cai_seh_directive.create(ash_no_epilog));
+ 
+         { return }
+         list.concat(taicpu.op_none(A_RET));
+diff --git a/compiler/aasmtai.pas b/compiler/aasmtai.pas
+index 2e1a585b..2df741df 100644
+--- a/compiler/aasmtai.pas
++++ b/compiler/aasmtai.pas
+@@ -459,7 +459,10 @@       tlocaloper = record
+           ash_pushnv,ash_savenv,
+           { a ".seh_nop" for an instruction of the prolog that the epilog has
+             no counterpart of; only the compiler generates it }
+-          ash_nop_prolog
++          ash_nop_prolog,
++          { the routine has a stack frame, but no epilog that removes it; only
++            the compiler generates it }
++          ash_no_epilog
+         );
+ 
+ 
+@@ -503,7 +506,8 @@       tlocaloper = record
+         '.seh_setfp','.seh_addfp','.seh_savefplr','.seh_savefplr_x',
+         '.seh_nop',
+         '.pushnv','.savenv',
+-        '.seh_nop'
++        '.seh_nop',
++        '.no_epilog'
+       );
+       symbolpairkindstr: array[TSymbolPairKind] of string[11]=(
+         '.set', '.set', '.thumb_set', '.localentry'
+@@ -3551,7 +3555,8 @@ implementation
+         sd_none,       { nop }
+         sd_reg,        { pushnv }
+         sd_none,       { savenv }
+-        sd_none        { nop_prolog }
++        sd_none,       { nop_prolog }
++        sd_none        { no_epilog }
+       );
+ 
+     constructor tai_seh_directive.create(_kind:TAsmSehDirective);
+diff --git a/compiler/x86_64/cgcpu.pas b/compiler/x86_64/cgcpu.pas
+index 1462bd0a..76dcbd68 100644
+--- a/compiler/x86_64/cgcpu.pas
++++ b/compiler/x86_64/cgcpu.pas
+@@ -427,7 +427,12 @@       tcgx86_64 = class(tcgx86)
+ 
+             if pi_uses_ymm in current_procinfo.flags then
+               list.Concat(taicpu.op_none(A_VZEROUPPER));
+-          end;
++          end
++        else if (current_procinfo.flags*[pi_has_unwind_info,pi_do_call])=[pi_has_unwind_info,pi_do_call] then
++          { an exception can leave the routine through its last call, whose return
++            address must be neither at the ret, which would count as an epilogue
++            although the stack frame is still there, nor behind the routine }
++          list.concat(Taicpu.op_none(A_NOP));
+ 
+         if current_procinfo.framepointer<>NR_STACK_POINTER_REG then
+           list.concat(tai_regalloc.dealloc(NR_STACK_POINTER_REG,nil));
