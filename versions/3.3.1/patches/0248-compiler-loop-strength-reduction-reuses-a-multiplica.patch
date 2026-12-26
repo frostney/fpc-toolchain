@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 24 Dec 2026 17:04:05 +0100
+Subject: [PATCH] compiler: loop strength reduction reuses a multiplication
+ only for the same type
+
+Backported from Free Pascal c39b1a921897c2fcd19e0e755d12c6cbcd6519ed.
+
+* loop strength reduction: reuse the temp. of a previous multiplication only if the result types are the same: isequal does not compare them, so if e.g. i*7 was calculated with 32 and with 64 bit in one loop, the 64 bit result was wrong or invalid assembler was created on aarch64 + test
+---
+ compiler/optloop.pas            |  6 ++-
+ tests/test/opt/tstrengthred1.pp | 85 +++++++++++++++++++++++++++++++++
+ 2 files changed, 89 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tstrengthred1.pp
+
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 7e88d871..92418159 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -358,8 +358,10 @@       treplaceinfo = record
+         result:=false;
+         for i:=0 to ninductions-1 do
+           begin
+-            { do we already maintain one expression? }
+-            if inductions[i].expr.isequal(n) then
++            { do we already maintain one expression? isequal does not compare the
++              result type: i*7 might be calculated with 32 and with 64 bit in the same loop }
++            if inductions[i].expr.isequal(n) and
++              equal_defs(inductions[i].expr.resultdef,n.resultdef) then
+               begin
+                 case n.nodetype of
+                   muln:
+diff --git a/tests/test/opt/tstrengthred1.pp b/tests/test/opt/tstrengthred1.pp
+new file mode 100644
+index 00000000..13d7fb0d
+--- /dev/null
++++ b/tests/test/opt/tstrengthred1.pp
+@@ -0,0 +1,85 @@
++{ %OPT=-O3 }
++
++{ loop strength reduction: the same multiplication of the loop variable might be
++  calculated with different sizes in one loop, so it cannot share one temp. }
++program tstrengthred1;
++
++{$mode objfpc}
++{$Q-,R-}
++
++var
++  a : array[0..3] of longint;
++  b : array[0..3] of int64;
++
++procedure testup;
++  var
++    i : longint;
++  begin
++    for i:=1000000000 to 1000000003 do
++      begin
++        a[i and 3]:=longint(i*7);
++        b[i and 3]:=int64(i)*7;
++      end;
++  end;
++
++
++procedure testdown;
++  var
++    i : longint;
++  begin
++    for i:=1000000003 downto 1000000000 do
++      begin
++        a[i and 3]:=longint(i*7);
++        b[i and 3]:=int64(i)*7;
++      end;
++  end;
++
++
++procedure check(errorcode : longint);
++  var
++    i : longint;
++    l : int64;
++  begin
++    l:=7000000000;
++    for i:=0 to 3 do
++      begin
++        if b[i]<>l then
++          halt(errorcode);
++        if a[i]<>longint(l and $ffffffff) then
++          halt(errorcode+1);
++        inc(l,7);
++      end;
++    fillchar(a,sizeof(a),0);
++    fillchar(b,sizeof(b),0);
++  end;
++
++
++procedure checkequal(l1,l2 : int64);
++  begin
++    if l1<>l2 then
++      halt(5);
++  end;
++
++
++{ this resulted in an instruction with registers of different sizes on aarch64 }
++procedure testand;
++  var
++    i : longint;
++    b : byte;
++  begin
++    for i:=0 to 255 do
++      begin
++        b:=(i*7) and $ff;
++        checkequal((i*7) and $ff,b);
++      end;
++  end;
++
++
++begin
++  testup;
++  check(1);
++  testdown;
++  check(3);
++  testand;
++  writeln('ok');
++end.

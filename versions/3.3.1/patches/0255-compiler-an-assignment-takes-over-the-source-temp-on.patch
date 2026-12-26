@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Wed, 18 Nov 2026 09:07:32 +1000
+Subject: [PATCH] compiler: an assignment takes over the source temp only for a
+ value of the same size
+
+Backported from Free Pascal 278ea514ebe89c7b2d11f9977fa252f477223788.
+---
+ compiler/ncgld.pas             |  4 ++
+ tests/test/opt/tassigntemp1.pp | 84 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 88 insertions(+)
+ create mode 100644 tests/test/opt/tassigntemp1.pp
+
+diff --git a/compiler/ncgld.pas b/compiler/ncgld.pas
+index 46027edf..4a9a6c47 100644
+--- a/compiler/ncgld.pas
++++ b/compiler/ncgld.pas
+@@ -880,6 +880,10 @@                          else if left.resultdef.typ=classrefdef then
+        { try to reuse memory locations instead of copying }
+        { copy to a memory location ... }
+         else if (right.location.loc = LOC_REFERENCE) and
++           { ... of a value of the same size: two temps can have the same size
++             also for values of different sizes once locals are aligned, e.g.
++             an extended and a double under $codealign localmin=16 }
++           (left.resultdef.size = right.resultdef.size) and
+            maybechangetemp(current_asmdata.CurrAsmList,left,right.location.reference) then
+           begin
+             { if it worked, we're done }
+diff --git a/tests/test/opt/tassigntemp1.pp b/tests/test/opt/tassigntemp1.pp
+new file mode 100644
+index 00000000..c2f30426
+--- /dev/null
++++ b/tests/test/opt/tassigntemp1.pp
+@@ -0,0 +1,84 @@
++{ %OPT=-O2 }
++{ A Double function assigned the result of an Extended function: with locals
++  aligned to 16 bytes the Extended's temp and the Double result take the same
++  room, and the result must still get the value converted to a Double, not the
++  Extended's bytes }
++program tassigntemp1;
++
++{$mode objfpc}
++{$CODEALIGN LOCALMIN=16}
++
++type
++  TPad = record
++    pBytes: array[0..33] of byte;
++  end;
++
++function Half(a: longint): extended;
++begin
++  Result := a / 2;
++end;
++
++function HalfAsDouble(a: longint): double;
++begin
++  Result := Half(a);
++end;
++
++function Pass(const aPad: TPad; const aValue: extended; aBits, aMin: longint): extended;
++begin
++  Result := aValue;
++  if aBits + aMin = 0 then
++    Result := 0;
++end;
++
++function PassAsDouble(const aPad: TPad; const aValue: extended): double;
++begin
++  Result := Pass(aPad, aValue, 53, -1022);
++end;
++
++function PassAsSingle(const aPad: TPad; const aValue: extended): single;
++begin
++  Result := Pass(aPad, aValue, 53, -1022);
++end;
++
++function Quarter(a: longint): double;
++begin
++  Result := a / 4;
++end;
++
++function QuarterAsSingle(a: longint): single;
++begin
++  Result := Quarter(a);
++end;
++
++var
++  Pad: TPad;
++  D: double;
++  S: single;
++begin
++  FillChar(Pad, SizeOf(Pad), 0);
++  D := HalfAsDouble(1);
++  if D <> 0.5 then
++    begin
++      writeln('row 1: ', D);
++      halt(1);
++    end;
++  D := PassAsDouble(Pad, 1.25);
++  if D <> 1.25 then
++    begin
++      writeln('row 2: ', D);
++      halt(2);
++    end;
++  S := PassAsSingle(Pad, 0.75);
++  if S <> 0.75 then
++    begin
++      writeln('row 3: ', S);
++      halt(3);
++    end;
++  S := QuarterAsSingle(5);
++  if S <> 1.25 then
++    begin
++      writeln('row 4: ', S);
++      halt(4);
++    end;
++  writeln('ok');
++end.

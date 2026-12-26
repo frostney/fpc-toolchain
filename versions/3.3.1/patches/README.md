@@ -528,6 +528,52 @@ Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` 
 (`SMOKE_PEEPHOLE`) runs checks of all of them but 0231 and 0232 at `-O3` on all six hosts, i386 Linux and Windows, and
 arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
+## Upstream's fixes of wrong code after the base
+
+0234 to 0268 (issue #150) backport upstream commits that came after `fa51767875`. Each fixes code that computed a wrong
+value or crashed, or that the compiler stopped at with an internal error. The message of each patch names the upstream commit and what was
+adjusted to fit the patches before it.
+
+| Patch | What went wrong | Test in `tests/test` (`tests/tbs` for `tb…`) |
+|---|---|---|
+| 0234 | i386: `V := V shl 32` of a 64-bit register variable gave 0 | `tb0751.pp` |
+| 0235 | x86: a conditional move overwrote a register that the next one reads | `cg/tcond3.pp` |
+| 0236 | x86: a write of the stack or frame pointer was removed | `tb0772.pp` |
+| 0237 | `not (A > B)` became `A <= B` for floating-point values, which differs for NaN | `cg/tnotfloat1.pp` |
+| 0238 | x86: a jump read flags that another instruction had changed | `opt/tsetcccmov1.pp` |
+| 0239 | `while I > 0 do ... Dec(I)` ran on when the body made `I` negative | `opt/twhiledec1.pp` |
+| 0240 | x86_64: a parameter on the stack behind an aligned one was read from the wrong place | `cg/tparastackalign1.pp` |
+| 0241 | x86_64: `BSF` and `BSR` of 0 read an index with upper bits set | none |
+| 0242, 0243 | x86: a store, `Inc` or `Dec` behind a condition always ran | `opt/tcmpjemov1.pp`, `opt/tjccincdec1.pp` |
+| 0244 | a variable that is read through `unaligned`, `aligned` or `volatile` lost a write | `opt/treg5.pp` |
+| 0245 | x86: two shifts right by more than the size together were merged | `opt/tshrmerge1.pp` |
+| 0246 | a copied call forgot which parameters it evaluates | `cg/tcallcopy1.pp`, `cg/tvarargscopy1.pp` |
+| 0247 | x86: `in` read a set in a register with the wrong size | `tinsetfield1.pp` |
+| 0248 | a loop used a 32-bit product where it needs 64 bits | `opt/tstrengthred1.pp` |
+| 0249 | x86: two copies from a pointer were merged although the first one changes the source of the second | `opt/trefovl1.pp` |
+| 0250 | a loop with an inlined routine read a register that was in use for something else | `tinline12.pp`, `tinline13.pp` |
+| 0251 | `if A > P^ then P^ := A` always stored | `opt/tminmaxstore1.pp` |
+| 0252 | a simplified 32-bit calculation got a 64-bit result | `opt/tfoldsize1.pp` |
+| 0253 | x86: a byte or word with its highest bit set was equal to a negative constant, and `Byte(W) = 2` compared all of `W` | `opt/tmovzxcmp1.pp` |
+| 0254 | a global variable of which only a part is written first did not start as 0 at `-O3`; with `-Oodeadstore` an earlier write of the other parts was removed | `tb0775.pp`, `opt/tdeadstr5.pp` |
+| 0255 | i386: an assignment reused a temporary value of another size | `opt/tassigntemp1.pp` |
+| 0256 | i386: a copied `Double` could change, as a signaling NaN became a quiet one | `tb0768.pp` |
+| 0257 | `Copy` of a dynamic array called a function in its argument more than once | `tdynarrcopy1.pp` |
+| 0258 | i386: a parameter was overwritten by the call that computes a later one | `tdynarrinsert1.pp` |
+| 0259 | an access violation in the compiler at the insertion of a constant, which 0258 would add without this fix | `tdynarrinsert2.pp` |
+| 0260 | a string in an array inside a typed constant record was written over an earlier field | `tb0770.pp` |
+| 0261 | an internal error at a floating-point constant passed by reference | `opt/tcse7.pp` |
+| 0262 | a variable that only the condition of a `repeat` loop, the code behind it or an exception handler reads counted as unused | `tb0734.pp`, `opt/tdeadstr6.pp`, `opt/tdfaexc2.pp` |
+| 0263 | a `cdecl` routine with an array of a managed type as a value parameter crashed or changed the caller's array | `cg/tcdeclmanagedarr1.pp` |
+| 0264 | range checks of subranges that need more than 32 bits let values through | `trange6.pp` |
+| 0265 | `-O4`: a product of a constant and a `Currency` value had the wrong scale | `tcurrency2.pp` |
+| 0266 | an access violation in the compiler when it infers the type arguments of a generic routine | `timpfuncspez42.pp` |
+| 0267, 0268 | with `-Oodeadstore`, an assignment in front of `AnsiString(P) := S` or `Volatile(X) := Y` was removed | `opt/tdeadstr5.pp` |
+
+`opt/tdfaexc2.pp` is ours: only this series keeps the variables that an exception handler reads, which the upstream
+change of `repeat` loops in 0262 does not know. Checks 23 to 29 in the `optvalue` row cover 0239, 0246, 0247, 0249, 0251,
+0253 and 0257 at `-O3`. The others are only in `tests/`, which a build does not run.
+
 ## x86 rules that read an address as a register
 
 0201 (issue #97) changes `compiler/x86/aoptx86.pas`. An instruction's operand, `TOper`, holds a register number (`reg`),
@@ -676,7 +722,7 @@ is still running. The process must not grow, neither by that nor by 100 threads 
 program is single-threaded before. Tests in `tests/test`: `library/tlib9a.pp` to `tlib9c.pp` (0207),
 `library/tlibfini1a.pp` and `tlibfini1b.pp` (0208), `units/system/trelro1.pp` (0205) and `trelro2.pp` (0206); in
 `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). For 0214 to 0218: `webtbs/tw34163.pp`,
-`tbs/tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and in `tests/test`
+`tb0735.pp`, `tb0755.pp` to `tb0757.pp`, `tb0759.pp` and `tb0764.pp` to `tb0766.pp`, and in `tests/test`
 `library/tlib4a.pp` to `tlib8b.pp` and `units/system/tinitmt.pp`, `tinitmtforeign.pp` and `tattach1.pp`.
 `scripts/smoke-relro.pas` checks that the method tables of a program stay read-only.
 

@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sun, 20 Dec 2026 14:10:43 +0100
+Subject: [PATCH] compiler: a write to a variable typecasted to a managed type
+ also reads the variable
+
+Backported from Free Pascal 5738d9c8d727fe57ed68dfde07de17b1627f8eb9.
+---
+ compiler/htypechk.pas       | 16 +++++++++++++---
+ compiler/ncnv.pas           | 13 +++++++++++++
+ tests/test/opt/tdeadstr5.pp | 24 +++++++++++++++++++++++-
+ 3 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
+index 2ca35cb6..608a0d9c 100644
+--- a/compiler/htypechk.pas
++++ b/compiler/htypechk.pas
+@@ -191,7 +191,9 @@       Ttok2opRec=record
+ 
+     { sets varsym varstate field correctly }
+     type
+-      tvarstateflag = (vsf_must_be_valid,vsf_use_hints,vsf_use_hint_for_string_result);
++      tvarstateflag = (vsf_must_be_valid,vsf_use_hints,vsf_use_hint_for_string_result,
++        { the location is read and written, even if it is already marked as written only }
++        vsf_modify);
+       tvarstateflags = set of tvarstateflag;
+     procedure set_varstate(p:tnode;newstate:tvarstate;varstateflags:tvarstateflags);
+ 
+@@ -1258,7 +1260,15 @@                     (ttemprefnode(p).tempinfo^.typedef.typ = recorddef)) then
+                      end;
+                    else
+                      ;
+-               end;
++                 end;
++                 { the old value is read when it is finalized }
++                 if (newstate=vs_written) and
++                   ttypeconvnode(p).writes_unmanaged_as_managed then
++                   begin
++                     newstate:=vs_readwritten;
++                     { mark_write set already nf_write, but the variable is read as well }
++                     varstateflags:=varstateflags+[vsf_must_be_valid,vsf_modify];
++                   end;
+                  p:=tunarynode(p).left;
+                end;
+              subscriptn :
+@@ -1362,7 +1372,7 @@                     (ttemprefnode(p).tempinfo^.typedef.typ = recorddef)) then
+                    vs_written:
+                      include(tloadnode(p).flags,nf_write);
+                    vs_readwritten:
+-                     if not(nf_write in tloadnode(p).flags) then
++                     if (vsf_modify in varstateflags) or not(nf_write in tloadnode(p).flags) then
+                        include(tloadnode(p).flags,nf_modify);
+                    else
+                      ;
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index ad45193a..579b461a 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -72,6 +72,10 @@        ttypeconvnode = class(tunarynode)
+           function pass_typecheck:tnode;override;
+           function simplify(forinline : boolean):tnode; override;
+           procedure mark_write;override;
++          { returns true if a write through the conversion writes a location
++            of a non-managed type as a managed type, e.g. ansistring(p):=s: then
++            the old value is finalized, so it is read as well }
++          function writes_unmanaged_as_managed:boolean;
+           function docompare(p: tnode) : boolean; override;
+           function retains_value_location:boolean;
+           function assign_allowed:boolean;
+@@ -4075,6 +4079,15 @@                               tprocdef(pd).struct:=class_tobject;
+           left.mark_write;
+       end;
+ 
++
++    function ttypeconvnode.writes_unmanaged_as_managed:boolean;
++      begin
++        { nothing guarantees that the location contains a valid value of the
++          managed type, so its old value matters }
++        result:=is_managed_type(resultdef) and
++          not(is_managed_type(left.resultdef));
++      end;
++
+     function ttypeconvnode.first_cord_to_pointer : tnode;
+ 
+       begin
+diff --git a/tests/test/opt/tdeadstr5.pp b/tests/test/opt/tdeadstr5.pp
+index 272c18c7..b3f07531 100644
+--- a/tests/test/opt/tdeadstr5.pp
++++ b/tests/test/opt/tdeadstr5.pp
+@@ -1,6 +1,8 @@
+ { %OPT=-O3 -Oodeadstore }
+ { an assignment to a part of a variable does not make a preceding assignment
+-  to the whole variable dead, the other parts keep their values }
++  to the whole variable dead, the other parts keep their values; the same
++  applies to an assignment to a variable typecasted to a managed type, it
++  releases the old value }
+ program tdeadstr5;
+ 
+ {$mode objfpc}
+@@ -46,6 +48,22 @@ function f32(v : word) : longint;
+     f32:=x;
+   end;
+ 
++function managed(p : pointer;const s : ansistring) : boolean;
++  begin
++    p:=nil;
++    ansistring(p):=s;
++    result:=ansistring(p)=s;
++    ansistring(p):='';
++  end;
++
++function managedintf(p : pointer;const i : IInterface) : boolean;
++  begin
++    p:=nil;
++    IInterface(p):=i;
++    result:=IInterface(p)=i;
++    IInterface(p):=nil;
++  end;
++
+ begin
+   if f64(5)<>$1122334400000005 then
+     halt(1);
+@@ -53,5 +71,9 @@ function f32(v : word) : longint;
+     halt(2);
+   if fout<>$1122334400000005 then
+     halt(3);
++  if not(managed(pointer(1),paramstr(0))) then
++    halt(4);
++  if not(managedintf(pointer(1),TInterfacedObject.Create)) then
++    halt(5);
+   writeln('ok');
+ end.

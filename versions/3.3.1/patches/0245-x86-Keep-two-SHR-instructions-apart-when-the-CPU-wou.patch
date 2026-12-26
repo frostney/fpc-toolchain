@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Tue, 15 Dec 2026 15:57:39 +1000
+Subject: [PATCH] x86: Keep two SHR instructions apart when the CPU would mask
+ their combined count
+
+Backported from Free Pascal 4a48a59fe5112cdee5d020d4f4b2d9168be76744.
+---
+ compiler/x86/aoptx86.pas     |  36 ++++++---
+ tests/test/opt/tshrmerge1.pp | 138 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 163 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test/opt/tshrmerge1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index dd244e2c..b2d2cb83 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -8940,7 +8940,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+     function TX86AsmOptimizer.HandleSHRMerge(var p: tai; const PostPeephole: Boolean): Boolean;
+       var
+         hp1, hp2: tai;
+-        IdentityMask, Shift: TCGInt;
++        IdentityMask, Shift, CountLimit: TCGInt;
+         LimitSize: Topsize;
+         DoNotMerge: Boolean;
+       begin
+@@ -9163,19 +9163,33 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+                   { Since we've established that the combined shift is within
+                     limits, we can actually combine the adjacent SHR
+-                    instructions even if they're different sizes }
++                    instructions even if they're different sizes; but only
++                    while the combined count stays below 32 (64 for a 64-bit
++                    operand): the CPU takes the count modulo that, so a larger
++                    one would shift less than the two instructions do. Once a
++                    merge is refused, no later SHR is merged past the one kept }
+                   if not DoNotMerge and (taicpu(hp1).opcode = A_SHR) then
+                     begin
+-                      hp2 := tai(hp1.Previous);
+-                      DebugMsg(SPeepholeOptimization + 'ShrShr2Shr 1', p);
+-                      Inc(taicpu(p).oper[0]^.val, taicpu(hp1).oper[0]^.val);
+-                      RemoveInstruction(hp1);
+-                      hp1 := hp2;
++                      if taicpu(p).opsize = S_Q then
++                        CountLimit := 64
++                      else
++                        CountLimit := 32;
+ 
+-                      { Though p has changed, only the constant has, and its
+-                        effects can still be detected on the next iteration of
+-                        the repeat..until loop }
+-                      Include(OptsToCheck, aoc_ForceNewIteration);
++                      if taicpu(p).oper[0]^.val + taicpu(hp1).oper[0]^.val < CountLimit then
++                        begin
++                          hp2 := tai(hp1.Previous);
++                          DebugMsg(SPeepholeOptimization + 'ShrShr2Shr 1', p);
++                          Inc(taicpu(p).oper[0]^.val, taicpu(hp1).oper[0]^.val);
++                          RemoveInstruction(hp1);
++                          hp1 := hp2;
++
++                          { Though p has changed, only the constant has, and its
++                            effects can still be detected on the next iteration of
++                            the repeat..until loop }
++                          Include(OptsToCheck, aoc_ForceNewIteration);
++                        end
++                      else
++                        DoNotMerge := True;
+                     end;
+ 
+                   { Move onto the next instruction }
+diff --git a/tests/test/opt/tshrmerge1.pp b/tests/test/opt/tshrmerge1.pp
+new file mode 100644
+index 00000000..aea58d3a
+--- /dev/null
++++ b/tests/test/opt/tshrmerge1.pp
+@@ -0,0 +1,138 @@
++{ %OPT=-O2 }
++{ constant right shifts in a row: whatever the optimizer makes of them, each row gives what the
++  shifts give one after the other }
++program tshrmerge1;
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++var
++  errors: longint;
++
++procedure check(got, expected: qword; const row: string);
++begin
++  if got <> expected then
++    begin
++      writeln('row ', row, ': ', got, ', expected ', expected);
++      inc(errors);
++    end;
++end;
++
++function d16_16(a: longword): longword; noinline;
++begin
++  result := (a shr 16) shr 16;
++end;
++
++function d20_20(a: longword): longword; noinline;
++begin
++  result := (a shr 20) shr 20;
++end;
++
++function d16_15(a: longword): longword; noinline;
++begin
++  result := (a shr 16) shr 15;
++end;
++
++function d8_8(a: longword): longword; noinline;
++begin
++  result := (a shr 8) shr 8;
++end;
++
++function i16_16(a: longint): longint; noinline;
++begin
++  result := (a shr 16) shr 16;
++end;
++
++function d10_10_10(a: longword): longword; noinline;
++begin
++  result := ((a shr 10) shr 10) shr 10;
++end;
++
++function d16_16_1(a: longword): longword; noinline;
++begin
++  result := ((a shr 16) shr 16) shr 1;
++end;
++
++{ the same as separate statements, which the front end leaves as separate shifts }
++function s20_20(a: longword): longword; noinline;
++begin
++  result := a shr 20;
++  result := result shr 20;
++end;
++
++function s16_15(a: longword): longword; noinline;
++begin
++  result := a shr 16;
++  result := result shr 15;
++end;
++
++function s16_16_1(a: longword): longword; noinline;
++begin
++  result := a shr 16;
++  result := result shr 16;
++  result := result shr 1;
++end;
++
++{ byte and word operands: a count of their width or more, below 32, clears them }
++function b4_4(a: byte): byte; noinline;
++begin
++  result := a shr 4;
++  result := result shr 4;
++end;
++
++function w8_10(a: word): word; noinline;
++begin
++  result := a shr 8;
++  result := result shr 10;
++end;
++
++function w10_3(a: word): word; noinline;
++begin
++  result := a shr 10;
++  result := result shr 3;
++end;
++
++function q32_32(a: qword): qword; noinline;
++begin
++  result := (a shr 32) shr 32;
++end;
++
++function q40_30(a: qword): qword; noinline;
++begin
++  result := (a shr 40) shr 30;
++end;
++
++function q32_31(a: qword): qword; noinline;
++begin
++  result := (a shr 32) shr 31;
++end;
++
++function sq32_31(a: qword): qword; noinline;
++begin
++  result := a shr 32;
++  result := result shr 31;
++end;
++
++begin
++  errors := 0;
++  check(d16_16($12345678), 0, 'longword 16+16');
++  check(d20_20($12345678), 0, 'longword 20+20');
++  check(d16_15($92345678), 1, 'longword 16+15');
++  check(d8_8($12345678), $1234, 'longword 8+8');
++  check(longword(i16_16($12345678)), 0, 'longint 16+16');
++  check(d10_10_10($92345678), 2, 'longword 10+10+10');
++  check(d16_16_1($92345678), 0, 'longword 16+16+1');
++  check(s20_20($92345678), 0, 'longword 20; 20');
++  check(s16_15($92345678), 1, 'longword 16; 15');
++  check(s16_16_1($92345678), 0, 'longword 16; 16; 1');
++  check(b4_4($FF), 0, 'byte 4; 4');
++  check(w8_10($FFFF), 0, 'word 8; 10');
++  check(w10_3($FFFF), 7, 'word 10; 3');
++  check(q32_32($1234567812345678), 0, 'qword 32+32');
++  check(q40_30($9234567812345678), 0, 'qword 40+30');
++  check(q32_31($9234567812345678), 1, 'qword 32+31');
++  check(sq32_31($9234567812345678), 1, 'qword 32; 31');
++  if errors <> 0 then
++    halt(1);
++  writeln('ok');
++end.

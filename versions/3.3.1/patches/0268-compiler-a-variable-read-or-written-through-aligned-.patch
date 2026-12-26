@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sun, 20 Dec 2026 21:22:47 +0100
+Subject: [PATCH] compiler: a variable read or written through aligned,
+ unaligned or volatile counts as read or written
+
+Backported from Free Pascal 9e3df5d1c905ebe9d18ad4804c7c66e59fb08893.
+---
+ compiler/htypechk.pas       |  8 ++++++++
+ compiler/ninl.pas           |  2 +-
+ compiler/optdfa.pas         |  2 +-
+ tests/tbs/tb0706.pp         | 18 +++++++++++++++++-
+ tests/test/opt/tdeadstr5.pp | 35 ++++++++++++++++++++++++++++++++++-
+ 5 files changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
+index 608a0d9c..bdb5cc4b 100644
+--- a/compiler/htypechk.pas
++++ b/compiler/htypechk.pas
+@@ -1290,6 +1290,14 @@                     (ttemprefnode(p).tempinfo^.typedef.typ = recorddef)) then
+                    exclude(varstateflags,vsf_must_be_valid);
+                  p:=tunarynode(p).left;
+                end;
++             inlinen :
++               begin
++                 { aligned, unaligned and volatile keep the location of their argument }
++                 if tinlinenode(p).inlinenumber in [in_aligned_x,in_unaligned_x,in_volatile_x] then
++                   p:=tcallparanode(tinlinenode(p).left).left
++                 else
++                   break;
++               end;
+              { do not parse calln }
+              calln :
+                break;
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 48a1d344..82e5d81b 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -4903,7 +4903,7 @@               if (def.typ=recorddef) and not (m_delphi in current_settings.modes
+     procedure tinlinenode.mark_write;
+       begin
+         case inlinenumber of
+-	  in_aligned_x, in_unaligned_x:
++	  in_aligned_x, in_unaligned_x, in_volatile_x:
+            tcallparanode(left).left.mark_write;
+         else
+           inherited mark_write;
+diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
+index 5ea2e942..8e97750e 100644
+--- a/compiler/optdfa.pas
++++ b/compiler/optdfa.pas
+@@ -164,7 +164,7 @@       tdfainfo = record
+               end;
+             inlinen:
+               begin
+-                if not(tinlinenode(n).inlinenumber in [in_aligned_x,in_unaligned_x]) then
++                if not(tinlinenode(n).inlinenumber in [in_aligned_x,in_unaligned_x,in_volatile_x]) then
+                   exit;
+                 n:=tcallparanode(tinlinenode(n).left).left;
+               end;
+diff --git a/tests/tbs/tb0706.pp b/tests/tbs/tb0706.pp
+index 656a393d..4ad66307 100644
+--- a/tests/tbs/tb0706.pp
++++ b/tests/tbs/tb0706.pp
+@@ -1,7 +1,23 @@
+-{ %norun }
++{ %OPT=-Sew -vw }
++{ a write through volatile or unaligned initializes the variable }
++
++function f : longint;
++  var
++    x : longint;
++    r : packed record
++      b : byte;
++      y : longint;
++    end;
++  begin
++    volatile(x):=1;
++    unaligned(r.y):=2;
++    f:=x+r.y;
++  end;
+ 
+ var
+   l: longint;
+ begin
+   volatile(l) := 1;
++  if f<>3 then
++    halt(1);
+ end.
+diff --git a/tests/test/opt/tdeadstr5.pp b/tests/test/opt/tdeadstr5.pp
+index b3f07531..c25e7ed6 100644
+--- a/tests/test/opt/tdeadstr5.pp
++++ b/tests/test/opt/tdeadstr5.pp
+@@ -2,7 +2,8 @@
+ { an assignment to a part of a variable does not make a preceding assignment
+   to the whole variable dead, the other parts keep their values; the same
+   applies to an assignment to a variable typecasted to a managed type, it
+-  releases the old value }
++  releases the old value; aligned, unaligned and volatile keep the location
++  of their argument }
+ program tdeadstr5;
+ 
+ {$mode objfpc}
+@@ -64,6 +65,32 @@ function managedintf(p : pointer;const i : IInterface) : boolean;
+     IInterface(p):=nil;
+   end;
+ 
++function managedunaligned(p : pointer;const s : ansistring) : boolean;
++  begin
++    p:=nil;
++    unaligned(ansistring(p)):=s;
++    result:=ansistring(p)=s;
++    ansistring(p):='';
++  end;
++
++function fvolatile(v : longint) : int64;
++  var
++    x : int64;
++  begin
++    x:=$1122334455667788;
++    trec64(volatile(x)).lo:=v;
++    fvolatile:=x;
++  end;
++
++function fvolatileconst : longint;
++  var
++    x : longint;
++  begin
++    x:=1;
++    volatile(x):=2;
++    fvolatileconst:=x;
++  end;
++
+ begin
+   if f64(5)<>$1122334400000005 then
+     halt(1);
+@@ -75,5 +102,11 @@ function managedintf(p : pointer;const i : IInterface) : boolean;
+     halt(4);
+   if not(managedintf(pointer(1),TInterfacedObject.Create)) then
+     halt(5);
++  if not(managedunaligned(pointer(1),paramstr(0))) then
++    halt(6);
++  if fvolatile(5)<>$1122334400000005 then
++    halt(7);
++  if fvolatileconst<>2 then
++    halt(8);
+   writeln('ok');
+ end.

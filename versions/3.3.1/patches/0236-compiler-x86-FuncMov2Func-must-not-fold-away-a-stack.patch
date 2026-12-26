@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Sun, 8 Nov 2026 03:14:37 +1000
+Subject: [PATCH] compiler: x86: FuncMov2Func must not fold away a stack or
+ frame pointer write
+
+Backported from Free Pascal 074f8656dcd8a1c2e43304f65b5ecf30d71c0e0c.
+---
+ compiler/x86/aoptx86.pas |  7 ++++++-
+ tests/tbs/tb0772.pp      | 43 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 49 insertions(+), 1 deletion(-)
+ create mode 100644 tests/tbs/tb0772.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 238d5202..ac7d51c4 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -3478,7 +3478,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+             p_SourceReg := taicpu(p).oper[0]^.reg;
+             p_TargetReg := taicpu(p).oper[1]^.reg;
+             TransferUsedRegs(TmpUsedRegs);
+-            if not RegUsedAfterInstruction(p_SourceReg, p, TmpUsedRegs) and
++            { Never fold away a write to the stack or frame pointer: after an
++              assembler block the optimiser does not see their allocation, so
++              RegUsedAfterInstruction can report them as unused }
++            if (p_SourceReg <> NR_STACK_POINTER_REG) and
++              (p_SourceReg <> current_procinfo.framepointer) and
++              not RegUsedAfterInstruction(p_SourceReg, p, TmpUsedRegs) and
+               GetLastInstruction(p, hp2) and
+               (hp2.typ = ait_instruction) and
+               { Have to make sure it's an instruction that only reads from
+diff --git a/tests/tbs/tb0772.pp b/tests/tbs/tb0772.pp
+new file mode 100644
+index 00000000..beb1468d
+--- /dev/null
++++ b/tests/tbs/tb0772.pp
+@@ -0,0 +1,43 @@
++{ %CPU=i386 }
++{ %OPT=-O1 }
++program tb0772;
++
++{ A by-value parameter of 16 bytes or more is copied onto the stack with a call
++  to FPC_MOVE after "lea -16(%esp),%esp; mov %esp,%edx".  In a routine that
++  contains an assembler block, -O1 turned that pair into "lea -16(%esp),%edx",
++  so the stack pointer was never lowered: the call to FPC_MOVE stored its return
++  address inside the destination and FPC_MOVE returned to the parameter's last
++  four bytes. }
++
++type
++  TRec = record
++    a, b, c, d: longint;
++  end;
++
++function Sum(r: TRec; k: longint): longint; stdcall;
++begin
++  Sum := r.a * 10000 + r.b * 1000 + r.c * 100 + r.d * 10 + k;
++end;
++
++function CallWithAsm(const r: TRec): longint;
++begin
++  asm
++    nop
++  end;
++  CallWithAsm := Sum(r, 5);
++end;
++
++var
++  r: TRec;
++begin
++  r.a := 1;
++  r.b := 2;
++  r.c := 3;
++  r.d := 4;
++  if CallWithAsm(r) <> 12345 then
++    begin
++      writeln('FAIL: wrong result');
++      halt(1);
++    end;
++  writeln('ok');
++end.

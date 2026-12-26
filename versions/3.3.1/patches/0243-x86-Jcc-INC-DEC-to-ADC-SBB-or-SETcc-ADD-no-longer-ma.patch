@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sat, 12 Dec 2026 21:41:07 +0100
+Subject: [PATCH] x86: Jcc/INC/DEC to ADC/SBB or SETcc/ADD no longer makes an
+ INC/DEC of memory unconditional
+
+Backported from Free Pascal d03580ab3e12d014c198544e7301f99054cee6c1.
+
+OptPass2Jcc turned jcc @lbl; inc/dec x; @lbl: into adc/sbb $0,x or into setcc/add for any x,
+so an INC/DEC of memory was executed also when the condition was false, e.g. for
+if Assigned(p) then Inc(p^). Accept it only for a register now, like ADD/SUB.
+The SETcc/ADD form also read the second operand of the INC/DEC before creating it,
+so the compiler crashed, e.g. with -O2 -Cp80386 on i386, and it did not change
+INC/DEC into ADD/SUB.
+---
+ compiler/x86/aoptx86.pas      |  23 +++++--
+ tests/test/opt/tjccincdec1.pp | 110 ++++++++++++++++++++++++++++++++++
+ tests/test/opt/tjccincdec2.pp |   5 ++
+ 3 files changed, 132 insertions(+), 6 deletions(-)
+ create mode 100644 tests/test/opt/tjccincdec1.pp
+ create mode 100644 tests/test/opt/tjccincdec2.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 5c6f8e20..dd244e2c 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -15836,7 +15836,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   MatchOptype(Taicpu(hp1),top_const,top_reg) and
+                   (Taicpu(hp1).oper[0]^.val=1)
+                 ) or
+-                ((Taicpu(hp1).opcode=A_INC) or (Taicpu(hp1).opcode=A_DEC))
++                (
++                  ((Taicpu(hp1).opcode=A_INC) or (Taicpu(hp1).opcode=A_DEC)) and
++                  { the instruction becomes unconditional, so it must not access memory:
++                    the access might be invalid or a store races with other threads }
++                  MatchOptype(Taicpu(hp1),top_reg)
++                )
+               ) and
+               GetNextInstruction(hp1,hp2) and
+               FindLabel(TAsmLabel(symbol), hp2) then
+@@ -15930,6 +15935,17 @@       TJumpTrackingItem = class(TLinkedListItem)
+                          Taicpu(p).condition:=inverse_cond(Taicpu(p).condition);
+                          Taicpu(p).loadreg(0,increg);
+ 
++                         { turn inc/dec into add/sub with the operand as second operand }
++                         if (Taicpu(hp1).opcode=A_INC) or (Taicpu(hp1).opcode=A_DEC) then
++                           begin
++                             if Taicpu(hp1).opcode=A_INC then
++                               Taicpu(hp1).opcode:=A_ADD
++                             else
++                               Taicpu(hp1).opcode:=A_SUB;
++                             Taicpu(hp1).ops:=2;
++                             Taicpu(hp1).loadoper(1,Taicpu(hp1).oper[0]^);
++                           end;
++
+                          if getsubreg(Taicpu(hp1).oper[1]^.reg)<>R_SUBL then
+                            begin
+                              case getsubreg(Taicpu(hp1).oper[1]^.reg) of
+@@ -15963,11 +15979,6 @@       TJumpTrackingItem = class(TLinkedListItem)
+                          else
+                            tmpreg := increg;
+ 
+-                         if (Taicpu(hp1).opcode=A_INC) or (Taicpu(hp1).opcode=A_DEC) then
+-                           begin
+-                             Taicpu(hp1).ops:=2;
+-                             Taicpu(hp1).loadoper(1,Taicpu(hp1).oper[0]^)
+-                           end;
+                          Taicpu(hp1).loadreg(0,tmpreg);
+                          AllocRegBetween(tmpreg,p,hp1,UsedRegs);
+ 
+diff --git a/tests/test/opt/tjccincdec1.pp b/tests/test/opt/tjccincdec1.pp
+new file mode 100644
+index 00000000..9c966cd3
+--- /dev/null
++++ b/tests/test/opt/tjccincdec1.pp
+@@ -0,0 +1,110 @@
++{ %CPU=i386,x86_64 }
++{ %OPT=-O2 -Os }
++{ with -Os, the code generator uses inc/dec, so the peephole optimizer sees
++  jcc/inc/dec; also included by tjccincdec2.pp }
++{$mode objfpc}
++program tjccincdec1;
++
++{ a conditional inc/dec of memory must stay conditional: when the condition
++  is false, the memory must not be accessed at all; a conditional inc/dec of
++  a register must give the right value }
++
++var
++  x: longint = 0;
++
++{ jcc/inc/dec of memory, carry forms (cmc and adc/sbb) and others }
++procedure IncIfAbove(p: plongint; i, n: longword);
++begin
++  if n > i then
++    Inc(p^);
++end;
++
++procedure DecIfAbove(p: plongint; i, n: longword);
++begin
++  if n > i then
++    Dec(p^);
++end;
++
++procedure IncIfBelowOrEqual(p: plongint; i, n: longword);
++begin
++  if n <= i then
++    Inc(p^);
++end;
++
++procedure IncIfAssigned(p: plongint);
++begin
++  if Assigned(p) then
++    Inc(p^);
++end;
++
++procedure DecIfAssigned(p: plongint);
++begin
++  if Assigned(p) then
++    Dec(p^);
++end;
++
++{ jcc/inc/dec of a register }
++function IncIfZero(a, b: longint): longint;
++begin
++  result:=a;
++  if b=0 then
++    Inc(result);
++end;
++
++function DecIfZero(a, b: longint): longint;
++begin
++  result:=a;
++  if b=0 then
++    Dec(result);
++end;
++
++function IncRegIfAbove(a: longint; i, n: longword): longint;
++begin
++  result:=a;
++  if n > i then
++    Inc(result);
++end;
++
++function DecRegIfBelowOrEqual(a: longint; i, n: longword): longint;
++begin
++  result:=a;
++  if n <= i then
++    Dec(result);
++end;
++
++procedure Check(ok: boolean; row: longint);
++begin
++  if not ok then
++    begin
++      writeln('row ', row, ' failed');
++      halt(row);
++    end;
++end;
++
++begin
++  { the false cases get nil and must not touch it }
++  IncIfAbove(@x, 0, 1);
++  IncIfAbove(nil, 1, 0);
++  Check(x = 1, 1);
++  DecIfAbove(@x, 0, 1);
++  DecIfAbove(nil, 1, 1);
++  Check(x = 0, 2);
++  IncIfBelowOrEqual(@x, 1, 1);
++  IncIfBelowOrEqual(nil, 0, 1);
++  Check(x = 1, 3);
++  IncIfAssigned(@x);
++  IncIfAssigned(nil);
++  Check(x = 2, 4);
++  DecIfAssigned(@x);
++  DecIfAssigned(nil);
++  Check(x = 1, 5);
++  Check(IncIfZero(5, 0) = 6, 6);
++  Check(IncIfZero(5, 1) = 5, 7);
++  Check(DecIfZero(5, 0) = 4, 8);
++  Check(DecIfZero(5, 1) = 5, 9);
++  Check(IncRegIfAbove(5, 0, 1) = 6, 10);
++  Check(IncRegIfAbove(5, 1, 0) = 5, 11);
++  Check(DecRegIfBelowOrEqual(5, 1, 1) = 4, 12);
++  Check(DecRegIfBelowOrEqual(5, 0, 1) = 5, 13);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tjccincdec2.pp b/tests/test/opt/tjccincdec2.pp
+new file mode 100644
+index 00000000..7bb97c58
+--- /dev/null
++++ b/tests/test/opt/tjccincdec2.pp
+@@ -0,0 +1,5 @@
++{ %CPU=i386 }
++{ %OPT=-O2 -Cp80386 }
++{ tjccincdec1 for the 80386: the code generator uses inc/dec also without
++  -Os, so the peephole optimizer may turn jcc/inc/dec into setcc/add }
++{$i tjccincdec1.pp}

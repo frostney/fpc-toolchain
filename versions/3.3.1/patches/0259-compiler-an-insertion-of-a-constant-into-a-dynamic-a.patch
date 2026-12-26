@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mattias <nc-gaertnma@netcologne.de>
+Date: Thu, 19 Nov 2026 16:40:07 +0100
+Subject: [PATCH] compiler: an insertion of a constant into a dynamic array of
+ a managed type no longer leaves freed nodes behind
+
+Backported from Free Pascal 45d3054ae426937a440587d9c7bb8af79381aba0.
+Needed by the patch before it, which searches the init code of a temp.
+---
+ compiler/nld.pas             |  8 +++-
+ tests/test/tdynarrinsert2.pp | 73 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 79 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tdynarrinsert2.pp
+
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 8a1be667..1f32aa91 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -1087,9 +1087,12 @@ implementation
+                  left,hdef),
+                nil));
+            result:=ccallnode.createintern('fpc_variant_copy',hp);
+-           firstpass(result);
++           { left and right are now owned by the call: detach them before the
++             firstpass, which can free them, while this node can still be
++             searched, e.g. as the init code of a temp }
+            left:=nil;
+            right:=nil;
++           firstpass(result);
+            exit;
+          end
+         else if not(target_info.system in systems_garbage_collected_managed_types) and
+@@ -1140,9 +1143,10 @@ implementation
+               crttinode.create(tstoreddef(left.resultdef),initrtti,rdt_normal)),
+             hp);
+         result:=ccallnode.createintern(hs,hp);
+-        firstpass(result);
++        { see above: detach left and right before the firstpass }
+         left:=nil;
+         right:=nil;
++        firstpass(result);
+       end;
+ 
+ 
+diff --git a/tests/test/tdynarrinsert2.pp b/tests/test/tdynarrinsert2.pp
+new file mode 100644
+index 00000000..15892f7b
+--- /dev/null
++++ b/tests/test/tdynarrinsert2.pp
+@@ -0,0 +1,73 @@
++{ Insert a constant into a dynamic array of a managed type: the constant is
++  stored in a temp whose init code is a managed assignment, which pass_1 turns
++  into a helper call. The parameter ordering of that call searches the init
++  code of the temp and must not find freed nodes. }
++program tdynarrinsert2;
++
++{$mode objfpc}{$H+}
++
++type
++  TStrs = array of AnsiString;
++
++  TFoo = class
++    Items: TStrs;
++    procedure Add;
++  end;
++
++var
++  errors: LongInt = 0;
++
++procedure Check(const aRow, aGot, aWant: AnsiString);
++begin
++  if aGot<>aWant then
++    begin
++      Writeln(aRow, ': got "', aGot, '" expected "', aWant, '"');
++      Inc(errors);
++    end;
++end;
++
++function ShowStrs(const a: TStrs): AnsiString;
++var
++  i: LongInt;
++begin
++  Result:='';
++  for i:=0 to High(a) do
++    Result:=Result+'['+a[i]+']';
++end;
++
++procedure TFoo.Add;
++var
++  i: LongInt;
++begin
++  for i:=0 to 1 do
++    begin
++      if i=5 then
++        Break
++      else
++        Insert('',Items,Length(Items));
++    end;
++end;
++
++var
++  a: TStrs;
++  Foo: TFoo;
++begin
++  a:=nil;
++  Insert('',a,Length(a));
++  Check('empty at end', ShowStrs(a), '[]');
++  Insert('x',a,0);
++  Check('const at start', ShowStrs(a), '[x][]');
++  Insert('',a,1);
++  Check('empty in middle', ShowStrs(a), '[x][][]');
++
++  Foo:=TFoo.Create;
++  Foo.Items:=nil;
++  Insert('y',Foo.Items,0);
++  Foo.Add;
++  Check('field', ShowStrs(Foo.Items), '[y][][]');
++  Foo.Free;
++
++  if errors<>0 then
++    Halt(1);
++  Writeln('ok');
++end.
