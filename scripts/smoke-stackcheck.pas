@@ -1,7 +1,8 @@
 { %OPT=-Ct }
 { smoke-stackcheck.pas: the smoke row <target>:stackcheck (SMOKE_STACKCHECK in toolchain.conf), compiled with the
   options of its first line. A program with stack checking reports that its main thread's stack is full. On macOS it
-  crashed instead, because the RTL took the stack for larger than it is (issue #135). Prints "stackcheck ok". }
+  crashed instead, because the RTL took the stack for larger than it is, or on x86_64 reported this at 256 KB (issue
+  #135). Prints "stackcheck ok". }
 {$mode objfpc}
 program stackcheck;
 

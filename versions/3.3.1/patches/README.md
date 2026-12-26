@@ -762,17 +762,18 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
   library's `_resetstkoflw` does. It also keeps as much room for the handler on the host's threads as on its own
   (`SetThreadStackGuarantee`). A program still reports only the first overflow of a thread.
 - **Programs** keep their check. On macOS, a program took its main thread's stack for 8 MB, but the system's default is
-  8,176 KB, so a program with `-Ct` crashed where it should have reported the overflow (issue #135). It now takes the
-  size from the system. On AArch64 Windows, `StackTop` returned the highest address, and returns the top of the stack
-  now.
+  8,176 KB, so a program with `-Ct` crashed where it should have reported the overflow (issue #135). On x86_64 it took
+  the stack for 256 KB, the compiler's default there, and reported an overflow when most of it was free. The default is
+  8 MB there too now, and a program takes a smaller size from the system. On AArch64 Windows, `StackTop` returned the
+  highest address, and returns the top of the stack now.
 
 A dynamically linked Linux program has four more weak symbols: `pthread_self`, `pthread_getattr_np`,
 `pthread_attr_getstack` and `pthread_attr_destroy`. The host smoke row
 `<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
 threads with small and large stacks, overflows them more than once, as it does with a thread that the library starts,
 and calls the library from a coroutine's stack on Linux and from a fiber's on Windows. The row `<target>:stackcheck`
-(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and macOS. `tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a
-program.
+(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and macOS.
+`tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a program.
 
 ## Memory barriers in the atomic functions
 

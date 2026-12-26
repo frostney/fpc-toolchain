@@ -14,7 +14,7 @@ from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0006 | none | One x86_64 peephole rule could take a memory operand for a register when the compiler's own memory lay at an unlucky address ([#97](https://github.com/frostney/fpc-toolchain/issues/97)). It has not been seen with 3.2.4; the same fault in other rules gave wrong code with 3.3.1. No test covers this rule. |
 | 0007 | none | The atomic functions, such as `InterlockedExchange`, gave no order to the loads and stores around them on aarch64, arm and PowerPC, so data that one thread hands to another could arrive late ([#131](https://github.com/frostney/fpc-toolchain/issues/131)). aarch64, arm and PowerPC. |
 | 0008 | none | A shared library whose file name has more than 72 characters recorded only the first 72 as its soname, without a message, so a program linked with it looked for a file that does not exist ([#130](https://github.com/frostney/fpc-toolchain/issues/130)). The smoke row `<host>:soname` (`SMOKE_SONAME`) reads such a soname back. Linux and BSD. |
-| 0009 | none | On macOS a program with stack checking (`-Ct`) crashed when its main thread's stack was full, where it should have reported the overflow ([#135](https://github.com/frostney/fpc-toolchain/issues/135)). macOS. |
+| 0009 | none | On macOS a program with stack checking (`-Ct`) crashed when its main thread's stack was full, where it should have reported the overflow, and on x86_64 it reported one after 256 KB ([#135](https://github.com/frostney/fpc-toolchain/issues/135)). macOS. |
 | 0010 | none | On Windows a stack overflow found in a routine with 4 KB or more of local variables could end the program without a message, on x86_64 always ([#139](https://github.com/frostney/fpc-toolchain/issues/139)). Windows. |
 | 0011 | none | The same end when the overflow came at an unlucky place, because the RTL never asked Windows to keep room for the exception's handlers. Windows. |
 
@@ -82,8 +82,10 @@ programs with threads built with 3.2.4 run on Apple silicon. The smoke row `<tar
 program on all five hosts and Win32.
 
 0009 takes the size of the main thread's stack from the system on macOS. The RTL used `InitialStkLen`, 8 MB, but the
-system's default is 8,176 KB, so the stack ended before the check could report it. The smoke row `<target>:stackcheck`
-(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct` on Linux and macOS.
+system's default is 8,176 KB, so the stack ended before the check could report it. On x86_64 the compiler set
+`InitialStkLen` to 256 KB, so the check reported an overflow when most of the stack was free; it is 8 MB there too now.
+The smoke row `<target>:stackcheck` (`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct`
+on Linux and macOS.
 
 0010 lets a routine touch the stack's pages before it moves the stack pointer, so that the unwind information is right
 and room is left for the exception. 0011 calls `SetThreadStackGuarantee` for the main thread and for every thread that
