@@ -82,8 +82,8 @@ program on all five hosts and Win32.
 0009 takes the size of the main thread's stack from the system on macOS. The RTL used `InitialStkLen`, 8 MB, but the
 system's default is 8,176 KB, so the stack ended before the check could report it. On x86_64 the compiler set
 `InitialStkLen` to 256 KB, so the check reported an overflow when most of the stack was free; it is 8 MB there too now.
-The smoke row `<target>:stackcheck`
-(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct` on Linux and macOS.
+The smoke row `<target>:stackcheck` (`SMOKE_STACKCHECK`) overflows the main thread's stack of a program built with `-Ct`
+on Linux and macOS.
 
 Not carried from `fixes_3_2` (checked with `git cherry` on 2026-10-22): `0c1734db` and `e44e2fd4` touch only
 fcl-pdf, which nothing of ours uses; `f6b198e6` is an fcl-pdf example; `043a6603` is a test file; `0eeb544f` is
