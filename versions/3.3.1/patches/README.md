@@ -738,6 +738,43 @@ compares the results with those of the same routines over other variables. On x8
 `__tls_get_addr` in a routine with loops and branches: one. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more
 cases.
 
+## Stack checking in a library
+
+0222 (issue #129) makes the report of a stack overflow work in a library. Before, a library built with `-Ct` (or
+`{$S+}`) for Linux or macOS ended with run-time error 202 when it was loaded: the limits of the stack came from the
+start-up code of a program, and a library has none. Threads of the host got a made-up limit. On Windows the system finds
+an overflow, and `-Ct` adds no code. There, the second overflow of a thread ended the process.
+
+- **The limits come from the system** in a library, for the thread that loads it, for each thread of the host when the
+  RTL sets it up, and otherwise at a thread's first check: `pthread_getattr_np` on Linux, `pthread_get_stackaddr_np` and
+  `pthread_get_stacksize_np` on macOS, and the thread's own block (TEB) on Windows. The library asks once per thread,
+  because the answer can cost a file read and a memory allocation. A Linux library without the C library, and the other
+  systems, know only the stacks of the threads that the library starts itself.
+- **What is not reported:** an overflow of a stack that the system does not know, such as a coroutine's, and on a system
+  that cannot tell, of a stack of the host's threads. On Linux this holds for the main thread too when its stack has no
+  limit (`ulimit -s unlimited`) or the C library says how much is in use and not where the limit is, as musl does. Such
+  a check never fails by itself. Windows knows a fiber's stack.
+- **Small stacks:** a check reports the overflow while 16 KB are left, or 32 KB on x86_64. On a thread of the host with
+  less than four times that, it is a quarter of the stack. A routine with more local variables than what is left can
+  still run over the end before its check, as in a program.
+- **More than one overflow:** a library reports an overflow again after the thread has left the full part of its stack.
+  On Windows, the RTL of a library puts the guard pages at the stack's end back when the exception is handled, as the C
+  library's `_resetstkoflw` does. It also keeps as much room for the handler on the host's threads as on its own
+  (`SetThreadStackGuarantee`). A program still reports only the first overflow of a thread.
+- **Programs** keep their check. On macOS, a program took its main thread's stack for 8 MB, but the system's default is
+  8,176 KB, so a program with `-Ct` crashed where it should have reported the overflow (issue #135). On x86_64 it took
+  the stack for 256 KB, the compiler's default there, and reported an overflow when most of it was free. The default is
+  8 MB there too now, and a program takes a smaller size from the system. On AArch64 Windows, `StackTop` returned the
+  highest address, and returns the top of the stack now.
+
+A dynamically linked Linux program has four more weak symbols: `pthread_self`, `pthread_getattr_np`,
+`pthread_attr_getstack` and `pthread_attr_destroy`. The host smoke row
+`<host>:library` builds the library with `-Ct` too. The C program then uses much of the stack of its main thread and of
+threads with small and large stacks, overflows them more than once, as it does with a thread that the library starts,
+and calls the library from a coroutine's stack on Linux and from a fiber's on Windows. The row `<target>:stackcheck`
+(`SMOKE_STACKCHECK`) overflows the main thread's stack of a program on Linux and macOS.
+`tests/test/library/tlibstack1a.pp` and `tlibstack1b.pp` cover a Pascal host, `tests/test/tstackcheck1.pp` a program.
+
 ## Memory barriers in the atomic functions
 
 0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,

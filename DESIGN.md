@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223) and of long library names cut on Linux and BSD (3.3.1's 0227) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222) and of long library names cut on Linux and BSD (3.3.1's 0227) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -221,7 +221,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has thirty: `nestinl` (aarch64
+  3.3.1 has thirty-one: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -255,12 +255,12 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last thirteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
+  #57). The last fourteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
   Win32), `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32,
   at `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
   `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
-  six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), and `cpuname` (aarch64 Linux, macOS and
-  Windows, with `-Cparmv8.1-a-lse`).
+  six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), `cpuname` (aarch64 Linux, macOS and Windows,
+  with `-Cparmv8.1-a-lse`), and `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -282,8 +282,7 @@ Notes:
   cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue #117).
   `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of the
   operating system can use the RTL after it (patches 0215 and 0218, issue #118).
-  `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of
-  the operating system can use the RTL after it (patches 0215 and 0218, issue #118).
+  `stackcheck` checks that a program with `-Ct` reports that its main thread's stack is full (patch 0222, issue #135).
   `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
   two threads (patch 0223, issue #131).
   `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
@@ -299,21 +298,22 @@ Notes:
   The object files must be identical, and a program linked with the host's normal one must run. The row also fails
   where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
   The host row `<host>:library`, on the hosts a build lists in `SMOKE_LIBRARY` (3.3.1: all six, and Win32 on x64),
-  builds a shared library at `-O2`, at `-O4` with line information and, except on Windows, at `-O1` and on Linux with
-  the GNU assembler, and a C program with the host's C compiler, `clang` on Windows (`scripts/smoke-library/`). The
-  program loads, calls and unloads the library again and again, from threads of its own too. The row fails when the
-  host's floating-point control registers change, the library's finalization does not run, its thread keys or its memory
-  do not come back, a string that threads share gets a wrong reference count, a thread's first call fails, a routine
-  computes something else with thread variables than with other variables or, on Linux, the library has text relocations
-  or (x86_64) calls `__tls_get_addr` more than once for a loop over its thread variables (3.3.1's patches 0204 to 0218
-  and 0221, issues #117 to #119).
+  builds a shared library at `-O2`, at `-O2` with stack checking (`-Ct`), at `-O4` with line information and, except on
+  Windows, at `-O1` and on Linux with the GNU assembler, and a C program with the host's C compiler, `clang` on Windows
+  (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again, from threads of its own
+  too. The row fails when the host's floating-point control registers change, the library's finalization does not run,
+  its thread keys or its memory do not come back, a string that threads share gets a wrong reference count, a thread's
+  first call fails, a stack overflow is not reported or one is reported that is none, a routine computes something else
+  with thread variables than with other variables or, on Linux, the library has text relocations or (x86_64) calls
+  `__tls_get_addr` more than once for a loop over its thread variables (3.3.1's patches 0204 to 0218, 0221 and 0222,
+  issues #117 to #119 and #129).
   The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns
-  nil returns nil, `nestinl` (patch 0004) and `atomic` (patch 0007). A program that needs the C library, such as
-  `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
-  is built for the host's own only. Such a row fails on any compile, link or run failure, whatever the
+  nil returns nil, `nestinl` (patch 0004), `atomic` (patch 0007) and `stackcheck` (patch 0009). A program that needs the
+  C library, such as `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of
+  those the program is built for the host's own only. Such a row fails on any compile, link or run failure, whatever the
   target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.

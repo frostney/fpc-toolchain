@@ -8,6 +8,8 @@
    - works in threads that this program starts, whatever they call first, also when several call at once, and gives
      back what it kept for a thread that ended or detached
    - keeps many thread variables apart and, on x86_64 Linux, does not call the C library for them in a loop
+   - reports a stack overflow, with stack checking (-Ct), on the main thread and on threads that this program starts
+     with stacks of different sizes, and nothing else as one, also on a stack that is not the thread's
    and prints "library ok". */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
@@ -20,14 +22,19 @@
 #include <windows.h>
 #include <psapi.h>
 #include <float.h>
+#ifndef STACK_SIZE_PARAM_IS_A_RESERVATION
+#define STACK_SIZE_PARAM_IS_A_RESERVATION 0x00010000
+#endif
 #else
 #include <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
 #include <link.h>
+#include <ucontext.h>
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -125,18 +132,26 @@ static void *thread_main(void *data) {
   return 0;
 }
 
-static thread begin_thread(thread_body body, void *argument) {
+/* stack: its size in bytes, 0 for the system's default */
+static thread begin_thread_with(size_t stack, thread_body body, void *argument) {
   thread t;
   thread_start *start = malloc(sizeof *start);
   start->body = body;
   start->argument = argument;
 #ifdef _WIN32
-  if (!(t = CreateThread(NULL, 0, thread_main, start, 0, NULL))) fail("CreateThread");
+  if (!(t = CreateThread(NULL, stack, thread_main, start, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL)))
+    fail("CreateThread");
 #else
-  if (pthread_create(&t, NULL, thread_main, start) != 0) fail("pthread_create");
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) fail("pthread_attr_init");
+  if (stack && pthread_attr_setstacksize(&attributes, stack) != 0) fail("pthread_attr_setstacksize");
+  if (pthread_create(&t, &attributes, thread_main, start) != 0) fail("pthread_create");
+  pthread_attr_destroy(&attributes);
 #endif
   return t;
 }
+
+static thread begin_thread(thread_body body, void *argument) { return begin_thread_with(0, body, argument); }
 
 static void end_thread(thread t) {
 #ifdef _WIN32
@@ -216,6 +231,9 @@ typedef struct {
   int (*count)(void);
   int (*thread_vars)(int value);
   int (*loop)(int count);
+  int (*overflow)(void);
+  int (*thread_overflow)(void);
+  int (*descend)(int kilobytes);
 } library;
 
 static void *symbol(void *handle, const char *name) {
@@ -253,6 +271,9 @@ static library load(void) {
   *(void **)&l.count = symbol(l.handle, "SmokeCount");
   *(void **)&l.thread_vars = symbol(l.handle, "SmokeUseThreadVars");
   *(void **)&l.loop = symbol(l.handle, "SmokeLoop");
+  *(void **)&l.overflow = symbol(l.handle, "SmokeOverflow");
+  *(void **)&l.thread_overflow = symbol(l.handle, "SmokeThreadOverflow");
+  *(void **)&l.descend = symbol(l.handle, "SmokeDescend");
   return l;
 }
 
@@ -473,6 +494,95 @@ static void check_thread_vars(void) {
   unload(&l);
 }
 
+/* ---- stack checking ---- */
+
+static void overflow(void *data) {
+  library *l = data;
+  for (int i = 1; i <= 3; i++)
+    if (l->overflow() != 1) fail("stack overflow %d of a thread was not reported", i);
+  if (l->descend(16) != 1) fail("16 KB of the stack were taken for an overflow");
+}
+
+static void descend_far(void *data) {
+  library *l = data;
+  if (l->descend(40000) != 1) fail("40 MB of a stack of 64 MB were taken for an overflow");
+  overflow(l);
+}
+
+/* The stack check keeps 16 or 32 KB free, but on a small stack less. 32 KB are too small for some systems */
+static size_t small_stack(void) {
+#ifdef _WIN32
+  return 64 << 10;
+#else
+  return PTHREAD_STACK_MIN > (32 << 10) ? PTHREAD_STACK_MIN : 32 << 10;
+#endif
+}
+
+static void small_overflow(void *data) {
+  library *l = data;
+  for (int i = 0; i < 2; i++) {
+    if (l->descend(4) != 1) fail("4 KB of a small stack were taken for an overflow");
+    if (l->overflow() != 1) fail("the overflow of a small stack");
+  }
+}
+
+static library *other_stack_library;
+
+/* on Windows a fiber's stack is known to the system, a coroutine's elsewhere is not */
+#if defined(_WIN32)
+static void *main_fiber;
+static VOID CALLBACK other_stack(PVOID unused) {
+  (void)unused;
+  overflow(other_stack_library);
+  SwitchToFiber(main_fiber);
+}
+static void run_on_other_stack(void) {
+  void *fiber = CreateFiber(300000, other_stack, NULL);
+  if (!fiber || !(main_fiber = ConvertThreadToFiber(NULL))) fail("no fiber");
+  SwitchToFiber(fiber);
+  DeleteFiber(fiber);
+  ConvertFiberToThread();
+}
+#elif defined(__linux__) && defined(__GLIBC__)
+static ucontext_t main_context, other_context;
+static void other_stack(void) {
+  if (other_stack_library->descend(500) != 1) fail("500 KB of a coroutine's stack were taken for an overflow");
+}
+static void run_on_other_stack(void) {
+  size_t size = 1 << 20;
+  char *stack = malloc(size);
+  if (!stack || getcontext(&other_context) != 0) fail("no coroutine");
+  other_context.uc_stack.ss_sp = stack;
+  other_context.uc_stack.ss_size = size;
+  other_context.uc_link = &main_context;
+  makecontext(&other_context, other_stack, 0);
+  if (swapcontext(&main_context, &other_context) != 0) fail("swapcontext");
+  free(stack);
+}
+#else
+static void run_on_other_stack(void) { }
+#endif
+
+static void other_stack_first(void *l) {
+  run_on_other_stack();
+  overflow(l);
+}
+
+static void check_overflow(void) {
+  library l = load();
+  other_stack_library = &l;
+  overflow(&l);
+  run_thread(overflow, &l);
+  end_thread(begin_thread_with(256 << 10, overflow, &l));
+  end_thread(begin_thread_with(64 << 20, descend_far, &l));
+  end_thread(begin_thread_with(small_stack(), small_overflow, &l));
+  if (l.thread_overflow() != 1) fail("the stack of a thread that the library starts");
+  run_on_other_stack();
+  overflow(&l);
+  run_thread(other_stack_first, &l);
+  unload(&l);
+}
+
 /* a conversion right after detaching, while the memory of the converters that the thread had is in use for something
    else */
 static void convert_after_detaching(library *l) {
@@ -620,6 +730,7 @@ int main(int argc, char **argv) {
   check_crowd();
   check_passing_on();
   check_thread_vars();
+  check_overflow();
   check_levels();
   check_detached_threads();
   printf("library ok\n");

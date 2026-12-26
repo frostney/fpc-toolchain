@@ -171,7 +171,8 @@ foreach ($n in $checks.Keys) {
   }
 }
 # a DLL in a host that is not a Pascal program: smoke-library\host.c, built with clang, loads, calls and unloads
-# smoke-library\smokelib.pas. The DLL is built twice: with -O2, and with -O4 and line information.
+# smoke-library\smokelib.pas. The DLL is built three times: with -O2, with -O2 and stack checking, and with -O4 and
+# line information.
 $triples = @{ 'x86_64-win64' = 'x86_64-pc-windows-msvc'; 'i386-win32' = 'i686-pc-windows-msvc'; 'aarch64-win64' = 'aarch64-pc-windows-msvc' }
 foreach ($t in ConfList 'SMOKE_LIBRARY') {
   if (-not ($t -eq $HostId -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64'))) { continue }
@@ -187,8 +188,8 @@ foreach ($t in ConfList 'SMOKE_LIBRARY') {
     $c = 'FAIL'; $lk = '-'; $r = '-'
     $detail = "host.c: $((Select-String -Path $hostLog -Pattern 'error' | Select-Object -First 1).Line)"
   } else {
-    foreach ($w in 'O2', 'O4lines') {
-      $wo = if ($w -eq 'O2') { @('-O2') } else { @('-O4', '-g', '-gl') }
+    foreach ($w in 'O2', 'O2stack', 'O4lines') {
+      $wo = switch ($w) { 'O2' { @('-O2') } 'O2stack' { @('-O2', '-Ct') } 'O4lines' { @('-O4', '-g', '-gl') } }
       $dir = Join-Path $o $w; New-Item -ItemType Directory -Force $dir | Out-Null
       $log = Join-Path $o "$w.log"
       if ((Limit 300 $log $Fpc (@("-P$cpu", "-T$os", "-FU$dir", "-FE$dir", '-B') + $wo + @('smokelib.pas'))) -ne 0) {
@@ -199,7 +200,7 @@ foreach ($t in ConfList 'SMOKE_LIBRARY') {
       $ec = Limit 120 $runlog (Join-Path $o 'host.exe') @((Join-Path $dir 'smokelib.dll'))
       $txt = @(Get-Content $runlog)
       if ($ec -ne 0 -or ($txt -join ' ') -notmatch 'library ok') { $r = 'FAIL'; $detail = "${w}: exit code $ec, $($txt | Select-Object -Last 1)"; break }
-      $detail = 'library ok (O2 O4lines)'
+      $detail = 'library ok (O2 O2stack O4lines)'
     }
   }
   Pop-Location
