@@ -25,7 +25,8 @@ updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get 
 We carry our patches here only and keep them out of upstream submissions. A fix stays in
 `versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
 
-See [custom attributes](versions/3.3.1/patches/README.md#custom-attributes) for the PPU format change in 3.3.1+18.
+The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
+3.3.1+20 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)).
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
 `scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
 notes. If the tag changes, rename the note and update its links to point to the new tag.
