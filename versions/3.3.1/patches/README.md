@@ -552,7 +552,7 @@ upstream commit and what was adjusted to fit the patches before it.
 | 0248 | x86: `in` read a set in a register with the wrong size | `tinsetfield1.pp` |
 | 0249 | a loop used a 32-bit product where it needs 64 bits | `opt/tstrengthred1.pp` |
 | 0250 | x86: two copies from a pointer were merged although the first one changes the source of the second | `opt/trefovl1.pp` |
-| 0251 | a loop with an inlined routine read a register that was in use for something else | `tinline12.pp`, `tinline13.pp` |
+| 0251 | in a routine with labels, or without register variables, a loop read a register that was in use for something else, most often a loop inside an inlined routine | `tinline12.pp`, `tinline13.pp` |
 | 0252 | `if A > P^ then P^ := A` always stored | `opt/tminmaxstore1.pp` |
 | 0253 | a simplified 32-bit calculation got a 64-bit result | `opt/tfoldsize1.pp` |
 | 0254 | x86: a byte or word with its highest bit set was equal to a negative constant, `Byte(W) = 2` compared all of `W`, and `(P^ - 100) and $30F = 1` compared one byte | `opt/tmovzxcmp1.pp`, `opt/tmovzxcmp2.pp` |
