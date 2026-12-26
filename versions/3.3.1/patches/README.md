@@ -510,21 +510,23 @@ arm. Most of the rules below are upstream's.
   conditional jump was merged into one before the jump and always ran. `movslq %a,%b; xorl %b,%b` became `xorl %a,%b`,
   and nothing had set `%b`. The same check in the rule for `and` and `test` is a precaution without a test: the
   compiler removes `V and V` before, and no source was found that reaches it.
-- 0231, x86 (issue #148): `mov 43(%a),%dl; and $224,%dl; test %dl,%dl` became `test $224,43(%a)`, so `%a` is read later
+- 0231 and 0232, x86, backport upstream commits 17fe1b7673 and c3ee1623bf. At `-O3` and above, a rule for `movaps`,
+  `movapd` and their AVX forms can reach past other instructions, but some rules did not check these. With AVX,
+  `T := X; X := X + 1; if T < Y` compared the new `X`, and a value could be stored before the load in front of it.
+- 0233, x86 (issue #148): `mov 43(%a),%dl; and $224,%dl; test %dl,%dl` became `test $224,43(%a)`, so `%a` is read later
   than before, but it still counted as free from in front of the `test`. When `%a` was loaded and then copied
   (`Y := P^.Next`), a later rule loaded the copy only, and the `test` read through whatever `%a` held. At `-O3` that
-  happened in routines that use most registers. Seven more rules that move a register or an address to a later
+  happened in routines that use most registers. Six more rules that move a register or an address to a later
   instruction now keep it allocated too. They are a precaution without a test: no source was found that they broke.
-  One of them, for `vmovapd` and `vcomisd`, also compared the wrong value at `-O3` with AVX: in
-  `T := X; X := X + 1; if T < Y` it compared the new `X`.
 
-Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
-and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),
-`opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194), `opt/tconstrange1.pp` and
-`opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220), `opt/tpeeptest1.pp` and
-`opt/tpeepcomis1.pp` (0231, the second with `-CfAVX`), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row
-`<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows,
-and arm Linux, except `tpeepcomis1.pp`, which needs AVX; the `-O1` case of 0190 is in the row `testsize`.
+Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp`
+(0193 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at
+`-O2`), `opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194),
+`opt/tconstrange1.pp` and `opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220),
+`opt/tmovaps2.pp` to `opt/tmovaps4.pp` and `opt/tpeepcomis1.pp` (0231 and 0232, the last with `-CfAVX`),
+`opt/tpeeptest1.pp` (0233), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
+(`SMOKE_PEEPHOLE`) runs checks of all of them but 0231 and 0232 at `-O3` on all six hosts, i386 Linux and Windows, and
+arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
 ## x86 rules that read an address as a register
 

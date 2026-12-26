@@ -13,7 +13,7 @@
   with an addition that uses the shifted value twice, with a shift that only runs under a condition and with a scaled
   address that did not scale a constant added in between, and a sign extension went although the operation behind it
   uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). A bit test of a field read through
-  a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0231, issue 148). Prints
+  a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0233, issue 148). Prints
   "peephole ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program peephole;
