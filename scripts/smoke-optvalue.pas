@@ -18,6 +18,8 @@
   called the function in its argument twice (check 27, patch 0261), a comparison of the low byte of a word compared the
   word (check 28, patch 0254), and a call in a condition lost arguments to the calls that compute the later ones (check
   29, patch 0247).
+  On ARM, Currency times 2 did not compile, and an integer added to a Currency was scaled twice (check 30, patches 0294
+  and 0295).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -167,6 +169,11 @@ begin
     Result := 7;
 end;
 
+function TwicePlus(AValue: Currency; AOther: LongInt): Currency; noinline;
+begin
+  Result := AValue * 2 + AOther;
+end;
+
 procedure UpstreamFixes;
 var
   WithSet: TWithSet;
@@ -189,6 +196,7 @@ begin
   Check(LowByteIs2(258, nil), 7, 28);
   Check(LowByteIs2(515, nil), 515, 28);
   Check(CallInCondition(1, 0), 7, 29);
+  Check(Ord(TwicePlus(1.5, 2) = 5), 1, 30);
 end;
 
 procedure PointerElement(AItems: PLongInt); noinline;

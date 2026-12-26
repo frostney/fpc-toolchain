@@ -277,8 +277,8 @@ Notes:
   that is its argument too, counts in an inlined routine's local with an `Initialize` operator, counts a field down
   in a loop whose condition reads it and raises what a loop before the `raise` computed. It also stores behind a
   condition, counts down past 0, copies through a pointer into the variable it points to, reads a set in a record,
-  compares the low byte of a word, and passes calls as arguments (patches 0181 to 0187, 0202, 0219, 0239, 0247, 0248,
-  0250, 0252, 0254 and 0261, issues #87 to #90, #92, #94, #95, #115, #127 and #150).
+  compares the low byte of a word, passes calls as arguments, and adds an integer to a `Currency` (patches 0181 to
+  0187, 0202, 0219, 0239, 0247, 0248, 0250, 0252, 0254, 0261, 0294 and 0295, issues #87 to #90, #92, #94, #95, #115, #127 and #150).
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an

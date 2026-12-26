@@ -594,6 +594,11 @@ upstream commit and what was adjusted to fit the patches before it.
 removed in front of `if (N > 0) and Get(N, X)`, although `Get` may not run (`opt/tdfacond1.pp`). 0293: a `repeat` loop
 that is never reached could crash the compiler (`opt/tdfaloop1.pp`). Upstream has both defects.
 
+0294 and 0295 are ours too, for `Currency` on 32-bit processors where it is an integer, such as ARM, at every `-O`
+level. 0294: a product with a power of two, such as `C * 2`, did not compile (`tcurrency5.pp`). 0295: a 32-bit integer
+in a sum or difference with a `Currency` was multiplied by 10000 twice, so `1 + 2` gave 20001 (`tcurrency6.pp`).
+Check 30 in the `optvalue` row covers both.
+
 `opt/tdfaexc2.pp`, `opt/tdfawarn1.pp`, `opt/tmovzxcmp2.pp`, `opt/tsetrange1.pp` and `opt/ttailcapture1.pp` are ours too. The
 first covers what an exception handler reads behind a `repeat` loop, whose life only this series keeps: 0255 changes how
 that is computed for loops. Checks 23 to 29 in the `optvalue` row cover 0239, 0247, 0248, 0250, 0252, 0254 and 0261 at
