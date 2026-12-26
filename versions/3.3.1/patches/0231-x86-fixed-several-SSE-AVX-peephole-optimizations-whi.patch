@@ -1,0 +1,385 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Wed, 2 Dec 2026 21:06:41 +0000
+Subject: [PATCH] x86: fixed several SSE/AVX peephole optimizations which
+ generated wrong code
+
+Backported from Free Pascal 17fe1b76738aa28d04fccb06c6c3823ea365a0cd. Two rules
+already had checks of the source register from an earlier patch of this series;
+they keep those and take over the remaining conditions.
+
+- the instructions are not necessarily adjacent with -O3, so check that the
+  registers involved are not used or modified in between
+- update the register allocation information if the live range of a register is
+  extended
+- (V)MOVA*(V)MOVS*2(V)MOVS* 1: do not move the store to the place of the first move
+- RegModifiedByInstruction: vmovss/vmovsd with two operands write their last operand
+---
+ compiler/x86/aoptx86.pas   |  46 ++++++++++----
+ tests/test/opt/tmovaps2.pp |  25 ++++++++
+ tests/test/opt/tmovaps3.pp |  37 +++++++++++
+ tests/test/opt/tmovaps4.pp | 126 +++++++++++++++++++++++++++++++++++++
+ 4 files changed, 223 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test/opt/tmovaps2.pp
+ create mode 100644 tests/test/opt/tmovaps3.pp
+ create mode 100644 tests/test/opt/tmovaps4.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 20a36d88..6ed1cf66 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -1287,7 +1287,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+           A_VMOVSS,
+           A_VMOVSD:
+             begin
+-              Result := (taicpu(p1).ops=3) and (taicpu(p1).oper[2]^.typ=top_reg) and RegInOp(reg,taicpu(p1).oper[2]^);
++              { the last operand is the destination in both flavours }
++              Result := (taicpu(p1).oper[taicpu(p1).ops-1]^.typ=top_reg) and RegInOp(reg,taicpu(p1).oper[taicpu(p1).ops-1]^);
+               exit;
+             end;
+           A_MUL, A_DIV, A_IDIV:
+@@ -2798,6 +2799,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       ) then
+                       begin
+                         DebugMsg(SPeepholeOptimization + '(V)MOVA*(V)MOVA*2(V)MOVA* 2',p);
++                        { reg1 might have been deallocated between p and hp1 }
++                        AllocRegBetween(taicpu(p).oper[0]^.reg, p, hp1, UsedRegs);
+                         RemoveInstruction(hp1);
+                         result:=true;
+                         exit;
+@@ -2815,19 +2818,22 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       vmovs* reg2,<op>
+                       dealloc reg2
+                       =>
+-                      vmovs* reg1,<op> }
++                      ...
++                      vmovs* reg1,<op>
++
++                      The vmovs* must stay where it is: the instructions in between might access <op> }
+                     TransferUsedRegs(TmpUsedRegs);
+                     UpdateUsedRegsBetween(TmpUsedRegs, p, hp1);
+-                    if not(RegUsedAfterInstruction(taicpu(p).oper[1]^.reg,hp1,TmpUsedRegs)) then
++                    if (taicpu(hp1).ops=2) and
++                      not(RegModifiedBetween(taicpu(p).oper[0]^.reg,p,hp1)) and
++                      not(RegUsedAfterInstruction(taicpu(p).oper[1]^.reg,hp1,TmpUsedRegs)) then
+                       begin
+                         DebugMsg(SPeepholeOptimization + '(V)MOVA*(V)MOVS*2(V)MOVS* 1',p);
+-                        taicpu(p).opcode:=taicpu(hp1).opcode;
+-                        taicpu(p).loadoper(1,taicpu(hp1).oper[1]^);
++                        taicpu(hp1).loadoper(0,taicpu(p).oper[0]^);
++                        AllocRegBetween(taicpu(p).oper[0]^.reg, p, hp1, UsedRegs);
+ 
+-                        TransferUsedRegs(TmpUsedRegs);
+-                        AllocRegBetween(taicpu(p).oper[0]^.reg, p, hp1, TmpUsedRegs);
+-
+-                        RemoveInstruction(hp1);
++                        { hp1 is not necessarily the immediate next instruction }
++                        RemoveCurrentP(p);
+                         result:=true;
+                         exit;
+                       end
+@@ -2897,8 +2903,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   { we mix single and double operations here because we assume that the compiler
+                     generates vmovapd only after double operations and vmovaps only after single operations }
+                   MatchOperand(taicpu(p).oper[1]^,taicpu(hp1).oper[2]^.reg) and
++                  { only the destination operand is replaced }
++                  not(RegInOp(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[0]^)) and
++                  not(RegInOp(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[1]^)) and
+                   GetNextInstructionUsingReg(hp1, hp2, taicpu(hp1).oper[2]^.reg) and
+                   MatchInstruction(hp2,[A_VMOVAPD,A_VMOVAPS,A_MOVAPD,A_MOVAPS],[S_NO]) and
++                  MatchOperand(taicpu(hp2).oper[0]^,taicpu(p).oper[1]^) and
+                   MatchOperand(taicpu(p).oper[0]^,taicpu(hp2).oper[1]^) and
+                   { under -O3 the instructions need not be adjacent: hp1 now takes reg1's
+                     value, so reg1 must not change between p and hp1, and hp1 now writes reg1
+@@ -2911,11 +2921,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     if not(RegUsedAfterInstruction(taicpu(p).oper[1]^.reg,hp2,TmpUsedRegs)) then
+                       begin
+                         taicpu(hp1).loadoper(2,taicpu(p).oper[0]^);
++                        AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp2,UsedRegs);
+                         if (cs_opt_level3 in current_settings.optimizerswitches) then
+                           RemoveCurrentP(p)
+                         else
+                           RemoveCurrentP(p, hp1); // hp1 is guaranteed to be the immediate next instruction in this case.
+                         RemoveInstruction(hp2);
++                        result:=true;
+                       end;
+                   end
+                 else if (hp1.typ = ait_instruction) and
+@@ -2926,6 +2938,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     ((taicpu(hp1).opcode=A_ADDSD) or (taicpu(hp1).opcode=A_SUBSD) or
+                      (taicpu(hp1).opcode=A_MULSD) or (taicpu(hp1).opcode=A_DIVSD)))
+                   ) and
++                  MatchOperand(taicpu(hp1).oper[1]^,taicpu(p).oper[1]^) and
+                   GetNextInstructionUsingReg(hp1, hp2, taicpu(hp1).oper[1]^.reg) and
+                   MatchInstruction(hp2,taicpu(p).opcode,[]) and
+                   OpsEqual(taicpu(hp2).oper[1]^, taicpu(p).oper[0]^) and
+@@ -2951,6 +2964,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               debug_op2str(taicpu(p).opcode)+' '+
+                               debug_op2str(taicpu(hp1).opcode)+' '+
+                               debug_op2str(taicpu(hp2).opcode)+') done',p);
++                        { reg might have been deallocated between p and hp2 }
++                        AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp2,UsedRegs);
+                         { we cannot eliminate the first move if
+                           the operations uses the same register for source and dest }
+                         if not(OpsEqual(taicpu(hp1).oper[1]^,taicpu(hp1).oper[0]^)) then
+@@ -2969,7 +2984,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                    ((taicpu(p).opcode=A_VMOVAPS) and
+                     ((taicpu(hp1).opcode=A_VCOMISS))
+                    )
+-                  ) and not(OpsEqual(taicpu(hp1).oper[1]^,taicpu(hp1).oper[0]^)) then
++                  ) and not(OpsEqual(taicpu(hp1).oper[1]^,taicpu(hp1).oper[0]^)) and
++                  not(RegModifiedBetween(taicpu(p).oper[0]^.reg,p,hp1)) then
+                   { change
+                              movapX    reg,reg1
+                              vcomisX   reg1,reg1
+@@ -2988,6 +3004,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           taicpu(hp1).loadoper(0, taicpu(p).oper[0]^);
+                         if OpsEqual(taicpu(p).oper[1]^,taicpu(hp1).oper[1]^) then
+                           taicpu(hp1).loadoper(1, taicpu(p).oper[0]^);
++                        { reg might have been deallocated between p and hp1 }
++                        AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs);
+                         RemoveCurrentP(p);
+                         result:=true;
+                         exit;
+@@ -3025,6 +3043,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+               begin
+                 taicpu(p).loadoper(2,taicpu(hp1).oper[1]^);
+                 DebugMsg(SPeepholeOptimization + 'VOpVmov2VOp done',p);
++                AllocRegBetween(taicpu(hp1).oper[1]^.reg,p,hp1,UsedRegs);
+                 RemoveInstruction(hp1);
+                 result:=true;
+               end;
+@@ -6538,7 +6557,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     { movXX reg1, mem1     or     movXX mem1, reg1
+                       movXX mem2, reg1            movXX reg2, mem1}
+                     begin
+-                      if OpsEqual(taicpu(hp1).oper[0]^,taicpu(p).oper[1]^) then
++                      if OpsEqual(taicpu(hp1).oper[0]^,taicpu(p).oper[1]^) and
++                        { if both are registers, p and hp1 are not necessarily adjacent }
++                        (not(MatchOpType(taicpu(p),top_reg,top_reg)) or
++                         not(RegModifiedBetween(taicpu(p).oper[0]^.reg,p,hp1))) then
+                         begin
+                           { Removes the second statement from
+                             movXX reg1, mem1/reg2
+@@ -6687,6 +6709,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 taicpu(p).loadoper(0,taicpu(hp1).oper[0]^);
+                 taicpu(p).loadoper(1,taicpu(hp1).oper[1]^);
+                 DebugMsg(SPeepholeOptimization + 'OpMov2Op done',p);
++                AllocRegBetween(taicpu(hp1).oper[1]^.reg,p,hp1,UsedRegs);
+                 RemoveInstruction(hp1);
+                 result:=true;
+               end;
+@@ -10081,6 +10104,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 taicpu(p).loadoper(0,taicpu(hp1).oper[1]^);
+                 taicpu(p).loadoper(1,taicpu(hp1).oper[1]^);
+                 DebugMsg(SPeepholeOptimization + 'PXorMovapd2PXor done',p);
++                AllocRegBetween(taicpu(hp1).oper[1]^.reg,p,hp1,UsedRegs);
+                 RemoveInstruction(hp1);
+                 result:=true;
+               end;
+diff --git a/tests/test/opt/tmovaps2.pp b/tests/test/opt/tmovaps2.pp
+new file mode 100644
+index 00000000..b7f4402b
+--- /dev/null
++++ b/tests/test/opt/tmovaps2.pp
+@@ -0,0 +1,25 @@
++{ %OPT=-O2 }
++{ movapX reg,reg2; opsX reg3,reg2; movapX reg2,reg was simplified though reg
++  was still used in between }
++{$mode objfpc}
++
++function test(a0,a1,a2: single): single; noinline;
++  var
++    x0,x1,x2: single;
++  begin
++    x1:=a1;
++    x2:=a0;
++    result:=a2;
++    if x1>x2 then
++      a0:=result+x1;
++    a2:=x2;
++    result:=x1-x2;
++    x0:=a2;
++  end;
++
++
++begin
++  if test(1,6,2)<>5 then
++    halt(1);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tmovaps3.pp b/tests/test/opt/tmovaps3.pp
+new file mode 100644
+index 00000000..fb1b194b
+--- /dev/null
++++ b/tests/test/opt/tmovaps3.pp
+@@ -0,0 +1,37 @@
++{ %OPT=-O3 }
++{ movapX reg,reg2; opsX reg3,reg2; movapX reg2,reg was simplified though reg
++  was still used in between }
++{$mode objfpc}
++
++function test1(a0,a1: single): single; noinline;
++  var
++    x0,x1,x2: single;
++  begin
++    x0:=a1;
++    x1:=a1;
++    a0:=x1-x0;
++    result:=x1;
++    x2:=x1;
++    x0:=a0;
++  end;
++
++
++function test2(a0,a1: single): single; noinline;
++  var
++    x0,x1,x2: single;
++  begin
++    x1:=a1;
++    x2:=a0;
++    x2:=a1+x2;
++    result:=x1-a1;
++    x0:=x2;
++  end;
++
++
++begin
++  if test1(8,1)<>1 then
++    halt(1);
++  if test2(6,2)<>0 then
++    halt(2);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tmovaps4.pp b/tests/test/opt/tmovaps4.pp
+new file mode 100644
+index 00000000..57e6e4e2
+--- /dev/null
++++ b/tests/test/opt/tmovaps4.pp
+@@ -0,0 +1,126 @@
++{ %CPU=i386,x86_64 }
++{ %OPT=-O3 -CfAVX }
++{ peephole optimizations of vmovapX/vmovsX and vcomisX generated wrong code }
++{$mode objfpc}
++
++uses
++  cpu;
++
++function id(a0,a1: single): single; noinline;
++  begin
++    result:=a0;
++  end;
++
++
++function third(a0,a1,a2,a3,a4: double): double; noinline;
++  begin
++    result:=a2;
++  end;
++
++
++function fourth(a0,a1,a2,a3,a4: double): double; noinline;
++  begin
++    result:=a3;
++  end;
++
++
++function first(a0,a1,a2,a3: double): double; noinline;
++  begin
++    result:=a0;
++  end;
++
++
++{ vmovapX+vcomisX }
++function test1(a0,a1,a2: double): double; noinline;
++  var
++    x0,x1: double;
++  begin
++    x0:=a2;
++    result:=a1;
++    x1:=a1;
++    if a0>x1 then
++      result:=x0;
++  end;
++
++
++function test2(a0,a1,a2,a3,a4: single): single; noinline;
++  var
++    x1,x2: single;
++  begin
++    x2:=a2;
++    result:=x2;
++    x2:=a2-x2;
++    if a0>a1 then
++      result:=x2;
++    x1:=id(a4,a2);
++  end;
++
++
++{ vmovapX+vmovsX }
++function test3(a0,a1: double): double; noinline;
++  var
++    x0,x1,x2: double;
++  begin
++    x0:=a0;
++    x2:=a1;
++    result:=a1;
++    a1:=x2;
++    x1:=fourth(a1,x2,a1,a1,x2);
++    a0:=a0;
++    result:=x0;
++    result:=x1;
++  end;
++
++
++function test4(a0,a1,a2,a3: double): double; noinline;
++  var
++    x0,x1,x2: double;
++  begin
++    x0:=a2;
++    x1:=a1;
++    x2:=a3;
++    result:=a0;
++    a0:=a0;
++    a0:=x1;
++    x1:=third(result,a3,result,result,a3);
++    a3:=x2;
++    x2:=first(a3,a2,x2,a2);
++  end;
++
++
++{ vmovsX loading a value from memory }
++function test5(a0,a1: single): single; noinline;
++  var
++    x0,x1,x2: single;
++  begin
++    x1:=a0;
++    x2:=a1;
++    a1:=id(x2,x1);
++    x0:=a1;
++    if x0>a1 then
++      begin
++        a1:=x1+a0;
++        x0:=x2+x2;
++      end;
++    result:=a1;
++  end;
++
++
++begin
++  if not(AVXSupport) then
++    begin
++      writeln('AVX not supported, skipping');
++      halt(0);
++    end;
++  if test1(8,5,6)<>6 then
++    halt(1);
++  if test2(9,4,9,1,4)<>0 then
++    halt(2);
++  if test3(7,5)<>5 then
++    halt(3);
++  if test4(6,8,5,7)<>6 then
++    halt(4);
++  if test5(7,1)<>1 then
++    halt(5);
++  writeln('ok');
++end.

@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Wed, 2 Dec 2026 21:06:41 +0000
+Subject: [PATCH] x86: fixed the register allocation information after two
+ peephole optimizations
+
+Backported from Free Pascal c3ee1623bfec4d0a67bd46b6168102aaf682eed3.
+
+- (V)MOVA*(V)MOVA*2(V)MOVA* 1: update UsedRegs instead of a copy of it, the
+  allocation of the new destination register is moved before the current instruction.
+  This caused wrong code.
+- CheckJumpMovTransferOpt: add the registers of the first duplicated instruction to
+  UsedRegs, the condition to do so was never true
+---
+ compiler/x86/aoptx86.pas   | 19 ++++++++++++++-----
+ tests/test/opt/tmovaps3.pp | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 6ed1cf66..46d6f266 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -2780,8 +2780,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                         DebugMsg(SPeepholeOptimization + '(V)MOVA*(V)MOVA*2(V)MOVA* 1',p);
+                         taicpu(p).loadoper(1,taicpu(hp1).oper[1]^);
+ 
+-                        TransferUsedRegs(TmpUsedRegs);
+-                        AllocRegBetween(taicpu(hp1).oper[1]^.reg, p, hp1, TmpUsedRegs);
++                        { use UsedRegs and not a copy of it: the allocation of reg3 is moved
++                          before p which UsedRegs has already passed }
++                        AllocRegBetween(taicpu(hp1).oper[1]^.reg, p, hp1, UsedRegs);
+ 
+                         RemoveInstruction(hp1);
+                         result:=true;
+@@ -10775,6 +10776,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+       hp2, hp3, first_assignment: tai;
+       IncCount, OperIdx: Integer;
+       OrigLabel: TAsmLabel;
++      UpdateMainRegs: Boolean;
+     begin
+       Count := 0;
+       Result := False;
+@@ -10981,6 +10983,13 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+                         asml.InsertBefore(hp3, p);
+ 
++                        { The optimizer continues at first_assignment, so allocations inserted before
++                          it are never seen by UsedRegs and must be added explicitly; allocations
++                          before later instructions are processed as usual.  If called recursively,
++                          p is another jump than the current instruction, so UsedRegs must not be
++                          changed }
++                        UpdateMainRegs := (LoopCount = 0) and (hp3 = first_assignment);
++
+                         { Make sure the compiler knows about any final registers written here }
+                         for OperIdx := 0 to taicpu(hp3).ops - 1 do
+                           with taicpu(hp3).oper[OperIdx]^ do
+@@ -11002,7 +11011,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                       then
+                                       begin
+                                         AllocRegBetween(ref^.base, hp3, p, TmpUsedRegs);
+-                                        if not Assigned(first_assignment) then
++                                        if UpdateMainRegs then
+                                           IncludeRegInUsedRegs(ref^.base, UsedRegs);
+                                       end;
+                                     if (ref^.index <> NR_NO) and
+@@ -11019,14 +11028,14 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                       (ref^.index <> ref^.base) then
+                                       begin
+                                         AllocRegBetween(ref^.index, hp3, p, TmpUsedRegs);
+-                                        if not Assigned(first_assignment) then
++                                        if UpdateMainRegs then
+                                           IncludeRegInUsedRegs(ref^.index, UsedRegs);
+                                       end;
+                                   end;
+                                 top_reg:
+                                   begin
+                                     AllocRegBetween(reg, hp3, p, TmpUsedRegs);
+-                                    if not Assigned(first_assignment) then
++                                    if UpdateMainRegs then
+                                       IncludeRegInUsedRegs(reg, UsedRegs);
+                                   end;
+                                 else
+diff --git a/tests/test/opt/tmovaps3.pp b/tests/test/opt/tmovaps3.pp
+index fb1b194b..a576338b 100644
+--- a/tests/test/opt/tmovaps3.pp
++++ b/tests/test/opt/tmovaps3.pp
+@@ -28,10 +28,38 @@ function test2(a0,a1: single): single; noinline;
+   end;
+ 
+ 
++{ the register allocation information was wrong after merging two movaps/movapd
++  instructions ((V)MOVA*(V)MOVA*2(V)MOVA* 1), so a register being still in use
++  was overwritten }
++function second(a,b: double): double; inline;
++  begin
++    result:=b;
++  end;
++
++
++function test3(a,b: double): double; noinline;
++  var
++    x,y,z: double;
++  begin
++    x:=b;
++    result:=a;
++    y:=x;
++    { needed to trigger the problem }
++    x:=x;
++    x:=y+y;
++    z:=result+x;
++    result:=z;
++    if z>y then
++      b:=second(x,a);
++  end;
++
++
+ begin
+   if test1(8,1)<>1 then
+     halt(1);
+   if test2(6,2)<>0 then
+     halt(2);
++  if test3(5,6)<>17 then
++    halt(3);
+   writeln('ok');
+ end.

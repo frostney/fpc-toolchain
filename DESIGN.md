@@ -26,7 +26,7 @@ We carry our patches here only and keep them out of upstream submissions. A fix 
 `versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
-3.3.1+20 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)).
+3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)).
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
 `scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
 notes. If the tag changes, rename the note and update its links to point to the new tag.
@@ -280,7 +280,8 @@ Notes:
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an
-  extended value twice (patches 0188 to 0200 and 0220, issues #102 to #111 and #128). `relro` checks that a program
+  extended value twice, and tests bits of a field whose address was copied (patches 0188 to 0200, 0220 and 0233,
+  issues #102 to #111, #128 and #148). `relro` checks that a program
   cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue #117).
   `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of the
   operating system can use the RTL after it (patches 0215 and 0218, issue #118).
