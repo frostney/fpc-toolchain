@@ -14,10 +14,10 @@ extended register has: an earlier patch already checks how the flags are read.
  create mode 100644 tests/test/opt/tmovzxcmp1.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 9ddf66c8..328fd050 100644
+index 50bc8512..372fe5a9 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
-@@ -19446,15 +19446,17 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -19449,15 +19449,17 @@       TJumpTrackingItem = class(TLinkedListItem)
  
      function TX86AsmOptimizer.PostPeepholeOptMovzx(var p : tai) : Boolean;
  
@@ -38,7 +38,7 @@ index 9ddf66c8..328fd050 100644
              else
                Result := True;
            end;
-@@ -19497,6 +19499,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -19500,6 +19502,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                  )
                ) and
                (reg2opsize(taicpu(hp1).oper[1]^.reg) <= reg2opsize(taicpu(p).oper[1]^.reg)) and

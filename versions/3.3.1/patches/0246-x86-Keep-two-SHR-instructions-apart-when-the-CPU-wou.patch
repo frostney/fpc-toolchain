@@ -12,7 +12,7 @@ Backported from Free Pascal 4a48a59fe5112cdee5d020d4f4b2d9168be76744.
  create mode 100644 tests/test/opt/tshrmerge1.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index dd244e2c..b2d2cb83 100644
+index 8e37adc8..5a8ad0a1 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -8940,7 +8940,7 @@       TJumpTrackingItem = class(TLinkedListItem)

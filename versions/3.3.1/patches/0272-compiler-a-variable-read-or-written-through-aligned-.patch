@@ -46,7 +46,7 @@ index 48a1d344..82e5d81b 100644
          else
            inherited mark_write;
 diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
-index 5ea2e942..8e97750e 100644
+index 7d01eb8a..9798c1f6 100644
 --- a/compiler/optdfa.pas
 +++ b/compiler/optdfa.pas
 @@ -164,7 +164,7 @@       tdfainfo = record

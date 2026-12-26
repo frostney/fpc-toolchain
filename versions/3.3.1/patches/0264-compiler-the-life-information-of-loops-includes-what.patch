@@ -5,17 +5,16 @@ Subject: [PATCH] compiler: the life information of loops includes what a
  repeat condition and the code behind the loop read
 
 Backported from Free Pascal 74414fe5bfb5bf6b536a64c0a79efa43ebdf1c49.
-Adjusted to the copies of life information of an earlier patch. The node for the
-condition of a repeat loop also gets the exception handler as a successor, which only
-this series has; tests/test/opt/tdfaexc2.pp is for that.
+Adjusted to the copies of life information of an earlier patch. tests/test/opt/tdfaexc2.pp
+is ours: it covers what an exception handler reads, whose life only this series keeps.
 ---
  compiler/nflw.pas           |  18 +++---
  compiler/optdfa.pas         |  91 ++++++++++++++++++-----------
- compiler/optutils.pas       |  33 +++++++++--
+ compiler/optutils.pas       |  30 ++++++++--
  tests/tbs/tb0734.pp         |  34 +++++++++++
  tests/test/opt/tdeadstr6.pp | 111 ++++++++++++++++++++++++++++++++++++
  tests/test/opt/tdfaexc2.pp  |  67 ++++++++++++++++++++++
- 6 files changed, 304 insertions(+), 50 deletions(-)
+ 6 files changed, 301 insertions(+), 50 deletions(-)
  create mode 100644 tests/tbs/tb0734.pp
  create mode 100644 tests/test/opt/tdeadstr6.pp
  create mode 100644 tests/test/opt/tdfaexc2.pp
@@ -73,7 +72,7 @@ index c0dc3759..da32d90a 100644
        begin
          result:=nil;
 diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
-index 2be3a011..5ea2e942 100644
+index 15e0d283..7d01eb8a 100644
 --- a/compiler/optdfa.pas
 +++ b/compiler/optdfa.pas
 @@ -234,6 +234,9 @@       tdfainfo = record
@@ -199,7 +198,7 @@ index 2be3a011..5ea2e942 100644
  
              forn:
 diff --git a/compiler/optutils.pas b/compiler/optutils.pas
-index 56907fe1..f48b8fce 100644
+index 56907fe1..17684f5c 100644
 --- a/compiler/optutils.pas
 +++ b/compiler/optutils.pas
 @@ -287,11 +287,13 @@       TBreakContinueStackNode = record
@@ -219,7 +218,7 @@ index 56907fe1..f48b8fce 100644
  
                  DoSet(tfornode(p).t2,tfornode(p).loopiteration);
                  p.successor:=succ;
-@@ -309,10 +311,29 @@       TBreakContinueStackNode = record
+@@ -309,10 +311,26 @@       TBreakContinueStackNode = record
                end;
              whilerepeatn:
                begin
@@ -243,9 +242,6 @@ index 56907fe1..f48b8fce 100644
 +                      by the dummy loop iteration node: it is the successor of the last node of the body
 +                      and of continue statements, the repeat node itself represents the start of the body }
 +                    twhilerepeatnode(p).loopiteration:=cnothingnode.create;
-+                    { an exception raised by the condition goes to the handler of the loop }
-+                    twhilerepeatnode(p).loopiteration.allocoptinfo;
-+                    twhilerepeatnode(p).loopiteration.optinfo^.excsucc:=ExcSuccessor;
 +                    BreakContinueStack.Push(succ,twhilerepeatnode(p).loopiteration);
 +                    DoSet(twhilerepeatnode(p).right,twhilerepeatnode(p).loopiteration);
 +                  end;

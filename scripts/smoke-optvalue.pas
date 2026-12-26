@@ -12,11 +12,12 @@
   On x86_64 Linux and macOS a loop in a branch that ends in raise lost what its next pass needs (check 19), took the
   register of a variable that is used further down (check 20, without DFA), or gave a branch inside it that raises as well
   other values (checks 21 and 22; patch 0219, issue 127).
-  Upstream's fixes (issue 150): a lower value was stored through a pointer when it was not lower (check 23, patch 0251), a
-  while loop that counts down ran on below 0 (check 24, patch 0239), a copy through a pointer read what the copy before it
-  had changed (check 25, patch 0249), "in" read half of a set in a record (check 26, patch 0247), Copy called the function
-  in its argument twice (check 27, patch 0257), a comparison of the low byte of a word compared the word (check 28, patch
-  0253), and a call in a condition lost arguments to the calls that compute the later ones (check 29, patch 0246).
+  Upstream's fixes (issue 150): a lower value was stored through a pointer when it was not lower (check 23, patch
+  0252), a while loop that counts down ran on below 0 (check 24, patch 0239), a copy through a pointer read what the
+  copy before it had changed (check 25, patch 0250), "in" read half of a set in a record (check 26, patch 0248), Copy
+  called the function in its argument twice (check 27, patch 0259), a comparison of the low byte of a word compared the
+  word (check 28, patch 0254), and a call in a condition lost arguments to the calls that compute the later ones (check
+  29, patch 0247).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;

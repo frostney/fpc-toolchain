@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Mon, 7 Dec 2026 22:32:49 +0100
+Subject: [PATCH] compiler: no false warning that a variable written part by
+ part is not initialized
+
+Backported from Free Pascal 285a4eaf3edd602c87bae480e8c6f33dd6a78eaa.
+The warnings of the patch before it: a write to a part of a variable no longer ends
+its life, so the search for a read without a write stops at a definition itself.
+
+tests/test/opt/tdfawarn1.pp is ours.
+---
+ compiler/optdfa.pas         | 75 +++++++++++++++++++++++++++++++------
+ tests/test/opt/tdfawarn1.pp | 68 +++++++++++++++++++++++++++++++++
+ 2 files changed, 132 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test/opt/tdfawarn1.pp
+
+diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
+index 2be3a011..15e0d283 100644
+--- a/compiler/optdfa.pas
++++ b/compiler/optdfa.pas
+@@ -1020,7 +1020,10 @@                        (methodpointer.resultdef.typ=recorddef)
+       function DoCheck(node : tnode) : boolean;
+         var
+           i : longint;
+-          touchesnode : Boolean;
++          touchesnode,
++          defined,
++          viabranches : Boolean;
++          lv, hv : TConstExprInt;
+ 
+         procedure MaybeDoCheck(n : tnode);inline;
+           begin
+@@ -1054,18 +1057,54 @@                        (methodpointer.resultdef.typ=recorddef)
+           else
+             touchesnode:=false;
+ 
++          { an assignment to the variable, also to a part of it, initializes the variable
++            so it is not searched after the node. Note that this cannot be left to the life
++            info: an assignment to a part of a variable is also a use of the variable
++            as the other parts keep their values. For nodes with branches, the def info
++            belongs to the expression evaluated before the branches }
++          defined:=DynSetIn(node.optinfo^.def,nodetosearch.optinfo^.index);
++          { if the successor of a node with branches or of a loop is only reached through
++            the branches or the loop body, it is not searched directly as the branches or the
++            loop body might initialize the variable; this follows the assumptions of the life info }
++          viabranches:=false;
++
+           case node.nodetype of
+             whilerepeatn:
+               begin
+-                MaybeSearchIn(twhilerepeatnode(node).left);
+-                MaybeDoCheck(twhilerepeatnode(node).right);
++                if lnf_testatbegin in twhilerepeatnode(node).loopflags then
++                  begin
++                    MaybeSearchIn(twhilerepeatnode(node).left);
++                    MaybeDoCheck(twhilerepeatnode(node).right);
++                  end
++                else
++                  begin
++                    { the condition of a repeat loop and the successor are reached only through the
++                      loop iteration node, i.e. the end of the body or a continue statement }
++                    MaybeDoCheck(twhilerepeatnode(node).right);
++                    if not(assigned(twhilerepeatnode(node).right)) or
++                      not(assigned(twhilerepeatnode(node).loopiteration)) or
++                      (tnf_processing in twhilerepeatnode(node).loopiteration.transientflags) then
++                      MaybeSearchIn(twhilerepeatnode(node).left)
++                    else
++                      viabranches:=true;
++                  end;
+               end;
+ 
+             forn:
+               begin
+                 MaybeSearchIn(tfornode(node).right);
+                 MaybeSearchIn(tfornode(node).t1);
+-                MaybeDoCheck(tfornode(node).t2);
++                if not(defined) then
++                  begin
++                    MaybeDoCheck(tfornode(node).t2);
++                    { the body of a for loop with constant bounds is assumed to be executed, so
++                      the successor is reached only through the loop iteration node, i.e. the end
++                      of the body or a continue statement }
++                    viabranches:=(tfornode(node).right.nodetype=ordconstn) and
++                      (tfornode(node).t1.nodetype=ordconstn) and
++                      assigned(tfornode(node).t2) and
++                      not(tnf_processing in tfornode(node).loopiteration.transientflags);
++                  end;
+               end;
+ 
+             statementn:
+@@ -1077,17 +1116,31 @@                        (methodpointer.resultdef.typ=recorddef)
+             ifn:
+               begin
+                 MaybeSearchIn(tifnode(node).left);
+-                MaybeDoCheck(tifnode(node).right);
+-                MaybeDoCheck(tifnode(node).t1);
++                if not(defined) then
++                  begin
++                    MaybeDoCheck(tifnode(node).right);
++                    MaybeDoCheck(tifnode(node).t1);
++                  end;
++                viabranches:=assigned(tifnode(node).right) and assigned(tifnode(node).t1);
+               end;
+ 
+             casen:
+               begin
+                 MaybeSearchIn(tcasenode(node).left);
+-                for i:=0 to tcasenode(node).blocks.count-1 do
+-                  MaybeDoCheck(pcaseblock(tcasenode(node).blocks[i])^.statement);
++                if not(defined) then
++                  begin
++                    for i:=0 to tcasenode(node).blocks.count-1 do
++                      MaybeDoCheck(pcaseblock(tcasenode(node).blocks[i])^.statement);
+ 
+-                MaybeDoCheck(tcasenode(node).elseblock);
++                    MaybeDoCheck(tcasenode(node).elseblock);
++                  end;
++                if assigned(tcasenode(node).elseblock) then
++                  viabranches:=true
++                else if is_ordinal(tcasenode(node).left.resultdef) then
++                  begin
++                    getrange(tcasenode(node).left.resultdef,lv,hv);
++                    viabranches:=tcasenode(node).labelcoverage>=(hv-lv);
++                  end;
+               end;
+ 
+             { we are aware of the following nodes so if new node types are added to the compiler
+@@ -1139,8 +1192,8 @@                        (methodpointer.resultdef.typ=recorddef)
+               internalerror(2013111301);
+           end;
+ 
+-          { if already a warning has been issued, then stop }
+-          if Result then
++          { if already a warning has been issued or the variable is initialized, then stop }
++          if Result or defined or viabranches then
+             exit;
+ 
+           if assigned(node.successor) then
+diff --git a/tests/test/opt/tdfawarn1.pp b/tests/test/opt/tdfawarn1.pp
+new file mode 100644
+index 00000000..ae73b350
+--- /dev/null
++++ b/tests/test/opt/tdfawarn1.pp
+@@ -0,0 +1,68 @@
++{ %OPT=-O3 -Sew -vw }
++{ a variable that is written part by part is initialized: no warning, which would be an error here }
++program tdfawarn1;
++
++{$mode objfpc}
++
++uses
++  sysutils;
++
++type
++  TPair = record
++    A, B: longint;
++  end;
++
++function Sum(x: longint): longint;
++  var
++    r: TPair;
++  begin
++    r.A:=x;
++    r.B:=x*2;
++    result:=r.A+r.B;
++  end;
++
++function Elements(x: longint): longint;
++  var
++    a: array[0..2] of longint;
++  begin
++    a[0]:=x;
++    a[1]:=x+1;
++    a[2]:=x+2;
++    result:=a[0]+a[1]*10+a[2]*100;
++  end;
++
++function Halves(x: longint): int64;
++  var
++    q: int64;
++  begin
++    Int64Rec(q).Lo:=x;
++    Int64Rec(q).Hi:=1;
++    result:=q;
++  end;
++
++function Branches(x: longint): longint;
++  var
++    r: TPair;
++    i: longint;
++  begin
++    if x>3 then
++      r.A:=1
++    else
++      r.A:=2;
++    r.B:=0;
++    for i:=1 to x do
++      r.B:=r.B+r.A;
++    result:=r.B;
++  end;
++
++begin
++  if Sum(5)<>15 then
++    halt(1);
++  if Elements(1)<>321 then
++    halt(2);
++  if Halves(7)<>(int64(1) shl 32)+7 then
++    halt(3);
++  if (Branches(3)<>6) or (Branches(5)<>5) then
++    halt(4);
++  writeln('ok');
++end.

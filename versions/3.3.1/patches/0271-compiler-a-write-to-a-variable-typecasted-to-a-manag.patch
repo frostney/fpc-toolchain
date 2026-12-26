@@ -53,7 +53,7 @@ index 2ca35cb6..608a0d9c 100644
                     else
                       ;
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index ad45193a..579b461a 100644
+index a3b616a9..cf287d1a 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
 @@ -72,6 +72,10 @@        ttypeconvnode = class(tunarynode)
@@ -67,7 +67,7 @@ index ad45193a..579b461a 100644
            function docompare(p: tnode) : boolean; override;
            function retains_value_location:boolean;
            function assign_allowed:boolean;
-@@ -4075,6 +4079,15 @@                               tprocdef(pd).struct:=class_tobject;
+@@ -4078,6 +4082,15 @@                               tprocdef(pd).struct:=class_tobject;
            left.mark_write;
        end;
  

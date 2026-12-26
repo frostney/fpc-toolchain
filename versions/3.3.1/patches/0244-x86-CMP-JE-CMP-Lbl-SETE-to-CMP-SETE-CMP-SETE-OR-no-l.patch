@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sat, 12 Dec 2026 21:47:57 +0100
+Subject: [PATCH] x86: CMP/JE/CMP/@Lbl/SETE to CMP/SETE/CMP/SETE/OR no longer
+ makes a read of memory unconditional
+
+Backported from Free Pascal 14cd8d64c110042bb5066edec9539c7943296f6b.
+---
+ compiler/x86/aoptx86.pas | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index dd244e2c..8e37adc8 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -9851,8 +9851,11 @@       TJumpTrackingItem = class(TLinkedListItem)
+              if not (cs_opt_size in current_settings.optimizerswitches) and
+                MatchInstruction(hp2, A_CMP, A_TEST, [taicpu(p).opsize]) and
+                MatchOperand(taicpu(p).oper[1]^, taicpu(hp2).oper[1]^) and
+-               { The first operand of CMP instructions can only be a register or
+-                 immediate anyway, so no need to check }
++               { The second CMP/TEST becomes unconditional: its second operand is
++                 already read by the first CMP, but its first operand can be a
++                 reference as well (e.g. "cmpl (%rsi),%edi"), which must not be
++                 accessed when the first comparison is true }
++               (taicpu(hp2).oper[0]^.typ <> top_ref) and
+                GetNextInstruction(hp2, p_label) and
+                (p_label.typ = ait_label) and
+                (tai_label(p_label).labsym.getrefs = 1) and
