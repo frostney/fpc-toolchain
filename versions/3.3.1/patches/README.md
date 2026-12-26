@@ -530,7 +530,7 @@ arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
 ## Upstream's fixes of wrong code after the base
 
-0234 to 0290 (issue #150) backport upstream commits that came after `fa51767875`. Most fix code that computed a wrong
+0234 to 0291 (issue #150) backport upstream commits that came after `fa51767875`. Most fix code that computed a wrong
 value or crashed, some an access violation or an internal error of the compiler. The message of each patch names the
 upstream commit and what was adjusted to fit the patches before it.
 
@@ -548,7 +548,7 @@ upstream commit and what was adjusted to fit the patches before it.
 | 0244 | x86: a read of memory behind a condition always ran | none: upstream knows no source that reaches it |
 | 0245 | a variable that is read through `unaligned`, `aligned` or `volatile` lost a write | `opt/treg5.pp` |
 | 0246 | x86: two shifts right by more than the size together were merged | `opt/tshrmerge1.pp` |
-| 0247 | a copied call forgot which parameters it evaluates | `cg/tcallcopy1.pp`, `cg/tvarargscopy1.pp` |
+| 0247 | a copied call, as in a condition, lost arguments on the stack to the calls that compute later ones; one with variable arguments lost where they are | `cg/tcallcopy1.pp`, `cg/tvarargscopy1.pp` |
 | 0248 | x86: `in` read a set in a register with the wrong size | `tinsetfield1.pp` |
 | 0249 | a loop used a 32-bit product where it needs 64 bits | `opt/tstrengthred1.pp` |
 | 0250 | x86: two copies from a pointer were merged although the first one changes the source of the second | `opt/trefovl1.pp` |
@@ -568,7 +568,7 @@ upstream commit and what was adjusted to fit the patches before it.
 | 0264 | a string in an array inside a typed constant record was written over an earlier field | `tb0770.pp` |
 | 0265 | an internal error at a floating-point constant passed by reference | `opt/tcse7.pp` |
 | 0266 | AArch64: a `cdecl` routine with an array of a managed type as a value parameter crashed or changed the caller's array | `cg/tcdeclmanagedarr1.pp` |
-| 0267 | range checks of subranges that need more than 32 bits let values through | `trange6.pp` |
+| 0267 | range checks refused valid values of a subrange whose bounds are more than `High(LongInt)` apart (`High(Int64)` for 64-bit ones) | `trange6.pp` |
 | 0268 | x86: a `Currency` value lost its fraction when it was kept during a call, as in `A * F(X)` | `tcurrency2.pp` |
 | 0269 | processors that keep `Currency` as an integer, such as AArch64: `Ord` of a `Boolean`, converted to `Currency`, gave 0.0001 instead of 1 | `tb0767.pp` |
 | 0270 | `-O4`: a product of a constant and a `Currency` value had the wrong scale | `tcurrency2.pp` |
@@ -588,8 +588,13 @@ upstream commit and what was adjusted to fit the patches before it.
 | 0288 | ARM, `-Cg`: constants were placed inside the jump table of a `case` statement | `cg/tcasetablepool1.pp` |
 | 0289 | `-O2`: a recursive call at the end of a routine kept the first call's value of a parameter that an anonymous function uses | `opt/ttailcapture1.pp` |
 | 0290 | a large set with an empty range in its constructor, `[E, L..H]`, was undefined | `opt/tsetrange1.pp` |
+| 0291 | with `-Oodeadstore`, an inlined routine in a part of a condition that can be skipped always ran, and some programs stopped the compiler with internal error 200108231 | `opt/tdeadstr7.pp` |
 
-`opt/tdfaexc2.pp`, `opt/tdfawarn1.pp`, `opt/tmovzxcmp2.pp`, `opt/tsetrange1.pp` and `opt/ttailcapture1.pp` are ours. The
+0292 and 0293 are ours, for two more defects of `-Oodeadstore`, which no `-O` level turns on. 0292: `X := 5` was
+removed in front of `if (N > 0) and Get(N, X)`, although `Get` may not run (`opt/tdfacond1.pp`). 0293: a `repeat` loop
+that is never reached could crash the compiler (`opt/tdfaloop1.pp`). Upstream has both defects.
+
+`opt/tdfaexc2.pp`, `opt/tdfawarn1.pp`, `opt/tmovzxcmp2.pp`, `opt/tsetrange1.pp` and `opt/ttailcapture1.pp` are ours too. The
 first covers what an exception handler reads behind a `repeat` loop, whose life only this series keeps: 0255 changes how
 that is computed for loops. Checks 23 to 29 in the `optvalue` row cover 0239, 0247, 0248, 0250, 0252, 0254 and 0261 at
 `-O3`. The others are only in `tests/`, which a build does not run.

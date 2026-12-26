@@ -1,0 +1,453 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 26 Dec 2026 08:14:11 -0400
+Subject: [PATCH] compiler: dead store elimination keeps a value that a later
+ write may not replace
+
+A write in a part of an expression that can be skipped, as in "(N > 0) and Get(N, X)", counted
+as one that always happens. With -Oodeadstore, "X := 5" in front of it was removed, so X was
+undefined when Get was not called. The pass now leaves variables alone that are written there
+or in a block inside an expression. The life information itself stays as it is, because the
+hints about variables that are not initialized depend on it.
+---
+ compiler/optdeadstore.pas   |  29 +++++--
+ compiler/optdfa.pas         |  77 +++++++++++++++---
+ compiler/psub.pas           |   2 +-
+ tests/test/opt/tdfacond1.pp | 157 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 243 insertions(+), 22 deletions(-)
+ create mode 100644 tests/test/opt/tdfacond1.pp
+
+diff --git a/compiler/optdeadstore.pas b/compiler/optdeadstore.pas
+index 85c9292f..5509cb7b 100644
+--- a/compiler/optdeadstore.pas
++++ b/compiler/optdeadstore.pas
+@@ -29,9 +29,11 @@
+   interface
+ 
+     uses
+-      node;
++      node,optbase;
+ 
+-    function do_optdeadstoreelim(var rootnode : tnode;out changed: boolean) : tnode;
++    { nestedwrites: the variables whose writes the life information does not describe,
++      see TDFABuilder }
++    function do_optdeadstoreelim(var rootnode : tnode;const nestedwrites : TDFASet;out changed: boolean) : tnode;
+ 
+   implementation
+ 
+@@ -40,9 +42,15 @@
+       procinfo,pass_1,
+       nutils,
+       nbas,nld,
+-      optbase,
+       symsym,symconst;
+ 
++    type
++      tdeadstoreinfo = record
++        nestedwrites : TDFASet;
++        changed : boolean;
++      end;
++      pdeadstoreinfo = ^tdeadstoreinfo;
++
+ 
+     function deadstoreelim(var n: tnode; arg: pointer): foreachnoderesult;
+       var
+@@ -81,7 +89,8 @@
+                     ((cs_opt_dead_values in current_settings.optimizerswitches) and not(might_have_sideeffects(a.right,[mhs_exceptions])))
+                    ) then
+                   begin
+-                    redundant:=not(assigned(a.successor)) or not(DynSetIn(a.successor.optinfo^.life,a.left.optinfo^.index));
++                    redundant:=not(DynSetIn(pdeadstoreinfo(arg)^.nestedwrites,a.left.optinfo^.index)) and
++                      (not(assigned(a.successor)) or not(DynSetIn(a.successor.optinfo^.life,a.left.optinfo^.index)));
+ 
+                     if redundant then
+                       begin
+@@ -90,7 +99,7 @@
+                         printnode(output,a);
+                         writeln('****************************************************************************');
+ {$endif DEBUG_DEADSTORE}
+-                        pboolean(arg)^:=true;
++                        pdeadstoreinfo(arg)^.changed:=true;
+ 
+                         tstatementnode(n).statement.free;
+ 
+@@ -105,9 +114,12 @@
+       end;
+ 
+ 
+-    function do_optdeadstoreelim(var rootnode: tnode;out changed: boolean): tnode;
++    function do_optdeadstoreelim(var rootnode: tnode;const nestedwrites: TDFASet;out changed: boolean): tnode;
++      var
++        info: tdeadstoreinfo;
+       begin
+-        changed:=false;
++        info.nestedwrites:=nestedwrites;
++        info.changed:=false;
+ {$ifdef EXTDEBUG_DEADSTORE}
+         writeln('******************* Tree before deadstore elimination **********************');
+         printnode(output,rootnode);
+@@ -116,7 +128,8 @@
+         if not(pi_dfaavailable in current_procinfo.flags) then
+           internalerror(2013110201);
+         if not current_procinfo.has_nestedprocs then
+-          foreachnodestatic(pm_postprocess, rootnode, @deadstoreelim, @changed);
++          foreachnodestatic(pm_postprocess, rootnode, @deadstoreelim, @info);
++        changed:=info.changed;
+ {$ifdef DEBUG_DEADSTORE}
+         if changed then
+           begin
+diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
+index 4245d293..a99d35c7 100644
+--- a/compiler/optdfa.pas
++++ b/compiler/optdfa.pas
+@@ -31,7 +31,7 @@
+   interface
+ 
+     uses
+-      node,optutils;
++      node,optbase,optutils;
+ 
+     type
+       TDFABuilder = class
+@@ -40,6 +40,10 @@       TDFABuilder = class
+       public
+         resultnode : tnode;
+         nodemap : TIndexedNodeSet;
++        { variables written in a part of an expression that can be skipped, or in a block inside
++          an expression. The def sets do not tell these from writes that always happen. Filled
++          only for dead store elimination }
++        nestedwrites : TDFASet;
+         { reset all dfa info, this is required before creating dfa info
+           if the tree has been changed without updating dfa }
+         procedure resetdfainfo(node : tnode);
+@@ -54,7 +58,7 @@       TDFABuilder = class
+   implementation
+ 
+     uses
+-      globtype,cdynset,
++      globtype,globals,cdynset,
+       systems,
+       constexp,
+       verbose,
+@@ -63,8 +67,7 @@       TDFABuilder = class
+       procinfo,
+       nutils,htypechk,
+       nbas,nflw,ncal,ncnv,ninl,nmem,nset,nld,nadd,
+-      compinnr,
+-      optbase;
++      compinnr;
+ 
+ 
+     (*
+@@ -231,6 +234,46 @@       tdfainfo = record
+       end;
+ 
+ 
++    { arg: the TDFASet of the variables written in n }
++    function AddWrites(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        if (n.nodetype in [loadn,temprefn]) and
++          (n.flags*[nf_write,nf_modify]<>[]) and
++          assigned(n.optinfo) then
++          DynSetInclude(PDFASet(arg)^,n.optinfo^.index);
++        result:=fen_false;
++      end;
++
++
++    { arg: the TDFASet of the variables written in the parts of the expression n that can be
++      skipped, and in blocks inside it, such as inlined functions. The assignments of these
++      blocks have no successor }
++    function AddNestedWrites(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          andn,
++          orn:
++            if is_boolean(n.resultdef) and doshortbooleval(n) then
++              foreachnodestatic(tbinarynode(n).right,@AddWrites,arg);
++          blockn,
++          statementn,
++          ifn,
++          casen,
++          whilerepeatn,
++          forn,
++          tryexceptn,
++          tryfinallyn:
++            begin
++              foreachnodestatic(n,@AddWrites,arg);
++              result:=fen_norecurse_false;
++            end;
++          else
++            ;
++        end;
++      end;
++
++
+     function ResetProcessing(var n: tnode; arg: pointer): foreachnoderesult;
+       begin
+         exclude(n.transientflags,tnf_processing);
+@@ -308,6 +351,13 @@       tdfainfo = record
+             n.optinfo^.life:=l;
+           end;
+ 
++        procedure CollectDefUse(n : tnode;var info : tdfainfo);
++          begin
++            foreachnodestatic(pm_postprocess,n,@AddDefUse,@info);
++            if cs_opt_dead_store_eliminate in current_settings.optimizerswitches then
++              foreachnodestatic(n,@AddNestedWrites,@nestedwrites);
++          end;
++
+         procedure calclife(n : tnode);
+           var
+             l : TDFASet;
+@@ -397,7 +447,7 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,twhilerepeatnode(node).left,@AddDefUse,@dfainfo);
++                    CollectDefUse(twhilerepeatnode(node).left,dfainfo);
+                   end;
+ 
+                 if assigned(twhilerepeatnode(node).right) then
+@@ -449,9 +499,9 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,tfornode(node).left,@AddDefUse,@dfainfo);
+-                    foreachnodestatic(pm_postprocess,tfornode(node).right,@AddDefUse,@dfainfo);
+-                    foreachnodestatic(pm_postprocess,tfornode(node).t1,@AddDefUse,@dfainfo);
++                    CollectDefUse(tfornode(node).left,dfainfo);
++                    CollectDefUse(tfornode(node).right,dfainfo);
++                    CollectDefUse(tfornode(node).t1,dfainfo);
+                   end;
+ 
+                 { create life for the body }
+@@ -534,7 +584,7 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,node,@AddDefUse,@dfainfo);
++                    CollectDefUse(node,dfainfo);
+                   end;
+                 calclife(node);
+               end;
+@@ -569,7 +619,7 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,tifnode(node).left,@AddDefUse,@dfainfo);
++                    CollectDefUse(tifnode(node).left,dfainfo);
+                   end;
+ 
+                 { create life info for then and else node }
+@@ -614,7 +664,7 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,tcasenode(node).left,@AddDefUse,@dfainfo);
++                    CollectDefUse(tcasenode(node).left,dfainfo);
+                   end;
+ 
+                 { create life info for block and else nodes }
+@@ -677,7 +727,7 @@       tdfainfo = record
+                             dfainfo.use:=@node.optinfo^.use;
+                             dfainfo.def:=@node.optinfo^.def;
+                             dfainfo.map:=map;
+-                            foreachnodestatic(pm_postprocess,texitnode(node).left,@AddDefUse,@dfainfo);
++                            CollectDefUse(texitnode(node).left,dfainfo);
+                             calclife(node); }
+                             Internalerror(2020122901);
+                           end
+@@ -707,7 +757,7 @@       tdfainfo = record
+                     dfainfo.use:=@node.optinfo^.use;
+                     dfainfo.def:=@node.optinfo^.def;
+                     dfainfo.map:=map;
+-                    foreachnodestatic(pm_postprocess,node,@AddDefUse,@dfainfo);
++                    CollectDefUse(node,dfainfo);
+                   end;
+                 calclife(node);
+               end;
+@@ -796,6 +846,7 @@       tdfainfo = record
+         nodemap:=nil;
+         resultnode.Free;
+         resultnode:=nil;
++        nestedwrites:=nil;
+         foreachnodestatic(pm_postprocess,node,@ResetDFA,nil);
+       end;
+ 
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index dfda656b..6333dbb4 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -1395,7 +1395,7 @@               if (def.typ=recorddef) and
+                  dfabuilder.redodfainfo(code);
+                if normalized then
+                  begin
+-                   do_optdeadstoreelim(code,RedoDFA);
++                   do_optdeadstoreelim(code,dfabuilder.nestedwrites,RedoDFA);
+                    if RedoDFA then
+                      dfabuilder.redodfainfo(code);
+                  end;
+diff --git a/tests/test/opt/tdfacond1.pp b/tests/test/opt/tdfacond1.pp
+new file mode 100644
+index 00000000..24e7880b
+--- /dev/null
++++ b/tests/test/opt/tdfacond1.pp
+@@ -0,0 +1,157 @@
++{ %OPT=-O3 -Oodeadstore }
++
++{ tests that an assignment stays when the only later write of the variable is in
++  a part of an expression that can be skipped, or in an inlined function }
++
++{$mode objfpc}
++
++function get(n: longint; out x: longint): boolean;
++  begin
++    x:=n;
++    get:=n<>3;
++  end;
++
++
++function getinline(n: longint; out x: longint): boolean; inline;
++  begin
++    x:=n;
++    getinline:=n<>3;
++  end;
++
++
++function maybe(n: longint; var x: longint): boolean; inline;
++  begin
++    if n>1 then
++      x:=n;
++    maybe:=n<>3;
++  end;
++
++
++function ifcond(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    if (n>0) and get(n,x) then
++      dec(n);
++    ifcond:=x;
++  end;
++
++
++function ifinline(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    if (n<=0) or getinline(n,x) then
++      dec(n);
++    ifinline:=x;
++  end;
++
++
++function ifinlineand(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    if (n>0) and getinline(n,x) then
++      dec(n);
++    ifinlineand:=x;
++  end;
++
++
++function ifmaybe(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    if maybe(n,x) then
++      dec(n);
++    ifmaybe:=x;
++  end;
++
++
++function assigncond(n: longint): longint;
++  var
++    x: longint;
++    b: boolean;
++  begin
++    x:=5;
++    b:=(n>0) and get(n,x);
++    assigncond:=x+ord(b);
++  end;
++
++
++function forcond(n: longint): longint;
++  var
++    i,x: longint;
++  begin
++    x:=5;
++    for i:=ord((n>0) and get(n,x)) to 1 do
++      dec(n);
++    forcond:=x;
++  end;
++
++
++function whilecond(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    while (n>0) and get(n,x) do
++      dec(n);
++    whilecond:=x;
++  end;
++
++
++function whilealways(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=5;
++    while get(n,x) do
++      dec(n);
++    whilealways:=x;
++  end;
++
++
++function repeatcond(n: longint): longint;
++  var
++    x: longint;
++  begin
++    x:=0;
++    repeat
++      dec(n);
++      x:=7;
++    until (n<=0) or not get(n,x);
++    repeatcond:=x;
++  end;
++
++
++procedure check(value,expected,code: longint);
++  begin
++    if value<>expected then
++      halt(code);
++  end;
++
++
++begin
++  check(ifcond(0),5,2);
++  check(ifcond(2),2,3);
++  check(ifinline(0),5,4);
++  check(ifinline(2),2,5);
++  check(ifmaybe(1),5,6);
++  check(ifmaybe(2),2,7);
++  check(assigncond(0),5,8);
++  check(assigncond(2),3,9);
++  check(forcond(0),5,10);
++  check(forcond(2),2,11);
++  check(whilecond(0),5,12);
++  check(whilecond(2),1,13);
++  check(whilecond(4),3,14);
++  check(whilealways(5),3,15);
++  check(repeatcond(1),7,16);
++  check(repeatcond(4),3,17);
++  check(ifinlineand(0),5,18);
++  check(ifinlineand(2),2,19);
++end.

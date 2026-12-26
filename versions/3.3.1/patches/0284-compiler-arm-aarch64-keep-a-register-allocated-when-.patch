@@ -5,6 +5,7 @@ Subject: [PATCH] compiler: arm, aarch64: keep a register allocated when a
  redundant load of it is removed
 
 Backported from Free Pascal 8bdaf18f21d148153666454e5d893558622fa081.
+Only its test is new here: patch 0193 already has both lines of the fix.
 ---
  tests/tbs/tb0781.pp | 51 +++++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 51 insertions(+)
