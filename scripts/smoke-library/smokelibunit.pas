@@ -10,17 +10,51 @@ function SmokeWork(Count: LongInt): LongInt; cdecl;
 { The library's finalization adds 1 to Counter^ }
 procedure SmokeWatchFinalization(Counter: PLongInt); cdecl;
 
+{ Each of the next three is meant as the first call of a thread. They return 1 when all went well }
+{ Allocates for the first time inside a try block, and raises an exception there }
+function SmokeRaise: LongInt; cdecl;
+{ Converts text for the first time, without an allocation before it }
+function SmokeConvert: LongInt; cdecl;
+{ Writes a line to the standard error file }
+function SmokeWriteError: LongInt; cdecl;
+
+{ Copies and drops one string Count times: threads that do it at once must leave its reference count alone }
+procedure SmokeShare(Count: LongInt); cdecl;
+{ The reference count of that string: 1 when no copy is left and none was miscounted }
+function SmokeSharedCount: LongInt; cdecl;
+{ Allocates and frees blocks that the calling thread and other threads allocated }
+procedure SmokeAllocate(Count: LongInt); cdecl;
+{ Leaves Size bytes allocated }
+procedure SmokeLeak(Size: LongInt); cdecl;
+{ Allocates 1 MB in ten blocks, writes to it and frees it }
+procedure SmokeFill; cdecl;
+{ Makes a string longer that another thread allocated. Meant as the first call of a thread }
+procedure SmokeGrow; cdecl;
+
+{ AttachThread and DetachThread }
+procedure SmokeAttach; cdecl;
+procedure SmokeDetach; cdecl;
+{ Adds 1 to a thread variable and returns it }
+function SmokeCount: LongInt; cdecl;
+
 implementation
 
 uses
+  {$ifdef unix}cwstring,{$endif}
   SysUtils, Classes;
+
+const
+  SlotCount = 64;
 
 threadvar
   Calls: LongInt;
+  Converted: array[0..15] of WideChar;
 
 var
   FinalizationCounter: PLongInt;
   Names: TStringList;
+  Shared, Grown: string;
+  Slots: array[0..SlotCount - 1] of Pointer;
 
 function IncOwnCalls(Data: Pointer): PtrInt;
 begin
@@ -65,12 +99,119 @@ begin
   FinalizationCounter := Counter;
 end;
 
+function SmokeRaise: LongInt; cdecl;
+var
+  Text: string;
+begin
+  Result := 0;
+  try
+    SetLength(Text, 100);
+    raise Exception.Create(Text);
+  except
+    on E: Exception do
+      if Length(E.Message) = 100 then
+        Result := 1;
+  end;
+end;
+
+function SmokeConvert: LongInt; cdecl;
+const
+  Text: array[0..3] of AnsiChar = 'abc'#0;
+begin
+  Converted[2] := #0;
+  Result := Ord((Utf8ToUnicode(Converted, 16, Text, 3) = 4) and (Converted[2] = 'c') and
+    (UnicodeString(PAnsiChar(@Text)) = 'abc'));
+end;
+
+function SmokeWriteError: LongInt; cdecl;
+begin
+  WriteLn(StdErr, 'smoke error ', 1);
+  Result := Ord(IOResult = 0);
+end;
+
+procedure SmokeShare(Count: LongInt); cdecl;
+var
+  I: LongInt;
+  Copies: array[0..3] of string;
+begin
+  for I := 1 to Count do
+    Copies[I and 3] := Shared;
+end;
+
+function SmokeSharedCount: LongInt; cdecl;
+begin
+  Result := StringRefCount(Shared);
+end;
+
+procedure SmokeAllocate(Count: LongInt); cdecl;
+var
+  I: LongInt;
+  Block: Pointer;
+begin
+  for I := 1 to Count do
+  begin
+    GetMem(Block, 16 + (I * 37) mod 5000);
+    { the block in the slot is another thread's most of the time }
+    Block := InterlockedExchange(Slots[I mod SlotCount], Block);
+    FreeMem(Block);
+  end;
+end;
+
+procedure SmokeLeak(Size: LongInt); cdecl;
+begin
+  FillChar(GetMem(Size)^, Size, 1);
+end;
+
+procedure SmokeFill; cdecl;
+var
+  Blocks: array[0..9] of Pointer;
+  I: LongInt;
+begin
+  for I := 0 to High(Blocks) do
+  begin
+    GetMem(Blocks[I], 100000);
+    FillChar(Blocks[I]^, 100000, I);
+  end;
+  for I := 0 to High(Blocks) do
+    FreeMem(Blocks[I]);
+end;
+
+procedure SmokeGrow; cdecl;
+begin
+  if Length(Grown) > 100000 then
+    SetLength(Grown, 3000)
+  else
+    SetLength(Grown, Length(Grown) + 1000);
+end;
+
+procedure SmokeAttach; cdecl;
+begin
+  AttachThread;
+end;
+
+procedure SmokeDetach; cdecl;
+begin
+  DetachThread;
+end;
+
+function SmokeCount: LongInt; cdecl;
+begin
+  Inc(Calls);
+  Result := Calls;
+end;
+
+var
+  I: LongInt;
+
 initialization
   Names := TStringList.Create;
   Names.Add('one');
   Names.Add('two');
+  Shared := 'shared by ' + IntToStr(Names.Count) + ' threads or more';
 
 finalization
+  for I := 0 to High(Slots) do
+    FreeMem(Slots[I]);
   Names.Free;
   if Assigned(FinalizationCounter) then
     Inc(FinalizationCounter^);

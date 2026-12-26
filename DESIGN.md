@@ -221,7 +221,7 @@ Notes:
   runs (row `<target>:<name>`, which must print `<name> ok`); each check compile is stopped after 300 s and each
   run after 120 s, so a compiler or program that never finishes fails its row. Only the first compile searches
   `scripts/smoke-<name>/` for companion units. The second compile must use their PPUs.
-  3.3.1 has twenty-nine: `nestinl` (aarch64
+  3.3.1 has thirty: `nestinl` (aarch64
   and mips), a nested inline routine reading its parent's stack-passed parameters (patch 0144); `testsize` (x86_64
   and i386, at `-O1`), a test of a counter's low byte right after its increment (patch 0145) and a stored 32-bit value
   that keeps its zero extension (patch 0190); `inlexit` (x86_64
@@ -255,11 +255,12 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last twelve checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and Win32),
-  `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32, at
-  `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
-  `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `atomic` (all six hosts and Win32), `a64calls` (aarch64
-  Linux and Windows, at `-O2`), and `cpuname` (aarch64 Linux, macOS and Windows, with `-Cparmv8.1-a-lse`).
+  #57). The last thirteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
+  Win32), `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32,
+  at `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
+  `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
+  six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), and `cpuname` (aarch64 Linux, macOS and
+  Windows, with `-Cparmv8.1-a-lse`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -277,7 +278,9 @@ Notes:
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0 and leaves the errors of known values to run time (patches 0188 to 0200, issues #102 to #111). `relro` checks that
   a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and 0212, issue
-  #117). `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
+  #117). `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of
+  the operating system can use the RTL after it (patches 0215 and 0218, issue #118).
+  `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
   two threads (patch 0223, issue #131).
   `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
   `safecall` functions as a C program declares them (patches 0224 and 0225, issues #132 and #133). `cpuname` checks that
@@ -291,11 +294,13 @@ Notes:
   under a `ptrace` helper that places the compiler's memory at addresses whose low half looks like a register number.
   The object files must be identical, and a program linked with the host's normal one must run. The row also fails
   where `ptrace` is refused or none of the memory could be placed (3.3.1's patch 0201, issue #97).
-  The host row `<host>:library`, on the hosts a build lists in `SMOKE_LIBRARY` (3.3.1: x86_64 and aarch64 Linux and
-  macOS), builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's
-  C compiler (`scripts/smoke-library/`). The program loads, calls and unloads the library again and again. The row fails
-  when the host's floating-point control registers change, the library's finalization does not run, its thread keys do
-  not come back or, on Linux, it has text relocations (3.3.1's patches 0204 to 0213, issue #117).
+  The host row `<host>:library`, on the hosts a build lists in `SMOKE_LIBRARY` (3.3.1: all six, and Win32 on x64),
+  builds a shared library twice, at `-O2` and at `-O4` with line information, and a C program with the host's C
+  compiler, `clang` on Windows (`scripts/smoke-library/`). The program loads, calls and unloads the library again and
+  again, from threads of its own too. The row fails when the host's floating-point control registers change, the
+  library's finalization does not run, its thread keys or its memory do not come back, a string that threads share gets
+  a wrong reference count, a thread's first call fails or, on Linux, the library has text relocations (3.3.1's patches
+  0204 to 0218, issues #117 and #118).
   The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).

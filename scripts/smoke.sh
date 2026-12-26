@@ -24,7 +24,7 @@
 # addresses, compares each object file with the one it writes otherwise, and runs the host's program (patch 0201, #97).
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
-# checks what the library does to its host (issue #117).
+# checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -657,12 +657,11 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# a shared library in a host that is not a Pascal program (patches 0204-0213, issue #117): smoke-library/host.c, built
-# with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, and checks that its floating-point
-# control registers stay as they were, that the library's finalization ran, that thread keys come back and, on Linux,
-# that the library has no text relocations. The library is built twice: with -O2, and with -O4 and line information.
-# Runs on the hosts listed in SMOKE_LIBRARY, and fails where there is no C compiler; --targets selects it by its row
-# name, <host>:library.
+# a shared library in a host that is not a Pascal program (patches 0204-0218, issues #117 and #118):
+# smoke-library/host.c, built with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, also
+# from threads of its own, and checks what its first lines list. The library is built twice: with -O2, and with -O4 and
+# line information. Runs on the hosts listed in SMOKE_LIBRARY, and fails where there is no C compiler; --targets selects
+# it by its row name, <host>:library.
 lr="$hostcpu-$hostos:library"
 lrhosts=$(sed -n 's/^SMOKE_LIBRARY=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&

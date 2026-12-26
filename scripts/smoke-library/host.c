@@ -1,20 +1,35 @@
-/* host.c LIBRARY: a C program that loads smokelib, for the smoke row <host>:library (scripts/smoke.sh). It checks that
-   the library
+/* host.c LIBRARY: a C program that loads smokelib, for the smoke row <host>:library (scripts/smoke.sh and smoke.ps1).
+   It checks that the library
    - leaves the floating-point control registers as they are: loaded, called and unloaded by a thread with the default
      settings and by one with settings of its own, and called by a thread other than the one that loaded it
    - runs its finalization once each time it is unloaded
-   - gives its thread keys back when it is unloaded, also when the thread that loaded it has ended
+   - gives its thread keys and its memory back when it is unloaded, also when the thread that loaded it has ended
    - has no text relocations (ELF)
+   - works in threads that this program starts, whatever they call first, also when several call at once, and gives
+     back what it kept for a thread that ended or detached
    and prints "library ok". */
 #define _GNU_SOURCE
-#include <dlfcn.h>
-#include <pthread.h>
+#define _CRT_SECURE_NO_WARNINGS
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#include <float.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#include <sched.h>
+#include <unistd.h>
+#endif
 #ifdef __linux__
 #include <link.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
 #endif
 
 static const char *path;
@@ -26,12 +41,21 @@ static void fail(const char *format, ...) {
   vprintf(format, arguments);
   printf("\n");
   va_end(arguments);
-  exit(1);
+  fflush(stdout);
+  _Exit(1);
 }
 
 /* ---- floating-point control: everything but the flags that say what happened ---- */
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(_WIN32)
+typedef unsigned fp_control;
+static fp_control get_fp(void) { return _controlfp(0, 0); }
+static void set_fp(fp_control c) { _controlfp(c, _MCW_EM | _MCW_RC | _MCW_DN); }
+/* round up, flush to zero */
+#define own_fp ((_controlfp(0, 0) & ~(unsigned)(_MCW_RC | _MCW_DN)) | _RC_UP | _DN_FLUSH)
+static int same_fp(fp_control a, fp_control b) { return a == b; }
+static unsigned long show_fp(fp_control c) { return c; }
+#elif defined(__x86_64__) || defined(__i386__)
 typedef struct { uint32_t mxcsr; uint16_t x87; } fp_control;
 static fp_control get_fp(void) {
   fp_control c;
@@ -76,26 +100,154 @@ static void expect_fp(fp_control want, const char *when) {
   if (!(1.0 / zero > 1e308)) fail("%s: 1/0 is not infinite", when);
 }
 
+/* ---- the system ---- */
+
+typedef void (*thread_body)(void *argument);
+typedef struct { thread_body body; void *argument; } thread_start;
+
+#ifdef _WIN32
+typedef HANDLE thread;
+typedef DWORD thread_key;
+#define KEY_CREATE(k) ((*(k) = TlsAlloc()) != TLS_OUT_OF_INDEXES)
+#define KEY_DELETE(k) TlsFree(k)
+static DWORD WINAPI thread_main(LPVOID data) {
+#else
+typedef pthread_t thread;
+typedef pthread_key_t thread_key;
+#define KEY_CREATE(k) (pthread_key_create(k, NULL) == 0)
+#define KEY_DELETE(k) pthread_key_delete(k)
+static void *thread_main(void *data) {
+#endif
+  thread_start start = *(thread_start *)data;
+  free(data);
+  start.body(start.argument);
+  return 0;
+}
+
+static thread begin_thread(thread_body body, void *argument) {
+  thread t;
+  thread_start *start = malloc(sizeof *start);
+  start->body = body;
+  start->argument = argument;
+#ifdef _WIN32
+  if (!(t = CreateThread(NULL, 0, thread_main, start, 0, NULL))) fail("CreateThread");
+#else
+  if (pthread_create(&t, NULL, thread_main, start) != 0) fail("pthread_create");
+#endif
+  return t;
+}
+
+static void end_thread(thread t) {
+#ifdef _WIN32
+  if (WaitForSingleObject(t, INFINITE) != WAIT_OBJECT_0) fail("WaitForSingleObject");
+  CloseHandle(t);
+#else
+  if (pthread_join(t, NULL) != 0) fail("pthread_join");
+#endif
+}
+
+static void run_thread(thread_body body, void *argument) { end_thread(begin_thread(body, argument)); }
+
+/* a flag that threads wait for */
+#ifdef _WIN32
+typedef volatile LONG flag;
+static void set_flag(flag *f) { InterlockedIncrement(f); }
+static LONG get_flag(flag *f) { return InterlockedCompareExchange(f, 0, 0); }
+static void wait_flag(flag *f, int value) { while (get_flag(f) < value) Sleep(0); }
+#else
+typedef int flag;
+static void set_flag(flag *f) { __atomic_add_fetch(f, 1, __ATOMIC_SEQ_CST); }
+static void wait_flag(flag *f, int value) { while (__atomic_load_n(f, __ATOMIC_SEQ_CST) < value) sched_yield(); }
+#endif
+
+static int free_keys(void) {
+  static thread_key keys[4096];
+  int count = 0;
+  while (count < 4096 && KEY_CREATE(&keys[count])) count++;
+  for (int i = 0; i < count; i++) KEY_DELETE(keys[i]);
+  return count;
+}
+
+/* memory of the process in KB */
+static long memory_level(void) {
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS_EX counters;
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters, sizeof counters))
+    fail("GetProcessMemoryInfo");
+  return (long)(counters.PrivateUsage / 1024);
+#elif defined(__APPLE__)
+  task_vm_info_data_t info;
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) fail("task_info");
+  return (long)(info.phys_footprint / 1024);
+#else
+  long pages;
+  FILE *f = fopen("/proc/self/statm", "r");
+  if (!f || fscanf(f, "%ld", &pages) != 1) fail("/proc/self/statm");
+  fclose(f);
+  return pages * (sysconf(_SC_PAGESIZE) / 1024);
+#endif
+}
+
+static void expect_level(long before, long allowed, const char *what) {
+  long now = memory_level();
+  if (getenv("SMOKE_VERBOSE")) printf("%s: %ld KB, then %ld KB\n", what, before, now);
+  if (now - before > allowed) fail("%s took the process from %ld KB to %ld KB", what, before, now);
+}
+
 /* ---- the library ---- */
 
 typedef struct {
   void *handle;
   int (*work)(int count);
   void (*watch_finalization)(int *counter);
+  int (*raise)(void);
+  int (*convert)(void);
+  int (*write_error)(void);
+  void (*share)(int count);
+  int (*shared_count)(void);
+  void (*allocate)(int count);
+  void (*leak)(int size);
+  void (*grow)(void);
+  void (*fill)(void);
+  void (*attach)(void);
+  void (*detach)(void);
+  int (*count)(void);
 } library;
 
 static void *symbol(void *handle, const char *name) {
+#ifdef _WIN32
+  void *address = (void *)GetProcAddress((HMODULE)handle, name);
+#else
   void *address = dlsym(handle, name);
+#endif
   if (!address) fail("no symbol %s", name);
   return address;
 }
 
 static library load(void) {
   library l;
+#ifdef _WIN32
+  l.handle = (void *)LoadLibraryA(path);
+  if (!l.handle) fail("LoadLibrary: error %lu", GetLastError());
+#else
   l.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (!l.handle) fail("%s", dlerror());
+#endif
   *(void **)&l.work = symbol(l.handle, "SmokeWork");
   *(void **)&l.watch_finalization = symbol(l.handle, "SmokeWatchFinalization");
+  *(void **)&l.raise = symbol(l.handle, "SmokeRaise");
+  *(void **)&l.convert = symbol(l.handle, "SmokeConvert");
+  *(void **)&l.write_error = symbol(l.handle, "SmokeWriteError");
+  *(void **)&l.share = symbol(l.handle, "SmokeShare");
+  *(void **)&l.shared_count = symbol(l.handle, "SmokeSharedCount");
+  *(void **)&l.allocate = symbol(l.handle, "SmokeAllocate");
+  *(void **)&l.leak = symbol(l.handle, "SmokeLeak");
+  *(void **)&l.grow = symbol(l.handle, "SmokeGrow");
+  *(void **)&l.fill = symbol(l.handle, "SmokeFill");
+  *(void **)&l.attach = symbol(l.handle, "SmokeAttach");
+  *(void **)&l.detach = symbol(l.handle, "SmokeDetach");
+  *(void **)&l.count = symbol(l.handle, "SmokeCount");
   return l;
 }
 
@@ -107,9 +259,15 @@ static void work(library *l) {
 static void unload(library *l) {
   int finalized = 0;
   l->watch_finalization(&finalized);
+#ifdef _WIN32
+  if (!FreeLibrary((HMODULE)l->handle)) fail("FreeLibrary: error %lu", GetLastError());
+#else
   if (dlclose(l->handle) != 0) fail("%s", dlerror());
+#endif
   if (finalized != 1) fail("the finalization ran %d times", finalized);
 }
+
+/* ---- floating-point settings, finalization, keys ---- */
 
 static void load_and_unload(const char *settings) {
   char when[80];
@@ -125,39 +283,46 @@ static void load_and_unload(const char *settings) {
   expect_fp(before, when);
 }
 
-/* ---- threads ---- */
-
-static void run_thread(void *(*body)(void *), void *argument) {
-  pthread_t thread;
-  if (pthread_create(&thread, NULL, body, argument) != 0) fail("pthread_create");
-  if (pthread_join(thread, NULL) != 0) fail("pthread_join");
-}
-
-static void *own_settings(void *unused) {
+static void own_settings(void *unused) {
+  (void)unused;
   set_fp(own_fp);
   load_and_unload("the host's own");
-  return unused;
 }
 
-static void *work_in_thread(void *l) {
+/* what a thread starts with while no library is loaded */
+static fp_control thread_fp;
+static void get_thread_fp(void *unused) { (void)unused; thread_fp = get_fp(); }
+
+static void work_in_thread(void *l) {
+  fp_control own = own_fp;
+  expect_fp(thread_fp, "starting a thread");
+  work(l);
+  expect_fp(thread_fp, "the first call of a thread");
+  set_fp(own);
+  work(l);
+  expect_fp(own, "calling from another thread");
+}
+
+static void load_in_thread(void *l) { *(library *)l = load(); }
+
+/* the settings that the library then takes for its own threads must not reach a thread of this program */
+static void load_with_own_settings(void *l) {
   set_fp(own_fp);
-  work(l);
-  expect_fp(own_fp, "calling from another thread");
-  return NULL;
+  load_in_thread(l);
 }
 
-static void *load_in_thread(void *l) {
-  *(library *)l = load();
-  work(l);
-  return NULL;
-}
-
-static int free_keys(void) {
-  static pthread_key_t keys[4096];
-  int count = 0;
-  while (count < 4096 && pthread_key_create(&keys[count], NULL) == 0) count++;
-  for (int i = 0; i < count; i++) pthread_key_delete(keys[i]);
-  return count;
+static void check_keys(void) {
+  int keys = free_keys(), now;
+  run_thread(get_thread_fp, NULL);
+  for (int i = 0; i < 50; i++) {
+    library l;
+    if (i % 3 == 0) l = load(); else run_thread(i % 3 == 1 ? load_in_thread : load_with_own_settings, &l);
+    work(&l);
+    run_thread(work_in_thread, &l);
+    unload(&l);
+  }
+  now = free_keys();
+  if (now != keys) fail("%d thread keys were free, and %d after loading and unloading 50 times", keys, now);
 }
 
 /* ---- text relocations ---- */
@@ -174,23 +339,251 @@ static void expect_no_text_relocations(void) {
 #endif
 }
 
+/* ---- this program's own threads ---- */
+
+typedef struct { int (*call)(void); const char *name; } first_call;
+
+static void make_first_call(void *data) {
+  first_call *first = data;
+  if (first->call() != 1) fail("%s failed as the first call of a thread", first->name);
+}
+
+static void check_first_calls(void) {
+  library l = load();
+  first_call raise = { l.raise, "an exception" }, convert = { l.convert, "a conversion" };
+  run_thread(make_first_call, &raise);
+  run_thread(make_first_call, &convert);
+  unload(&l);
+}
+
+/* the library writes to the standard error file from a thread that has not called it before */
+static void check_standard_error(void) {
+  char text[100] = "";
+  size_t length;
+  FILE *file = tmpfile();
+#ifdef _WIN32
+  char name[MAX_PATH], folder[MAX_PATH];
+  HANDLE before = GetStdHandle(STD_ERROR_HANDLE);
+  SECURITY_ATTRIBUTES inherit = { sizeof inherit, NULL, TRUE };
+  HANDLE to;
+  if (file) fclose(file);
+  GetTempPathA(sizeof folder, folder);
+  GetTempFileNameA(folder, "fpc", 0, name);
+  to = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, NULL);
+  if (to == INVALID_HANDLE_VALUE) fail("CreateFile: error %lu", GetLastError());
+  SetStdHandle(STD_ERROR_HANDLE, to);
+#else
+  int before = dup(2);
+  if (!file) fail("tmpfile");
+  dup2(fileno(file), 2);
+#endif
+  library l = load();
+  first_call write_error = { l.write_error, "writing to the standard error file" };
+  run_thread(make_first_call, &write_error);
+  unload(&l);
+#ifdef _WIN32
+  SetStdHandle(STD_ERROR_HANDLE, before);
+  CloseHandle(to);
+  if (!(file = fopen(name, "r"))) fail("fopen");
+#else
+  dup2(before, 2);
+  close(before);
+  rewind(file);
+#endif
+  length = fread(text, 1, sizeof text - 1, file);
+  text[length] = 0;
+  fclose(file);
+#ifdef _WIN32
+  DeleteFileA(name);
+#endif
+  if (strcmp(text, "smoke error 1\n") != 0) fail("the standard error file got \"%s\"", text);
+}
+
+enum { CROWD = 8 };
+static library crowd_library;
+static flag crowd_ready;
+
+static void one_of_the_crowd(void *unused) {
+  (void)unused;
+  set_flag(&crowd_ready);
+  wait_flag(&crowd_ready, CROWD);
+  crowd_library.share(200000);
+  crowd_library.allocate(20000);
+}
+
+static void short_life(void *l) {
+  ((library *)l)->allocate(30);
+  ((library *)l)->count();
+}
+
+/* threads that come and go while others do */
+static void churn(void *l) {
+  for (int i = 0; i < 60; i++) run_thread(short_life, l);
+}
+
+static void check_crowd(void) {
+  thread threads[CROWD];
+  int count;
+  crowd_library = load();
+  for (int i = 0; i < CROWD; i++) threads[i] = begin_thread(one_of_the_crowd, NULL);
+  for (int i = 0; i < CROWD; i++) end_thread(threads[i]);
+  count = crowd_library.shared_count();
+  if (count != 1) fail("a string that threads shared has the reference count %d instead of 1", count);
+  crowd_library.detach();
+  for (int i = 0; i < CROWD; i++) threads[i] = begin_thread(churn, &crowd_library);
+  for (int i = 0; i < CROWD; i++) end_thread(threads[i]);
+  work(&crowd_library);
+  unload(&crowd_library);
+}
+
+/* a conversion right after detaching, while the memory of the converters that the thread had is in use for something
+   else */
+static void convert_after_detaching(library *l) {
+  void *blocks[64];
+  for (int i = 0; i < 64; i++) {
+    size_t size = 16 * (size_t)(i + 1);
+    if (!(blocks[i] = malloc(size))) fail("malloc");
+    memset(blocks[i], 0xff, size);
+  }
+  if (l->convert() != 1) fail("a conversion failed after detaching");
+  for (int i = 0; i < 64; i++) free(blocks[i]);
+}
+
+static void attach_and_detach(void *data) {
+  library *l = data;
+  for (int i = 0; i < 2000; i++) {
+    if (i & 1) l->attach();
+    short_life(l);
+    l->detach();
+    convert_after_detaching(l);
+    l->detach();
+  }
+}
+
+enum { IDLE = 100 };
+static library idle_library;
+static flag idle_ready, idle_turn, idle_end;
+
+/* uses the library when its turn comes, detaches and lives on */
+static void use_and_stay(void *turn) {
+  /* a thread's first use of C's heap can reserve a lot */
+  free(malloc(1));
+  set_flag(&idle_ready);
+  wait_flag(&idle_turn, (int)(intptr_t)turn);
+  idle_library.fill();
+  idle_library.count();
+  idle_library.detach();
+  set_flag(&idle_turn);
+  wait_flag(&idle_end, 1);
+}
+
+static void check_detached_threads(void) {
+  thread threads[IDLE];
+  long level;
+  idle_library = load();
+  for (int i = 0; i < IDLE; i++) threads[i] = begin_thread(use_and_stay, (void *)(intptr_t)(i + 1));
+  wait_flag(&idle_ready, IDLE);
+  level = memory_level();
+  set_flag(&idle_turn);
+  wait_flag(&idle_turn, IDLE + 1);
+  expect_level(level, 4096, "100 threads that used the library and detached");
+  set_flag(&idle_end);
+  for (int i = 0; i < IDLE; i++) end_thread(threads[i]);
+  unload(&idle_library);
+}
+
+static void grow(void *l) { ((library *)l)->grow(); }
+
+static library left;
+static flag leaked, gone;
+static int round_number;
+
+/* leaves memory allocated in the library and stays, but detached */
+static void leak_and_stay(void *unused) {
+  (void)unused;
+  left.leak(1000000);
+  left.leak(100000);
+  left.detach();
+  set_flag(&leaked);
+  wait_flag(&gone, round_number);
+}
+
+static void unload_under_detached_thread(void) {
+  thread other;
+  round_number++;
+  left = load();
+  other = begin_thread(leak_and_stay, NULL);
+  wait_flag(&leaked, round_number);
+  unload(&left);
+  set_flag(&gone);
+  end_thread(other);
+}
+
+static void check_levels(void) {
+  library l = load();
+  long level;
+  for (int i = 0; i < 50; i++) run_thread(short_life, &l);
+  level = memory_level();
+  for (int i = 0; i < 500; i++) run_thread(short_life, &l);
+  expect_level(level, 4096, "starting 500 threads");
+  for (int i = 0; i < 500; i++) run_thread(grow, &l);
+  expect_level(level, 4096, "growing a string in 500 threads");
+  run_thread(attach_and_detach, &l);
+  level = memory_level();
+  run_thread(attach_and_detach, &l);
+  expect_level(level, 4096, "attaching and detaching 2000 times");
+  unload(&l);
+  for (int i = 0; i < 220; i++) {
+    if (i == 20) level = memory_level();
+    l = load();
+    l.leak(100000);
+    run_thread(short_life, &l);
+    unload(&l);
+  }
+  expect_level(level, 4096, "loading and unloading 200 times");
+  unload_under_detached_thread();
+  level = memory_level();
+  for (int i = 0; i < 20; i++) unload_under_detached_thread();
+  expect_level(level, 4096, "unloading 20 times under a thread that detached");
+}
+
+/* one thread loads the library and ends, another uses it, a third unloads it while a fourth is still attached */
+static library passed_on;
+static flag attached, unloaded;
+
+static void load_only(void *unused) { (void)unused; passed_on = load(); work(&passed_on); }
+static void unload_only(void *unused) { (void)unused; unload(&passed_on); }
+static void outlive(void *unused) {
+  (void)unused;
+  short_life(&passed_on);
+  set_flag(&attached);
+  wait_flag(&unloaded, 1);
+}
+
+static void check_passing_on(void) {
+  thread survivor;
+  run_thread(load_only, NULL);
+  work(&passed_on);
+  survivor = begin_thread(outlive, NULL);
+  wait_flag(&attached, 1);
+  run_thread(unload_only, NULL);
+  set_flag(&unloaded);
+  end_thread(survivor);
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   path = argv[1];
   expect_no_text_relocations();
   load_and_unload("the default");
   run_thread(own_settings, NULL);
-
-  int keys = free_keys();
-  for (int i = 0; i < 50; i++) {
-    library l;
-    if (i & 1) run_thread(load_in_thread, &l); else l = load();
-    work(&l);
-    run_thread(work_in_thread, &l);
-    unload(&l);
-  }
-  int now = free_keys();
-  if (now != keys) fail("%d thread keys were free, and %d after loading and unloading 50 times", keys, now);
+  check_keys();
+  check_first_calls();
+  check_standard_error();
+  check_crowd();
+  check_passing_on();
+  check_levels();
+  check_detached_threads();
   printf("library ok\n");
   return 0;
 }

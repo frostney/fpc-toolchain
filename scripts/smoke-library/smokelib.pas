@@ -9,6 +9,18 @@ uses
 
 exports
   SmokeWork,
-  SmokeWatchFinalization;
+  SmokeWatchFinalization,
+  SmokeRaise,
+  SmokeConvert,
+  SmokeWriteError,
+  SmokeShare,
+  SmokeSharedCount,
+  SmokeAllocate,
+  SmokeLeak,
+  SmokeFill,
+  SmokeGrow,
+  SmokeAttach,
+  SmokeDetach,
+  SmokeCount;
 
 end.

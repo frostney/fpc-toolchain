@@ -1,0 +1,1165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 06:12:20 -0400
+Subject: [PATCH 218/218] rtl: a host's threads can call a library, and the
+ library keeps nothing of them
+
+A library is loaded by a program whose threads the RTL did not start.
+
+- Its thread manager calls InitMultiThreading at the start, on Unix and Windows,
+  since nothing else says when a second thread calls it: strings and dynamic
+  arrays that threads share count their references atomically, and the heap and
+  the standard files are ready for them. A program keeps its single-threaded
+  state until it starts a thread or calls InitMultiThreading itself.
+- Where thread variables are in TLS sections, nothing told the RTL about a new
+  thread. Writing to a standard file recursed until the stack was full, the
+  converters of cwstring were not open, and what the heap kept for the thread
+  was lost at its end. The heap, the text files and cwstring now attach the
+  thread first.
+- AttachThread and DetachThread do the same on request. A thread that ends
+  without DetachThread is detached where the system reports its end.
+- The end of a library gives the heap memory of its finished threads back to the
+  system, whatever is still allocated in it, large blocks included: a library
+  lists those. On Unix the memory stays if another thread is still attached.
+- A thread that detached and calls again opens its converters again.
+- A Windows DLL leaves the floating point settings of the host's threads alone,
+  like a library on Unix, and gives its own threads the RTL's.
+- Attaching a thread in the middle of its work keeps its exception handlers and
+  its I/O result.
+---
+ rtl/inc/heap.inc                    | 138 +++++++++++++++++++++++++++-
+ rtl/inc/system.inc                  |   8 +-
+ rtl/inc/text.inc                    |  60 +++++++-----
+ rtl/inc/thread.inc                  |  51 +++++++---
+ rtl/inc/threadh.inc                 |  31 ++++++-
+ rtl/unix/cthreads.pp                | 107 +++++++++++++++------
+ rtl/unix/cwstring.pp                |  32 +++++--
+ rtl/win/systhrd.inc                 |  35 ++++++-
+ rtl/win/syswin.inc                  |   5 +-
+ tests/test/units/system/tattach1.pp | 116 +++++++++++++++++++++++
+ 10 files changed, 494 insertions(+), 89 deletions(-)
+ create mode 100644 tests/test/units/system/tattach1.pp
+
+diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
+index 22e837a8..1bcb4bc4 100644
+--- a/rtl/inc/heap.inc
++++ b/rtl/inc/heap.inc
+@@ -490,6 +490,11 @@     FreeVarTail = record
+   {$ifdef HAS_SYSOSFREE}
+     pHugeChunk = ^HugeChunk;
+     HugeChunk = object(OSChunkBase)
++    {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++      prev, next: pHugeChunk; { In gs.libraryHuge. }
++      procedure AddToLibrary;
++      procedure RemoveFromLibrary;
++    {$endif FPC_HAS_FEATURE_DYNLIBS}
+     end;
+   {$else HAS_SYSOSFREE}
+     { Is SysOSFree is unavailable, manage huge chunks like variable chunks but with own specifics. }
+@@ -547,6 +552,9 @@     FreeVarHugeTail = record
+                             Atomic, but can be read unprotected if unreliability is tolerable.
+                             Huge chunks don’t have thread affinity, so are tracked here. Presently, this value is added to all memory statistics.
+                             Not a good idea and makes multithreaded statistics a strange and unreliable mix, but alternatives are even worse. }
++    {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++      libraryHuge: pHugeChunk; { All huge chunks of a library, for DoneLibraryHeap; a program keeps no such list. Protected by gs.lock. }
++    {$endif FPC_HAS_FEATURE_DYNLIBS}
+     {$endif HAS_SYSOSFREE}
+ 
+     {$ifdef FPC_HAS_FEATURE_THREADING}
+@@ -558,6 +566,7 @@     FreeVarHugeTail = record
+ 
+       { Like ThreadState.varFree but over orphaned OS chunks. Protected by gs.lock. }
+       varFree: VarFreeMap;
++      orphanedOS: pVarOSChunk; { All orphaned OS chunks. Protected by gs.lock. }
+     {$if defined(SUPPORT_INIT_HEAP_PROCESS_WIDE) and defined(HAS_SYSOSFREE)}
+       threads: pThreadState;
+     {$endif SUPPORT_INIT_HEAP_PROCESS_WIDE and HAS_SYSOSFREE}
+@@ -1293,6 +1302,13 @@     FreeVarHugeTail = record
+       end;
+ 
+     {$ifdef FPC_HAS_FEATURE_THREADING}
++    {$ifdef FPC_SECTION_THREADVARS}
++      { The OS chunk that follows needs a clean-up at the end of the thread, and nothing else tells a thread that the
++        RTL did not start: its first use of a thread variable has no hook. }
++      if ThreadID = TThreadID(0) then
++        AttachThread;
++    {$endif FPC_SECTION_THREADVARS}
++
+       { Try reusing an orphaned chunk. }
+       fv := gs.varFree.Find(binIndex); { Preliminary search without blocking, assuming varFree.Find doesn’t do anything that can go wrong. }
+       if Assigned(fv) then
+@@ -1462,6 +1478,11 @@     FreeVarHugeTail = record
+     begin
+       if Assigned(pts^) then { Pretest to avoid acquiring the lock. }
+         exit;
++    {$ifdef FPC_SECTION_THREADVARS}
++      { As in AllocVar: the chunk is this thread's from here on. }
++      if ThreadID = TThreadID(0) then
++        AttachThread;
++    {$endif FPC_SECTION_THREADVARS}
+       EnterCriticalSection(gs.lock);
+       if Assigned(pts^) then
+       begin
+@@ -1604,6 +1625,43 @@     FreeVarHugeTail = record
+     result := SizeUint(delta + InterlockedExchangeAdd(SizeInt(gs.hugeUsed), delta));
+   {$endif}
+   end;
++
++{$ifdef FPC_HAS_FEATURE_DYNLIBS}
++  procedure HeapInc.HugeChunk.AddToLibrary;
++  begin
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    if gs.lockUse <> 0 then { As in Orphan. }
++      EnterCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++    prev := nil;
++    next := gs.libraryHuge;
++    if Assigned(next) then
++      next^.prev := @self;
++    gs.libraryHuge := @self;
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    if gs.lockUse <> 0 then
++      LeaveCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++  end;
++
++  procedure HeapInc.HugeChunk.RemoveFromLibrary;
++  begin
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    if gs.lockUse <> 0 then { As in Orphan. }
++      EnterCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++    if Assigned(prev) then
++      prev^.next := next
++    else
++      gs.libraryHuge := next;
++    if Assigned(next) then
++      next^.prev := prev;
++  {$ifdef FPC_HAS_FEATURE_THREADING}
++    if gs.lockUse <> 0 then
++      LeaveCriticalSection(gs.lock);
++  {$endif FPC_HAS_FEATURE_THREADING}
++  end;
++{$endif FPC_HAS_FEATURE_DYNLIBS}
+ {$endif HAS_SYSOSFREE}
+ 
+   function HeapInc.ThreadState.AllocHuge(size: SizeUint): pointer;
+@@ -1618,6 +1676,10 @@     FreeVarHugeTail = record
+     if not Assigned(result) then
+       exit(AllocFailed);
+     pHugeChunk(result)^.size := size;
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(result)^.AddToLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     pVarHeader(result + HugeChunkDataOffset)[-1].sizeFlags := 1; { See the comment on CommonHeader. }
+     inc(result, HugeChunkDataOffset);
+     UpdateMaxStats(AddToHugeUsed(size));
+@@ -1635,6 +1697,10 @@     FreeVarHugeTail = record
+     dec(p, HugeChunkDataOffset);
+     result := pHugeChunk(p)^.size;
+     AddToHugeUsed(-SizeInt(result));
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(p)^.RemoveFromLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     SysOSFree(p, result);
+     dec(result, HugeChunkDataOffset);
+   {$else}
+@@ -1656,7 +1722,18 @@     FreeVarHugeTail = record
+     if size = oldSize then
+       exit(p);
+   {$ifdef FPC_SYSTEM_HAS_SYSOSREALLOC}
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      pHugeChunk(p - HugeChunkDataOffset)^.RemoveFromLibrary; { The chunk can move. }
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     result := SysOSRealloc(p - HugeChunkDataOffset, oldSize, size);
++  {$ifdef FPC_HAS_FEATURE_DYNLIBS}
++    if IsLibrary then
++      if Assigned(result) then
++        pHugeChunk(result)^.AddToLibrary
++      else
++        pHugeChunk(p - HugeChunkDataOffset)^.AddToLibrary;
++  {$endif FPC_HAS_FEATURE_DYNLIBS}
+     if Assigned(result) then
+     begin
+       UpdateMaxStats(AddToHugeUsed(SizeInt(size) - SizeInt(oldSize)));
+@@ -1730,6 +1807,10 @@     FreeVarHugeTail = record
+ 
+   function HeapInc.ThreadState.PushOutgoingToFree(p: pointer; size: SizeUint): SizeUint;
+   begin
++  {$ifdef FPC_SECTION_THREADVARS}
++    if not Assigned(outgoingToFree) and (ThreadID = TThreadID(0)) then
++      AttachThread; { The end of the thread has to flush the list. }
++  {$endif FPC_SECTION_THREADVARS}
+     inc(outgoingToFreeBytes, size);
+     pFreeChunk(p)^.next := outgoingToFree;
+     outgoingToFree := p;
+@@ -1814,10 +1895,19 @@     FreeVarHugeTail = record
+     next := nil;
+ {$endif SUPPORT_INIT_HEAP_PROCESS_WIDE and HAS_SYSOSFREE}
+     vOs := varOS;
+-    while Assigned(vOs) do
++    if Assigned(vOs) then
+     begin
+-      vOs^.threadState := nil;
+-      vOs := vOs^.next;
++      repeat
++        vOs^.threadState := nil;
++        if not Assigned(vOs^.next) then
++          break;
++        vOs := vOs^.next;
++      until false;
++      { Prepend varOS to gs.orphanedOS. }
++      vOs^.next := gs.orphanedOS;
++      if Assigned(gs.orphanedOS) then
++        gs.orphanedOS^.prev := vOs;
++      gs.orphanedOS := varOS;
+     end;
+     varOS := nil;
+     gs.varFree.Consume(varFree);
+@@ -1827,6 +1917,13 @@     FreeVarHugeTail = record
+       LeaveCriticalSection(gs.lock);
+ 
+     ReplaceFreeOS1(nil); { Does not require gs.lock. }
++
++    { A thread that detached from a library can attach again and starts anew. }
++    used := 0;
++  {$ifdef HAS_SYSOSFREE}
++    allocated := 0;
++  {$endif HAS_SYSOSFREE}
++    FillChar(allocatedByFullArenas, sizeof(allocatedByFullArenas), 0);
+   end;
+ 
+   procedure HeapInc.ThreadState.AdoptArena(arena: pFixedArena);
+@@ -1860,6 +1957,14 @@     FreeVarHugeTail = record
+     vOs := p + pVarHeader(p)[-1].ofsToOs;
+     vOs^.threadState := @self;
+ 
++    { Remove OS chunk from gs.orphanedOS. }
++    if Assigned(vOs^.prev) then
++      pVarOSChunk(vOs^.prev)^.next := vOs^.next
++    else
++      gs.orphanedOS := vOs^.next;
++    if Assigned(vOs^.next) then
++      pVarOSChunk(vOs^.next)^.prev := vOs^.prev;
++
+     { Add OS chunk to varOS. }
+     vOs^.prev := nil;
+     osNext := varOS;
+@@ -2616,11 +2721,36 @@ procedure DoneHeapLockUse;
+ end;
+ 
+ {$ifdef FPC_HAS_FEATURE_DYNLIBS}
+-{ The end of a library, after its last use of the heap. }
++{ The last step of a library that no thread uses any more: gives the memory of its finished threads back to the
++  system, whatever is still allocated in it. }
+ procedure DoneLibraryHeap;
++{$ifdef HAS_SYSOSFREE}
++var
++  vOs, next: HeapInc.pVarOSChunk;
++  huge, nextHuge: HeapInc.pHugeChunk;
++{$endif HAS_SYSOSFREE}
+ begin
+   if (errorcode=203) or (errorcode=204) then
+     exit;
++{$ifdef HAS_SYSOSFREE}
++  vOs := HeapInc.gs.orphanedOS;
++  HeapInc.gs.orphanedOS := nil;
++  FillChar(HeapInc.gs.varFree, sizeof(HeapInc.gs.varFree), 0);
++  while Assigned(vOs) do
++  begin
++    next := vOs^.next;
++    SysOSFree(vOs, vOs^.size);
++    vOs := next;
++  end;
++  huge := HeapInc.gs.libraryHuge;
++  HeapInc.gs.libraryHuge := nil;
++  while Assigned(huge) do
++  begin
++    nextHuge := huge^.next;
++    SysOSFree(huge, huge^.size);
++    huge := nextHuge;
++  end;
++{$endif HAS_SYSOSFREE}
+   DoneHeapLockUse;
+ end;
+ {$endif FPC_HAS_FEATURE_DYNLIBS}
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index 6f9cb7d3..bca519c6 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -1376,9 +1376,11 @@ procedure internal_do_exit; external name 'FPC_DO_EXIT';
+ {$endif}
+   InternalExit;
+ {$ifdef FPC_HAS_FEATURE_THREADING}
+-  { last: nothing may use a thread variable after it }
+-  if assigned(LibraryDoneProc) then
+-    LibraryDoneProc();
++  { last: nothing may use a thread variable after it. While another thread uses
++    the library, the heap stays. Otherwise it goes, also at the end of the
++    process, which looks the same from here on Unix (Windows says which it is) }
++  if assigned(LibraryDoneProc) and not LibraryDoneProc() then
++    exit;
+ {$ifdef HAS_DONELIBRARYHEAP}
+   DoneLibraryHeap;
+ {$endif HAS_DONELIBRARYHEAP}
+diff --git a/rtl/inc/text.inc b/rtl/inc/text.inc
+index 80d95832..67c4e940 100644
+--- a/rtl/inc/text.inc
++++ b/rtl/inc/text.inc
+@@ -16,6 +16,18 @@
+                     subroutines For TextFile handling
+ ****************************************************************************}
+ 
++{ The mode of a text file. With thread variables in a section, Input, Output and
++  the like of a thread that the RTL did not start are all zero until AttachThread
++  opens them. The mode of a file that was assigned is never 0 }
++function TextMode(var t:Text):longint;{$ifdef SYSTEMINLINE}inline;{$endif}
++begin
++{$if defined(FPC_HAS_FEATURE_THREADING) and defined(FPC_SECTION_THREADVARS)}
++  if TextRec(t).mode=0 then
++    AttachThread;
++{$endif}
++  TextMode:=TextRec(t).mode;
++end;
++
+ Procedure FileCloseFunc(Var t:TextRec);
+ Begin
+   Do_Close(t.Handle);
+@@ -184,7 +196,7 @@
+ Begin
+   if InOutRes<>0 then
+    Exit;
+-  case TextRec(t).mode of
++  case TextMode(t) of
+     fmInput,fmOutput,fmAppend:
+       Begin
+         { Write pending buffer }
+@@ -216,7 +228,7 @@
+ 
+ Procedure OpenText(var t : Text;mode,defHdl:Longint);
+ Begin
+-  Case TextRec(t).mode Of {This gives the fastest code}
++  Case TextMode(t) Of {This gives the fastest code}
+    fmInput,fmOutput,fmInOut : Close(t);
+    fmClosed : ;
+   else
+@@ -270,7 +282,7 @@
+ Begin
+   If InOutRes<>0 then
+    exit;
+-  if TextRec(t).mode<>fmOutput then
++  if TextMode(t)<>fmOutput then
+    begin
+      if TextRec(t).mode=fmInput then
+       InOutRes:=105
+@@ -441,7 +453,7 @@
+ Begin
+   If (InOutRes<>0) then
+    exit(true);
+-  if (TextRec(t).mode<>fmInput) Then
++  if (TextMode(t)<>fmInput) Then
+    begin
+      if TextRec(t).mode=fmOutput then
+       InOutRes:=104
+@@ -469,7 +481,7 @@
+ Begin
+   If (InOutRes<>0) then
+    exit(true);
+-  if (TextRec(t).mode<>fmInput) Then
++  if (TextMode(t)<>fmInput) Then
+    begin
+      if TextRec(t).mode=fmOutPut then
+       InOutRes:=104
+@@ -517,7 +529,7 @@
+ Begin
+   If (InOutRes<>0) then
+    exit(true);
+-  if (TextRec(t).mode<>fmInput) Then
++  if (TextMode(t)<>fmInput) Then
+    begin
+      if TextRec(t).mode=fmOutPut then
+       InOutRes:=104
+@@ -547,7 +559,7 @@
+ Begin
+   If (InOutRes<>0) then
+    exit(true);
+-  if (TextRec(t).mode<>fmInput) Then
++  if (TextMode(t)<>fmInput) Then
+    begin
+      if TextRec(t).mode=fmOutput then
+       InOutRes:=104
+@@ -616,7 +628,7 @@ procedure SetTextAutoFlush (var T: Text; AutoFlush: boolean);[IOCheck];
+ Begin
+   If InOutRes<>0 then
+    exit;
+-  if TextRec(T).mode<>fmOutput then
++  if TextMode(T)<>fmOutput then
+    begin
+      if TextRec(T).mode=fmInput then
+       InOutRes:=105
+@@ -636,7 +648,7 @@ function GetTextAutoFlush (var T: Text): boolean;[IOCheck];
+   GetTextAutoFlush := false;
+   If InOutRes<>0 then
+    exit;
+-  if TextRec(t).mode<>fmOutput then
++  if TextMode(t)<>fmOutput then
+    begin
+      if TextRec(t).mode=fmInput then
+       InOutRes:=105
+@@ -755,7 +767,7 @@ function GetTextAutoFlush (var T: Text): boolean;[IOCheck];
+ Procedure fpc_Writeln_End(var f:Text); iocheck; compilerproc;
+ begin
+   If InOutRes <> 0 then exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         { Write EOL }
+@@ -774,7 +786,7 @@ function GetTextAutoFlush (var T: Text): boolean;[IOCheck];
+ Begin
+   If (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         If Len>Length(s) Then
+@@ -791,7 +803,7 @@ function GetTextAutoFlush (var T: Text): boolean;[IOCheck];
+ Begin
+   If (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         { default value? }
+@@ -825,7 +837,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ Begin
+   If (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         p:=pansichar(@s);
+@@ -857,7 +869,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ Begin
+   If (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         p:=pansichar(@s);
+@@ -897,7 +909,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ Begin
+   If (p=nil) or (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         PCharLen:=StrLen(p);
+@@ -921,7 +933,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ begin
+   If (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         SLen:=Length(s);
+@@ -957,7 +969,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ begin
+   If (pointer(S)=nil) or (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         SLen:=Length(s);
+@@ -985,7 +997,7 @@ procedure Write_Str_Iso(Len : Longint;var f : Text;const s : shortString); ioche
+ begin
+   If (pointer(S)=nil) or (InOutRes<>0) then
+    exit;
+-  case TextRec(f).mode of
++  case TextMode(f) of
+     fmOutput { fmAppend gets changed to fmOutPut in do_open (JM) }:
+       begin
+         SLen:=Length(s);
+@@ -1251,7 +1263,7 @@ procedure fpc_write_text_enum(typinfo,ord2strindex:pointer;len:sizeint;var t:tex
+ {$ifdef EXCLUDE_COMPLEX_PROCS}
+   runerror(219);
+ {$else EXCLUDE_COMPLEX_PROCS}
+-  if textrec(t).mode<>fmoutput then
++  if TextMode(t)<>fmoutput then
+     begin
+       if textrec(t).mode=fminput then
+         inoutres:=105
+@@ -1313,7 +1325,7 @@ procedure fpc_write_text_enum(typinfo,ord2strindex:pointer;len:sizeint;var t:tex
+ Begin
+   If (InOutRes<>0) then
+     exit;
+-  if (TextRec(t).mode<>fmOutput) Then
++  if (TextMode(t)<>fmOutput) Then
+    begin
+      if TextRec(t).mode=fmClosed then
+       InOutRes:=103
+@@ -1334,7 +1346,7 @@ procedure fpc_write_text_enum(typinfo,ord2strindex:pointer;len:sizeint;var t:tex
+ Begin
+   If (InOutRes<>0) then
+     exit;
+-  if (TextRec(t).mode<>fmOutput) Then
++  if (TextMode(t)<>fmOutput) Then
+    begin
+      if TextRec(t).mode=fmClosed then
+       InOutRes:=103
+@@ -1363,7 +1375,7 @@ procedure fpc_write_text_enum(typinfo,ord2strindex:pointer;len:sizeint;var t:tex
+ Begin
+   If (InOutRes<>0) then
+     exit;
+-  if (TextRec(t).mode<>fmOutput) Then
++  if (TextMode(t)<>fmOutput) Then
+    begin
+      if TextRec(t).mode=fmClosed then
+       InOutRes:=103
+@@ -1453,7 +1465,7 @@ function CheckRead(var f:Text):Boolean;
+ { Check error and if file is open and load buf if empty }
+   If (InOutRes<>0) then
+     exit;
+-  if (TextRec(f).mode<>fmInput) Then
++  if (TextMode(f)<>fmInput) Then
+     begin
+       case TextRec(f).mode of
+         fmOutPut,fmAppend:
+@@ -1862,7 +1874,7 @@ procedure fpc_Read_Text_Char_intern(var f : Text; out c: AnsiChar); iocheck; [ex
+ 
+ function fpc_GetBuf_Text(var f : Text) : pansichar; iocheck; compilerproc;
+ Begin
+-  if TextRec(f).mode=fmOutput then
++  if TextMode(f)=fmOutput then
+     begin
+       Result:=@TextRec(f).Bufptr^[TextRec(f).BufPos];
+       exit;
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index bebc38c6..a32d877d 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -32,9 +32,14 @@
+                            Threadvar initialization
+ *****************************************************************************}
+ 
+-    { what a thread needs apart from its floating point settings }
+-    procedure InitThreadState(stklen:SizeUInt);
++    { What a thread needs apart from its floating point settings. Foreign: the
++      RTL did not start the thread and can meet it in the middle of its work,
++      where its thread variables are in a section: the thread may be inside a
++      try block and have an I/O error to report, so these stay }
++    procedure InitThreadState(stklen:SizeUInt;foreign:boolean);
+       begin
++        { first: the thread is known, so nothing below attaches it again }
++        ThreadID := CurrentTM.GetCurrentThreadID();
+ {$ifndef HAS_MEMORYMANAGER}
+         { initialize this thread's heap }
+         InitHeapThread;
+@@ -48,13 +53,15 @@
+ {$ifdef FPC_HAS_FEATURE_EXCEPTIONS}
+         { ExceptAddrStack and ExceptObjectStack are threadvars       }
+         { so every thread has its on exception handling capabilities }
+-        SysInitExceptions;
++        if not foreign then
++          SysInitExceptions;
+ {$endif FPC_HAS_FEATURE_EXCEPTIONS}
+ {$ifdef FPC_HAS_FEATURE_CONSOLEIO}
+ {$ifndef EMBEDDED}
+         { Open all stdio fds again }
+         SysInitStdio;
+-        InOutRes:=0;
++        if not foreign then
++          InOutRes:=0;
+         // ErrNo:=0;
+ {$endif EMBEDDED}
+ {$endif FPC_HAS_FEATURE_CONSOLEIO}
+@@ -63,7 +70,6 @@
+         StackLength:= CheckInitialStkLen(stkLen);
+         StackBottom:=Sptr - StackLength;
+ {$endif FPC_HAS_FEATURE_STACKCHECK}
+-        ThreadID := CurrentTM.GetCurrentThreadID();
+       end;
+ 
+     procedure InitThread(stklen:SizeUInt);
+@@ -73,21 +79,38 @@
+         { the call to SysResetFPU should not be needed here, but SysInitFPU is not properly implemented for all CPUs yet }
+         SysResetFPU;
+ {$endif}
+-        InitThreadState(stklen);
++        InitThreadState(stklen,false);
+       end;
+ 
+     procedure InitForeignThread(stklen:SizeUInt);
+       begin
+-{$if not defined(FPUNONE) and defined(FPC_HAS_FEATURE_DYNLIBS)}
+-        { the floating point settings are the host program's }
+-        if IsLibrary then
++{$ifndef FPUNONE}
++{$if defined(FPC_HAS_FEATURE_DYNLIBS) and not defined(FPC_SECTION_THREADVARS)}
++        if not IsLibrary then
+           begin
+-            SysAdoptFPU;
+-            InitThreadState(stklen);
+-            exit;
+-          end;
++            SysInitFPU;
++            SysResetFPU;
++          end
++        else
+ {$endif}
+-        InitThread(stklen);
++          { in a library the floating point settings are the host program's, and
++            with thread variables in a section the thread may have set its own
++            by now }
++          SysAdoptFPU;
++{$endif FPUNONE}
++        InitThreadState(stklen,true);
++      end;
++
++    procedure AttachThread;
++      begin
++        if assigned(AttachThreadProc) then
++          AttachThreadProc();
++      end;
++
++    procedure DetachThread;
++      begin
++        if assigned(DetachThreadProc) then
++          DetachThreadProc();
+       end;
+ 
+     procedure DoneThread;
+diff --git a/rtl/inc/threadh.inc b/rtl/inc/threadh.inc
+index 9ec83fba..c10f554e 100644
+--- a/rtl/inc/threadh.inc
++++ b/rtl/inc/threadh.inc
+@@ -133,9 +133,13 @@ procedure InitForeignThread(stklen:SizeUInt);
+ procedure DoneThread;
+ 
+ var
+-  { Set by the thread manager of a library at its end: releases what thread
+-    variables need. Called when nothing uses them any more }
+-  LibraryDoneProc : TProcedure;
++  { Set by the thread manager of a library at its end: releases what the calling
++    thread and the thread variables need, and tells whether no other thread uses
++    the library. Called when nothing uses a thread variable any more }
++  LibraryDoneProc : function : Boolean;
++  { What AttachThread and DetachThread do, set by the thread manager }
++  AttachThreadProc : TProcedure;
++  DetachThreadProc : TProcedure;
+ 
+ {*****************************************************************************
+                          Multithread Handling
+@@ -156,6 +160,27 @@ function BeginThread(ThreadFunction : tthreadfunc;p : pointer;
+ // Switch the RTL to multithreaded mode; returns whether it already was. Call from a thread started by the RTL.
+ function InitMultiThreading : Boolean;
+ 
++{ For a thread that the RTL did not start, such as one of the program that loads
++  a library.
++
++  AttachThread sets the thread up for Pascal code: its heap, standard files and
++  thread variables. It does nothing for a thread that is set up already. Calling
++  it is optional: a thread is attached when it first allocates memory or uses a
++  standard file, or on some systems any thread variable.
++
++  DetachThread frees all that the RTL keeps for the thread and gives up its thread
++  variables without finalizing them, as the end of a thread does. The thread can
++  attach again; whether its thread variables are zero then depends on the system.
++  A thread that ends is detached if the system reports its end. The heap of a
++  library is given back when the library is unloaded, on Unix only if every other
++  thread has detached or ended by then. The thread variables of a thread that has
++  done neither stay on every system.
++
++  In a program, call InitMultiThreading on the main thread before another thread
++  attaches. A library does that itself. On Unix both need the unit cthreads. }
++procedure AttachThread;
++procedure DetachThread;
++
+ procedure EndThread(ExitCode : DWord);
+ procedure EndThread;
+ 
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index d1e4fc14..da331e06 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -137,10 +137,9 @@       TINTRTLEvent = record
+       CleanupKey : pthread_key_t;
+       { false if the C library had no key left: 0 can be another module's key }
+       CleanupKeyCreated : boolean;
+-{$ifndef FPC_SECTION_THREADVARS}
+-      { the number of threads that have a block of thread variables }
+-      ThreadvarBlocks : longint;
+-{$endif FPC_SECTION_THREADVARS}
++      { the number of threads that the RTL started or attached and that have not
++        released their thread variables }
++      AttachedThreads : longint;
+ 
+     procedure CInitThreadvar(var offset : dword;size : dword);
+       begin
+@@ -233,8 +232,8 @@       TINTRTLEvent = record
+         DataIndex:=Pointer(Fpmmap(nil,threadvarblocksize,3,MAP_PRIVATE+MAP_ANONYMOUS,-1,0));
+         FillChar(DataIndex^,threadvarblocksize,0);
+         pthread_setspecific(tlskey,dataindex);
+-        InterlockedIncrement(ThreadvarBlocks);
+ {$endif FPC_SECTION_THREADVARS}
++        InterlockedIncrement(AttachedThreads);
+       end;
+ 
+ 
+@@ -258,7 +257,10 @@       TINTRTLEvent = record
+         pthread_setspecific(tlskey,p);
+ {$endif FPC_SECTION_THREADVARS}
+         { clean up }
+-        DoneThread;
++{$ifdef FPC_SECTION_THREADVARS}
++        if ThreadID<>TThreadID(0) then
++{$endif FPC_SECTION_THREADVARS}
++          DoneThread;
+         { the pthread routine that calls us is supposed to do this, but doesn't
+           at least on Mac OS X 10.6 }
+         pthread_setspecific(CleanupKey,nil);
+@@ -268,7 +270,22 @@       TINTRTLEvent = record
+       end;
+ 
+ 
++    { Has the pthreads system clean up the calling thread when it ends }
++    procedure SetCleanupKey;
++      begin
++        { Use the current tlskey as value so that if tlskey is cleared before
++          CleanupKey is called, we still know its value (the order in which
++          pthread tls data is zeroed by pthreads is undefined, and under some
++          systems the tlskey is cleared first) }
++        if CleanupKeyCreated then
+ {$ifndef FPC_SECTION_THREADVARS}
++          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++{$else FPC_SECTION_THREADVARS}
++          pthread_setspecific(CleanupKey,pointer(1));
++{$endif FPC_SECTION_THREADVARS}
++      end;
++
++
+     procedure HookThread;
+       begin
+         { Allocate local thread vars, this must be the first thing,
+@@ -277,16 +294,11 @@       TINTRTLEvent = record
+         { we cannot know the stack size of the current thread, so pretend it
+           is really large to prevent spurious stack overflow errors }
+         InitForeignThread(1000000000);
+-        { instruct the pthreads system to clean up this thread when it exits.
+-          Use current tlskey as value so that if tlskey is cleared before
+-          CleanupKey is called, we still know its value (the order in which
+-          pthread tls data is zeroed by pthreads is undefined, and under some
+-          systems the tlskey is cleared first) }
+-        if CleanupKeyCreated then
+-          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++        SetCleanupKey;
+       end;
+ 
+ 
++{$ifndef FPC_SECTION_THREADVARS}
+     function CRelocateThreadvar(offset : dword) : pointer;
+       var
+         P : Pointer;
+@@ -314,8 +326,31 @@       TINTRTLEvent = record
+       begin
+ {$ifndef FPC_SECTION_THREADVARS}
+         Fpmunmap(pointer(pthread_getspecific(tlskey)),threadvarblocksize);
+-        InterlockedDecrement(ThreadvarBlocks);
+ {$endif FPC_SECTION_THREADVARS}
++        InterlockedDecrement(AttachedThreads);
++      end;
++
++
++    { AttachThread of the system unit }
++    procedure CAttachThread;
++      begin
++        { without thread variables in a section, the use of ThreadID is enough }
++        if ThreadID=TThreadID(0) then
++          HookThread;
++      end;
++
++
++    { DetachThread of the system unit: for a thread that has the clean-up of
++      its end pending }
++    procedure CDetachThread;
++      var
++        p : pointer;
++      begin
++        if not CleanupKeyCreated then
++          exit;
++        p:=pthread_getspecific(CleanupKey);
++        if assigned(p) then
++          CthreadCleanup(p);
+       end;
+ 
+ { Include OS independent Threadvar initialization }
+@@ -421,11 +456,17 @@       tthreadinfo = record
+             called from a thread we did not create, so that we can
+             clean up everything at the end }
+         CleanupKeyCreated:=pthread_key_create(@CleanupKey,@CthreadCleanup)=0;
+-{$ifndef FPC_SECTION_THREADVARS}
+-        { the thread that loads a library is not one that the RTL started either }
+-        if IsLibrary and CleanupKeyCreated then
+-          pthread_setspecific(CleanupKey,pthread_getspecific(tlskey));
++        if IsLibrary then
++          begin
++{$ifdef FPC_SECTION_THREADVARS}
++            { the thread that loads the library }
++            InterlockedIncrement(AttachedThreads);
+ {$endif FPC_SECTION_THREADVARS}
++            { it is the host program's thread too }
++            SetCleanupKey;
++          end;
++        AttachThreadProc:=@CAttachThread;
++        DetachThreadProc:=@CDetachThread;
+       end
+   end;
+ 
+@@ -434,28 +475,36 @@       tthreadinfo = record
+   Procedure DoneCTLS;
+ 
+   begin
++    DetachThreadProc:=nil;
+     if CleanupKeyCreated then
+       pthread_key_delete(CleanupKey);
+     CleanupKeyCreated:=false;
+   end;
+ 
+ 
+-{$ifndef FPC_SECTION_THREADVARS}
+-  { Releases the calling thread's block of thread variables and, if no other
+-    thread has one, their key. While one has, the process may be ending with that
+-    thread still running in the library, which would then lose its variables }
+-  Procedure ReleaseThreadvarKey;
++  { LibraryDoneProc of the system unit: releases the calling thread's variables
++    and, if no other thread is attached, their key. While one is, the process may
++    be ending with that thread still running in the library, which would then
++    lose its variables }
++  Function CLibraryDone : Boolean;
+ 
+   begin
++    AttachThreadProc:=nil;
++{$ifndef FPC_SECTION_THREADVARS}
+     if pthread_getspecific(tlskey)<>nil then
+       begin
+         CReleaseThreadVars;
+         pthread_setspecific(tlskey,nil);
+       end;
+-    if ThreadvarBlocks=0 then
++    Result:=AttachedThreads=0;
++    if Result then
+       pthread_key_delete(tlskey);
+-  end;
++{$else FPC_SECTION_THREADVARS}
++    if ThreadID<>TThreadID(0) then
++      CReleaseThreadVars;
++    Result:=AttachedThreads=0;
+ {$endif FPC_SECTION_THREADVARS}
++  end;
+ 
+   function CBeginThread(sa : Pointer;stacksize : PtrUInt;
+                        ThreadFunction : tthreadfunc;p : pointer;
+@@ -1078,6 +1127,10 @@ procedure intRTLEventWaitForTimeout(AEvent: PRTLEvent;timeout : longint);
+ {$endif DEBUG_MT}
+   // We assume that if you set the thread manager, the application is multithreading.
+   InitCTLS;
++  { the threads of the host program that loads a library are not started here, so
++    nothing else would tell the RTL about them }
++  if IsLibrary then
++    InitMultiThreading;
+ end;
+ 
+ Function CDoneThreads : Boolean;
+@@ -1154,10 +1207,8 @@ finalization
+   if IsLibrary then
+     begin
+       DoneCTLS;
+-{$ifndef FPC_SECTION_THREADVARS}
+       if TLSInitialized then
+-        LibraryDoneProc:=@ReleaseThreadvarKey;
+-{$endif FPC_SECTION_THREADVARS}
++        LibraryDoneProc:=@CLibraryDone;
+     end;
+   // Release the dynamically loaded pthread library.
+   CDoneThreads;
+diff --git a/rtl/unix/cwstring.pp b/rtl/unix/cwstring.pp
+index 632e3ba9..c6eed719 100644
+--- a/rtl/unix/cwstring.pp
++++ b/rtl/unix/cwstring.pp
+@@ -302,10 +302,28 @@ procedure InitThread;
+ 
+ procedure FiniThread;
+ begin
+-  if (iconv_wide2ansi <> iconv_t(-1)) then
++  if (iconv_wide2ansi <> iconv_t(-1)) and (iconv_wide2ansi <> nil) then
+     iconv_close(iconv_wide2ansi);
+-  if (iconv_ansi2wide <> iconv_t(-1)) then
++  if (iconv_ansi2wide <> iconv_t(-1)) and (iconv_ansi2wide <> nil) then
+     iconv_close(iconv_ansi2wide);
++  { a thread that detaches keeps its thread variables on some systems, and can
++    convert again }
++  iconv_wide2ansi:=iconv_t(-1);
++  iconv_ansi2wide:=iconv_t(-1);
++  current_DefaultSystemCodePage:=0;
++end;
++
++
++{ Opens the converters of the calling thread again if DefaultSystemCodePage has
++  changed, or for the first time if the RTL did not start the thread }
++procedure UpdateConverters;
++begin
++  AttachThread;
++  if current_DefaultSystemCodePage<>DefaultSystemCodePage then
++    begin
++      FiniThread;
++      InitThread;
++    end;
+ end;
+ 
+ 
+@@ -403,10 +421,7 @@ procedure Wide2AnsiMove(source:pwidechar; var dest:RawByteString; cp:TSystemCode
+         { update iconv converter in case the DefaultSystemCodePage has been
+           changed }
+         if current_DefaultSystemCodePage<>DefaultSystemCodePage then
+-          begin
+-            FiniThread;
+-            InitThread;
+-          end;
++          UpdateConverters;
+         use_iconv:=iconv_wide2ansi;
+         free_iconv:=false;
+       end
+@@ -509,10 +524,7 @@ procedure Ansi2WideMove(source:PAnsiChar; cp:TSystemCodePage; var dest:widestrin
+         { update iconv converter in case the DefaultSystemCodePage has been
+           changed }
+         if current_DefaultSystemCodePage<>DefaultSystemCodePage then
+-          begin
+-            FiniThread;
+-            InitThread;
+-          end;
++          UpdateConverters;
+         use_iconv:=iconv_ansi2wide;
+         free_iconv:=false;
+         // Using Unicode RTL, we can end up here when iconv_ansi2wide is not yet initialized
+diff --git a/rtl/win/systhrd.inc b/rtl/win/systhrd.inc
+index 0ced0d82..4f254c75 100644
+--- a/rtl/win/systhrd.inc
++++ b/rtl/win/systhrd.inc
+@@ -340,7 +340,7 @@       TThreadvarNode=record
+           begin
+             SysAllocateThreadVars;
+             dataindex:=TlsGetValue(tlskey^);
+-            InitThread($1000000);
++            InitForeignThread($1000000);
+           end;
+         SetLastError(errorsave);
+         Result:=DataIndex+Offset;
+@@ -410,7 +410,16 @@       tthreadinfo = record
+ {$endif win32}
+               SetThreadStackGuaranteeTo(StackMargin);
+ {$endif wince}
+-          end;
++          end
++{$ifndef FPUNONE}
++        else if IsLibrary then
++          begin
++            { DllMain attached the thread as one of the host program }
++            SysInitFPU;
++            SysResetFPU;
++          end
++{$endif FPUNONE}
++          ;
+ 
+         dispose(pthreadinfo(param));
+ 
+@@ -427,6 +436,22 @@       tthreadinfo = record
+       end;
+ 
+ 
++    { AttachThread of the system unit }
++    procedure SysAttachThread;
++      begin
++        if TLSKey^<>$ffffffff then
++          SysRelocateThreadvar(0);
++      end;
++
++
++    { DetachThread of the system unit }
++    procedure SysDetachThread;
++      begin
++        if (TLSKey^<>$ffffffff) and assigned(TlsGetValue(TLSKey^)) then
++          DoneThread;
++      end;
++
++
+     function SysBeginThread(sa : Pointer;stacksize : ptruint;
+                          ThreadFunction : tthreadfunc;p : pointer;
+                          creationFlags : dword;var ThreadId : TThreadID) : TThreadID;
+@@ -812,6 +837,12 @@ procedure intRTLEventWaitForTimeout(AEvent: PRTLEvent;timeout : longint);
+   if IsLibrary then
+ {$endif}
+     SysInitTLS;
++  AttachThreadProc:=@SysAttachThread;
++  DetachThreadProc:=@SysDetachThread;
++  { the threads of the host program that loads a library are not started here, so
++    nothing else would tell the RTL about them }
++  if IsLibrary then
++    InitMultiThreading;
+ 
+ {$ifndef WINCE}
+   KernelHandle:=GetModuleHandle(KernelDLL);
+diff --git a/rtl/win/syswin.inc b/rtl/win/syswin.inc
+index 1f8f0142..9c0ffa8b 100644
+--- a/rtl/win/syswin.inc
++++ b/rtl/win/syswin.inc
+@@ -440,7 +440,7 @@ function Dll_entry{$ifdef FPC_HAS_INDIRECT_ENTRY_INFORMATION}(constref info : TE
+ 
+            { NS : no idea what is correct to pass here - pass dummy value for now }
+            { passing a dummy is ok, the correct value is read from the coff header of SysInstance (FK) }
+-           InitThread($1000000); { Assume everything is idempotent there, as the thread could have been created with BeginThread... }
++           InitForeignThread($1000000); { Assume everything is idempotent there, as the thread could have been created with BeginThread... }
+ 
+            if assigned(Dll_Thread_Attach_Hook) then
+              Dll_Thread_Attach_Hook(DllParam);
+@@ -466,6 +466,9 @@ function Dll_entry{$ifdef FPC_HAS_INDIRECT_ENTRY_INFORMATION}(constref info : TE
+ 
+ {$ifndef LEGACYHEAP}
+            DoneHeapProcessWide; { Iterates alive “HeapInc.ThreadState”s so requires alive threadvars, careful. }
++           { FreeLibrary, not the end of the process: DLLs that are detached after this one may still hold its memory then. }
++           if DllParam=0 then
++             DoneLibraryHeap;
+ {$endif ndef LEGACYHEAP}
+            SysReleaseThreadVars;
+            { Free TLS resources used by ThreadVars }
+diff --git a/tests/test/units/system/tattach1.pp b/tests/test/units/system/tattach1.pp
+new file mode 100644
+index 00000000..c29d5aa7
+--- /dev/null
++++ b/tests/test/units/system/tattach1.pp
+@@ -0,0 +1,116 @@
++{ %TARGET=linux,darwin,win32,win64 }
++{ threads that the RTL did not start use threadvars, exceptions, strings and a
++  standard file, attach and detach }
++{$mode objfpc}{$H+}
++program tattach1;
++
++uses
++  {$ifdef unix}cthreads,{$endif}
++  SysUtils;
++
++const
++  Threads = 8;
++  Rounds = 50000;
++
++{$ifdef windows}
++type
++  THostThread = THandle;
++  THostResult = DWord;
++
++function CreateThread(Attributes: Pointer; StackSize: PtrUInt; Start, Data: Pointer; Flags: DWord;
++  Id: Pointer): THandle; stdcall; external 'kernel32';
++function WaitForSingleObject(Handle: THandle; Milliseconds: DWord): DWord; stdcall; external 'kernel32';
++{$else}
++type
++  THostThread = Pointer;
++  THostResult = Pointer;
++
++function pthread_create(Thread, Attributes, Start, Data: Pointer): LongInt; cdecl; external 'c';
++function pthread_join(Thread, Result: Pointer): LongInt; cdecl; external 'c';
++{$endif}
++
++threadvar
++  Own: LongInt;
++
++var
++  Shared: string;
++  Good: LongInt;
++
++function Work: Boolean;
++var
++  I: LongInt;
++  Copies: array[0..3] of string;
++begin
++  Result := False;
++  Own := 0;
++  for I := 1 to Rounds do
++  begin
++    Copies[I and 3] := Shared;
++    if I and 1023 = 0 then
++      Copies[I and 3] := IntToStr(I);
++    Inc(Own);
++  end;
++  try
++    raise Exception.Create(IntToStr(Own));
++  except
++    on E: Exception do
++      Result := E.Message = IntToStr(Rounds);
++  end;
++  Write(StdErr, '');
++  Flush(StdErr);
++  Result := Result and (IOResult = 0);
++end;
++
++function HostThreadMain(Data: Pointer): THostResult; {$ifdef windows}stdcall{$else}cdecl{$endif};
++var
++  Before, After: Boolean;
++begin
++  Before := Work;
++  DetachThread;
++  AttachThread;
++  After := Work;
++  if Before and After then
++    InterlockedIncrement(Good);
++  HostThreadMain := THostResult(0);
++end;
++
++procedure RunThreads;
++var
++  I: LongInt;
++  Started: array[1..Threads] of THostThread;
++begin
++  for I := 1 to Threads do
++{$ifdef windows}
++    Started[I] := CreateThread(nil, 0, @HostThreadMain, nil, 0, nil);
++  for I := 1 to Threads do
++    WaitForSingleObject(Started[I], High(DWord));
++{$else}
++    if pthread_create(@Started[I], nil, @HostThreadMain, nil) <> 0 then
++      Halt(2);
++  for I := 1 to Threads do
++    pthread_join(Started[I], nil);
++{$endif}
++end;
++
++begin
++  if IsMultiThread then
++  begin
++    WriteLn('a program without a second thread is multithreaded');
++    Halt(1);
++  end;
++  if InitMultiThreading or not IsMultiThread or not InitMultiThreading then
++  begin
++    WriteLn('InitMultiThreading');
++    Halt(1);
++  end;
++  Shared := 'shared ' + IntToStr(Threads);
++  Own := 7;
++  RunThreads;
++  if (Good = Threads) and (Own = 7) and (StringRefCount(Shared) = 1) then
++    WriteLn('ok')
++  else
++  begin
++    WriteLn('', Good, ' of ', Threads, ' threads, ', Own, ', reference count ', StringRefCount(Shared));
++    Halt(1);
++  end;
++end.

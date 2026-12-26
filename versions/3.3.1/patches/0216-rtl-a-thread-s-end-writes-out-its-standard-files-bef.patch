@@ -1,0 +1,1162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Sat, 24 Oct 2026 06:29:02 +1000
+Subject: [PATCH 216/218] rtl: a thread's end writes out its standard files
+ before it cleans up
+
+DoneThread flushed the standard files last, after the widestring manager's
+ThreadFiniProc, the memory manager's DoneThread and FinalizeHeap. Whatever a
+text device allocates while it writes was then allocated in what those had
+already cleaned up. With the heap's state per thread, kept in the
+threadvars, FinalizeHeap gives the thread's memory up to the other threads
+and empties that state -- but a block allocated after it belongs to the
+state again, and the state is freed with the threadvars right after (where
+the thread manager releases them): a free of such a block from another
+thread hands it to the freed state, writing to memory the thread no longer
+owns, and the block is never reused. Any device that allocates when it
+writes can do it -- a TMemoryStream given to AssignStream, with auto-flush
+turned off by SetTextAutoFlush and output left in the buffer at the
+thread's end.
+
+The standard files are now written out before the hooks -- the reverse of
+InitThread, which sets up the hooks before the thread's own state -- and
+again after each hook there is, for what the hook wrote, all before
+FinalizeHeap, as InternalExit writes them out before it. Flush calls
+InOutFunc whatever the buffer holds, so a device that keeps what its
+FlushFunc is given and delivers it from InOutFunc still delivers what a hook
+wrote. What the thread itself left in the buffers is written before a
+replacement memory manager's DoneThread, which is to clean up its heap
+structures for the thread.
+
+What that DoneThread writes is written after it, and Flush is called after
+each hook for each standard file open for output even when the hook wrote
+nothing, so its device can be called with an empty buffer. With nothing to
+write the RTL's own text files make no system call; a socket's text file
+sends zero bytes, the Unix printer's writes zero bytes and the Windows CRT
+reads and sets the cursor -- only where a hook is there (on Unix with
+cwstring, with fpwidestring or iosxwstr; no memory manager in the tree has a
+DoneThread). A device that allocates when it is called with nothing to write
+still allocates after a replacement memory manager's DoneThread, as it did
+before. This removes the allocations after FinalizeHeap; it does not
+guarantee that nothing is allocated after a replacement memory manager's
+DoneThread.
+
+tb0755: a thread whose Output is a text device that allocates, and keeps
+what it allocated, when it writes; a thread manager keeps the thread's block
+of threadvars instead of releasing it, and freeing the kept blocks from the
+main thread must leave that block untouched -- with the text left by the
+thread, and with the text written by the memory manager's DoneThread
+(Windows, where the block is found in the process heap). tb0756: under a
+memory manager that counts its DoneThread, a device that allocates when it
+writes allocates nothing on the thread after it. tb0759: the memory
+manager's DoneThread and the widestring manager's ThreadFiniProc each write
+to Output, and the device receives the text -- the widestring manager's
+before DoneThread -- also when the device is its own FlushFunc. tb0764: a
+device whose FlushFunc keeps what it is given and whose InOutFunc delivers
+it receives what the thread and both hooks wrote, each part before the next
+hook. tb0765: the order of the
+hooks and the device's calls, recorded without allocating, under cmem's
+memory manager: with and without each hook, buffered and written at once,
+with nothing to write -- including the device called after the memory
+manager's DoneThread -- and with an I/O error left on the thread. tb0766:
+the four standard files written out before and after the memory manager's
+DoneThread, all four open and with StdErr closed, which is left alone; it
+skips where StdOut and StdErr are Output and ErrOutput.
+All but tb0755 run with threads of BeginThread on Windows and Linux, and
+tb0756, tb0759 and tb0764 with threads of CreateThread on Windows too; on
+Windows all of them skip in a compiler built without a TLS directory, where
+nothing tells the run time library of the end of a thread that returns from
+its body.
+
+(cherry picked from commit e7e09dc756c73a51a0033ed678c29780e22a17a7)
+---
+ rtl/inc/thread.inc  |  32 +++++--
+ tests/tbs/tb0755.pp | 172 +++++++++++++++++++++++++++++++++++++
+ tests/tbs/tb0756.pp | 162 +++++++++++++++++++++++++++++++++++
+ tests/tbs/tb0759.pp | 202 ++++++++++++++++++++++++++++++++++++++++++++
+ tests/tbs/tb0764.pp | 161 +++++++++++++++++++++++++++++++++++
+ tests/tbs/tb0765.pp | 145 +++++++++++++++++++++++++++++++
+ tests/tbs/tb0766.pp | 147 ++++++++++++++++++++++++++++++++
+ 7 files changed, 1015 insertions(+), 6 deletions(-)
+ create mode 100644 tests/tbs/tb0755.pp
+ create mode 100644 tests/tbs/tb0756.pp
+ create mode 100644 tests/tbs/tb0759.pp
+ create mode 100644 tests/tbs/tb0764.pp
+ create mode 100644 tests/tbs/tb0765.pp
+ create mode 100644 tests/tbs/tb0766.pp
+
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index d5610312..bebc38c6 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -92,19 +92,39 @@
+ 
+     procedure DoneThread;
+       begin
++{$ifdef FPC_HAS_FEATURE_CONSOLEIO}
++        { Write out the standard files before the managers and the heap clean
++          up after the thread -- the reverse of InitThread -- and again after
++          each manager's hook, for what that hook wrote. What a text device
++          allocates while it writes is then given up with the rest of the
++          thread's heap, instead of being left to the thread's heap state,
++          which is freed with the threadvars; and what the thread left in the
++          buffers is written before the memory manager cleans up. Flush is
++          called after each hook for each standard file open for output, even
++          when the hook wrote nothing, so its device can be called with an
++          empty buffer; and what the memory manager's DoneThread writes is
++          written after it }
++        SysFlushStdio;
++{$endif FPC_HAS_FEATURE_CONSOLEIO}
+ {$ifdef FPC_HAS_FEATURE_WIDESTRINGS}
+         if assigned(widestringmanager.ThreadFiniProc) then
+-          widestringmanager.ThreadFiniProc;
++          begin
++            widestringmanager.ThreadFiniProc;
++{$ifdef FPC_HAS_FEATURE_CONSOLEIO}
++            SysFlushStdio;
++{$endif FPC_HAS_FEATURE_CONSOLEIO}
++          end;
+ {$endif FPC_HAS_FEATURE_WIDESTRINGS}
+         if MemoryManager.DoneThread <> nil then
+-          MemoryManager.DoneThread();
++          begin
++            MemoryManager.DoneThread();
++{$ifdef FPC_HAS_FEATURE_CONSOLEIO}
++            SysFlushStdio;
++{$endif FPC_HAS_FEATURE_CONSOLEIO}
++          end;
+ {$ifndef HAS_MEMORYMANAGER}
+         FinalizeHeap;
+ {$endif ndef HAS_MEMORYMANAGER}
+-{$ifdef FPC_HAS_FEATURE_CONSOLEIO}
+-        { Open all stdio fds again }
+-        SysFlushStdio;
+-{$endif FPC_HAS_FEATURE_CONSOLEIO}
+         { Support platforms where threadvar memory is managed outside of the RTL:
+           reset ThreadID and allow ReleaseThreadVars to be unassigned }
+         ThreadID := TThreadID(0);
+diff --git a/tests/tbs/tb0755.pp b/tests/tbs/tb0755.pp
+new file mode 100644
+index 00000000..23e2eff4
+--- /dev/null
++++ b/tests/tbs/tb0755.pp
+@@ -0,0 +1,172 @@
++{ %target=win32,win64 }
++
++{ a thread whose standard output is a text device that allocates, and keeps
++  what it allocated, when it writes. The end of the thread writes it out: what
++  the device allocated must not be left to the thread's state in the heap,
++  which lives in the thread's block of threadvars, released at the end of the
++  thread -- then freeing those blocks from another thread writes to the
++  released block. A thread manager whose ReleaseThreadVars keeps that thread's
++  block instead of releasing it leaves the block allocated, the test's to
++  read: the program frees the kept blocks from its own thread and the block
++  must be untouched. Cell 1: the thread leaves the text in the buffer; cell 2:
++  the memory manager's DoneThread writes it, so it is written out after that
++  hook -- still before the heap gives the thread's memory up. 0 when every
++  cell holds; otherwise the cell's number times ten plus: 1 the block was
++  written, 2 the block of threadvars was not found, 3 the device did not
++  allocate, 4 the thread did not end, 5 the thread manager was not asked to
++  release the block }
++program tb0755;
++
++{$mode objfpc}
++
++uses
++  windows;
++
++const
++  KeepCount = 32;
++  KeptSize = 1000;
++
++type
++{$push}{$packrecords c}
++  THeapEntry = record
++    lpData: pointer;
++    cbData: DWord;
++    cbOverhead, iRegionIndex: byte;
++    wFlags: word;
++    rest: array[0..2*sizeof(pointer)+8-1] of byte;
++  end;
++{$pop}
++
++function HeapWalkEntry(h: THandle; var e: THeapEntry): LongBool; stdcall; external 'kernel32' name 'HeapWalk';
++
++var
++  Kept: array[0..KeepCount-1] of pointer;
++  KeptCount: longint;
++  Armed: DWord;
++  ReleaseKept: boolean;
++  { whether the memory manager's DoneThread writes the text, not the thread }
++  HookWrites: boolean;
++  OldTM, KeepTM: TThreadManager;
++  OldMM, HookMM: TMemoryManager;
++  Base: pointer;
++  Size: PtrUInt;
++  Snapshot: array[0..65535] of byte;
++
++threadvar
++  TV: longint;
++
++procedure DeviceInOut(var t: TextRec);
++begin
++  if t.BufPos=0 then
++    exit;
++  t.BufPos:=0;
++  if GetCurrentThreadId=Armed then
++    while KeptCount<KeepCount do
++      begin
++        GetMem(Kept[KeptCount],KeptSize);
++        inc(KeptCount);
++      end;
++end;
++
++procedure HookDone;
++begin
++  if GetCurrentThreadId=Armed then
++    Write(Output,'x');
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++end;
++
++{ the armed thread's block of threadvars is not released: it stays allocated }
++procedure KeepThreadVars;
++begin
++  if GetCurrentThreadId=Armed then
++    ReleaseKept:=true
++  else
++    OldTM.ReleaseThreadVars();
++end;
++
++{ the busy block of the process heap that holds the address }
++procedure FindBlock(p: pointer);
++var
++  e: THeapEntry;
++begin
++  FillChar(e,sizeof(e),0);
++  HeapLock(GetProcessHeap);
++  while HeapWalkEntry(GetProcessHeap,e) do
++    if (e.wFlags and PROCESS_HEAP_ENTRY_BUSY<>0) and (PtrUInt(p)>=PtrUInt(e.lpData)) and
++       (PtrUInt(p)<PtrUInt(e.lpData)+e.cbData) then
++      begin
++        Base:=e.lpData;
++        Size:=e.cbData;
++      end;
++  HeapUnlock(GetProcessHeap);
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  TV:=1;
++  FindBlock(@TV);
++  TextRec(Output).InOutFunc:=@DeviceInOut;
++  TextRec(Output).FlushFunc:=nil;
++  { left in the buffer for the end of the thread }
++  if not HookWrites then
++    Write(Output,'x');
++  Body:=0;
++end;
++
++procedure Cell(n: longint; hook: boolean);
++var
++  h, id: TThreadID;
++  i: PtrUInt;
++begin
++  HookWrites:=hook;
++  KeptCount:=0;
++  ReleaseKept:=false;
++  Base:=nil;
++  Size:=0;
++  if hook then
++    SetMemoryManager(HookMM);
++  h:=BeginThread(nil,0,@Body,nil,CREATE_SUSPENDED,id);
++  Armed:=DWord(id);
++  ResumeThread(h);
++  if WaitForThreadTerminate(h,20000)<>0 then
++    halt(n*10+4);
++  CloseThread(h);
++  Armed:=0;
++  if hook then
++    SetMemoryManager(OldMM);
++  if not ReleaseKept then
++    halt(n*10+5);
++  if (Base=nil) or (Size>sizeof(Snapshot)) then
++    halt(n*10+2);
++  if KeptCount<>KeepCount then
++    halt(n*10+3);
++  Move(Base^,Snapshot,Size);
++  for i:=0 to KeptCount-1 do
++    FreeMem(Kept[i]);
++  for i:=0 to Size-1 do
++    if PByte(Base)[i]<>Snapshot[i] then
++      begin
++        writeln('cell ',n,': the block of threadvars was written at offset ',i);
++        halt(n*10+1);
++      end;
++end;
++
++begin
++{$ifndef FPC_USE_TLS_DIRECTORY}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif FPC_USE_TLS_DIRECTORY}
++  GetThreadManager(OldTM);
++  KeepTM:=OldTM;
++  KeepTM.ReleaseThreadVars:=@KeepThreadVars;
++  SetThreadManager(KeepTM);
++  GetMemoryManager(OldMM);
++  HookMM:=OldMM;
++  HookMM.DoneThread:=@HookDone;
++  Cell(1,false);
++  Cell(2,true);
++  SetThreadManager(OldTM);
++end.
+diff --git a/tests/tbs/tb0756.pp b/tests/tbs/tb0756.pp
+new file mode 100644
+index 00000000..52bab37e
+--- /dev/null
++++ b/tests/tbs/tb0756.pp
+@@ -0,0 +1,162 @@
++{ %target=win32,win64,linux }
++
++{ a thread whose standard output is a text device that allocates when it
++  writes, under a memory manager whose DoneThread is counted. What the thread
++  left in the buffer is written out at the thread's end before the memory
++  manager's DoneThread, which cleans up the heap structures of the thread, so
++  that the device allocates before them: nothing is allocated on the thread
++  after its DoneThread. With threads of BeginThread and, on Windows, of
++  CreateThread. 0 when nothing is allocated on the thread after its
++  DoneThread; otherwise the cell's number times ten plus: 1 something was, 2
++  DoneThread was not called once, 3 the device did not write, 4 the thread did
++  not end }
++program tb0756;
++
++{$mode objfpc}
++
++uses
++{$ifdef unix}
++  cthreads;
++{$endif unix}
++{$ifdef windows}
++  windows;
++{$endif windows}
++
++{$ifdef windows}
++function CreateWinThread(sa: pointer; stack: PtrUInt; start: pointer; p: pointer; flags: DWord; var id: DWord): THandle; stdcall; external 'kernel32' name 'CreateThread';
++{$endif windows}
++
++var
++  OldMM, CountMM: TMemoryManager;
++  Armed: TThreadID;
++  DoneCalls, Writes, LateAllocs: longint;
++
++procedure CountAlloc;
++begin
++  if (GetCurrentThreadId=Armed) and (DoneCalls>0) then
++    inc(LateAllocs);
++end;
++
++function CountGetMem(size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountGetMem:=OldMM.GetMem(size);
++end;
++
++function CountAllocMem(size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountAllocMem:=OldMM.AllocMem(size);
++end;
++
++function CountReAllocMem(var p: pointer; size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountReAllocMem:=OldMM.ReAllocMem(p,size);
++end;
++
++procedure CountDone;
++begin
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++  { counted once the manager below has cleaned up, so that what it allocates
++    while it does is not taken for an allocation after DoneThread }
++  if GetCurrentThreadId=Armed then
++    inc(DoneCalls);
++end;
++
++procedure DeviceInOut(var t: TextRec);
++var
++  p: pointer;
++begin
++  if t.BufPos=0 then
++    exit;
++  t.BufPos:=0;
++  if GetCurrentThreadId=Armed then
++    begin
++      inc(Writes);
++      GetMem(p,100);
++      FreeMem(p);
++    end;
++end;
++
++procedure Work;
++begin
++  Armed:=GetCurrentThreadId;
++  TextRec(Output).InOutFunc:=@DeviceInOut;
++  TextRec(Output).FlushFunc:=nil;
++  { left in the buffer for the end of the thread }
++  Write(Output,'x');
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  Work;
++  Body:=0;
++end;
++
++{$ifdef windows}
++function NativeBody(p: pointer): DWord; stdcall;
++begin
++  Work;
++  NativeBody:=0;
++end;
++{$endif windows}
++
++procedure Cell(n: longint; native: boolean);
++var
++  h: TThreadID;
++{$ifdef windows}
++  nh: THandle;
++  nid: DWord;
++{$endif windows}
++begin
++  DoneCalls:=0;
++  Writes:=0;
++  LateAllocs:=0;
++{$ifdef windows}
++  if native then
++    begin
++      nh:=CreateWinThread(nil,0,@NativeBody,nil,0,nid);
++      if WaitForSingleObject(nh,20000)<>WAIT_OBJECT_0 then
++        halt(n*10+4);
++      CloseHandle(nh);
++    end
++  else
++{$endif windows}
++    begin
++      h:=BeginThread(@Body);
++      if WaitForThreadTerminate(h,20000)<>0 then
++        halt(n*10+4);
++      CloseThread(h);
++    end;
++  Armed:=TThreadID(0);
++  if Writes<>1 then
++    halt(n*10+3);
++  if DoneCalls<>1 then
++    halt(n*10+2);
++  if LateAllocs>0 then
++    halt(n*10+1);
++end;
++
++begin
++{$if defined(windows) and not defined(FPC_USE_TLS_DIRECTORY)}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif}
++  Armed:=TThreadID(0);
++  GetMemoryManager(OldMM);
++  CountMM:=OldMM;
++  CountMM.GetMem:=@CountGetMem;
++  CountMM.AllocMem:=@CountAllocMem;
++  CountMM.ReAllocMem:=@CountReAllocMem;
++  CountMM.DoneThread:=@CountDone;
++  SetMemoryManager(CountMM);
++  Cell(1,false);
++{$ifdef windows}
++  Cell(2,true);
++{$endif windows}
++  SetMemoryManager(OldMM);
++end.
+diff --git a/tests/tbs/tb0759.pp b/tests/tbs/tb0759.pp
+new file mode 100644
+index 00000000..ddfe6a9b
+--- /dev/null
++++ b/tests/tbs/tb0759.pp
+@@ -0,0 +1,202 @@
++{ %target=win32,win64,linux }
++
++{ what a manager's hook of a thread's end writes to the standard output is
++  written out: the memory manager's DoneThread and the widestring manager's
++  ThreadFiniProc each write four characters, which the thread's text device
++  must receive. What the widestring manager's hook writes is written out
++  before the memory manager's DoneThread, which cleans up the heap structures
++  of the thread: the device allocates when it writes, and nothing may be
++  allocated on the thread after DoneThread then. With threads of BeginThread
++  and, on Windows, of CreateThread; and with a device whose FlushFunc is its
++  InOutFunc, as SetTextAutoFlush makes it, which allocates when it writes: it
++  writes what the memory manager's hook writes at once, and nothing is left
++  for the call after the hook. 0 when every cell holds; otherwise the cell's
++  number times ten plus: 1 the device did not receive the four characters, 2
++  the device allocated after DoneThread, 3 DoneThread was not called once, 4
++  the thread did not end }
++program tb0759;
++
++{$mode objfpc}
++
++uses
++{$ifdef unix}
++  cthreads;
++{$endif unix}
++{$ifdef windows}
++  windows;
++{$endif windows}
++
++{$ifdef windows}
++function CreateWinThread(sa: pointer; stack: PtrUInt; start: pointer; p: pointer; flags: DWord; var id: DWord): THandle; stdcall; external 'kernel32' name 'CreateThread';
++{$endif windows}
++
++var
++  OldMM, CountMM: TMemoryManager;
++  OldWSM, HookWSM: TUnicodeStringManager;
++  Armed: TThreadID;
++  { which hook writes: 1 the memory manager's, 2 the widestring manager's }
++  Writer: longint;
++  { whether the device allocates when it writes, and whether it is also the
++    FlushFunc }
++  Allocating, Flushing: boolean;
++  { what the device wrote (a shortstring: nothing allocated) }
++  Delivered: shortstring;
++  DoneCalls, LateAllocs: longint;
++
++procedure CountAlloc;
++begin
++  if (GetCurrentThreadId=Armed) and (DoneCalls>0) then
++    inc(LateAllocs);
++end;
++
++function CountGetMem(size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountGetMem:=OldMM.GetMem(size);
++end;
++
++function CountAllocMem(size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountAllocMem:=OldMM.AllocMem(size);
++end;
++
++function CountReAllocMem(var p: pointer; size: PtrUInt): pointer;
++begin
++  CountAlloc;
++  CountReAllocMem:=OldMM.ReAllocMem(p,size);
++end;
++
++procedure CountDone;
++begin
++  if (GetCurrentThreadId=Armed) and (Writer=1) then
++    Write(Output,'tail');
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++  if GetCurrentThreadId=Armed then
++    inc(DoneCalls);
++end;
++
++procedure WideFini;
++begin
++  if (GetCurrentThreadId=Armed) and (Writer=2) then
++    Write(Output,'wide');
++  if assigned(OldWSM.ThreadFiniProc) then
++    OldWSM.ThreadFiniProc();
++end;
++
++procedure DeviceInOut(var t: TextRec);
++var
++  i: longint;
++  p: pointer;
++begin
++  if t.BufPos=0 then
++    exit;
++  if GetCurrentThreadId=Armed then
++    begin
++      for i:=0 to t.BufPos-1 do
++        Delivered:=Delivered+t.BufPtr^[i];
++      if Allocating then
++        begin
++          GetMem(p,100);
++          FreeMem(p);
++        end;
++    end;
++  t.BufPos:=0;
++end;
++
++procedure Work;
++begin
++  Armed:=GetCurrentThreadId;
++  TextRec(Output).InOutFunc:=@DeviceInOut;
++  if Flushing then
++    TextRec(Output).FlushFunc:=@DeviceInOut
++  else
++    TextRec(Output).FlushFunc:=nil;
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  Work;
++  Body:=0;
++end;
++
++{$ifdef windows}
++function NativeBody(p: pointer): DWord; stdcall;
++begin
++  Work;
++  NativeBody:=0;
++end;
++{$endif windows}
++
++procedure Cell(n, hook: longint; native, devflush: boolean);
++var
++  h: TThreadID;
++{$ifdef windows}
++  nh: THandle;
++  nid: DWord;
++{$endif windows}
++begin
++  Writer:=hook;
++  Flushing:=devflush;
++  { the widestring manager's hook is written out before DoneThread, so the
++    device may allocate there; the memory manager's after it -- unless the
++    device writes it at once, as its FlushFunc }
++  Allocating:=(hook=2) or devflush;
++  Delivered:='';
++  DoneCalls:=0;
++  LateAllocs:=0;
++{$ifdef windows}
++  if native then
++    begin
++      nh:=CreateWinThread(nil,0,@NativeBody,nil,0,nid);
++      if WaitForSingleObject(nh,20000)<>WAIT_OBJECT_0 then
++        halt(n*10+4);
++      CloseHandle(nh);
++    end
++  else
++{$endif windows}
++    begin
++      h:=BeginThread(@Body);
++      if WaitForThreadTerminate(h,20000)<>0 then
++        halt(n*10+4);
++      CloseThread(h);
++    end;
++  Armed:=TThreadID(0);
++  if DoneCalls<>1 then
++    halt(n*10+3);
++  if LateAllocs>0 then
++    halt(n*10+2);
++  if ((hook=1) and (Delivered<>'tail')) or ((hook=2) and (Delivered<>'wide')) then
++    halt(n*10+1);
++end;
++
++begin
++{$if defined(windows) and not defined(FPC_USE_TLS_DIRECTORY)}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif}
++  Armed:=TThreadID(0);
++  GetMemoryManager(OldMM);
++  CountMM:=OldMM;
++  CountMM.GetMem:=@CountGetMem;
++  CountMM.AllocMem:=@CountAllocMem;
++  CountMM.ReAllocMem:=@CountReAllocMem;
++  CountMM.DoneThread:=@CountDone;
++  GetWideStringManager(OldWSM);
++  HookWSM:=OldWSM;
++  HookWSM.ThreadFiniProc:=@WideFini;
++  SetWideStringManager(HookWSM);
++  SetMemoryManager(CountMM);
++  Cell(1,1,false,false);
++  Cell(2,2,false,false);
++{$ifdef windows}
++  Cell(3,1,true,false);
++  Cell(4,2,true,false);
++{$endif windows}
++  Cell(5,1,false,true);
++  SetMemoryManager(OldMM);
++  SetWideStringManager(OldWSM);
++end.
+diff --git a/tests/tbs/tb0764.pp b/tests/tbs/tb0764.pp
+new file mode 100644
+index 00000000..f8afbfce
+--- /dev/null
++++ b/tests/tbs/tb0764.pp
+@@ -0,0 +1,161 @@
++{ %target=win32,win64,linux }
++
++{ a text device whose FlushFunc keeps what it is given and whose InOutFunc
++  delivers what was kept -- Flush calls InOutFunc to write a file out. What
++  the thread writes, and what the widestring manager's ThreadFiniProc and the
++  memory manager's DoneThread write at the thread's end, are all delivered,
++  though each write left the file's buffer empty: what the thread wrote before
++  the widestring manager's hook, what that hook wrote before the memory
++  manager's (each hook notes | where it begins). With threads of BeginThread
++  and, on Windows, of CreateThread. 0 when every cell holds; otherwise the
++  cell's number times ten plus: 1 not all of it was delivered, each part
++  before the next hook, 3 DoneThread was not called once, 4 the thread did
++  not end }
++program tb0764;
++
++{$mode objfpc}
++
++uses
++{$ifdef unix}
++  cthreads;
++{$endif unix}
++{$ifdef windows}
++  windows;
++{$endif windows}
++
++{$ifdef windows}
++function CreateWinThread(sa: pointer; stack: PtrUInt; start: pointer; p: pointer; flags: DWord; var id: DWord): THandle; stdcall; external 'kernel32' name 'CreateThread';
++{$endif windows}
++
++var
++  OldMM, HookMM: TMemoryManager;
++  OldWSM, HookWSM: TUnicodeStringManager;
++  Armed: TThreadID;
++  { what the device keeps and what it delivered (shortstrings: nothing
++    allocated) }
++  Kept, Delivered: shortstring;
++  DoneCalls: longint;
++
++procedure HookDone;
++begin
++  if GetCurrentThreadId=Armed then
++    begin
++      Delivered:=Delivered+'|';
++      Write(Output,'tail');
++    end;
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++  if GetCurrentThreadId=Armed then
++    inc(DoneCalls);
++end;
++
++procedure WideFini;
++begin
++  if GetCurrentThreadId=Armed then
++    begin
++      Delivered:=Delivered+'|';
++      Write(Output,'wide');
++    end;
++  if assigned(OldWSM.ThreadFiniProc) then
++    OldWSM.ThreadFiniProc();
++end;
++
++procedure DeviceKeep(var t: TextRec);
++var
++  i: longint;
++begin
++  if GetCurrentThreadId=Armed then
++    for i:=0 to t.BufPos-1 do
++      Kept:=Kept+t.BufPtr^[i];
++  t.BufPos:=0;
++end;
++
++procedure DeviceDeliver(var t: TextRec);
++begin
++  DeviceKeep(t);
++  if GetCurrentThreadId=Armed then
++    begin
++      Delivered:=Delivered+Kept;
++      Kept:='';
++    end;
++end;
++
++procedure Work;
++begin
++  Armed:=GetCurrentThreadId;
++  TextRec(Output).InOutFunc:=@DeviceDeliver;
++  TextRec(Output).FlushFunc:=@DeviceKeep;
++  Write(Output,'body');
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  Work;
++  Body:=0;
++end;
++
++{$ifdef windows}
++function NativeBody(p: pointer): DWord; stdcall;
++begin
++  Work;
++  NativeBody:=0;
++end;
++{$endif windows}
++
++procedure Cell(n: longint; native: boolean);
++var
++  h: TThreadID;
++{$ifdef windows}
++  nh: THandle;
++  nid: DWord;
++{$endif windows}
++begin
++  Kept:='';
++  Delivered:='';
++  DoneCalls:=0;
++{$ifdef windows}
++  if native then
++    begin
++      nh:=CreateWinThread(nil,0,@NativeBody,nil,0,nid);
++      if WaitForSingleObject(nh,20000)<>WAIT_OBJECT_0 then
++        halt(n*10+4);
++      CloseHandle(nh);
++    end
++  else
++{$endif windows}
++    begin
++      h:=BeginThread(@Body);
++      if WaitForThreadTerminate(h,20000)<>0 then
++        halt(n*10+4);
++      CloseThread(h);
++    end;
++  Armed:=TThreadID(0);
++  if DoneCalls<>1 then
++    halt(n*10+3);
++  if Delivered<>'body|wide|tail' then
++    halt(n*10+1);
++end;
++
++begin
++{$if defined(windows) and not defined(FPC_USE_TLS_DIRECTORY)}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif}
++  Armed:=TThreadID(0);
++  GetMemoryManager(OldMM);
++  HookMM:=OldMM;
++  HookMM.DoneThread:=@HookDone;
++  GetWideStringManager(OldWSM);
++  HookWSM:=OldWSM;
++  HookWSM.ThreadFiniProc:=@WideFini;
++  SetWideStringManager(HookWSM);
++  SetMemoryManager(HookMM);
++  Cell(1,false);
++{$ifdef windows}
++  Cell(2,true);
++{$endif windows}
++  SetMemoryManager(OldMM);
++  SetWideStringManager(OldWSM);
++end.
+diff --git a/tests/tbs/tb0765.pp b/tests/tbs/tb0765.pp
+new file mode 100644
+index 00000000..5dabf368
+--- /dev/null
++++ b/tests/tbs/tb0765.pp
+@@ -0,0 +1,145 @@
++{ %target=win32,win64,linux }
++
++{ the order in which a thread's end calls the managers' hooks and the device
++  of its standard output, recorded without allocating, under a memory manager
++  of the C library: the standard files are written out before the hooks and
++  again after each hook there is, before the heap's own end -- also when the
++  buffer is empty, so a device can be called after the memory manager's
++  DoneThread with nothing to write, and what that hook writes is delivered
++  after it. A device whose FlushFunc is its InOutFunc writes at once. With an
++  I/O error left on the thread nothing is written. In the log: D the device
++  called with something to write, E with nothing, w the widestring manager's
++  ThreadFiniProc, m the memory manager's DoneThread, M its end. 0 when every
++  cell's log is as expected; otherwise the cell's number times ten plus: 1 the
++  log differs, 4 the thread did not end }
++program tb0765;
++
++{$mode objfpc}
++{$I-}
++
++uses
++  cmem
++{$ifdef unix}
++  , cthreads
++{$endif unix}
++  ;
++
++var
++  OldMM, HookMM: TMemoryManager;
++  OldWSM, HookWSM: TUnicodeStringManager;
++  Armed: TThreadID;
++  { the cell: whether each hook is there, whether the device is also the
++    FlushFunc, and what writes }
++  WideHook, MemHook, Automatic, BodyWrites, HooksWrite, IOError: boolean;
++  { a shortstring: nothing allocated }
++  Log: shortstring;
++
++procedure Note(c: char);
++begin
++  if GetCurrentThreadId=Armed then
++    Log:=Log+c;
++end;
++
++procedure HookDone;
++begin
++  Note('m');
++  if (GetCurrentThreadId=Armed) and HooksWrite then
++    Write(Output,'h');
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++  Note('M');
++end;
++
++procedure WideFini;
++begin
++  Note('w');
++  if (GetCurrentThreadId=Armed) and HooksWrite then
++    Write(Output,'h');
++  if assigned(OldWSM.ThreadFiniProc) then
++    OldWSM.ThreadFiniProc();
++end;
++
++procedure Device(var t: TextRec);
++begin
++  if t.BufPos<>0 then
++    Note('D')
++  else
++    Note('E');
++  t.BufPos:=0;
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  Armed:=GetCurrentThreadId;
++  TextRec(Output).InOutFunc:=@Device;
++  if Automatic then
++    TextRec(Output).FlushFunc:=@Device
++  else
++    TextRec(Output).FlushFunc:=nil;
++  if BodyWrites then
++    Write(Output,'x');
++  if IOError then
++    InOutRes:=5;
++  Body:=0;
++end;
++
++procedure Cell(n: longint; wide, mem, auto, bodyw, hooksw, ioerr: boolean; const expected: shortstring);
++var
++  h: TThreadID;
++begin
++  WideHook:=wide;
++  MemHook:=mem;
++  Automatic:=auto;
++  BodyWrites:=bodyw;
++  HooksWrite:=hooksw;
++  IOError:=ioerr;
++  if WideHook then
++    HookWSM.ThreadFiniProc:=@WideFini
++  else
++    HookWSM.ThreadFiniProc:=nil;
++  SetWideStringManager(HookWSM);
++  if MemHook then
++    HookMM.DoneThread:=@HookDone
++  else
++    HookMM.DoneThread:=nil;
++  SetMemoryManager(HookMM);
++  Log:='';
++  h:=BeginThread(@Body);
++  if WaitForThreadTerminate(h,20000)<>0 then
++    halt(n*10+4);
++  CloseThread(h);
++  Armed:=TThreadID(0);
++  if Log<>expected then
++    begin
++      writeln('cell ',n,': ',Log,' expected ',expected);
++      halt(n*10+1);
++    end;
++end;
++
++begin
++{$if defined(windows) and not defined(FPC_USE_TLS_DIRECTORY)}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif}
++  Armed:=TThreadID(0);
++  GetMemoryManager(OldMM);
++  HookMM:=OldMM;
++  GetWideStringManager(OldWSM);
++  HookWSM:=OldWSM;
++  { no hooks: one flush, of what the thread left or of nothing }
++  Cell(1,false,false,false,true,false,false,'D');
++  Cell(2,false,false,false,false,false,false,'E');
++  { one hook: written out before it, called again after it }
++  Cell(3,true,false,false,true,false,false,'DwE');
++  Cell(4,false,true,false,true,false,false,'DmME');
++  { both hooks writing: each hook's output delivered after that hook }
++  Cell(5,true,true,false,true,true,false,'DwDmMD');
++  { the device is the FlushFunc: each write delivered at once }
++  Cell(6,true,true,true,true,true,false,'DEwDEmDME');
++  { an I/O error left on the thread: nothing written, nothing flushed }
++  Cell(7,true,true,false,true,true,true,'wmM');
++  SetMemoryManager(OldMM);
++  SetWideStringManager(OldWSM);
++end.
+diff --git a/tests/tbs/tb0766.pp b/tests/tbs/tb0766.pp
+new file mode 100644
+index 00000000..e4c8de0b
+--- /dev/null
++++ b/tests/tbs/tb0766.pp
+@@ -0,0 +1,147 @@
++{ %target=win32,win64,linux }
++
++{ the end of a thread writes out each of its standard files -- Output,
++  ErrOutput, StdOut and StdErr -- before the memory manager's DoneThread and
++  again after it, and leaves alone one that was closed: all four open, then
++  StdErr closed. Recorded without allocating: each file's device notes its
++  letter (o e s r), in capitals when called with something to write; m the
++  memory manager's DoneThread, M its end. 0 when every cell's log is as
++  expected; otherwise the cell's number times ten plus: 1 it differs, 3
++  DoneThread was not called once, 4 the thread did not end }
++program tb0766;
++
++{$mode objfpc}
++{$I-}
++
++{$ifdef unix}
++uses
++  cthreads;
++{$endif unix}
++
++var
++  OldMM, HookMM: TMemoryManager;
++  Armed: TThreadID;
++  { a shortstring: nothing allocated }
++  Log: shortstring;
++  DoneCalls: longint;
++  { whether the thread closes StdErr }
++  CloseErr: boolean;
++
++procedure Note(c: char);
++begin
++  if GetCurrentThreadId=Armed then
++    Log:=Log+c;
++end;
++
++procedure Called(var t: TextRec; c: char);
++begin
++  if t.BufPos<>0 then
++    Note(UpCase(c))
++  else
++    Note(c);
++  t.BufPos:=0;
++end;
++
++procedure DevOutput(var t: TextRec);
++begin
++  Called(t,'o');
++end;
++
++procedure DevErrOutput(var t: TextRec);
++begin
++  Called(t,'e');
++end;
++
++procedure DevStdOut(var t: TextRec);
++begin
++  Called(t,'s');
++end;
++
++procedure DevStdErr(var t: TextRec);
++begin
++  Called(t,'r');
++end;
++
++procedure HookDone;
++begin
++  Note('m');
++  if GetCurrentThreadId=Armed then
++    begin
++      Write(Output,'h');
++      Write(ErrOutput,'h');
++      Write(StdOut,'h');
++      if not CloseErr then
++        Write(StdErr,'h');
++    end;
++  if assigned(OldMM.DoneThread) then
++    OldMM.DoneThread();
++  Note('M');
++  if GetCurrentThreadId=Armed then
++    inc(DoneCalls);
++end;
++
++procedure Use(var f: Text; dev: CodePointer);
++begin
++  TextRec(f).InOutFunc:=dev;
++  TextRec(f).FlushFunc:=nil;
++end;
++
++function Body(p: pointer): ptrint;
++begin
++  Armed:=GetCurrentThreadId;
++  Use(Output,@DevOutput);
++  Use(ErrOutput,@DevErrOutput);
++  Use(StdOut,@DevStdOut);
++  Use(StdErr,@DevStdErr);
++  { closing writes the file out once; the standard handle stays open }
++  if CloseErr then
++    Close(StdErr);
++  Write(Output,'x');
++  Write(ErrOutput,'x');
++  Write(StdOut,'x');
++  if not CloseErr then
++    Write(StdErr,'x');
++  Body:=0;
++end;
++
++procedure Cell(n: longint; closed: boolean; const expected: shortstring);
++var
++  h: TThreadID;
++begin
++  CloseErr:=closed;
++  Log:='';
++  DoneCalls:=0;
++  h:=BeginThread(@Body);
++  if WaitForThreadTerminate(h,20000)<>0 then
++    halt(n*10+4);
++  CloseThread(h);
++  Armed:=TThreadID(0);
++  if DoneCalls<>1 then
++    halt(n*10+3);
++  if Log<>expected then
++    begin
++      writeln('cell ',n,': ',Log,' expected ',expected);
++      halt(n*10+1);
++    end;
++end;
++
++begin
++{$if defined(windows) and not defined(FPC_USE_TLS_DIRECTORY)}
++  { without a TLS directory nothing tells the run time library of the end of a
++    thread that returns from its body, so there is nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif}
++{$ifdef FPC_STDOUT_TRUE_ALIAS}
++  writeln('skipped: StdOut and StdErr are Output and ErrOutput here');
++  exit;
++{$endif FPC_STDOUT_TRUE_ALIAS}
++  Armed:=TThreadID(0);
++  GetMemoryManager(OldMM);
++  HookMM:=OldMM;
++  HookMM.DoneThread:=@HookDone;
++  SetMemoryManager(HookMM);
++  Cell(1,false,'OESRmMOESR');
++  Cell(2,true,'rOESmMOES');
++  SetMemoryManager(OldMM);
++end.

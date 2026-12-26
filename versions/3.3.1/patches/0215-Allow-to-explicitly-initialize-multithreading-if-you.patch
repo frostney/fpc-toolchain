@@ -1,0 +1,627 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C3=ABl=20Van=20Canneyt?= <michael@freepascal.org>
+Date: Thu, 29 Oct 2026 11:08:31 +0100
+Subject: [PATCH 215/218] * Allow to explicitly initialize multithreading (if
+ you know external threads are made). Fixes issue #41793
+
+(cherry picked from commit 8d624c74cec478503fd1a75646d34bbc2a0a1305)
+---
+ rtl/amicommon/athreads.pp                 |  13 ++-
+ rtl/beos/bethreads.pp                     |  30 +++---
+ rtl/embedded/systhrd.inc                  |   1 +
+ rtl/freertos/systhrd.inc                  |   1 +
+ rtl/inc/thread.inc                        |  15 +++
+ rtl/inc/threadh.inc                       |   6 ++
+ rtl/netware/systhrd.inc                   |  20 ++--
+ rtl/netwlibc/systhrd.inc                  |  26 ++++--
+ rtl/os2/systhrd.inc                       |   7 +-
+ rtl/unix/cthreads.pp                      |  11 +--
+ rtl/wasicommon/systhrd.inc                |   2 +-
+ rtl/win/systhrd.inc                       |  10 +-
+ tests/test/units/system/tinitmt.pp        |  75 +++++++++++++++
+ tests/test/units/system/tinitmtforeign.pp | 109 ++++++++++++++++++++++
+ 14 files changed, 270 insertions(+), 56 deletions(-)
+ create mode 100644 tests/test/units/system/tinitmt.pp
+ create mode 100644 tests/test/units/system/tinitmtforeign.pp
+
+diff --git a/rtl/amicommon/athreads.pp b/rtl/amicommon/athreads.pp
+index 1695732a..ed3fdc19 100644
+--- a/rtl/amicommon/athreads.pp
++++ b/rtl/amicommon/athreads.pp
+@@ -413,12 +413,16 @@ procedure AReleaseThreadVars;
+ end;
+ 
+ 
++var
++  AThreadingInitialized: longint = 0;
++
++{ Set up the main thread info and the threadvar block, once. }
+ procedure InitAThreading;
+ var
+   threadInfo: PThreadInfo;
+   p: PProcess;
+ begin
+-  if (InterLockedExchange(longint(IsMultiThread),ord(true)) = 0) then
++  if (InterLockedExchange(AThreadingInitialized,1) = 0) then
+     begin
+       { We're still running in single thread mode, setup the TLS }
+ {$ifdef DEBUG_MT}
+@@ -545,9 +549,7 @@ function ABeginThread(sa : Pointer;stacksize : PtrUInt;
+ {$ifdef DEBUG_MT}
+   SysDebugLn('FPC AThreads: Creating new thread...');
+ {$endif DEBUG_MT}
+-  { Initialize multithreading if not done }
+-  if not IsMultiThread then
+-    InitAThreading;
++  InitMultiThreading;
+   { the only way to pass data to the newly created thread
+     in a MT safe way, is to use the heap }
+   new(threadInfo);
+@@ -1266,7 +1268,7 @@ function AInitThreads : Boolean;
+   result:=true;
+ 
+   // We assume that if you set the thread manager, the application is multithreading.
+-  InitAThreading;
++  InitMultiThreading;
+ 
+   ThreadID := TThreadID(GetCurrentThreadInfo);
+ end;
+@@ -1315,6 +1317,7 @@ procedure SetAThreadManager;
+     rtlEventResetEvent     :=@intrtlEventResetEvent;
+     rtleventWaitForTimeout :=@intrtleventWaitForTimeout;
+     rtleventWaitFor        :=@intrtleventWaitFor;
++    InitMultiThreading     :=@InitAThreading;
+   end;
+   SetThreadManager(AThreadManager);
+ end;
+diff --git a/rtl/beos/bethreads.pp b/rtl/beos/bethreads.pp
+index e6e06a8e..fa47d077 100644
+--- a/rtl/beos/bethreads.pp
++++ b/rtl/beos/bethreads.pp
+@@ -161,6 +161,22 @@       tthreadinfo = record
+       end;
+ 
+ 
++    var
++      TLSInitialized : longint = 0;
++
++    { Set up the TLS key and the threadvar block, once. }
++    procedure BeInitTLS;
++      begin
++{$ifdef HASTHREADVAR}
++        if InterLockedExchange(TLSInitialized,1)=0 then
++          begin
++            pthread_key_create(@TLSKey,nil);
++            InitThreadVars(@CRelocateThreadvar);
++          end;
++{$endif HASTHREADVAR}
++      end;
++
++
+     function BeBeginThread(sa : Pointer;stacksize : dword;
+                          ThreadFunction : tthreadfunc;p : pointer;
+                          creationFlags : dword; var ThreadId : THandle) : DWord;
+@@ -171,18 +187,7 @@       tthreadinfo = record
+ {$ifdef DEBUG_MT}
+         writeln('Creating new thread');
+ {$endif DEBUG_MT}
+-        { Initialize multithreading if not done }
+-        if not IsMultiThread then
+-         begin
+-{$ifdef HASTHREADVAR}
+-          { We're still running in single thread mode, setup the TLS }
+-           pthread_key_create(@TLSKey,nil);
+-           InitThreadVars(@CRelocateThreadvar);
+-{$endif HASTHREADVAR}
+-          { lazy initialize thread support }
+-           LazyInitThreading;
+-           IsMultiThread:=true;
+-         end;
++        InitMultiThreading;
+         { the only way to pass data to the newly created thread
+           in a MT safe way, is to use the heap }
+         new(ti);
+@@ -533,6 +538,7 @@ function IntbasiceventWaitFor(Timeout : Cardinal;state:peventstate;FUseComWait :
+     BasicEventResetEvent   :=@intBasicEventResetEvent;
+     BasicEventSetEvent     :=@intBasicEventSetEvent;
+     BasiceventWaitFor      :=@intBasiceventWaitFor;
++    InitMultiThreading     :=@BeInitTLS;
+     end;
+   SetThreadManager(BeThreadManager);
+   InitHeapMutexes;
+diff --git a/rtl/embedded/systhrd.inc b/rtl/embedded/systhrd.inc
+index 9b70a6ae..8a008b6b 100644
+--- a/rtl/embedded/systhrd.inc
++++ b/rtl/embedded/systhrd.inc
+@@ -119,6 +119,7 @@ procedure SysLeaveCriticalSection(var cs);
+     RTLEventResetEvent     : TRTLEventHandler(@NoThreadError);
+     RTLEventWaitFor        : TRTLEventHandler(@NoThreadError);
+     RTLEventwaitfortimeout : TRTLEventHandlerTimeout(@NoThreadError);
++    InitMultiThreading     : @NoThreadError;
+   );
+ 
+ 
+diff --git a/rtl/freertos/systhrd.inc b/rtl/freertos/systhrd.inc
+index 50dda9c7..48b0670e 100644
+--- a/rtl/freertos/systhrd.inc
++++ b/rtl/freertos/systhrd.inc
+@@ -117,6 +117,7 @@ procedure SysLeaveCriticalSection(var cs);
+     RTLEventResetEvent     : TRTLEventHandler(@NoThreadError);
+     RTLEventWaitFor        : TRTLEventHandler(@NoThreadError);
+     RTLEventwaitfortimeout : TRTLEventHandlerTimeout(@NoThreadError);
++    InitMultiThreading     : @NoThreadError;
+   );
+ 
+ Procedure InitSystemThreads;
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index 39ffd7c3..d5610312 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -155,6 +155,19 @@
+         EndThread(0);
+       end;
+ 
++function InitMultiThreading : Boolean;
++
++begin
++  Result:=IsMultiThread;
++  if assigned(CurrentTM.InitMultiThreading) then
++    CurrentTM.InitMultiThreading;
++  if not IsMultiThread then
++    begin
++    LazyInitThreading;
++    IsMultiThread:=true;
++    end;
++end;
++
+ function BeginThread(sa : Pointer;stacksize : SizeUInt; ThreadFunction : tthreadfunc;p : pointer;creationFlags : dword;  var ThreadId : TThreadID) : TThreadID;
+ 
+ begin
+@@ -641,6 +654,7 @@ procedure NoRTLEventWaitForTimeout(state:pRTLEvent;timeout : longint);
+          RTLEventResetEvent     : TRTLEventHandler(@NoThreadError);
+          RTLEventWaitFor        : TRTLEventHandler(@NoThreadError);
+          RTLEventwaitfortimeout : TRTLEventHandlerTimeout(@NoThreadError);
++         InitMultiThreading     : @NoThreadError;
+ {$else EMBEDDED}
+          BeginThread            : @NoBeginThread;
+          EndThread              : @NoEndThread;
+@@ -677,6 +691,7 @@ procedure NoRTLEventWaitForTimeout(state:pRTLEvent;timeout : longint);
+          RTLEventResetEvent     : @NoRTLEvent;
+          RTLEventWaitFor        : @NoRTLEvent;
+          RTLEventWaitforTimeout : @NoRTLEventWaitForTimeout;
++         InitMultiThreading     : @NoThreadError;
+ {$endif EMBEDDED}
+       );
+ 
+diff --git a/rtl/inc/threadh.inc b/rtl/inc/threadh.inc
+index fab45819..9ec83fba 100644
+--- a/rtl/inc/threadh.inc
++++ b/rtl/inc/threadh.inc
+@@ -66,6 +66,7 @@ function GetCPUCount: LongWord;
+   TSemaphoreDestroyHandler  = procedure (const sem: Pointer);
+   TSemaphorePostHandler     = procedure (const sem: Pointer);
+   TSemaphoreWaitHandler     = procedure (const sem: Pointer);
++  TInitMultiThreadingHandler = procedure;
+ 
+   // TThreadManager interface.
+   TThreadManager = Record
+@@ -106,6 +107,8 @@ function GetCPUCount: LongWord;
+     RTLEventResetEvent     : TRTLEventHandler;
+     RTLEventWaitFor        : TRTLEventHandler;
+     RTLEventWaitForTimeout : TRTLEventHandlerTimeout;
++    // Sets up thread-local storage for multithreaded mode; nil if not needed.
++    InitMultiThreading     : TInitMultiThreadingHandler;
+   end;
+ 
+ {*****************************************************************************
+@@ -150,6 +153,9 @@ function BeginThread(ThreadFunction : tthreadfunc;p : pointer; var ThreadId : TT
+ function BeginThread(ThreadFunction : tthreadfunc;p : pointer;
+                      var ThreadId : TThreadID; const stacksize: SizeUInt) : TThreadID;
+ 
++// Switch the RTL to multithreaded mode; returns whether it already was. Call from a thread started by the RTL.
++function InitMultiThreading : Boolean;
++
+ procedure EndThread(ExitCode : DWord);
+ procedure EndThread;
+ 
+diff --git a/rtl/netware/systhrd.inc b/rtl/netware/systhrd.inc
+index 751507bd..b602e759 100644
+--- a/rtl/netware/systhrd.inc
++++ b/rtl/netware/systhrd.inc
+@@ -121,6 +121,17 @@    tthreadinfo = record
+ 
+ 
+ 
++var
++  TLSInitialized : longint = 0;
++
++{ Set up the threadvar block, once. }
++procedure SysInitTLS;
++  begin
++    if InterLockedExchange(TLSInitialized,1)=0 then
++      InitThreadVars(@SysRelocateThreadvar);
++  end;
++
++
+ function ThreadMain(param : pointer) : dword; cdecl;
+ 
+   var
+@@ -153,13 +164,7 @@ function SysBeginThread(sa : Pointer;stacksize : SizeUInt;
+ {$ifdef DEBUG_MT}
+      ConsolePrintf(#13'Creating new thread'#13#10);
+ {$endif DEBUG_MT}
+-     if not IsMultiThread then
+-     begin
+-       InitThreadVars(@SysRelocateThreadvar);
+-      { lazy initialize thread support }
+-       LazyInitThreading;
+-       IsMultithread:=true;
+-     end;
++     InitMultiThreading;
+      { the only way to pass data to the newly created thread }
+      { in a MT safe way, is to use the heap                  }
+      new(ti);
+@@ -499,6 +504,7 @@ procedure intRTLEventWaitForTimeout(AEvent: PRTLEvent;timeout : longint);
+     RTLEventResetEvent     :=@intRTLEventResetEvent;
+     RTLEventWaitFor        :=@intRTLEventWaitFor;
+     RTLEventWaitForTimeout :=@intRTLEventWaitForTimeout;
++    InitMultiThreading     :=@SysInitTLS;
+     end;
+   SetThreadManager(NWThreadManager);
+   NWSysSetThreadFunctions (@SysCloseAllRemainingSemaphores,
+diff --git a/rtl/netwlibc/systhrd.inc b/rtl/netwlibc/systhrd.inc
+index 08163e36..fb2e2d35 100644
+--- a/rtl/netwlibc/systhrd.inc
++++ b/rtl/netwlibc/systhrd.inc
+@@ -119,6 +119,20 @@       tthreadinfo = record
+       end;
+ 
+ 
++    var
++      TLSInitialized : longint = 0;
++
++    { Set up the TLS key and the threadvar block, once. }
++    procedure SysInitTLS;
++      begin
++        if InterLockedExchange(TLSInitialized,1)=0 then
++          begin
++            pthread_key_create(@TLSKey,nil);
++            InitThreadVars(@SysRelocateThreadvar);
++          end;
++      end;
++
++
+     function SysBeginThread(sa : Pointer;stacksize : SizeUInt;
+                          ThreadFunction : tthreadfunc;p : pointer;
+                          creationFlags : dword; var ThreadId : THandle) : DWord;
+@@ -127,16 +141,7 @@       tthreadinfo = record
+         thread_attr : pthread_attr_t;
+       begin
+         WRITE_DEBUG('SysBeginThread: Creating new thread'#13#10);
+-        { Initialize multithreading if not done }
+-        if not IsMultiThread then
+-         begin
+-          { We're still running in single thread mode, setup the TLS }
+-           pthread_key_create(@TLSKey,nil);
+-           InitThreadVars(@SysRelocateThreadvar);
+-          { lazy initialize thread support }
+-           LazyInitThreading;
+-           IsMultiThread:=true;
+-         end;
++        InitMultiThreading;
+         { the only way to pass data to the newly created thread
+           in a MT safe way, is to use the heap }
+         getmem(ti,sizeof(pthreadinfo));
+@@ -390,6 +395,7 @@ function IntbasiceventWaitFor(Timeout : Cardinal;state:peventstate;FUseComWait :
+     BasicEventResetEvent   :=@intBasicEventResetEvent;
+     BasicEventSetEvent     :=@intBasicEventSetEvent;
+     BasiceventWaitFor      :=@intBasiceventWaitFor;
++    InitMultiThreading     :=@SysInitTLS;
+     end;
+   SetThreadManager(NWThreadManager);
+   ThVarAllocResourceTag := AllocateResourceTag(getnlmhandle,'Threadvar Memory',AllocSignature);
+diff --git a/rtl/os2/systhrd.inc b/rtl/os2/systhrd.inc
+index f28d90bb..87445739 100644
+--- a/rtl/os2/systhrd.inc
++++ b/rtl/os2/systhrd.inc
+@@ -313,7 +313,6 @@ procedure SysInitMultithreading;
+         RunError (8);
+        end;
+      end;
+-    IsMultiThread := true;
+    end;
+ end;
+ 
+@@ -322,7 +321,7 @@ procedure SysFiniMultithreading;
+ var
+  RC: cardinal;
+ begin
+-  if IsMultiThread then
++  if DataIndex <> nil then
+    begin
+     if TLSAPISupported then
+      RC := DosFreeThreadLocalMemory (DataIndex)
+@@ -442,8 +441,7 @@ function SysBeginThread (SA: pointer; StackSize : PtrUInt;
+   $ifdef DEBUG_MT
+   WriteLn ('Creating new thread');
+  $endif DEBUG_MT}
+-{ Initialize multithreading if not done }
+-  SysInitMultithreading;
++  InitMultiThreading;
+ { the only way to pass data to the newly created thread
+   in a MT safe way, is to use the heap }
+   New (TI);
+@@ -975,6 +973,7 @@ procedure InitSystemThreads;
+     RTLEventResetEvent     :=@SysRTLEventResetEvent;
+     RTLEventWaitFor        :=@SysRTLEventWaitFor;
+     RTLEventWaitForTimeout :=@SysRTLEventWaitForTimeout;
++    InitMultiThreading     :=@SysInitMultithreading;
+     end;
+   SetThreadManager (OS2ThreadManager);
+ end;
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index 69d11569..d1e4fc14 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -467,15 +467,7 @@       tthreadinfo = record
+ {$ifdef DEBUG_MT}
+       writeln('Creating new thread');
+ {$endif DEBUG_MT}
+-      { Initialize multithreading if not done }
+-      if not TLSInitialized then
+-        InitCTLS;
+-      if not IsMultiThread then
+-        begin
+-          { We're still running in single thread mode, lazy initialize thread support }
+-           LazyInitThreading;
+-           IsMultiThread:=true;
+-        end;
++      InitMultiThreading;
+ 
+       { the only way to pass data to the newly created thread
+         in a MT safe way, is to use the heap }
+@@ -1144,6 +1136,7 @@ procedure intRTLEventWaitForTimeout(AEvent: PRTLEvent;timeout : longint);
+     rtlEventResetEvent     :=@intrtlEventResetEvent;
+     rtleventWaitForTimeout :=@intrtleventWaitForTimeout;
+     rtleventWaitFor        :=@intrtleventWaitFor;
++    InitMultiThreading     :=@InitCTLS;
+   end;
+   SetThreadManager(CThreadManager);
+ end;
+diff --git a/rtl/wasicommon/systhrd.inc b/rtl/wasicommon/systhrd.inc
+index cf105cf4..3eca813a 100644
+--- a/rtl/wasicommon/systhrd.inc
++++ b/rtl/wasicommon/systhrd.inc
+@@ -497,7 +497,7 @@ function WasiBeginThread(sa : Pointer;stacksize : PtrUInt; ThreadFunction : tthr
+ 
+ begin
+   {$IFDEF DEBUGWASMTHREADS}DebugWriteln('WasiBeginThread(sa: '+IntToStr(PtrUint(Sa))+',ss: '+IntToStr(PtrUint(StackSize))+',TF: '+IntToStr(PtrUint(ThreadFunction))+',Arg: '+IntToStr(PtrUint(P))+',fl: '+IntToStr(PtrUint(CreationFlags))+',ID: '+IntToStr(PtrUint(ThreadID))+')');{$ENDIF}
+-  IsMultiThread:=true;
++  InitMultiThreading;
+   New(T);
+   fpc_wasm32_i32_atomic_store8(@T^.ThreadHasFinished,0);
+   T^.StackBlock:=nil;
+diff --git a/rtl/win/systhrd.inc b/rtl/win/systhrd.inc
+index 60fde403..6d8df3fc 100644
+--- a/rtl/win/systhrd.inc
++++ b/rtl/win/systhrd.inc
+@@ -390,14 +390,7 @@       tthreadinfo = record
+ {$ifdef DEBUG_MT}
+         writeln('Creating new thread');
+ {$endif DEBUG_MT}
+-        { Initialize multithreading if not done }
+-        SysInitTLS;
+-        if not IsMultiThread then
+-          begin
+-           { lazy initialize thread support }
+-            LazyInitThreading;
+-            IsMultiThread:=true;
+-          end;
++        InitMultiThreading;
+ 
+         { the only way to pass data to the newly created thread
+           in a MT safe way, is to use the heap }
+@@ -764,6 +757,7 @@ procedure intRTLEventWaitForTimeout(AEvent: PRTLEvent;timeout : longint);
+     RTLEventResetEvent     :=@intRTLEventResetEvent;
+     RTLEventWaitFor        :=@intRTLEventWaitFor;
+     RTLEventWaitForTimeout :=@intRTLEventWaitForTimeout;
++    InitMultiThreading     :=@SysInitTLS;
+     end;
+   SetThreadManager(WinThreadManager);
+   ThreadID := GetCurrentThreadID;
+diff --git a/tests/test/units/system/tinitmt.pp b/tests/test/units/system/tinitmt.pp
+new file mode 100644
+index 00000000..00b1118e
+--- /dev/null
++++ b/tests/test/units/system/tinitmt.pp
+@@ -0,0 +1,75 @@
++{ InitMultiThreading switches the RTL to multithreaded mode and runs the lazy init procedures, issue #41793 }
++program tinitmt;
++
++{$mode objfpc}{$h+}
++
++uses
++{$ifdef unix}
++  cthreads,
++{$endif}
++  SysUtils;
++
++var
++  gLazyCount: LongInt;
++
++
++// Counts the calls made by LazyInitThreading
++procedure CountLazyInit;
++
++begin
++  Inc(gLazyCount);
++end;
++
++
++// Returns its parameter
++function ReturnParam(aParam: Pointer): PtrInt;
++
++begin
++  Result:=PtrInt(aParam);
++end;
++
++
++var
++  lWasMultiThread: Boolean;
++  lId: TThreadID;
++
++begin
++  gLazyCount:=0;
++  lWasMultiThread:=IsMultiThread;
++  RegisterLazyInitThreadingProc(@CountLazyInit);
++  if InitMultiThreading<>lWasMultiThread then
++    begin
++    writeln('first InitMultiThreading did not return the previous IsMultiThread');
++    halt(1);
++    end;
++  if not IsMultiThread then
++    begin
++    writeln('IsMultiThread is false after InitMultiThreading');
++    halt(2);
++    end;
++  if gLazyCount<>1 then
++    begin
++    writeln('lazy init procedure ran ',gLazyCount,' times, expected 1');
++    halt(3);
++    end;
++  if not InitMultiThreading then
++    begin
++    writeln('second InitMultiThreading returned false');
++    halt(4);
++    end;
++  lId:=BeginThread(@ReturnParam,Pointer(3));
++  if lId=TThreadID(0) then
++    halt(5);
++  if WaitForThreadTerminate(lId,5000)<>3 then
++    begin
++    writeln('thread started after InitMultiThreading returned a wrong exit code');
++    halt(6);
++    end;
++  CloseThread(lId);
++  if gLazyCount<>1 then
++    begin
++    writeln('lazy init procedure ran again: ',gLazyCount,' times');
++    halt(7);
++    end;
++  writeln('ok');
++end.
+diff --git a/tests/test/units/system/tinitmtforeign.pp b/tests/test/units/system/tinitmtforeign.pp
+new file mode 100644
+index 00000000..b4deae60
+--- /dev/null
++++ b/tests/test/units/system/tinitmtforeign.pp
+@@ -0,0 +1,109 @@
++{ %TARGET=linux,win32,win64 }
++{ A thread created by the OS can use threadvars, the heap and exceptions after InitMultiThreading, issue #41793 }
++program tinitmtforeign;
++
++{$mode objfpc}{$h+}
++
++uses
++{$ifdef unix}
++  cthreads,
++{$endif}
++{$ifdef windows}
++  Windows,
++{$endif}
++  SysUtils;
++
++{$ifdef unix}
++function pthread_create(aThread: PPtrUInt; aAttr: Pointer; aStart: Pointer; aArg: Pointer): LongInt; cdecl; external 'c';
++function pthread_join(aThread: PtrUInt; aResult: PPointer): LongInt; cdecl; external 'c';
++{$endif}
++
++threadvar
++  gValue: LongInt;
++
++var
++  gResult: LongInt;
++
++
++// Uses a threadvar, a managed string and an exception; returns 0 or an error code
++function ForeignWork: LongInt;
++
++var
++  lText: string;
++
++begin
++  gValue:=11;
++  lText:=IntToStr(gValue)+'-foreign';
++  if lText<>'11-foreign' then
++    exit(1);
++  try
++    raise Exception.Create(lText);
++  except
++    on E: Exception do
++      if E.Message<>'11-foreign' then
++        exit(2);
++  end;
++  if gValue<>11 then
++    exit(3);
++  Result:=0;
++end;
++
++
++{$ifdef unix}
++// Thread entry point for pthread_create
++function ForeignMain(aArg: Pointer): Pointer; cdecl;
++
++begin
++  gResult:=ForeignWork;
++  Result:=nil;
++end;
++{$endif}
++
++{$ifdef windows}
++// Thread entry point for CreateThread
++function ForeignMain(aArg: Pointer): DWORD; stdcall;
++
++begin
++  gResult:=ForeignWork;
++  Result:=0;
++end;
++{$endif}
++
++
++var
++{$ifdef unix}
++  lThread: PtrUInt;
++{$endif}
++{$ifdef windows}
++  lThread: THandle;
++  lTid: DWORD;
++{$endif}
++
++begin
++  gValue:=5;
++  gResult:=-1;
++  InitMultiThreading;
++{$ifdef unix}
++  if pthread_create(@lThread,nil,@ForeignMain,nil)<>0 then
++    halt(1);
++  pthread_join(lThread,nil);
++{$endif}
++{$ifdef windows}
++  lThread:=CreateThread(nil,0,@ForeignMain,nil,0,lTid);
++  if lThread=0 then
++    halt(1);
++  WaitForSingleObject(lThread,INFINITE);
++  CloseHandle(lThread);
++{$endif}
++  if gResult<>0 then
++    begin
++    writeln('foreign thread failed with code ',gResult);
++    halt(2);
++    end;
++  if gValue<>5 then
++    begin
++    writeln('main thread threadvar changed to ',gValue,', expected 5');
++    halt(3);
++    end;
++  writeln('ok');
++end.

@@ -1,0 +1,1368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Mon, 5 Oct 2026 06:34:33 +1000
+Subject: [PATCH 217/218] rtl: windows: report a threadvar allocation failure
+ without threadvars
+
+When the threadvars of a thread cannot be allocated, SysAllocateThreadVars
+called RunError(226). Once the RTL relocates threadvars, the exit code that
+RunError runs uses them itself (InternalExit writes InOutRes and takes
+StdErr), so it came back to SysAllocateThreadVars, failed again, and so on:
+on i386 the process ended with a stack overflow or an access violation and no
+message, and on x86_64 it did not end at all.
+
+Write "Runtime error 226" with WriteFile and end the process with
+TerminateProcess instead. ExitProcess is not used: it runs the finalization of
+a library on the failing thread, which needs threadvars again (measured: the
+message was written twice).
+
+Two cases keep RunError. A library's own threadvars are set up while it is
+loaded, before they are relocated, so RunError cannot come back there, and it
+makes LoadLibrary fail instead of ending the process that loads the library.
+WinCE has no GetStdHandle, and its standard handles are C runtime file numbers
+rather than handles WriteFile takes.
+
+The main thread's block is allocated at start-up, before threadvars are
+relocated, so its failure did not recurse, but no message appeared
+(measured): SysInitStdIO has not run yet and the RTL's standard handles are
+still 0. In that case the handle is taken from GetStdHandle, as SysInitStdIO
+takes it.
+
+A GUI program gets the message on its standard handle too, so it is
+normally not seen -- only where that handle has a usable destination, as
+when it was redirected -- and the process just ends with 226. It is not
+shown in a message box, as the RTL shows its other run time errors in a GUI
+program: with a TLS directory, the default, a new thread's block is
+allocated while Windows notifies the modules of the new thread, under the
+loader lock, where User32 must not be called.
+
+A failed store of the block is a failed allocation too: a thread local
+storage index of 64 or above has its storage made for a thread when it is
+first set, and TlsSetValue fails when that cannot be allocated. Its result
+was ignored, so the slot stayed empty and every threadvar the thread used
+allocated a block again (measured with tb0757: on x86_64 80,566 blocks for
+one thread, which then went on without threadvars; on i386 the thread was
+still allocating after 20 seconds). The block is now given back and the
+error reported as above.
+
+tb0735 makes a new thread's threadvars unavailable to a program, and
+tlib4a/tlib4b do the same for a library's threadvars, which tlib4c runs
+again, requiring the message once on standard error, and once more after the
+library has set its WriteErrorsToStdErr to False, requiring it once on
+standard output instead; both start the thread suspended before they take
+the address space, since a thread started after that could find no room for
+its stack. tlib5a does it to a program's main
+thread at start-up and ends with 226, and tlib5b runs it again and requires
+the message once on standard error (both skip in a compiler built without a
+TLS directory, where a program's main thread uses the threadvars in its
+image until it starts a thread); tlib6a/tlib6b load a library when no
+thread local storage index is left for it and require LoadLibrary to fail
+and the program to go on. tb0757 makes the store fail, which Windows does
+when it cannot allocate a thread's storage for a high index: the program
+points its import of TlsSetValue at a routine that refuses the store of a
+new thread's block, and requires 226 after that one refusal, with the
+refused block given back (its import of HeapFree is watched too). It skips
+in a compiler built without a TLS directory, where a program that has
+started no thread through the run time library uses the threadvars in its
+image on every thread. tlib8a/tlib8b do the same to a library's block,
+whose allocation starts before the address stored, and require that the
+allocation is what is given back.
+
+(cherry picked from commit 1a3bda4150816a2a40044396653c47efefe15ab4)
+---
+ rtl/win/systhrd.inc          |  53 ++++++-
+ tests/tbs/tb0735.pp          |  60 ++++++++
+ tests/tbs/tb0757.pp          | 259 +++++++++++++++++++++++++++++++++++
+ tests/test/library/tlib4a.pp |  28 ++++
+ tests/test/library/tlib4b.pp |  64 +++++++++
+ tests/test/library/tlib4c.pp | 165 ++++++++++++++++++++++
+ tests/test/library/tlib5a.pp |  26 ++++
+ tests/test/library/tlib5b.pp | 149 ++++++++++++++++++++
+ tests/test/library/tlib6a.pp |  15 ++
+ tests/test/library/tlib6b.pp |  54 ++++++++
+ tests/test/library/tlib8a.pp | 247 +++++++++++++++++++++++++++++++++
+ tests/test/library/tlib8b.pp |  55 ++++++++
+ 12 files changed, 1172 insertions(+), 3 deletions(-)
+ create mode 100644 tests/tbs/tb0735.pp
+ create mode 100644 tests/tbs/tb0757.pp
+ create mode 100644 tests/test/library/tlib4a.pp
+ create mode 100644 tests/test/library/tlib4b.pp
+ create mode 100644 tests/test/library/tlib4c.pp
+ create mode 100644 tests/test/library/tlib5a.pp
+ create mode 100644 tests/test/library/tlib5b.pp
+ create mode 100644 tests/test/library/tlib6a.pp
+ create mode 100644 tests/test/library/tlib6b.pp
+ create mode 100644 tests/test/library/tlib8a.pp
+ create mode 100644 tests/test/library/tlib8b.pp
+
+diff --git a/rtl/win/systhrd.inc b/rtl/win/systhrd.inc
+index 6d8df3fc..0ced0d82 100644
+--- a/rtl/win/systhrd.inc
++++ b/rtl/win/systhrd.inc
+@@ -47,6 +47,7 @@ function  WinThreadGetPriority (threadHandle : THandle): LongInt; {$ifdef wince}
+ function WinGetCurrentThread: THandle; stdcall; external KernelDLL name 'GetCurrentThread';
+ function WinOpenThread(dwDesiredAccess: DWord; bInheritHandle: Boolean; dwThreadId: DWord): THandle; stdcall; external KernelDLL name 'OpenThread';
+ function WinIsDebuggerPresent: Boolean; stdcall; external KernelDLL name 'IsDebuggerPresent';
++function TerminateProcess(hProcess : THandle;uExitCode : UINT) : longbool; stdcall; external KernelDLL name 'TerminateProcess';
+ type
+   TSetThreadDescription = function(threadHandle: THandle; lpThreadDescription: PWideChar): HResult; stdcall;
+ var
+@@ -116,6 +117,45 @@       TThreadvarNode=record
+       end;
+ 
+ 
++    { A thread without its threadvars cannot run the code that reports a run
++      time error once threadvars are relocated: InternalExit uses threadvars,
++      so RunError would come back here over and over. Report it with the
++      operating system alone and end the process. Not ExitProcess: it would run
++      the finalization of a library on this thread, which needs threadvars
++      again. }
++    procedure ThreadvarsUnavailable;
++{$ifndef WINCE}
++      const
++        msg : array[0..18] of AnsiChar = 'Runtime error 226'#13#10;
++      var
++        h : THandle;
++        written : longint;
++{$endif WINCE}
++      begin
++{$ifndef WINCE}
++        { A library's own threadvars, set up while it is loaded: they are not
++          relocated yet, so RunError cannot come back here, and it makes
++          LoadLibrary fail instead of ending the process that loads it }
++        if IsLibrary and not assigned(fpc_threadvar_relocate_proc) then
++          RunError(226);
++        if WriteErrorsToStdErr then
++          h:=StdErrorHandle
++        else
++          h:=StdOutputHandle;
++        { still 0 when the main thread's block fails, before SysInitStdIO }
++        if h=0 then
++          if WriteErrorsToStdErr then
++            h:=THandle(GetStdHandle(cardinal(STD_ERROR_HANDLE)))
++          else
++            h:=THandle(GetStdHandle(cardinal(STD_OUTPUT_HANDLE)));
++        WriteFile(h,@msg,sizeof(msg),written,nil);
++        TerminateProcess(GetCurrentProcess,226);
++{$else WINCE}
++        RunError(226);
++{$endif WINCE}
++      end;
++
++
+     procedure SysAllocateThreadVars; public name '_FPC_SysAllocateThreadVars';
+       var
+         tn,nx : PThreadvarNode;
+@@ -128,14 +168,21 @@       TThreadvarNode=record
+         { allocate room on the heap for the thread vars }
+         errorsave:=GetLastError;
+         if tlskey^=$ffffffff then
+-          RunError(226);
++          ThreadvarsUnavailable;
+         if TlsGetValue(tlskey^)=nil then
+           begin
+             prepend:=ord(IsLibrary)*AlignedThreadvarNodeSize;
+             tn:=HeapAlloc(GetProcessHeap,HEAP_ZERO_MEMORY,prepend+threadvarblocksize);
+             if tn=nil then
+-              RunError(226);
+-            TlsSetValue(tlskey^,pointer(tn)+prepend);
++              ThreadvarsUnavailable;
++            { a slot of 64 or above has its storage made for a thread when it
++              is first set, which can fail: then the thread has no threadvars
++              either, and every threadvar it uses would allocate a block again }
++            if not TlsSetValue(tlskey^,pointer(tn)+prepend) then
++              begin
++                HeapFree(GetProcessHeap,0,tn);
++                ThreadvarsUnavailable;
++              end;
+ 
+             if IsLibrary then
+             begin
+diff --git a/tests/tbs/tb0735.pp b/tests/tbs/tb0735.pp
+new file mode 100644
+index 00000000..10222996
+--- /dev/null
++++ b/tests/tbs/tb0735.pp
+@@ -0,0 +1,60 @@
++{ %TARGET=win32,win64 }
++{ %RESULT=226 }
++
++{ A thread whose threadvars cannot be allocated ends the process with run time
++  error 226. Here it is a new thread: the main thread starts a thread
++  suspended, takes all the address space that could hold a thread's
++  threadvars, then resumes it. (A thread started after that could find no free
++  range for its stack either.) The error used to call RunError, whose exit
++  code itself uses threadvars, so it came back to the allocation over and over:
++  the process ended with an access violation and no message, or did not end at
++  all. }
++program tb0735;
++
++{$mode objfpc}
++
++const
++  MEM_RESERVE = $2000;
++  PAGE_NOACCESS = 1;
++  CREATE_SUSPENDED = 4;
++  BlockSize = 64*1024*1024;
++
++function VirtualAlloc(lpAddress: pointer; dwSize: ptruint; flAllocationType, flProtect: dword): pointer;
++  stdcall; external 'kernel32' name 'VirtualAlloc';
++
++threadvar
++  tv: array[0..BlockSize-1] of byte;
++
++function worker(p: pointer): ptrint;
++begin
++  tv[0]:=2;
++  writeln('the new thread''s threadvars were allocated');
++  halt(1);
++  result:=0;
++end;
++
++var
++  size: ptruint;
++  id, h: TThreadID;
++begin
++  { the main thread's threadvars, while there is still room for them }
++  tv[0]:=1;
++  h:=BeginThread(nil,256*1024,@worker,nil,CREATE_SUSPENDED,id);
++  if h=0 then
++    begin
++      writeln('the thread could not be started');
++      halt(2);
++    end;
++  { leave no free range as large as a thread's threadvars }
++  size:=ptruint(1) shl (sizeof(pointer)*8-2);
++  while size>=BlockSize do
++    begin
++      while VirtualAlloc(nil,size,MEM_RESERVE,PAGE_NOACCESS)<>nil do
++        ;
++      size:=size div 2;
++    end;
++  ResumeThread(h);
++  WaitForThreadTerminate(h,0);
++  writeln('the thread ended');
++  halt(3);
++end.
+diff --git a/tests/tbs/tb0757.pp b/tests/tbs/tb0757.pp
+new file mode 100644
+index 00000000..19d0adce
+--- /dev/null
++++ b/tests/tbs/tb0757.pp
+@@ -0,0 +1,259 @@
++{ %TARGET=win32,win64 }
++{ %RESULT=226 }
++
++{ A thread whose threadvar block cannot be stored in its thread local storage
++  slot ends the process with run time error 226, as when the block cannot be
++  allocated. Windows fails that store only when it cannot allocate a thread's
++  storage for a slot of 64 or above, so the program makes it fail: it points
++  its own import of TlsSetValue -- the run time library's, which is in the
++  program -- at a routine that refuses the store of a block for the thread it
++  starts. Values on that thread's stack, and nil, still go through. The store's
++  result used to be ignored: every threadvar the thread used allocated another
++  block, and the thread went on without threadvars. The import of HeapFree is
++  pointed at a routine that notes the refused block being freed, and the
++  import of TerminateProcess at a routine that turns a 226 reached after more
++  than one refused store into 5, and one reached without the refused block
++  freed into 7. }
++program tb0757;
++
++{$mode objfpc}
++{$pointermath on}
++
++type
++  TTlsSetValue = function(index: dword; value: pointer): longbool; stdcall;
++  TTerminateProcess = function(h: THandle; code: dword): longbool; stdcall;
++  THeapFree = function(heap: THandle; flags: dword; mem: pointer): longbool; stdcall;
++
++  TMemoryBasicInformation = record
++    BaseAddress,
++    AllocationBase: pointer;
++    AllocationProtect: dword;
++    RegionSize: ptruint;
++    State,
++    Protect,
++    Type_: dword;
++  end;
++
++const
++  CREATE_SUSPENDED = 4;
++  PAGE_READWRITE = 4;
++  ERROR_NOT_ENOUGH_MEMORY = 8;
++
++function GetModuleHandle(name: PAnsiChar): ptruint; stdcall; external 'kernel32' name 'GetModuleHandleA';
++function GetCurrentThreadId: dword; stdcall; external 'kernel32' name 'GetCurrentThreadId';
++function VirtualProtect(addr: pointer; size: ptruint; prot: dword; var old: dword): longbool; stdcall; external 'kernel32' name 'VirtualProtect';
++function VirtualQuery(addr: pointer; var info: TMemoryBasicInformation; size: ptruint): ptruint; stdcall; external 'kernel32' name 'VirtualQuery';
++procedure SetLastError(code: dword); stdcall; external 'kernel32' name 'SetLastError';
++function CreateThread(sa: pointer; stack: ptruint; start: pointer; p: pointer; flags: dword; var id: dword): THandle; stdcall; external 'kernel32' name 'CreateThread';
++function ResumeThread(h: THandle): dword; stdcall; external 'kernel32' name 'ResumeThread';
++function WaitForSingleObject(h: THandle; ms: dword): dword; stdcall; external 'kernel32' name 'WaitForSingleObject';
++function GetCurrentProcess: THandle; stdcall; external 'kernel32' name 'GetCurrentProcess';
++function TerminateProcess(h: THandle; code: dword): longbool; stdcall; external 'kernel32' name 'TerminateProcess';
++function GetStdHandle(n: dword): THandle; stdcall; external 'kernel32' name 'GetStdHandle';
++function WriteFile(h: THandle; buf: pointer; len: dword; var written: dword; ov: pointer): longbool; stdcall; external 'kernel32' name 'WriteFile';
++
++var
++  ArmedThread: dword = 0;
++  Refused: longint = 0;
++  OrigTlsSetValue: TTlsSetValue = nil;
++  OrigTerminateProcess: TTerminateProcess = nil;
++  OrigHeapFree: THeapFree = nil;
++  RefusedBlock: pointer = nil;
++  RefusedFreed: boolean = false;
++
++{ the allocation an address belongs to: a thread's whole stack is one }
++function AllocationOf(p: pointer): pointer;
++var
++  info: TMemoryBasicInformation;
++begin
++  if VirtualQuery(p,info,sizeof(info))=0 then
++    AllocationOf:=nil
++  else
++    AllocationOf:=info.AllocationBase;
++end;
++
++{ uses the operating system alone: the thread it runs on has no threadvars }
++function FailingTlsSetValue(index: dword; value: pointer): longbool; stdcall;
++var
++  onstack: pointer;
++begin
++  if (GetCurrentThreadId=ArmedThread) and assigned(value) and
++     (AllocationOf(value)<>AllocationOf(@onstack)) then
++    begin
++      inc(Refused);
++      { a program's block starts at the address stored }
++      RefusedBlock:=value;
++      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++      FailingTlsSetValue:=false;
++    end
++  else
++    FailingTlsSetValue:=OrigTlsSetValue(index,value);
++end;
++
++{ uses the operating system alone, as FailingTlsSetValue }
++function NotingHeapFree(heap: THandle; flags: dword; mem: pointer): longbool; stdcall;
++begin
++  if assigned(mem) and (mem=RefusedBlock) then
++    RefusedFreed:=true;
++  NotingHeapFree:=OrigHeapFree(heap,flags,mem);
++end;
++
++{ the run time library ends the process with this when the threadvars are
++  unavailable: writes the number of refused stores first }
++function ReportingTerminateProcess(h: THandle; code: dword): longbool; stdcall;
++var
++  buf: array[0..31] of AnsiChar;
++  digits: array[0..15] of AnsiChar;
++  n, i, len: longint;
++  written: dword;
++const
++  prefix: array[0..7] of AnsiChar = 'refused=';
++begin
++  len:=0;
++  for i:=0 to 7 do
++    begin
++      buf[len]:=prefix[i];
++      inc(len);
++    end;
++  n:=Refused;
++  i:=0;
++  repeat
++    digits[i]:=AnsiChar(ord('0')+n mod 10);
++    n:=n div 10;
++    inc(i);
++  until n=0;
++  while i>0 do
++    begin
++      dec(i);
++      buf[len]:=digits[i];
++      inc(len);
++    end;
++  buf[len]:=#13;
++  buf[len+1]:=#10;
++  inc(len,2);
++  WriteFile(GetStdHandle(dword(-11)),@buf,len,written,nil);
++  { a run time library that ignores the result reaches 226 only by running out
++    of room for the blocks it leaked }
++  if (code=226) and (Refused<>1) then
++    code:=5;
++  { the block whose store was refused is given back }
++  if (code=226) and not RefusedFreed then
++    code:=7;
++  ReportingTerminateProcess:=OrigTerminateProcess(h,code);
++end;
++
++procedure SetImport(slot: PPointer; value: pointer);
++var
++  old: dword;
++begin
++  VirtualProtect(slot,sizeof(pointer),PAGE_READWRITE,old);
++  slot^:=value;
++end;
++
++{ points the module's imports of kernel32's TlsSetValue, HeapFree and
++  TerminateProcess at the routines above; true when TlsSetValue was found }
++function PatchImports(base: ptruint): boolean;
++var
++  opt, importrva, names, thunks, entry: ptruint;
++  desc: PDWord;
++  dllname, fname: ShortString;
++  slot: PPointer;
++  i: longint;
++begin
++  result:=false;
++  if base=0 then
++    exit;
++  opt:=base+ptruint(PLongInt(base+$3C)^)+24;
++  { the import directory is the second data directory, which starts 96 (PE32)
++    or 112 (PE32+) bytes into the optional header }
++  if PWord(opt)^=$20B then
++    importrva:=PDWord(opt+112+8)^
++  else
++    importrva:=PDWord(opt+96+8)^;
++  if importrva=0 then
++    exit;
++  desc:=PDWord(base+importrva);
++  while desc[3]<>0 do
++    begin
++      dllname:=lowercase(ShortString(PAnsiChar(base+desc[3])));
++      if (dllname='kernel32.dll') or (dllname='kernel32') then
++        begin
++          { the names, from the import lookup table: the module is loaded, so
++            its import address table holds addresses }
++          if desc[0]=0 then
++            exit;
++          names:=base+desc[0];
++          thunks:=base+desc[4];
++          i:=0;
++          repeat
++            entry:=PPtrUInt(names+i*sizeof(pointer))^;
++            if entry=0 then
++              break;
++            { by name: a two byte hint, then the name }
++            if (entry and (ptruint(1) shl (sizeof(pointer)*8-1)))=0 then
++              begin
++                fname:=ShortString(PAnsiChar(base+dword(entry)+2));
++                slot:=PPointer(thunks+i*sizeof(pointer));
++                if fname='TlsSetValue' then
++                  begin
++                    OrigTlsSetValue:=TTlsSetValue(slot^);
++                    SetImport(slot,@FailingTlsSetValue);
++                    result:=true;
++                  end
++                else if fname='HeapFree' then
++                  begin
++                    OrigHeapFree:=THeapFree(slot^);
++                    SetImport(slot,@NotingHeapFree);
++                  end
++                else if fname='TerminateProcess' then
++                  begin
++                    OrigTerminateProcess:=TTerminateProcess(slot^);
++                    SetImport(slot,@ReportingTerminateProcess);
++                  end;
++              end;
++            inc(i);
++          until false;
++        end;
++      inc(desc,5);
++    end;
++end;
++
++function Body(p: pointer): dword; stdcall;
++begin
++  Body:=0;
++end;
++
++{ not halt: a thread that did not end can still hold the loader lock, which
++  ExitProcess needs }
++procedure Fail(code: dword; const msg: string);
++begin
++  writeln(msg);
++  flush(output);
++  TerminateProcess(GetCurrentProcess,code);
++end;
++
++var
++  h: THandle;
++  id: dword;
++begin
++{$ifndef FPC_USE_TLS_DIRECTORY}
++  { without a TLS directory a program that has started no thread through the
++    run time library uses the threadvars in its image on every thread, so no
++    block is stored to refuse: end as the test expects }
++  writeln('skipped: the compiler makes no TLS directory');
++  halt(226);
++{$endif FPC_USE_TLS_DIRECTORY}
++  if not PatchImports(GetModuleHandle(nil)) or
++     not assigned(OrigTerminateProcess) or
++     not assigned(OrigHeapFree) then
++    Fail(1,'the imports were not found');
++  { threadvars are allocated when the thread starts, before its body runs }
++  h:=CreateThread(nil,0,@Body,nil,CREATE_SUSPENDED,id);
++  ArmedThread:=id;
++  ResumeThread(h);
++  if WaitForSingleObject(h,20000)<>0 then
++    Fail(4,'the thread did not end');
++  if Refused=0 then
++    Fail(3,'no store was refused');
++  Fail(2,'the process went on after a refused store');
++end.
+diff --git a/tests/test/library/tlib4a.pp b/tests/test/library/tlib4a.pp
+new file mode 100644
+index 00000000..f1723032
+--- /dev/null
++++ b/tests/test/library/tlib4a.pp
+@@ -0,0 +1,28 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++{ %norun }
++{ %neededafter }
++
++{ a library with its own run time library and 64 MB of threadvars, used by the
++  program of tlib4b.pp; tostdout sets this run time library's
++  WriteErrorsToStdErr, which decides where its error is written }
++library tlib4a;
++
++threadvar
++  tv: array[0..64*1024*1024-1] of byte;
++
++procedure touch;
++begin
++  tv[0]:=1;
++end;
++
++procedure tostdout;
++begin
++  WriteErrorsToStdErr:=false;
++end;
++
++exports touch, tostdout;
++
++begin
++  tv[0]:=1;
++end.
+diff --git a/tests/test/library/tlib4b.pp b/tests/test/library/tlib4b.pp
+new file mode 100644
+index 00000000..5a04e0f4
+--- /dev/null
++++ b/tests/test/library/tlib4b.pp
+@@ -0,0 +1,64 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++{ %result=226 }
++{ %neededafter }
++
++{ A library's threadvars that cannot be allocated for a new thread end the
++  process with run time error 226. The library of tlib4a.pp needs 64 MB of
++  threadvars per thread; the program starts a thread suspended, leaves no free
++  range of address space that large, and resumes the thread, which the library
++  is told of. (A thread started after that could find no free range for its
++  stack either.) The error used to call RunError, whose exit code itself uses
++  threadvars, so it came back to the allocation over and over: the process
++  ended with a stack overflow and no message, or did not end at all. tlib4c.pp
++  runs it again and checks where the message is written; with the argument
++  stdout the program has the library set its WriteErrorsToStdErr to False
++  first (the library's run time library is the one that reports). }
++program tlib4b;
++
++{$mode objfpc}
++
++const
++  MEM_RESERVE = $2000;
++  PAGE_NOACCESS = 1;
++  CREATE_SUSPENDED = 4;
++  BlockSize = 64*1024*1024;
++
++function VirtualAlloc(lpAddress: pointer; dwSize: ptruint; flAllocationType, flProtect: dword): pointer;
++  stdcall; external 'kernel32' name 'VirtualAlloc';
++
++procedure touch; external 'tlib4a' name 'touch';
++procedure tostdout; external 'tlib4a' name 'tostdout';
++
++function worker(p: pointer): ptrint;
++begin
++  touch;
++  writeln('the library''s threadvars were allocated for the new thread');
++  halt(1);
++  result:=0;
++end;
++
++var
++  size: ptruint;
++  id, h: TThreadID;
++begin
++  if ParamStr(1)='stdout' then
++    tostdout;
++  h:=BeginThread(nil,256*1024,@worker,nil,CREATE_SUSPENDED,id);
++  if h=0 then
++    begin
++      writeln('the thread could not be started');
++      halt(2);
++    end;
++  size:=ptruint(1) shl (sizeof(pointer)*8-2);
++  while size>=BlockSize do
++    begin
++      while VirtualAlloc(nil,size,MEM_RESERVE,PAGE_NOACCESS)<>nil do
++        ;
++      size:=size div 2;
++    end;
++  ResumeThread(h);
++  WaitForThreadTerminate(h,0);
++  writeln('the thread ended');
++  halt(3);
++end.
+diff --git a/tests/test/library/tlib4c.pp b/tests/test/library/tlib4c.pp
+new file mode 100644
+index 00000000..34c013a3
+--- /dev/null
++++ b/tests/test/library/tlib4c.pp
+@@ -0,0 +1,165 @@
++{ %target=win32,win64 }
++
++{ The library of tlib4a.pp cannot have the threadvars of a new thread that
++  the program of tlib4b.pp starts, so the process ends with run time error
++  226 from that thread. This program runs tlib4b with its standard output and
++  its standard error going to two files, and requires exit code 226 and the
++  message once in the standard error file (WriteErrorsToStdErr is True by
++  default), not in the other one; then runs it again with the argument
++  stdout, which makes tlib4b have the library set its WriteErrorsToStdErr to
++  False, and requires the message once in the standard output file instead
++  (exit codes 10 higher). }
++program tlib4c;
++
++{$mode objfpc}
++
++uses
++  windows;
++
++const
++  { tlib4b ends within seconds; this stays well below the 60 seconds after
++    which dotest ends the test itself }
++  ChildTimeout = 20000;
++
++var
++  outname, errname: ansistring;
++
++function LastError: ansistring;
++begin
++  str(GetLastError,result);
++  result:=' (error '+result+')';
++end;
++
++procedure Fail(code: longint; const msg: ansistring);
++begin
++  writeln(msg);
++  writeln('any captures made are kept: ',outname,', ',errname);
++  halt(code);
++end;
++
++function CreateCapture(const name: ansistring): THandle;
++var
++  sa: TSecurityAttributes;
++begin
++  fillchar(sa,sizeof(sa),0);
++  sa.nLength:=sizeof(sa);
++  sa.bInheritHandle:=true;
++  result:=CreateFileA(pansichar(name),GENERIC_WRITE,FILE_SHARE_READ,@sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
++  if result=INVALID_HANDLE_VALUE then
++    Fail(1,'could not create '+name+LastError);
++end;
++
++function ReadCapture(const name: ansistring): ansistring;
++var
++  h: THandle;
++  buf: array[0..1023] of ansichar;
++  got: dword;
++  len: longint;
++begin
++  result:='';
++  h:=CreateFileA(pansichar(name),GENERIC_READ,FILE_SHARE_READ,nil,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
++  if h=INVALID_HANDLE_VALUE then
++    Fail(1,'could not open '+name+LastError);
++  repeat
++    got:=0;
++    if not ReadFile(h,buf,sizeof(buf),got,nil) then
++      Fail(1,'could not read '+name+LastError);
++    len:=length(result);
++    setlength(result,len+longint(got));
++    if got>0 then
++      move(buf,result[len+1],got);
++  until got=0;
++  CloseHandle(h);
++end;
++
++{ runs tlib4b with arg as its command line argument and requires the message
++  once in the capture of the stream it is expected on, and not in the other;
++  base is added to the exit code of every failure after the start }
++procedure RunChild(const child, arg: ansistring; tostdout: boolean; base: longint);
++var
++  si: TStartupInfo;
++  pi: TProcessInformation;
++  cmdline, outtext, errtext, expected, other: ansistring;
++  hout, herr: THandle;
++  code: dword;
++begin
++  hout:=CreateCapture(outname);
++  herr:=CreateCapture(errname);
++  fillchar(si,sizeof(si),0);
++  si.cb:=sizeof(si);
++  si.dwFlags:=STARTF_USESTDHANDLES;
++  si.hStdInput:=GetStdHandle(STD_INPUT_HANDLE);
++  si.hStdOutput:=hout;
++  si.hStdError:=herr;
++  cmdline:='"'+child+'" '+arg;
++  if not CreateProcessA(pansichar(child),pansichar(cmdline),nil,nil,true,0,nil,nil,si,pi) then
++    Fail(1,'tlib4b could not be started'+LastError);
++  CloseHandle(hout);
++  CloseHandle(herr);
++  case WaitForSingleObject(pi.hProcess,ChildTimeout) of
++    WAIT_OBJECT_0:
++      ;
++    WAIT_TIMEOUT:
++      begin
++        if not TerminateProcess(pi.hProcess,1) then
++          Fail(base+4,'tlib4b was still running when the wait ran out, and could not be ended'+LastError);
++        case WaitForSingleObject(pi.hProcess,5000) of
++          WAIT_OBJECT_0:
++            ;
++          WAIT_TIMEOUT:
++            Fail(base+4,'tlib4b was still running when the wait ran out, and did not end when told to');
++        else
++          Fail(base+4,'tlib4b was still running when the wait ran out, and waiting for its end failed'+LastError);
++        end;
++        Fail(base+4,'tlib4b was still running when the wait ran out');
++      end;
++  else
++    Fail(base+4,'waiting for tlib4b failed'+LastError);
++  end;
++  if not GetExitCodeProcess(pi.hProcess,code) then
++    Fail(base+4,'the exit code of tlib4b could not be read'+LastError);
++  CloseHandle(pi.hThread);
++  CloseHandle(pi.hProcess);
++  writeln('tlib4b ',arg,' ended with exit code ',code);
++
++  outtext:=ReadCapture(outname);
++  errtext:=ReadCapture(errname);
++  writeln('its standard output: ',outtext);
++  writeln('its standard error: ',errtext);
++  if tostdout then
++    begin
++      expected:=outtext;
++      other:=errtext;
++    end
++  else
++    begin
++      expected:=errtext;
++      other:=outtext;
++    end;
++  if code<>226 then
++    Fail(base+2,'the exit code is not 226');
++  if pos('Runtime error 226',expected)=0 then
++    Fail(base+3,'the message is not on the stream WriteErrorsToStdErr selects');
++  if pos('Runtime error 226',copy(expected,pos('Runtime error 226',expected)+1,length(expected)))<>0 then
++    Fail(base+6,'the message is written more than once');
++  if pos('Runtime error 226',other)<>0 then
++    Fail(base+5,'the message is on the other stream');
++  DeleteFileA(pansichar(outname));
++  DeleteFileA(pansichar(errname));
++end;
++
++var
++  dir: ansistring;
++  i: longint;
++begin
++  { an ansistring: objpas's ParamStr in this mode }
++  dir:=ParamStr(0);
++  i:=length(dir);
++  while (i>0) and not (dir[i] in ['\','/',':']) do
++    dec(i);
++  setlength(dir,i);
++  outname:=dir+'tlib4c.out';
++  errname:=dir+'tlib4c.err';
++  RunChild(dir+'tlib4b.exe','',false,0);
++  RunChild(dir+'tlib4b.exe','stdout',true,10);
++end.
+diff --git a/tests/test/library/tlib5a.pp b/tests/test/library/tlib5a.pp
+new file mode 100644
+index 00000000..de30dabd
+--- /dev/null
++++ b/tests/test/library/tlib5a.pp
+@@ -0,0 +1,26 @@
++{ %target=win32 }
++{ %result=226 }
++{ %neededafter }
++
++{ a program whose threadvars cannot be had when it starts: the image already
++  holds the 1100 MB of threadvars in its BSS, and the main thread's block
++  needs another 1100 MB. The two together are more than the 2 GB of address
++  space of a program that is not large-address-aware, wherever the image and
++  the block are placed; no more is taken than that needs. tlib5b.pp runs it
++  again and checks where the message is written }
++program tlib5a;
++
++threadvar
++  tv: array[0..1100*1024*1024-1] of byte;
++
++begin
++{$ifndef FPC_USE_TLS_DIRECTORY}
++  { without a TLS directory the main thread uses the threadvars in the image
++    until it starts a thread, so there is no failure to provoke (tlib5b skips
++    too): end as the test expects }
++  writeln('skipped: the compiler makes no TLS directory');
++  halt(226);
++{$endif FPC_USE_TLS_DIRECTORY}
++  tv[0]:=1;
++  writeln('the threadvars were allocated');
++end.
+diff --git a/tests/test/library/tlib5b.pp b/tests/test/library/tlib5b.pp
+new file mode 100644
+index 00000000..656bbd12
+--- /dev/null
++++ b/tests/test/library/tlib5b.pp
+@@ -0,0 +1,149 @@
++{ %target=win32 }
++
++{ The main thread's threadvars cannot be had when the program of tlib5a.pp
++  starts, so the run time error is reported before the RTL has set up its
++  standard handles, and the report has to ask Windows for the handle. This
++  program runs tlib5a with its standard output and its standard error going to
++  two files, and requires exit code 226 and the message once in the standard
++  error file (WriteErrorsToStdErr is True by default), not in the other one. }
++program tlib5b;
++
++{$mode objfpc}
++
++uses
++  windows;
++
++const
++  { tlib5a ends as soon as it starts; this stays well below the 60 seconds
++    after which dotest ends the test itself }
++  ChildTimeout = 20000;
++
++var
++  outname, errname: ansistring;
++
++function LastError: ansistring;
++begin
++  str(GetLastError,result);
++  result:=' (error '+result+')';
++end;
++
++procedure Fail(code: longint; const msg: ansistring);
++begin
++  writeln(msg);
++  writeln('any captures made are kept: ',outname,', ',errname);
++  halt(code);
++end;
++
++function CreateCapture(const name: ansistring): THandle;
++var
++  sa: TSecurityAttributes;
++begin
++  fillchar(sa,sizeof(sa),0);
++  sa.nLength:=sizeof(sa);
++  sa.bInheritHandle:=true;
++  result:=CreateFileA(pansichar(name),GENERIC_WRITE,FILE_SHARE_READ,@sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
++  if result=INVALID_HANDLE_VALUE then
++    Fail(1,'could not create '+name+LastError);
++end;
++
++function ReadCapture(const name: ansistring): ansistring;
++var
++  h: THandle;
++  buf: array[0..1023] of ansichar;
++  got: dword;
++  len: longint;
++begin
++  result:='';
++  h:=CreateFileA(pansichar(name),GENERIC_READ,FILE_SHARE_READ,nil,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
++  if h=INVALID_HANDLE_VALUE then
++    Fail(1,'could not open '+name+LastError);
++  repeat
++    got:=0;
++    if not ReadFile(h,buf,sizeof(buf),got,nil) then
++      Fail(1,'could not read '+name+LastError);
++    len:=length(result);
++    setlength(result,len+longint(got));
++    if got>0 then
++      move(buf,result[len+1],got);
++  until got=0;
++  CloseHandle(h);
++end;
++
++var
++  si: TStartupInfo;
++  pi: TProcessInformation;
++  dir, child, outtext, errtext: ansistring;
++  hout, herr: THandle;
++  code: dword;
++  i: longint;
++begin
++{$ifndef FPC_USE_TLS_DIRECTORY}
++  { without a TLS directory a program's main thread uses the threadvars in its
++    image until it starts a thread, so tlib5a starts normally and there is
++    nothing to test }
++  writeln('skipped: the compiler makes no TLS directory');
++  exit;
++{$endif FPC_USE_TLS_DIRECTORY}
++  { an ansistring: objpas's ParamStr in this mode }
++  dir:=ParamStr(0);
++  i:=length(dir);
++  while (i>0) and not (dir[i] in ['\','/',':']) do
++    dec(i);
++  setlength(dir,i);
++  child:=dir+'tlib5a.exe';
++  outname:=dir+'tlib5b.out';
++  errname:=dir+'tlib5b.err';
++
++  hout:=CreateCapture(outname);
++  herr:=CreateCapture(errname);
++  fillchar(si,sizeof(si),0);
++  si.cb:=sizeof(si);
++  si.dwFlags:=STARTF_USESTDHANDLES;
++  si.hStdInput:=GetStdHandle(STD_INPUT_HANDLE);
++  si.hStdOutput:=hout;
++  si.hStdError:=herr;
++  if not CreateProcessA(pansichar(child),nil,nil,nil,true,0,nil,nil,si,pi) then
++    Fail(1,'tlib5a could not be started'+LastError);
++  CloseHandle(hout);
++  CloseHandle(herr);
++  case WaitForSingleObject(pi.hProcess,ChildTimeout) of
++    WAIT_OBJECT_0:
++      ;
++    WAIT_TIMEOUT:
++      begin
++        if not TerminateProcess(pi.hProcess,1) then
++          Fail(4,'tlib5a was still running when the wait ran out, and could not be ended'+LastError);
++        case WaitForSingleObject(pi.hProcess,5000) of
++          WAIT_OBJECT_0:
++            ;
++          WAIT_TIMEOUT:
++            Fail(4,'tlib5a was still running when the wait ran out, and did not end when told to');
++        else
++          Fail(4,'tlib5a was still running when the wait ran out, and waiting for its end failed'+LastError);
++        end;
++        Fail(4,'tlib5a was still running when the wait ran out');
++      end;
++  else
++    Fail(4,'waiting for tlib5a failed'+LastError);
++  end;
++  if not GetExitCodeProcess(pi.hProcess,code) then
++    Fail(4,'the exit code of tlib5a could not be read'+LastError);
++  CloseHandle(pi.hThread);
++  CloseHandle(pi.hProcess);
++  writeln('tlib5a ended with exit code ',code);
++
++  outtext:=ReadCapture(outname);
++  errtext:=ReadCapture(errname);
++  writeln('its standard output: ',outtext);
++  writeln('its standard error: ',errtext);
++  if code<>226 then
++    Fail(2,'the exit code is not 226');
++  if pos('Runtime error 226',errtext)=0 then
++    Fail(3,'the message is not on standard error');
++  if pos('Runtime error 226',copy(errtext,pos('Runtime error 226',errtext)+1,length(errtext)))<>0 then
++    Fail(6,'the message is written more than once');
++  if pos('Runtime error 226',outtext)<>0 then
++    Fail(5,'the message is on standard output');
++  DeleteFileA(pansichar(outname));
++  DeleteFileA(pansichar(errname));
++end.
+diff --git a/tests/test/library/tlib6a.pp b/tests/test/library/tlib6a.pp
+new file mode 100644
+index 00000000..c5003125
+--- /dev/null
++++ b/tests/test/library/tlib6a.pp
+@@ -0,0 +1,15 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++{ %norun }
++{ %neededafter }
++
++{ a library with its own run time library and threadvars, loaded by the
++  program of tlib6b.pp when no thread local storage index is left for it }
++library tlib6a;
++
++threadvar
++  tv: byte;
++
++begin
++  tv:=1;
++end.
+diff --git a/tests/test/library/tlib6b.pp b/tests/test/library/tlib6b.pp
+new file mode 100644
+index 00000000..20610707
+--- /dev/null
++++ b/tests/test/library/tlib6b.pp
+@@ -0,0 +1,54 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++
++{ A library whose threadvars cannot be set up while it is loaded fails to load:
++  LoadLibrary returns 0 with ERROR_DLL_INIT_FAILED, and the program that loads
++  it goes on. The program takes every thread local storage index, so the
++  library's run time library gets none, then loads the library of tlib6a.pp. }
++program tlib6b;
++
++{$mode objfpc}
++
++const
++  TLS_OUT_OF_INDEXES = $ffffffff;
++  ERROR_DLL_INIT_FAILED = 1114;
++
++function TlsAlloc: dword; stdcall; external 'kernel32' name 'TlsAlloc';
++function TlsFree(index: dword): longbool; stdcall; external 'kernel32' name 'TlsFree';
++function LoadLibraryA(name: pansichar): ptruint; stdcall; external 'kernel32' name 'LoadLibraryA';
++function FreeLibrary(h: ptruint): longbool; stdcall; external 'kernel32' name 'FreeLibrary';
++function GetLastError: dword; stdcall; external 'kernel32' name 'GetLastError';
++
++var
++  slots: array[0..4095] of dword;
++  n, i: longint;
++  index, loaderror: dword;
++  h: ptruint;
++begin
++  n:=0;
++  repeat
++    index:=TlsAlloc;
++    if index=TLS_OUT_OF_INDEXES then
++      break;
++    if n>high(slots) then
++      halt(3);
++    slots[n]:=index;
++    inc(n);
++  until false;
++  h:=LoadLibraryA('tlib6a.dll');
++  loaderror:=GetLastError;
++  for i:=0 to n-1 do
++    TlsFree(slots[i]);
++  if h<>0 then
++    begin
++      writeln('the library was loaded without thread local storage');
++      FreeLibrary(h);
++      halt(1);
++    end;
++  if loaderror<>ERROR_DLL_INIT_FAILED then
++    begin
++      writeln('LoadLibrary failed with error ',loaderror,', not ',ERROR_DLL_INIT_FAILED);
++      halt(2);
++    end;
++  writeln('ok');
++end.
+diff --git a/tests/test/library/tlib8a.pp b/tests/test/library/tlib8a.pp
+new file mode 100644
+index 00000000..c97292f7
+--- /dev/null
++++ b/tests/test/library/tlib8a.pp
+@@ -0,0 +1,247 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++{ %norun }
++{ %neededafter }
++
++{ a library with its own run time library, used by the program of tlib8b.pp:
++  it points its own imports of TlsSetValue, HeapFree and TerminateProcess at
++  the routines below, and arm makes it refuse the store of the threadvar block
++  of the thread it names }
++library tlib8a;
++
++{$mode objfpc}
++{$pointermath on}
++
++type
++  TTlsSetValue = function(index: dword; value: pointer): longbool; stdcall;
++  TTerminateProcess = function(h: THandle; code: dword): longbool; stdcall;
++  THeapFree = function(heap: THandle; flags: dword; mem: pointer): longbool; stdcall;
++
++  TMemoryBasicInformation = record
++    BaseAddress,
++    AllocationBase: pointer;
++    AllocationProtect: dword;
++    RegionSize: ptruint;
++    State,
++    Protect,
++    Type_: dword;
++  end;
++
++const
++  PAGE_READWRITE = 4;
++  ERROR_NOT_ENOUGH_MEMORY = 8;
++
++function GetCurrentThreadId: dword; stdcall; external 'kernel32' name 'GetCurrentThreadId';
++function VirtualProtect(addr: pointer; size: ptruint; prot: dword; var old: dword): longbool; stdcall; external 'kernel32' name 'VirtualProtect';
++function VirtualQuery(addr: pointer; var info: TMemoryBasicInformation; size: ptruint): ptruint; stdcall; external 'kernel32' name 'VirtualQuery';
++procedure SetLastError(code: dword); stdcall; external 'kernel32' name 'SetLastError';
++function HeapSize(heap: THandle; flags: dword; mem: pointer): ptruint; stdcall; external 'kernel32' name 'HeapSize';
++function GetStdHandle(n: dword): THandle; stdcall; external 'kernel32' name 'GetStdHandle';
++function GetCurrentProcess: THandle; stdcall; external 'kernel32' name 'GetCurrentProcess';
++function TerminateProcess(h: THandle; code: dword): longbool; stdcall; external 'kernel32' name 'TerminateProcess';
++function WriteFile(h: THandle; buf: pointer; len: dword; var written: dword; ov: pointer): longbool; stdcall; external 'kernel32' name 'WriteFile';
++
++var
++  ArmedThread: dword = 0;
++  Refused: longint = 0;
++  OrigTlsSetValue: TTlsSetValue = nil;
++  OrigTerminateProcess: TTerminateProcess = nil;
++  OrigHeapFree: THeapFree = nil;
++  RefusedBlock: pointer = nil;
++  RefusedFreed: boolean = false;
++  FreedAtStored: boolean = false;
++  ImportsPatched: boolean = false;
++
++{ the allocation an address belongs to: a thread's whole stack is one }
++function AllocationOf(p: pointer): pointer;
++var
++  info: TMemoryBasicInformation;
++begin
++  if VirtualQuery(p,info,sizeof(info))=0 then
++    AllocationOf:=nil
++  else
++    AllocationOf:=info.AllocationBase;
++end;
++
++{ uses the operating system alone: the thread it runs on has no threadvars }
++function FailingTlsSetValue(index: dword; value: pointer): longbool; stdcall;
++var
++  onstack: pointer;
++begin
++  if (GetCurrentThreadId=ArmedThread) and assigned(value) and
++     (AllocationOf(value)<>AllocationOf(@onstack)) then
++    begin
++      inc(Refused);
++      { a library's block starts before the address stored, which follows the
++        block's entry in the list of a library's blocks }
++      RefusedBlock:=value;
++      SetLastError(ERROR_NOT_ENOUGH_MEMORY);
++      FailingTlsSetValue:=false;
++    end
++  else
++    FailingTlsSetValue:=OrigTlsSetValue(index,value);
++end;
++
++{ uses the operating system alone, as FailingTlsSetValue: the refused block is
++  given back when the allocation freed starts before the address stored and
++  holds it; the address stored itself is no allocation, so it is not freed }
++function NotingHeapFree(heap: THandle; flags: dword; mem: pointer): longbool; stdcall;
++begin
++  if assigned(RefusedBlock) and (mem=RefusedBlock) then
++    begin
++      FreedAtStored:=true;
++      NotingHeapFree:=true;
++      exit;
++    end;
++  if assigned(RefusedBlock) and assigned(mem) and
++     (ptruint(mem)<ptruint(RefusedBlock)) and
++     (ptruint(RefusedBlock)<ptruint(mem)+HeapSize(heap,0,mem)) then
++    RefusedFreed:=true;
++  NotingHeapFree:=OrigHeapFree(heap,flags,mem);
++end;
++
++{ the run time library ends the process with this when the threadvars are
++  unavailable: writes the number of refused stores first }
++function ReportingTerminateProcess(h: THandle; code: dword): longbool; stdcall;
++var
++  buf: array[0..31] of AnsiChar;
++  digits: array[0..15] of AnsiChar;
++  n, i, len: longint;
++  written: dword;
++const
++  prefix: array[0..7] of AnsiChar = 'refused=';
++begin
++  len:=0;
++  for i:=0 to 7 do
++    begin
++      buf[len]:=prefix[i];
++      inc(len);
++    end;
++  n:=Refused;
++  i:=0;
++  repeat
++    digits[i]:=AnsiChar(ord('0')+n mod 10);
++    n:=n div 10;
++    inc(i);
++  until n=0;
++  while i>0 do
++    begin
++      dec(i);
++      buf[len]:=digits[i];
++      inc(len);
++    end;
++  buf[len]:=#13;
++  buf[len+1]:=#10;
++  inc(len,2);
++  WriteFile(GetStdHandle(dword(-11)),@buf,len,written,nil);
++  { a run time library that ignores the result reaches 226 only by running out
++    of room for the blocks it leaked }
++  if (code=226) and (Refused<>1) then
++    code:=5;
++  { the block whose store was refused is given back, from where it starts }
++  if (code=226) and FreedAtStored then
++    code:=6;
++  if (code=226) and not RefusedFreed then
++    code:=7;
++  ReportingTerminateProcess:=OrigTerminateProcess(h,code);
++end;
++
++procedure SetImport(slot: PPointer; value: pointer);
++var
++  old: dword;
++begin
++  VirtualProtect(slot,sizeof(pointer),PAGE_READWRITE,old);
++  slot^:=value;
++end;
++
++{ points the module's imports of kernel32's TlsSetValue, HeapFree and
++  TerminateProcess at the routines above; true when all three were found }
++function PatchImports(base: ptruint): boolean;
++var
++  opt, importrva, names, thunks, entry: ptruint;
++  desc: PDWord;
++  dllname, fname: ShortString;
++  slot: PPointer;
++  i: longint;
++begin
++  result:=false;
++  if base=0 then
++    exit;
++  opt:=base+ptruint(PLongInt(base+$3C)^)+24;
++  { the import directory is the second data directory, which starts 96 (PE32)
++    or 112 (PE32+) bytes into the optional header }
++  if PWord(opt)^=$20B then
++    importrva:=PDWord(opt+112+8)^
++  else
++    importrva:=PDWord(opt+96+8)^;
++  if importrva=0 then
++    exit;
++  desc:=PDWord(base+importrva);
++  while desc[3]<>0 do
++    begin
++      dllname:=lowercase(ShortString(PAnsiChar(base+desc[3])));
++      if (dllname='kernel32.dll') or (dllname='kernel32') then
++        begin
++          { the names, from the import lookup table: the module is loaded, so
++            its import address table holds addresses }
++          if desc[0]=0 then
++            exit;
++          names:=base+desc[0];
++          thunks:=base+desc[4];
++          i:=0;
++          repeat
++            entry:=PPtrUInt(names+i*sizeof(pointer))^;
++            if entry=0 then
++              break;
++            { by name: a two byte hint, then the name }
++            if (entry and (ptruint(1) shl (sizeof(pointer)*8-1)))=0 then
++              begin
++                fname:=ShortString(PAnsiChar(base+dword(entry)+2));
++                slot:=PPointer(thunks+i*sizeof(pointer));
++                if fname='TlsSetValue' then
++                  begin
++                    OrigTlsSetValue:=TTlsSetValue(slot^);
++                    SetImport(slot,@FailingTlsSetValue);
++                  end
++                else if fname='HeapFree' then
++                  begin
++                    OrigHeapFree:=THeapFree(slot^);
++                    SetImport(slot,@NotingHeapFree);
++                  end
++                else if fname='TerminateProcess' then
++                  begin
++                    OrigTerminateProcess:=TTerminateProcess(slot^);
++                    SetImport(slot,@ReportingTerminateProcess);
++                  end;
++              end;
++            inc(i);
++          until false;
++        end;
++      inc(desc,5);
++    end;
++  result:=assigned(OrigTlsSetValue) and assigned(OrigHeapFree) and
++    assigned(OrigTerminateProcess);
++end;
++
++{ ends the process with 1 when the imports were not all found: this use is
++  also what makes the library import TerminateProcess itself, for a run time
++  library that does not }
++procedure arm(id: dword);
++const
++  msg: array[0..37] of AnsiChar = 'the library''s imports were not found'#13#10;
++var
++  written: dword;
++begin
++  if not ImportsPatched then
++    begin
++      WriteFile(GetStdHandle(dword(-11)),@msg,sizeof(msg),written,nil);
++      TerminateProcess(GetCurrentProcess,1);
++    end;
++  ArmedThread:=id;
++end;
++
++exports arm;
++
++begin
++  ImportsPatched:=PatchImports(HInstance);
++end.
+diff --git a/tests/test/library/tlib8b.pp b/tests/test/library/tlib8b.pp
+new file mode 100644
+index 00000000..87f1f2b6
+--- /dev/null
++++ b/tests/test/library/tlib8b.pp
+@@ -0,0 +1,55 @@
++{ %target=win32,win64 }
++{ %needlibrary }
++{ %result=226 }
++
++{ A library's threadvar block that cannot be stored in a new thread's thread
++  local storage slot ends the process with run time error 226, and the block
++  is given back from where its allocation starts -- before the address stored,
++  which follows the block's entry in the list of a library's blocks. The
++  library of tlib8a.pp refuses that store for the thread the program names,
++  as tb0757 does for a program's own block; its import of TerminateProcess
++  turns a 226 reached after more than one refused store into 5, one with the
++  address stored given to HeapFree into 6, and one without the refused block
++  given back into 7. }
++program tlib8b;
++
++{$mode objfpc}
++
++const
++  CREATE_SUSPENDED = 4;
++
++function CreateThread(sa: pointer; stack: ptruint; start: pointer; p: pointer; flags: dword; var id: dword): THandle; stdcall; external 'kernel32' name 'CreateThread';
++function ResumeThread(h: THandle): dword; stdcall; external 'kernel32' name 'ResumeThread';
++function WaitForSingleObject(h: THandle; ms: dword): dword; stdcall; external 'kernel32' name 'WaitForSingleObject';
++function GetCurrentProcess: THandle; stdcall; external 'kernel32' name 'GetCurrentProcess';
++function TerminateProcess(h: THandle; code: dword): longbool; stdcall; external 'kernel32' name 'TerminateProcess';
++
++procedure arm(id: dword); external 'tlib8a' name 'arm';
++
++function Body(p: pointer): dword; stdcall;
++begin
++  Body:=0;
++end;
++
++{ not halt: a thread that did not end can still hold the loader lock, which
++  ExitProcess needs }
++procedure Fail(code: dword; const msg: string);
++begin
++  writeln(msg);
++  flush(output);
++  TerminateProcess(GetCurrentProcess,code);
++end;
++
++var
++  th: THandle;
++  tid: dword;
++begin
++  { the library is told of the thread when it starts, before its body runs;
++    arm ends the process with 1 when the library's imports were not found }
++  th:=CreateThread(nil,0,@Body,nil,CREATE_SUSPENDED,tid);
++  arm(tid);
++  ResumeThread(th);
++  if WaitForSingleObject(th,20000)<>0 then
++    Fail(4,'the thread did not end');
++  Fail(2,'the process went on after a refused store');
++end.
