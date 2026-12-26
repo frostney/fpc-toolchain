@@ -620,6 +620,31 @@ and with settings of their own. Tests in `tests/test`: `library/tlib9a.pp` to `t
 `tests/webtbs`: `tw36880a.pp` and `tw36880b.pp` (0210) and `tw38230.pp` (0209). `scripts/smoke-relro.pas` checks that
 the method tables of a program stay read-only.
 
+## Memory barriers in the atomic functions
+
+0223 (issue #131) makes the atomic functions full memory barriers on the CPUs where they were none. `Interlocked...`,
+`Atomic...` and the reference counts of strings, dynamic arrays and interfaces used the CPU's atomic instructions
+without anything that orders the loads and stores around them. On x86, MIPS and LoongArch they were barriers. So on
+AArch64 a thread that took a pointer from `InterlockedExchange` could read what the memory behind it held before the
+other thread filled it. AArch64 now uses `stlxr` and `dmb ish`, or the ordered LSE instructions with `-Cparmv8+lse`,
+with a `dmb ish` before the compare-exchange, which orders nothing before it when it finds another value. ARMv6 and
+later have a barrier on both sides of the `ldrex`/`strex` loop (`rtl/arm/fullbarr.inc`), PowerPC has `sync`, and RISC-V
+`fence rw, rw`. The shipped 32-bit ARM units for Linux are built for older CPUs and call a kernel routine that has the
+barriers. Only a compare-exchange that fails was no barrier there, because it loads the value that it returns after the
+routine. It now calls the kernel's barrier routine too. The patch also gives those units, ARMv6K, ARMv6Z, ARMv6T2 and
+Thumb-2 code the memory barrier procedures (`ReadBarrier`, `WriteBarrier`, `ReadWriteBarrier`), which did nothing there,
+makes PowerPC's order stores before loads, and lets `InterlockedExchangeAdd` return the old value on RISC-V CPUs without
+atomic instructions. On x86 nothing changes.
+
+The smoke row `<target>:atomic` (`SMOKE_ATOMIC`) checks the functions' results on all six hosts and Win32. Two threads
+then hand over about one million values, with each of the functions in turn, and set and read flags around them. On
+Apple silicon with 3.3.1+19, in 20 runs, 72,000 to 203,000 of the values arrived before the data written ahead of them,
+and 80,000 to 183,000 times neither thread saw the flag that the other had set before. With the patch neither happened
+in 20 runs. x86 hosts pass this part with and without it. Apple silicon does not show the loss of only one of the two
+barriers, such as the `dmb ish` before `casal` or the one after `stlxr`; those follow from the Arm architecture's rules
+and were checked in the generated code. `tests/test/tatomicmt2.pp` is the same program. The functions for the other CPUs
+return the same results under QEMU, which does not show the order.
+
 ## Long sonames
 
 0227 (issue #130) records a shared library's whole file name as its soname on Linux and the BSDs. The compiler built the
