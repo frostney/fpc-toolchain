@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Wed, 25 Nov 2026 16:14:05 +1000
+Subject: [PATCH] compiler: fix range checks of subranges wider than
+ high(longint) and of qword bounds past high(int64)
+
+Backported from Free Pascal 0acbd1b8df0c8518fd470b39fc833a0e0a724c58.
+---
+ compiler/hlcgobj.pas        |   9 +--
+ compiler/wasm32/hlcgcpu.pas |   9 +--
+ tests/test/trange6.pp       | 153 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 161 insertions(+), 10 deletions(-)
+ create mode 100644 tests/test/trange6.pp
+
+diff --git a/compiler/hlcgobj.pas b/compiler/hlcgobj.pas
+index 2b14e0ff..4674a0b7 100644
+--- a/compiler/hlcgobj.pas
++++ b/compiler/hlcgobj.pas
+@@ -4219,7 +4219,9 @@ implementation
+         end;
+       hreg:=getintregister(list,maxdef);
+       a_load_loc_reg(list,fromdef,maxdef,l,hreg);
+-      a_op_const_reg(list,OP_SUB,maxdef,tcgint(int64(lto)),hreg);
++      { the bounds and their difference can lie above high(int64); only
++        their bit patterns matter here }
++      a_op_const_reg(list,OP_SUB,maxdef,tcgint(lto.svalue),hreg);
+       current_asmdata.getjumplabel(neglabel);
+       {
+       if from_signed then
+@@ -4227,10 +4229,7 @@ implementation
+       else
+       }
+       cg.a_reg_alloc(list, NR_DEFAULTFLAGS);
+-      if qword(hto-lto)>qword(aintmax) then
+-        a_cmp_const_reg_label(list,maxdef,OC_BE,aintmax,hreg,neglabel)
+-      else
+-        a_cmp_const_reg_label(list,maxdef,OC_BE,tcgint(int64(hto-lto)),hreg,neglabel);
++      a_cmp_const_reg_label(list,maxdef,OC_BE,tcgint((hto-lto).svalue),hreg,neglabel);
+       cg.a_reg_dealloc(list, NR_DEFAULTFLAGS);
+       g_call_system_proc(list,'fpc_rangeerror',[],nil).resetiftemp;
+       a_label(list,neglabel);
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index 2790f724..227a6ae2 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -2443,17 +2443,16 @@       else if (def.typ=recorddef) and (def.size in [4,8]) and (trecorddef(def).c
+         end;
+       a_load_loc_stack(list,fromdef,l);
+       resize_stack_int_val(list,fromdef,maxdef,false);
+-      a_load_const_stack(list,maxdef,tcgint(int64(lto)),R_INTREGISTER);
++      { the bounds and their difference can lie above high(int64); only
++        their bit patterns matter here }
++      a_load_const_stack(list,maxdef,tcgint(lto.svalue),R_INTREGISTER);
+       a_op_stack(list,OP_SUB,maxdef);
+       {
+       if from_signed then
+         a_cmp_const_reg_label(list,OS_INT,OC_GTE,aint(hto-lto),hreg,neglabel)
+       else
+       }
+-      if qword(hto-lto)>qword(aintmax) then
+-        a_load_const_stack(list,maxdef,aintmax,R_INTREGISTER)
+-      else
+-        a_load_const_stack(list,maxdef,tcgint(int64(hto-lto)),R_INTREGISTER);
++      a_load_const_stack(list,maxdef,tcgint((hto-lto).svalue),R_INTREGISTER);
+ 
+       a_cmp_stack_stack(list,maxdef,OC_A);
+ 
+diff --git a/tests/test/trange6.pp b/tests/test/trange6.pp
+new file mode 100644
+index 00000000..1bf94255
+--- /dev/null
++++ b/tests/test/trange6.pp
+@@ -0,0 +1,153 @@
++{ a range check takes every value of a subrange whose bounds are more than
++  high(longint) apart (or high(int64) apart for a 64 bit subrange) }
++{$mode objfpc}
++{$r+}
++{$q-}
++
++uses
++  sysutils;
++
++type
++  twideu32 = 1..high(cardinal);
++  twides32 = -10..high(longint);
++  twides64 = -10..high(int64);
++  twideu64 = 1..high(qword);
++  ttopu64 = high(qword)-5..high(qword);
++
++const
++  { what each helper reports }
++  kept = 0;
++  refused = 1;
++  changed = 2;
++
++function fromcardinal(c: cardinal): longint;
++var
++  w: twideu32;
++begin
++  try
++    w:=c;
++    result:=ord(w<>c)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromint64(i: int64): longint;
++var
++  w: twideu32;
++begin
++  try
++    w:=i;
++    result:=ord(w<>i)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromqword(q: qword): longint;
++var
++  w: twideu32;
++begin
++  try
++    w:=q;
++    result:=ord(w<>q)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromlongint(l: longint): longint;
++var
++  w: twides32;
++begin
++  try
++    w:=l;
++    result:=ord(w<>l)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromint64wide(i: int64): longint;
++var
++  w: twides64;
++begin
++  try
++    w:=i;
++    result:=ord(w<>i)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromqwordwide(q: qword): longint;
++var
++  w: twideu64;
++begin
++  try
++    w:=q;
++    result:=ord(w<>q)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++function fromqwordtop(q: qword): longint;
++var
++  w: ttopu64;
++begin
++  try
++    w:=q;
++    result:=ord(w<>q)*changed;
++  except
++    on erangeerror do
++      result:=refused;
++  end;
++end;
++
++begin
++  if fromcardinal(3000000000)<>kept then
++    halt(1);
++  if fromcardinal(high(cardinal))<>kept then
++    halt(2);
++  if fromcardinal(0)<>refused then
++    halt(3);
++  if fromint64(3000000000)<>kept then
++    halt(4);
++  if fromint64(4294967296)<>refused then
++    halt(5);
++  if fromqword(3000000000)<>kept then
++    halt(6);
++  if fromlongint(high(longint))<>kept then
++    halt(7);
++  if fromlongint(-11)<>refused then
++    halt(8);
++  if fromlongint(-10)<>kept then
++    halt(9);
++  if fromint64wide(high(int64))<>kept then
++    halt(10);
++  if fromint64wide(-10)<>kept then
++    halt(11);
++  if fromqwordwide(high(qword))<>kept then
++    halt(12);
++  if fromqwordtop(high(qword)-1)<>kept then
++    halt(13);
++  { values outside a 64 bit subrange only on 64 bit CPUs: the 64 bit range
++    check that 32 bit CPUs use (cg64f32) does not compare a 64 bit value with
++    the bounds of a 64 bit subrange }
++{$ifdef cpu64}
++  if fromint64wide(-11)<>refused then
++    halt(14);
++  if fromqwordwide(0)<>refused then
++    halt(15);
++  if fromqwordtop(high(qword)-6)<>refused then
++    halt(16);
++{$endif cpu64}
++  writeln('ok');
++end.

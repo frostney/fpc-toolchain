@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Wed, 2 Dec 2026 21:06:41 +0000
+Subject: [PATCH] compiler: synchronize the registers of a loop also without
+ register variables
+
+Backported from Free Pascal 2de86ad1f4b51365a82047f15e5779f600b23fd2.
+Adjusted to synchronize only live variables, as an earlier patch does.
+
+* synchronize the register variables/temps used in a loop also if register variables are disabled or if the procedure contains labels: temps of inlined functions might be in registers nevertheless, so their registers were reused inside the loop + tests
+---
+ compiler/ncgflw.pas     | 45 +++++++++++++++++++++--------------------
+ tests/test/tinline12.pp | 27 +++++++++++++++++++++++++
+ tests/test/tinline13.pp | 44 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 94 insertions(+), 22 deletions(-)
+ create mode 100644 tests/test/tinline12.pp
+ create mode 100644 tests/test/tinline13.pp
+
+diff --git a/compiler/ncgflw.pas b/compiler/ncgflw.pas
+index 94c72516..c5f0555d 100644
+--- a/compiler/ncgflw.pas
++++ b/compiler/ncgflw.pas
+@@ -130,29 +130,30 @@ implementation
+ 
+     procedure tcgwhilerepeatnode.sync_regvars(checkusedregvars: boolean);
+       begin
+-         if (cs_opt_regvar in current_settings.optimizerswitches) and
+-            not(pi_has_label in current_procinfo.flags) then
++         { this must be done as well if register variables are disabled or if the procedure
++           contains labels: temps, e.g. the ones for the parameters and the result of an
++           inlined function, might be in registers nevertheless and an assignment after the
++           loop might have changed the register (see thlcgobj.maybe_change_load_node_reg),
++           so nothing else keeps the register used inside the loop alive till the end of it }
++         if checkusedregvars then
+            begin
+-             if checkusedregvars then
+-               begin
+-                 usedregvars.intregvars.init;
+-                 usedregvars.addrregvars.init;
+-                 usedregvars.fpuregvars.init;
+-                 usedregvars.mmregvars.init;
+-
+-                 { we have to synchronise both the regvars used in the loop }
+-                 { and the ones in the while/until condition                }
+-                 get_used_live_regvars(self,usedregvars);
+-                 gen_sync_regvars(current_asmdata.CurrAsmList,usedregvars);
+-               end
+-             else
+-               begin
+-                 gen_sync_regvars(current_asmdata.CurrAsmList,usedregvars);
+-                 usedregvars.intregvars.done;
+-                 usedregvars.addrregvars.done;
+-                 usedregvars.fpuregvars.done;
+-                 usedregvars.mmregvars.done;
+-               end;
++             usedregvars.intregvars.init;
++             usedregvars.addrregvars.init;
++             usedregvars.fpuregvars.init;
++             usedregvars.mmregvars.init;
++
++             { we have to synchronise both the regvars used in the loop }
++             { and the ones in the while/until condition                }
++             get_used_live_regvars(self,usedregvars);
++             gen_sync_regvars(current_asmdata.CurrAsmList,usedregvars);
++           end
++         else
++           begin
++             gen_sync_regvars(current_asmdata.CurrAsmList,usedregvars);
++             usedregvars.intregvars.done;
++             usedregvars.addrregvars.done;
++             usedregvars.fpuregvars.done;
++             usedregvars.mmregvars.done;
+            end;
+       end;
+ 
+diff --git a/tests/test/tinline12.pp b/tests/test/tinline12.pp
+new file mode 100644
+index 00000000..01e44480
+--- /dev/null
++++ b/tests/test/tinline12.pp
+@@ -0,0 +1,27 @@
++{ %OPT=-O- }
++{ the registers of variables/temps used in a loop were not synchronized around
++  the loop if register variables were disabled }
++{$mode objfpc}
++
++function f(a0,a1,a2: double): double; inline;
++  var
++    i: longint;
++  begin
++    result:=a2;
++    for i:=1 to 2 do
++      a0:=result-a1;
++    result:=a1-a0;
++  end;
++
++
++procedure check(d: double);
++  begin
++    if d<>-3 then
++      halt(1);
++  end;
++
++
++begin
++  check(f(4,2,7));
++  writeln('ok');
++end.
+diff --git a/tests/test/tinline13.pp b/tests/test/tinline13.pp
+new file mode 100644
+index 00000000..0089cd8a
+--- /dev/null
++++ b/tests/test/tinline13.pp
+@@ -0,0 +1,44 @@
++{ %OPT=-O2 }
++{ the registers of variables/temps used in a loop were not synchronized around
++  the loop if the procedure contains labels }
++{$mode objfpc}
++{$goto on}
++
++function f(a0,a1,a2: double): double; inline;
++  var
++    i: longint;
++  begin
++    result:=a2;
++    for i:=1 to 2 do
++      a0:=result-a1;
++    result:=a1-a0;
++  end;
++
++
++procedure check(d: double);
++  begin
++    if d<>-3 then
++      halt(1);
++  end;
++
++
++function test(a0: double): double;
++  label
++    l1;
++  begin
++    result:=0;
++    check(f(4,2,7));
++    if a0=1 then
++      goto l1;
++    result:=result+1;
++   l1:
++  end;
++
++
++begin
++  if test(4)<>1 then
++    halt(2);
++  if test(1)<>0 then
++    halt(3);
++  writeln('ok');
++end.

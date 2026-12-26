@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Fri, 6 Nov 2026 22:33:30 +0100
+Subject: [PATCH] compiler: a record whose string is a function's result gets
+ no false hint that it is not initialized
+
+Backported from Free Pascal a8ab9c5227b7b792b037572b76d19cd2b4007ae2.
+
+The test is as upstream corrected it in e3149953ff4e08270b699c2b7f473a1cb06b611d.
+---
+ compiler/optdfa.pas | 12 +++++++++++
+ tests/tbs/tb0737.pp | 50 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 62 insertions(+)
+ create mode 100644 tests/tbs/tb0737.pp
+
+diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
+index 9dbf0666..303b697d 100644
+--- a/compiler/optdfa.pas
++++ b/compiler/optdfa.pas
+@@ -850,6 +850,18 @@       TSearchNodeInfo = record
+                     SymbolCandidateForWarningOrHint(tabstractnormalvarsym(tloadnode(hpt).symtableentry)) and
+                     PSearchNodeInfo(arg)^.nodetosearch.isequal(hpt) then
+                     begin
++                      { a var parameter which is only written, e.g. the destination of an assignment passed
++                        as hidden function result parameter, is not a use of the variable, but the other
++                        parameters might use it }
++                      if (tcallparanode(n).parasym.varspez=vs_var) and
++                        (nf_write in hpt.flags) and not(nf_modify in hpt.flags) then
++                        begin
++                          if foreachnodestatic(pm_postprocess,tcallparanode(n).right,@optdfa.SearchNode,arg) then
++                            result:=fen_norecurse_true
++                          else
++                            result:=fen_norecurse_false;
++                          exit;
++                        end;
+                       { issue only a hint for var, when encountering the node passed as out, we need only to stop searching }
+                       if tcallparanode(n).parasym.varspez=vs_var then
+                         UninitializedVariableMessage(hpt.fileinfo,false,
+diff --git a/tests/tbs/tb0737.pp b/tests/tbs/tb0737.pp
+new file mode 100644
+index 00000000..a5bf3a2b
+--- /dev/null
++++ b/tests/tbs/tb0737.pp
+@@ -0,0 +1,50 @@
++{ %OPT=-O3 -vh -Seh }
++{ the destination of an assignment passed as hidden var parameter (e.g. as function result
++  of a helper) is only written, so it is not a use of the variable: no hints about
++  uninitialized variables may be issued here }
++program tb0737;
++
++{$mode objfpc}{$h+}
++
++type
++  tbyteset = set of byte;
++
++const
++  cs : tbyteset = [1,50,220];
++
++var
++  gs : string = '12223445';
++  gset : tbyteset = [55];
++
++procedure p1;
++  var
++    s : string = 'abcdef';
++  begin
++    s:=string(pchar(@s[3]));
++    if s<>'cdef' then
++      halt(4);
++  end;
++
++procedure p2;
++  var
++    st : tbyteset = [1,2];
++  begin
++    st:=st+gset;
++    if not(55 in st) or not(2 in st) then
++      halt(5);
++  end;
++
++begin
++  gs:=string(pchar(@gs[3]));
++  if gs<>'223445' then
++    halt(1);
++  gs:=copy(gs,2);
++  if gs<>'23445' then
++    halt(2);
++  gset:=gset+cs;
++  if not(1 in gset) or not(55 in gset) then
++    halt(3);
++  p1;
++  p2;
++  writeln('ok');
++end.

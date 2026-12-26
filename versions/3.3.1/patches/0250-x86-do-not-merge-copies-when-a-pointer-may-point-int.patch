@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Fri, 23 Oct 2026 22:55:14 +0200
+Subject: [PATCH] x86: do not merge copies when a pointer may point into the
+ global destination
+
+Backported from Free Pascal 6992ac9079305657152e47c04854cf10d1a224c7.
+Adjusted to keep the check of thread variables of an earlier patch.
+
+* fix RefsMightOverlap
+---
+ compiler/x86/aoptx86.pas   | 28 ++++++++++++++++-------
+ tests/test/opt/trefovl1.pp | 47 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 67 insertions(+), 8 deletions(-)
+ create mode 100644 tests/test/opt/trefovl1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 5a8ad0a1..50bc8512 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -299,6 +299,8 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+       compiler cannot be sure (e.g. "(%reg1)" and "4(%reg2)" with a range of 4
+       might still overlap because %reg2 could be equal to %reg1-4 }
+     function RefsMightOverlap(const r1, r2: treference; const Range: asizeint): boolean;
++    { Same as above, but r1 accesses Size1 and r2 accesses Size2 bytes }
++    function RefsMightOverlap(const r1, r2: treference; const Size1, Size2: asizeint): boolean;
+ 
+     function MatchReference(const ref : treference;base,index : TRegister) : Boolean;
+ 
+@@ -543,6 +545,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+     function RefsMightOverlap(const r1, r2: treference; const Range: asizeint): boolean;
+       begin
++        Result := RefsMightOverlap(r1, r2, Range, Range);
++      end;
++
++
++    function RefsMightOverlap(const r1, r2: treference; const Size1, Size2: asizeint): boolean;
++      begin
+ {$ifdef x86_64}
+         { a thread variable at its offset from the start of the block can also
+           be reached through its address }
+@@ -550,18 +558,22 @@       TJumpTrackingItem = class(TLinkedListItem)
+            ((r1.refaddr=addr_dtpoff) or (r2.refaddr=addr_dtpoff)) then
+           exit(true);
+ {$endif x86_64}
+-        if (r1.symbol<>r2.symbol) then
+-          { If the index registers are different, there's a chance one could
+-            be set so it equals the other symbol }
+-          Exit((r1.index<>r2.index) or (r1.scalefactor<>r2.scalefactor));
+-
+-        if (r1.symbol=r2.symbol) and (r1.refaddr = r2.refaddr) and
++        if (r1.refaddr = r2.refaddr) and
+           (r1.relsymbol = r2.relsymbol) and
+           (r1.segment = r2.segment) and (r1.base = r2.base) and
+           (r1.index = r2.index) and (r1.scalefactor = r2.scalefactor) and
+           (r1.volatility + r2.volatility = []) then
+-          { In this case, it all depends on the offsets }
+-          Exit(abs(r1.offset - r2.offset) < Range);
++          begin
++            if (r1.symbol = r2.symbol) then
++              { In this case, it all depends on the offsets }
++              Exit((r1.offset < r2.offset + Size2) and (r2.offset < r1.offset + Size1));
++
++            { Different symbols with the same registers address different
++              objects. If only one reference has a symbol, the registers
++              of the other one could point to it }
++            if Assigned(r1.symbol) and Assigned(r2.symbol) then
++              Exit(False);
++          end;
+ 
+         { There's a chance things MIGHT overlap, so take no chances }
+         Result := True;
+diff --git a/tests/test/opt/trefovl1.pp b/tests/test/opt/trefovl1.pp
+new file mode 100644
+index 00000000..440dea41
+--- /dev/null
++++ b/tests/test/opt/trefovl1.pp
+@@ -0,0 +1,47 @@
++{ %OPT=-O2 }
++{ tests that pairs of memory moves are not merged by the x86 peephole optimizer
++  if a pointer source might overlap with a global destination }
++program trefovl1;
++
++type
++  PInt64Arr = ^TInt64Arr;
++  TInt64Arr = array[0..1] of int64;
++
++var
++  G: array[0..3] of int64;
++
++procedure CopyUp(src: PInt64Arr);
++  begin
++    G[1]:=src^[0];
++    G[2]:=src^[1];
++  end;
++
++procedure CopyDown(src: PInt64Arr);
++  begin
++    G[2]:=src^[1];
++    G[1]:=src^[0];
++  end;
++
++procedure Init;
++  begin
++    G[0]:=1;
++    G[1]:=2;
++    G[2]:=3;
++    G[3]:=4;
++  end;
++
++begin
++  Init;
++  { src^[1] is G[1], which is overwritten by the first assignment }
++  CopyUp(PInt64Arr(@G[0]));
++  if (G[0]<>1) or (G[1]<>1) or (G[2]<>1) or (G[3]<>4) then
++    halt(1);
++
++  Init;
++  { src^[0] is G[2], which is overwritten by the first assignment }
++  CopyDown(PInt64Arr(@G[2]));
++  if (G[0]<>1) or (G[1]<>4) or (G[2]<>4) or (G[3]<>4) then
++    halt(2);
++
++  writeln('ok');
++end.

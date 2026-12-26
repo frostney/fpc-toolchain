@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Wed, 18 Nov 2026 07:20:49 +1000
+Subject: [PATCH] x86: SETcc/TEST/Jcc -> SETcc/Jcc keeps the flags allocated at
+ every optimisation level
+
+Backported from Free Pascal b6652b81435098c933be84776c8002e5d04a6d7b.
+---
+ compiler/x86/aoptx86.pas      | 10 ++++--
+ tests/test/opt/tsetcccmov1.pp | 66 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test/opt/tsetcccmov1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index ac7d51c4..c18e18d5 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -14297,11 +14297,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           end;
+ 
+                       end;
+-
+-                    { Mark the FLAGS register as used across this whole block }
+-                    AllocRegBetween(NR_DEFAULTFLAGS, p, hp1, UsedRegs);
+                   end;
+ 
++                { Mark the FLAGS register as used across this whole block, at
++                  every optimisation level: once the TEST is gone, the jump or
++                  SETcc after it reads the flags set before the first SETcc,
++                  and a later pass must not take them as free in between
++                  (e.g. turn a "mov $0,%reg" there into "xor %reg,%reg") }
++                AllocRegBetween(NR_DEFAULTFLAGS, p, hp1, UsedRegs);
++
+                 UpdateUsedRegs(TmpUsedRegs, tai(hp1.next));
+ 
+                 JumpC := taicpu(hp2).condition;
+diff --git a/tests/test/opt/tsetcccmov1.pp b/tests/test/opt/tsetcccmov1.pp
+new file mode 100644
+index 00000000..40aec66e
+--- /dev/null
++++ b/tests/test/opt/tsetcccmov1.pp
+@@ -0,0 +1,66 @@
++{ %OPT=-O2 }
++{ "Result := x = c; if Result then x := 0": the jump that tests Result reads the
++  flags of the comparison once the TEST of Result is removed; when the branch
++  then becomes a CMOV of zero, the zero must not be made by an instruction that
++  changes those flags }
++program tsetcccmov1;
++
++{$mode objfpc}
++
++function EndScope(var aCount: longint): boolean;
++var
++  lOld, lNew: longint;
++begin
++  repeat
++    lOld := aCount;
++    lNew := lOld - 4;
++    Result := lNew = 1;
++    if Result then
++      lNew := 0;
++  until InterlockedCompareExchange(aCount, lNew, lOld) = lOld;
++end;
++
++function EndScopeInverted(var aCount: longint): boolean;
++var
++  lOld, lNew: longint;
++begin
++  repeat
++    lOld := aCount;
++    lNew := lOld - 4;
++    Result := lNew <> 1;
++    if not Result then
++      lNew := 0;
++  until InterlockedCompareExchange(aCount, lNew, lOld) = lOld;
++end;
++
++var
++  Count: longint;
++begin
++  { rows 1 and 2: no reset is due, so the count must keep its new value }
++  Count := 9;
++  if EndScope(Count) or (Count <> 5) then
++    begin
++      writeln('row 1: ', Count);
++      halt(1);
++    end;
++  Count := 9;
++  if not EndScopeInverted(Count) or (Count <> 5) then
++    begin
++      writeln('row 2: ', Count);
++      halt(2);
++    end;
++  { rows 3 and 4: the reset is due and still happens }
++  Count := 5;
++  if not EndScope(Count) or (Count <> 0) then
++    begin
++      writeln('row 3: ', Count);
++      halt(3);
++    end;
++  Count := 5;
++  if EndScopeInverted(Count) or (Count <> 0) then
++    begin
++      writeln('row 4: ', Count);
++      halt(4);
++    end;
++  writeln('ok');
++end.

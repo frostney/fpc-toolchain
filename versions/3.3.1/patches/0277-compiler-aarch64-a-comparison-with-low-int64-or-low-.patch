@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Thu, 3 Dec 2026 04:06:57 +1000
+Subject: [PATCH] compiler: aarch64: a comparison with low(int64) or
+ low(longint) is right
+
+Backported from Free Pascal 7b40edbeb13b26dff918897e916a55c8b34d5348.
+---
+ compiler/aarch64/cgcpu.pas    |  24 ++++---
+ compiler/aarch64/ncpuadd.pas  |  43 +++--------
+ tests/test/cg/tcmplowconst.pp | 131 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 154 insertions(+), 44 deletions(-)
+ create mode 100644 tests/test/cg/tcmplowconst.pp
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 8f79ec5f..ec61501f 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -477,6 +477,19 @@ implementation
+         so: tshifterop;
+         hadtmpreg: boolean;
+       begin
++        { for A_CMP with a negative constant, use A_CMN with -a when -a fits
++          imm12 (or imm12 lsl 12); any value in 1..$fff000 is strictly within
++          both 32- and 64-bit signed range, so A_CMN sets the exact same NZCV
++          flags as A_CMP with a }
++        if (op=A_CMP) and
++           (a<0) and
++           (a>=-(tcgint($fff) shl 12)) and
++           ((-a<=((1 shl 12)-1)) or
++            (((-a) and not(((tcgint(1) shl 12)-1) shl 12))=0)) then
++          begin
++            op:=A_CMN;
++            a:=-a;
++          end;
+         { imm12 }
+         if (a>=0) and
+            (a<=((1 shl 12)-1)) then
+@@ -1651,17 +1664,8 @@ implementation
+   {*************** compare instructions ****************}
+ 
+     procedure tcgaarch64.a_cmp_const_reg_label(list: TAsmList; size: tcgsize; cmp_op: topcmp; a: tcgint; reg: tregister; l: tasmlabel);
+-      var
+-        op: tasmop;
+       begin
+-        if a>=0 then
+-          op:=A_CMP
+-        else
+-          op:=A_CMN;
+-        { avoid range/overflow error in case a=low(tcgint) }
+-{$push}{$r-}{$q-}
+-        handle_reg_imm12_reg(list,op,size,reg,abs(a),NR_XZR,NR_NO,false,false);
+-{$pop}
++        handle_reg_imm12_reg(list,A_CMP,size,reg,a,NR_XZR,NR_NO,false,false);
+         a_jmp_cond(list,cmp_op,l);
+       end;
+ 
+diff --git a/compiler/aarch64/ncpuadd.pas b/compiler/aarch64/ncpuadd.pas
+index d1e3a983..331fe5f3 100644
+--- a/compiler/aarch64/ncpuadd.pas
++++ b/compiler/aarch64/ncpuadd.pas
+@@ -253,15 +253,7 @@        taarch64addnode = class(tcgaddnode)
+         force_reg_left_right(true,true);
+ 
+         if right.location.loc=LOC_CONSTANT then
+-          begin
+-            if right.location.value>=0 then
+-              Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,left.location.size,left.location.register,right.location.value,NR_XZR,NR_NO,false,false)
+-            else
+-              { avoid overflow if value=low(int64) }
+-{$push}{$r-}{$q-}
+-              Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMN,left.location.size,left.location.register,-right.location.value,NR_XZR,NR_NO,false,false)
+-{$pop}
+-          end
++          Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,left.location.size,left.location.register,right.location.value,NR_XZR,NR_NO,false,false)
+         else
+           current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(A_CMP,left.location.register,right.location.register));
+ 
+@@ -273,7 +265,6 @@        taarch64addnode = class(tcgaddnode)
+     procedure taarch64addnode.second_cmpsmallset;
+       var
+         tmpreg : tregister;
+-        op: tasmop;
+       begin
+         pass_left_right;
+ 
+@@ -281,27 +272,18 @@        taarch64addnode = class(tcgaddnode)
+ 
+         force_reg_left_right(true,true);
+ 
+-        if right.location.loc=LOC_CONSTANT then
+-          begin
+-            { when doing a cmp/cmn on 32 bit, we care whether the *lower 32 bit*
+-              is a positive/negative value -> sign extend }
+-            if not(right.location.size in [OS_64,OS_S64]) then
+-              right.location.value:=longint(right.location.value);
+-            if right.location.value>=0 then
+-              op:=A_CMP
+-            else
+-              op:=A_CMN;
+-          end
+-        else
+-          { for DFA }
+-          op:=A_NONE;
++        if (right.location.loc=LOC_CONSTANT) and
++           not(right.location.size in [OS_64,OS_S64]) then
++          { when doing a cmp/cmn on 32 bit, we care whether the *lower 32 bit*
++            is a positive/negative value -> sign extend }
++          right.location.value:=longint(right.location.value);
+ 
+         case nodetype of
+           equaln,
+           unequaln:
+             begin
+               if right.location.loc=LOC_CONSTANT then
+-                tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,op,def_cgsize(resultdef),left.location.register,abs(right.location.value),NR_XZR,NR_NO,false,false)
++                tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,def_cgsize(resultdef),left.location.register,right.location.value,NR_XZR,NR_NO,false,false)
+               else
+                 current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(A_CMP,left.location.register,right.location.register));
+               location.resflags:=getresflags(true);
+@@ -321,7 +303,7 @@        taarch64addnode = class(tcgaddnode)
+               if right.location.loc=LOC_CONSTANT then
+                 begin
+                   hlcg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_AND,resultdef,right.location.value,left.location.register,tmpreg);
+-                  tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,op,def_cgsize(resultdef),tmpreg,abs(right.location.value),NR_XZR,NR_NO,false,false)
++                  tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,def_cgsize(resultdef),tmpreg,right.location.value,NR_XZR,NR_NO,false,false)
+                 end
+               else
+                 begin
+@@ -446,14 +428,7 @@        taarch64addnode = class(tcgaddnode)
+                   not(is_signed(right.resultdef));
+ 
+         if right.location.loc = LOC_CONSTANT then
+-          begin
+-            if right.location.value>=0 then
+-              Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,left.location.size,left.location.register,right.location.value,NR_XZR,NR_NO,false,false)
+-            else
+-{$push}{$r-}{$q-}
+-              Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMN,left.location.size,left.location.register,-right.location.value,NR_XZR,NR_NO,false,false)
+-{$pop}
+-          end
++          Tcgaarch64(cg).handle_reg_imm12_reg(current_asmdata.CurrAsmList,A_CMP,left.location.size,left.location.register,right.location.value,NR_XZR,NR_NO,false,false)
+         else
+           current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(A_CMP,left.location.register,right.location.register));
+ 
+diff --git a/tests/test/cg/tcmplowconst.pp b/tests/test/cg/tcmplowconst.pp
+new file mode 100644
+index 00000000..a7d9ebb0
+--- /dev/null
++++ b/tests/test/cg/tcmplowconst.pp
+@@ -0,0 +1,131 @@
++{ comparisons with the lowest value of a 32-bit or 64-bit integer, negative
++  imm12/imm12-lsl-12 boundaries, small sets, and case statements whose labels
++  start at low(longint)/low(int64) }
++{$mode objfpc}
++type
++  TSmallSet32 = set of 0..31;
++
++var
++  Failed: longint = 0;
++
++function Arm32(v: longint): longint;
++begin
++  result:=-99;
++  case v of
++    low(longint)..-1: result:=-1;
++    0: result:=0;
++    1..high(longint): result:=1;
++  end;
++end;
++
++function Arm64(v: int64): longint;
++begin
++  result:=-99;
++  case v of
++    low(int64)..-1: result:=-1;
++    0: result:=0;
++    1..high(int64): result:=1;
++  end;
++end;
++
++function AboveLow32(v: longint): boolean;
++begin
++  result:=v>low(longint);
++end;
++
++function AtLow32(v: longint): boolean;
++begin
++  result:=v<=low(longint);
++end;
++
++function AboveLow64(v: int64): boolean;
++begin
++  result:=v>low(int64);
++end;
++
++function AtLow64(v: int64): boolean;
++begin
++  result:=v<=low(int64);
++end;
++
++function NegBounds32(v: longint): longint;
++begin
++  if v < -$1000000 then
++    result:=0
++  else if v < -$fff000 then
++    result:=1
++  else if v < -4097 then
++    result:=2
++  else if v < -4096 then
++    result:=3
++  else if v < -4095 then
++    result:=4
++  else
++    result:=5;
++end;
++
++function NegBounds64(v: int64): longint;
++begin
++  if v < -$1000000 then
++    result:=0
++  else if v < -$fff000 then
++    result:=1
++  else if v < -4097 then
++    result:=2
++  else if v < -4096 then
++    result:=3
++  else if v < -4095 then
++    result:=4
++  else
++    result:=5;
++end;
++
++function IsBit31Set(s: TSmallSet32): boolean;
++begin
++  result:=s=[31];
++end;
++
++function IsFullSet32(s: TSmallSet32): boolean;
++begin
++  result:=s=[0..31];
++end;
++
++procedure Check(row: longint; ok: boolean);
++begin
++  if not ok then
++    begin
++      writeln('row ', row, ' wrong');
++      inc(Failed);
++    end;
++end;
++
++const
++  vals32: array[0..6] of longint = (low(longint), low(longint)+1, -1, 0, 1, high(longint)-1, high(longint));
++  vals64: array[0..6] of int64 = (low(int64), low(int64)+1, -1, 0, 1, high(int64)-1, high(int64));
++  arms: array[0..6] of longint = (-1, -1, -1, 0, 1, 1, 1);
++  negvals: array[0..5] of longint = (-$1000001, -$1000000, -$fff000, -4097, -4096, -4095);
++var
++  i: longint;
++begin
++  for i:=low(vals32) to high(vals32) do
++    begin
++      Check(i, Arm32(vals32[i])=arms[i]);
++      Check(10+i, Arm64(vals64[i])=arms[i]);
++      Check(20+i, AboveLow32(vals32[i])=(i>0));
++      Check(30+i, AtLow32(vals32[i])=(i=0));
++      Check(40+i, AboveLow64(vals64[i])=(i>0));
++      Check(50+i, AtLow64(vals64[i])=(i=0));
++    end;
++  for i:=low(negvals) to high(negvals) do
++    begin
++      Check(60+i, NegBounds32(negvals[i])=i);
++      Check(70+i, NegBounds64(negvals[i])=i);
++    end;
++  Check(80, IsBit31Set([31]));
++  Check(81, not IsBit31Set([30]));
++  Check(82, IsFullSet32([0..31]));
++  Check(83, not IsFullSet32([0..30]));
++  if Failed<>0 then
++    halt(1);
++  writeln('ok');
++end.

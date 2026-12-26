@@ -1,0 +1,569 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Sun, 8 Nov 2026 23:08:51 +1000
+Subject: [PATCH] x86: narrow a zero-extended comparison only for an unsigned
+ reader
+
+Backported from Free Pascal ad23c1f3ddadfe9b82768d4f9f8fa5e5783c21ec.
+Adjusted: an earlier patch already checks how the flags are read. A comparison behind additions
+only keeps its smaller size where that is right, as upstream does since 7245a756.
+tests/test/opt/tmovzxcmp2.pp is ours.
+---
+ compiler/x86/aoptx86.pas     |  37 ++--
+ tests/test/opt/tmovzxcmp1.pp | 356 +++++++++++++++++++++++++++++++++++
+ tests/test/opt/tmovzxcmp2.pp |  84 +++++++++
+ 3 files changed, 466 insertions(+), 11 deletions(-)
+ create mode 100644 tests/test/opt/tmovzxcmp1.pp
+ create mode 100644 tests/test/opt/tmovzxcmp2.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 50bc8512..4d17efbd 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -12759,8 +12759,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+         { Data flow analysis }
+         TestValMin, TestValMax, TestValSignedMax: TCgInt;
+-        BitwiseOnly, OrXorUsed, HighBitsRead,
+-        ShiftDownOverflow, UpperSignedOverflow, UpperUnsignedOverflow, LowerSignedOverflow, LowerUnsignedOverflow: Boolean;
++        BitwiseOnly, OrXorUsed, LinearOnly, HighBitsRead,
++        ShiftDownOverflow, UpperSignedOverflow, UpperUnsignedOverflow, LowerUnsignedOverflow: Boolean;
+ 
+         function CheckOverflowConditions: Boolean;
+           begin
+@@ -12768,9 +12768,6 @@       TJumpTrackingItem = class(TLinkedListItem)
+             if (TestValSignedMax > SignedUpperLimit) then
+               UpperSignedOverflow := True;
+ 
+-            if (TestValSignedMax > SignedLowerLimit) or (TestValSignedMax < SignedLowerLimitBottom) then
+-              LowerSignedOverflow := True;
+-
+             if (TestValMin > LowerLimit) or (TestValMax > LowerLimit) then
+               LowerUnsignedOverflow := True;
+ 
+@@ -13401,9 +13398,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+         RegChanged := False;
+         BitwiseOnly := True;
+         OrXorUsed := False;
++        LinearOnly := True;
+         HighBitsRead := False;
+         UpperSignedOverflow := False;
+-        LowerSignedOverflow := False;
+         UpperUnsignedOverflow := False;
+         LowerUnsignedOverflow := False;
+ 
+@@ -13516,9 +13513,19 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           { Exceeded lower bound but not upper bound }
+                           Exit;
+                         end
+-                      else if not LowerSignedOverflow or not LowerUnsignedOverflow then
++                      else if not LowerUnsignedOverflow or
++                        { The value left the range of MinSize, but only through
++                          additions: a comparison was checked with
++                          CompareFitsMinSize above, and a mask that is not
++                          negative tests bits that MinSize has }
++                        (
++                          LinearOnly and
++                          (
++                            (taicpu(hp1).opcode = A_CMP) or
++                            (taicpu(hp1).oper[0]^.val >= 0)
++                          )
++                        ) then
+                         begin
+-                          { Size didn't exceed lower bound }
+                           TargetSize := MinSize;
+                         end
+                       else
+@@ -13621,6 +13628,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     ) then
+                     Break;
+ 
++                  if (taicpu(hp1).opcode <> A_ADD) and (taicpu(hp1).opcode <> A_SUB) then
++                    LinearOnly := False;
++
+                   { Only process OR and XOR if there are only bitwise operations,
+                     since otherwise they can too easily fool the data flow
+                     analysis (they can cause non-linear behaviour) }
+@@ -19449,15 +19459,17 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+     function TX86AsmOptimizer.PostPeepholeOptMovzx(var p : tai) : Boolean;
+ 
++      { The zero-extended register is never negative, so it can only equal or be
++        ordered against a constant that is not negative either }
+       function ConstInRange(const Val: TCGInt; const OpSize: TOpSize): Boolean;
+         begin
+           case OpSize of
+             S_B, S_BW, S_BL{$ifdef x86_64}, S_BQ{$endif x86_64}:
+-              Result := (Val <= $FF) and (Val >= -128);
++              Result := (Val <= $FF) and (Val >= 0);
+             S_W, S_WL{$ifdef x86_64}, S_WQ{$endif x86_64}:
+-              Result := (Val <= $FFFF) and (Val >= -32768);
++              Result := (Val <= $FFFF) and (Val >= 0);
+             S_L{$ifdef x86_64}, S_LQ{$endif x86_64}:
+-              Result := (Val <= $FFFFFFFF) and (Val >= -2147483648);
++              Result := (Val <= $FFFFFFFF) and (Val >= 0);
+             else
+               Result := True;
+           end;
+@@ -19500,6 +19512,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 )
+               ) and
+               (reg2opsize(taicpu(hp1).oper[1]^.reg) <= reg2opsize(taicpu(p).oper[1]^.reg)) and
++              { A comparison already smaller than the register extended from
++                would be widened }
++              (reg2opsize(taicpu(hp1).oper[1]^.reg) >= reg2opsize(taicpu(p).oper[0]^.reg)) and
+               SuperRegistersEqual(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[1]^.reg) and
+               (
+                 { Reordering alone is fine, but narrowing the comparison makes
+diff --git a/tests/test/opt/tmovzxcmp1.pp b/tests/test/opt/tmovzxcmp1.pp
+new file mode 100644
+index 00000000..5bd424a7
+--- /dev/null
++++ b/tests/test/opt/tmovzxcmp1.pp
+@@ -0,0 +1,356 @@
++{ %OPT=-O2 }
++{ tests that the x86 peephole optimizer does not narrow the comparison of a
++  zero-extended byte or word to the byte or word itself when the flags are
++  then read with a signed condition, or when the constant is negative: the
++  narrowed value is negative whenever its top bit is set }
++program tmovzxcmp1;
++
++{$mode objfpc}
++
++type
++  TQ = (q0, q1, q2);
++
++var
++  gDummy: longint;
++  gErrors: longint;
++
++function LookupByte(i: longint): byte;
++  begin
++    result:=byte(i);
++  end;
++
++function LookupWord(i: longint): word;
++  begin
++    result:=word(i);
++  end;
++
++{ in each test the early exit keeps the result live across the call; with the
++  register allocation of the compiler this was written against, the looked-up
++  value then stays in the register the call returned it in and is
++  zero-extended there right before the comparison, the shape the optimizations
++  narrow.  UnsignedAbove and Is200 are read with an unsigned and an equality
++  condition, which may still be narrowed }
++
++function UnsignedAbove(i: longint; p: plongint): longint;
++  var
++    raw: cardinal;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw>2 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function Is200(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw=200 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function ClampByte(i: longint; p: plongint): TQ;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=q0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw>ord(high(TQ)) then
++      result:=q2
++    else
++      result:=TQ(raw);
++  end;
++
++function ClampWord(i: longint; p: plongint): TQ;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=q0;
++        exit;
++      end;
++    raw:=LookupWord(p^ xor p^ xor i);
++    if raw>ord(high(TQ)) then
++      result:=q2
++    else
++      result:=TQ(raw);
++  end;
++
++function IsPositive(i: longint; p: plongint): TQ;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=q0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw>0 then
++      result:=q1
++    else
++      result:=TQ(raw);
++  end;
++
++function JumpAbove(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw>2 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function JumpMinusOne(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    if raw=-1 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function JumpMinusOneWord(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupWord(p^ xor p^ xor i);
++    if raw=-1 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function SetAbove(i: longint; p: plongint): boolean;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=false;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    result:=raw>2;
++  end;
++
++function SetMinusOne(i: longint; p: plongint): boolean;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=false;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    result:=raw=-1;
++  end;
++
++{ a byte compared out of a zero-extended word must not become a word
++  comparison }
++function LowByteIs2(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupWord(p^ xor p^ xor i);
++    if byte(raw)=2 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function LowByteBelow3(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupWord(p^ xor p^ xor i);
++    if byte(raw)<3 then
++      begin
++        result:=gDummy+7;
++        exit;
++      end;
++    result:=raw;
++  end;
++
++function CaseRange(i: longint; p: plongint): longint;
++  var
++    raw: longint;
++  begin
++    if not assigned(p) then
++      p:=@gDummy;
++    if i>=$110000 then
++      begin
++        result:=0;
++        exit;
++      end;
++    raw:=LookupByte(p^ xor p^ xor i);
++    case raw of
++      0:
++        result:=gDummy+3;
++      1..200:
++        result:=gDummy+5;
++    else
++      result:=gDummy+7;
++    end;
++  end;
++
++procedure Check(const name: string; arg, got, expected: longint);
++  begin
++    if got<>expected then
++      begin
++        writeln('error: ',name,'(',arg,') = ',got,', expected ',expected);
++        inc(gErrors);
++      end;
++  end;
++
++const
++  ByteArgs: array[0..6] of longint = (0, 2, 3, 127, 128, 200, 255);
++  WordArgs: array[0..5] of longint = (0, 2, 3, 32767, 32768, 65535);
++  LowByteArgs: array[0..5] of longint = (2, 3, 258, 515, 32770, 65535);
++
++var
++  k, v: longint;
++begin
++  gErrors:=0;
++  for k:=low(ByteArgs) to high(ByteArgs) do
++    begin
++      v:=ByteArgs[k];
++      if v>2 then
++        begin
++          Check('ClampByte',v,ord(ClampByte(v,nil)),2);
++          Check('JumpAbove',v,JumpAbove(v,nil),7);
++        end
++      else
++        begin
++          Check('ClampByte',v,ord(ClampByte(v,nil)),v);
++          Check('JumpAbove',v,JumpAbove(v,nil),v);
++        end;
++      Check('IsPositive',v,ord(IsPositive(v,nil)),ord(v>0));
++      Check('JumpMinusOne',v,JumpMinusOne(v,nil),v);
++      if v>2 then
++        Check('UnsignedAbove',v,UnsignedAbove(v,nil),7)
++      else
++        Check('UnsignedAbove',v,UnsignedAbove(v,nil),v);
++      if v=200 then
++        Check('Is200',v,Is200(v,nil),7)
++      else
++        Check('Is200',v,Is200(v,nil),v);
++      Check('SetAbove',v,ord(SetAbove(v,nil)),ord(v>2));
++      Check('SetMinusOne',v,ord(SetMinusOne(v,nil)),0);
++      if v=0 then
++        Check('CaseRange',v,CaseRange(v,nil),3)
++      else if v<=200 then
++        Check('CaseRange',v,CaseRange(v,nil),5)
++      else
++        Check('CaseRange',v,CaseRange(v,nil),7);
++    end;
++  for k:=low(WordArgs) to high(WordArgs) do
++    begin
++      v:=WordArgs[k];
++      if v>2 then
++        Check('ClampWord',v,ord(ClampWord(v,nil)),2)
++      else
++        Check('ClampWord',v,ord(ClampWord(v,nil)),v);
++      Check('JumpMinusOneWord',v,JumpMinusOneWord(v,nil),v);
++    end;
++  for k:=low(LowByteArgs) to high(LowByteArgs) do
++    begin
++      v:=LowByteArgs[k];
++      if byte(v)=2 then
++        Check('LowByteIs2',v,LowByteIs2(v,nil),7)
++      else
++        Check('LowByteIs2',v,LowByteIs2(v,nil),v);
++      if byte(v)<3 then
++        Check('LowByteBelow3',v,LowByteBelow3(v,nil),7)
++      else
++        Check('LowByteBelow3',v,LowByteBelow3(v,nil),v);
++    end;
++  if gErrors<>0 then
++    halt(1);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tmovzxcmp2.pp b/tests/test/opt/tmovzxcmp2.pp
+new file mode 100644
+index 00000000..360e88d5
+--- /dev/null
++++ b/tests/test/opt/tmovzxcmp2.pp
+@@ -0,0 +1,84 @@
++{ %OPT=-O2 }
++{ a byte or word from which more is subtracted than it holds is negative: a comparison of fewer bits than the
++  calculation has can then have another outcome }
++program tmovzxcmp2;
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++var
++  gErrors: longint;
++
++function MaskIs1(p: pbyte): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-100) and $30F)=1;
++  end;
++
++function MaskIs0(p: pbyte): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-100) and $300)=0;
++  end;
++
++function MaskBelow4(p: pbyte): boolean; noinline;
++  begin
++    result:=dword((longint(p^)-1) and $103)<4;
++  end;
++
++function WordMaskIs2(p: pword): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-30000) and $3000F)=2;
++  end;
++
++{ only additions: these stay right with fewer bits }
++function InRange(p: pbyte): boolean; noinline;
++  begin
++    result:=dword(longint(p^)-48)<=9;
++  end;
++
++function IsMinus3(p: pbyte): boolean; noinline;
++  begin
++    result:=longint(p^)-15=-3;
++  end;
++
++procedure Check(const n: string; v: longint; a, b: boolean);
++  begin
++    if a<>b then
++      begin
++        writeln(n,'(',v,'): got ',a,', expected ',b);
++        inc(gErrors);
++      end;
++  end;
++
++{ the same masks, applied to a value from memory in 32 bits }
++var
++  t: longint;
++
++function Masked(v, m: longint): longint; noinline;
++  begin
++    t:=v;
++    result:=volatile(t) and m;
++  end;
++
++var
++  i: longint;
++  b: byte;
++  w: word;
++begin
++  for i:=0 to 255 do
++    begin
++      b:=i;
++      Check('MaskIs1',i,MaskIs1(@b),Masked(i-100,$30F)=1);
++      Check('MaskIs0',i,MaskIs0(@b),Masked(i-100,$300)=0);
++      Check('MaskBelow4',i,MaskBelow4(@b),dword(Masked(i-1,$103))<4);
++      Check('InRange',i,InRange(@b),(i>=48) and (i<=57));
++      Check('IsMinus3',i,IsMinus3(@b),i=12);
++    end;
++  for i:=0 to 65535 do
++    begin
++      w:=i;
++      Check('WordMaskIs2',i,WordMaskIs2(@w),Masked(i-30000,$3000F)=2);
++    end;
++  if gErrors<>0 then
++    halt(1);
++  writeln('ok');
++end.

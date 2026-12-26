@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 26 Dec 2026 08:14:12 -0400
+Subject: [PATCH] compiler: the node for the end of a loop's iteration always
+ has optimizer information
+
+An access violation in the compiler with -Oodeadstore when a repeat loop turned out to be
+unreachable: the life information was not calculated for it, and the pass read it through nil.
+---
+ compiler/optutils.pas       | 14 ++++++++++++--
+ tests/test/opt/tdfaloop1.pp | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tdfaloop1.pp
+
+diff --git a/compiler/optutils.pas b/compiler/optutils.pas
+index 17684f5c..f3cdc5c3 100644
+--- a/compiler/optutils.pas
++++ b/compiler/optutils.pas
+@@ -231,6 +231,16 @@       TBreakContinueStackNode = record
+           are being processed (nil: an exception no on handler matches is
+           raised again) }
+         CurrentTryDefault: TNode;
++
++      { the dummy node for the end of a loop's iteration. It gets its optinfo here, because the
++        dfa does not reach the loop when the code before it never returns }
++      function NewLoopIteration : tnode;
++        begin
++          result:=cnothingnode.create;
++          result.allocoptinfo;
++          result.optinfo^.excsucc:=ExcSuccessor;
++        end;
++
+       { sets the successor nodes of a node tree block
+         returns the first node of the tree if it's a control flow node }
+       function DoSet(p : tnode;succ : tnode) : tnode;
+@@ -292,7 +302,7 @@       TBreakContinueStackNode = record
+                   dummy loop iteration node, it allows the dfa to inject needed life information into
+                   the loop }
+                 tfornode(p).loopiteration.free;
+-                tfornode(p).loopiteration:=cnothingnode.create;
++                tfornode(p).loopiteration:=NewLoopIteration;
+                 BreakContinueStack.Push(succ,tfornode(p).loopiteration);
+ 
+                 DoSet(tfornode(p).t2,tfornode(p).loopiteration);
+@@ -327,7 +337,7 @@       TBreakContinueStackNode = record
+                     { the condition of a repeat loop is evaluated after the body, this is represented
+                       by the dummy loop iteration node: it is the successor of the last node of the body
+                       and of continue statements, the repeat node itself represents the start of the body }
+-                    twhilerepeatnode(p).loopiteration:=cnothingnode.create;
++                    twhilerepeatnode(p).loopiteration:=NewLoopIteration;
+                     BreakContinueStack.Push(succ,twhilerepeatnode(p).loopiteration);
+                     DoSet(twhilerepeatnode(p).right,twhilerepeatnode(p).loopiteration);
+                   end;
+diff --git a/tests/test/opt/tdfaloop1.pp b/tests/test/opt/tdfaloop1.pp
+new file mode 100644
+index 00000000..fbb02fb4
+--- /dev/null
++++ b/tests/test/opt/tdfaloop1.pp
+@@ -0,0 +1,32 @@
++{ %OPT=-O3 -Oodeadstore }
++
++{ tests that the compiler handles a repeat loop that it finds to be unreachable
++  only after it has calculated the life information once }
++
++function unreachable(n: longint): longint;
++  var
++    i,k,s,x: longint;
++  begin
++    s:=0;
++    x:=0;
++    k:=5;
++    for i:=1 to n do
++      s:=s+i;
++    if k=5 then
++      begin
++        if s<>6 then
++          halt(1);
++        halt(0);
++      end;
++    repeat
++      dec(n);
++      x:=7;
++    until n<=0;
++    unreachable:=s+x;
++  end;
++
++
++begin
++  unreachable(3);
++  halt(2);
++end.

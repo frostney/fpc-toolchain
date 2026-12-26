@@ -12,6 +12,14 @@
   On x86_64 Linux and macOS a loop in a branch that ends in raise lost what its next pass needs (check 19), took the
   register of a variable that is used further down (check 20, without DFA), or gave a branch inside it that raises as well
   other values (checks 21 and 22; patch 0219, issue 127).
+  Upstream's fixes (issue 150): a lower value was stored through a pointer when it was not lower (check 23, patch
+  0252), a while loop that counts down ran on below 0 (check 24, patch 0239), a copy through a pointer read what the
+  copy before it had changed (check 25, patch 0250), "in" read half of a set in a record (check 26, patch 0248), Copy
+  called the function in its argument twice (check 27, patch 0261), a comparison of the low byte of a word compared the
+  word (check 28, patch 0254), and a call in a condition lost arguments to the calls that compute the later ones (check
+  29, patch 0247).
+  On ARM, Currency times 2 did not compile, and an integer added to a Currency was scaled twice (check 30, patches 0294
+  and 0295).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -65,6 +73,130 @@ begin
   Change;
   Check(AValue, 1, ACode);
   Target^ := 1;
+end;
+
+{$J-}
+const
+  FixedZero: LongWord = 0;
+{$J+}
+
+type
+  TSmallSet = set of 0..15;
+  TWithSet = record
+    Tag: Word;
+    Items: TSmallSet;
+  end;
+  TInt64Pair = array[0..1] of Int64;
+  PInt64Pair = ^TInt64Pair;
+
+var
+  Calls: LongInt;
+  Quads: array[0..3] of Int64;
+
+procedure KeepLower(AItem: PLongWord; AValue: LongWord); noinline;
+begin
+  if AItem^ > AValue then
+    AItem^ := AValue;
+end;
+
+function CountedPasses(ACount, ASkipAt: LongInt): LongInt; noinline;
+begin
+  Result := 0;
+  while ACount > 0 do
+    begin
+      Inc(Result);
+      if Result > 9 then
+        Break;
+      if ACount = ASkipAt then
+        Dec(ACount);
+      Dec(ACount);
+    end;
+end;
+
+procedure CopyQuads(ASource: PInt64Pair); noinline;
+begin
+  Quads[1] := ASource^[0];
+  Quads[2] := ASource^[1];
+end;
+
+function HasItem(ARecord: TWithSet; AItem: Byte): Boolean; noinline;
+begin
+  Result := AItem in ARecord.Items;
+end;
+
+function NextArray: TDyn; noinline;
+begin
+  Inc(Calls);
+  Result := nil;
+  SetLength(Result, 3);
+end;
+
+function WordOf(AValue: LongInt): Word; noinline;
+begin
+  Result := Word(AValue);
+end;
+
+function LowByteIs2(AValue: LongInt; AOther: PLongInt): LongInt; noinline;
+var
+  Raw: LongInt;
+begin
+  if not Assigned(AOther) then
+    AOther := @G;
+  if AValue >= $110000 then
+    Exit(0);
+  Raw := WordOf(AOther^ xor AOther^ xor AValue);
+  if Byte(Raw) = 2 then
+    Exit(AOther^ - AOther^ + 7);
+  Result := Raw;
+end;
+
+function Eleventh(A, B, C, D, E, F, H, I, J, K, L: Int64): Int64; noinline;
+begin
+  Result := A + J + K + L - 297;
+end;
+
+function LastDigits(A, B, C, D, E, F, H, I, J, K, L: Int64): LongInt; noinline;
+begin
+  Result := J * 100 + K * 10 + L;
+end;
+
+function CallInCondition(AValue: Int64; AOther: LongInt): LongInt; noinline;
+begin
+  Result := 0;
+  if (LastDigits(0, 0, 0, 0, 0, 0, 0, 0, Eleventh(AValue, 0, 0, 0, 0, 0, 0, 0, 99, 99, 99),
+    Eleventh(AValue + 1, 0, 0, 0, 0, 0, 0, 0, 99, 99, 99),
+    Eleventh(AValue + 2, 0, 0, 0, 0, 0, 0, 0, 99, 99, 99)) = 123) and (AOther = 0) then
+    Result := 7;
+end;
+
+function TwicePlus(AValue: Currency; AOther: LongInt): Currency; noinline;
+begin
+  Result := AValue * 2 + AOther;
+end;
+
+procedure UpstreamFixes;
+var
+  WithSet: TWithSet;
+begin
+  KeepLower(@FixedZero, 5);
+  Check(FixedZero, 0, 23);
+  Check(CountedPasses(3, 1), 3, 24);
+  Quads[0] := 1;
+  Quads[1] := 2;
+  Quads[2] := 3;
+  CopyQuads(@Quads[0]);
+  Check(Quads[2], 1, 25);
+  WithSet.Tag := 0;
+  WithSet.Items := [9];
+  Check(Ord(HasItem(WithSet, 9)), 1, 26);
+  Check(Ord(HasItem(WithSet, 8)), 0, 26);
+  Calls := 0;
+  Check(Length(Copy(NextArray, 0, 2)), 2, 27);
+  Check(Calls, 1, 27);
+  Check(LowByteIs2(258, nil), 7, 28);
+  Check(LowByteIs2(515, nil), 515, 28);
+  Check(CallInCondition(1, 0), 7, 29);
+  Check(Ord(TwicePlus(1.5, 2) = 5), 1, 30);
 end;
 
 procedure PointerElement(AItems: PLongInt); noinline;
@@ -420,5 +552,6 @@ begin
   InitializedAtEveryCall;
   CountDown;
   RaisedAfterLoop;
+  UpstreamFixes;
   WriteLn('optvalue ok');
 end.

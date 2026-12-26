@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Fri, 13 Nov 2026 12:56:11 +1000
+Subject: [PATCH] compiler: a freed symbol of an anonymous argument type no
+ longer stays its type's symbol
+
+Backported from Free Pascal 5bc70f151d92caa0dfcd0e75267c36c7ea902d0b.
+---
+ compiler/htypechk.pas        |  7 +++---
+ compiler/pgenutil.pas        | 24 ++++++++++++++++++++-
+ tests/test/timpfuncspez42.pp | 42 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 69 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/timpfuncspez42.pp
+
+diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
+index 1693cd65..2ca35cb6 100644
+--- a/compiler/htypechk.pas
++++ b/compiler/htypechk.pas
+@@ -2242,9 +2242,6 @@                     (hp.resultdef.typ=classrefdef) then
+       begin
+         FIgnoredCandidateProcs.free;
+         FIgnoredCandidateProcs := nil;
+-        { free any symbols for anonymous parameter types that we're used for
+-          specialization when no specialization was picked }
+-        TFPList.FreeAndNilObjects(FParaAnonSyms);
+         hp:=FCandidateProcs;
+         while assigned(hp) do
+          begin
+@@ -2267,6 +2264,10 @@                     (hp.resultdef.typ=classrefdef) then
+            dispose(hp);
+            hp:=hpnext;
+          end;
++        { free any symbols for anonymous parameter types that were used for
++          specialization when no specialization was picked; the discarded
++          specializations above still name them as their generic parameters }
++        free_unnamed_symbols(FParaAnonSyms);
+       end;
+ 
+ 
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index 4b3aaede..ee7515a2 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -60,6 +60,7 @@ interface
+     procedure generate_specialization_procs;
+     procedure generate_specializations_for_forwarddef(def:tdef);
+     procedure maybe_add_pending_specialization(def:tdef;unnamed_syms:tfplist);
++    procedure free_unnamed_symbols(var unnamed_syms:tfplist);
+     function determine_generic_def(const name:tidstring):tstoreddef;
+ 
+     function is_or_belongs_to_current_genericdef(def:tdef):boolean;
+@@ -721,6 +722,27 @@                                 if (formalobjdef.childof=class_tobject) and
+       end;
+ 
+ 
++    procedure free_unnamed_symbols(var unnamed_syms:tfplist);
++      var
++        i : integer;
++        sym : tsym;
++      begin
++        if not assigned(unnamed_syms) then
++          exit;
++        { creating such a symbol made it its definition's type symbol, which the
++          definition must not keep once the symbol is freed }
++        for i:=0 to unnamed_syms.count-1 do
++          begin
++            sym:=tsym(unnamed_syms[i]);
++            if (sym.typ=typesym) and
++               assigned(ttypesym(sym).typedef) and
++               (ttypesym(sym).typedef.typesym=sym) then
++              ttypesym(sym).typedef.typesym:=nil;
++          end;
++        TFPList.FreeAndNilObjects(unnamed_syms);
++      end;
++
++
+     function try_implicit_specialization(sym:tsym;para:tnode;pdoverloadlist:tfpobjectlist;var unnamed_syms:tfplist;var first_procsym:tsym;var hasoverload:boolean):boolean;
+ 
+       { hash key for generic parameter lookups }
+@@ -1361,7 +1383,7 @@                                 if (formalobjdef.childof=class_tobject) and
+                 else
+                   begin
+                     { the specialization was not chosen so clean up any unnamed syms }
+-                    TFPList.FreeAndNilObjects(pd_unnamed_syms);
++                    free_unnamed_symbols(pd_unnamed_syms);
+                   end;
+               end;
+           end;
+diff --git a/tests/test/timpfuncspez42.pp b/tests/test/timpfuncspez42.pp
+new file mode 100644
+index 00000000..454918fe
+--- /dev/null
++++ b/tests/test/timpfuncspez42.pp
+@@ -0,0 +1,42 @@
++program timpfuncspez42;
++
++{$mode delphi}
++{$modeswitch implicitfunctionspecialization}
++{$T+}
++
++{ With typed addresses @lInt has a pointer type shared by every such address.
++  The first call specializes P<T> for it, but takes the non-generic overload,
++  since the specialization does not accept the second argument: the symbol made
++  for the anonymous type is freed then and the shared type must not keep it for
++  the later calls. }
++
++type
++  TH = class
++    class function P(a: Pointer; const b: String): String; overload;
++    class function P<T>(a: T; b: LongInt): String; overload;
++  end;
++
++class function TH.P(a: Pointer; const b: String): String;
++begin
++  Result := 'plain';
++end;
++
++class function TH.P<T>(a: T; b: LongInt): String;
++begin
++  Result := 'generic';
++end;
++
++var
++  lInt: LongInt;
++  lWord: Word;
++begin
++  if TH.P(@lInt, 'x') <> 'plain' then
++    Halt(1);
++  if TH.P(@lWord, 'x') <> 'plain' then
++    Halt(2);
++  if TH.P(@lInt, 1) <> 'generic' then
++    Halt(3);
++  if TH.P(@lWord, 2) <> 'generic' then
++    Halt(4);
++  Writeln('ok');
++end.

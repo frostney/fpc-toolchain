@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 24 Dec 2026 09:08:16 +0100
+Subject: [PATCH] compiler: aarch64: a load or store that moves its address
+ register counts as writing it
+
+Backported from Free Pascal 9a007c128bef551509a1ed9180d309458a698d2b.
+---
+ compiler/aarch64/aoptcpub.pas | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/aarch64/aoptcpub.pas b/compiler/aarch64/aoptcpub.pas
+index a3e9c376..4bdf62e5 100644
+--- a/compiler/aarch64/aoptcpub.pas
++++ b/compiler/aarch64/aoptcpub.pas
+@@ -155,7 +155,7 @@   TAoptBaseCpu = class(TAoptBase)
+           top_ref:
+             begin
+               if (taicpu(p1).oper[i]^.ref^.addressmode<>am_offset) and
+-                 (reg=taicpu(p1).oper[i]^.ref^.base) then
++                 SuperRegistersEqual(reg,taicpu(p1).oper[i]^.ref^.base) then
+                 begin
+                   result:=true;
+                   exit

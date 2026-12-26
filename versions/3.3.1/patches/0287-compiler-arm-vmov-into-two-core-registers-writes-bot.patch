@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Sun, 13 Dec 2026 03:27:07 +1000
+Subject: [PATCH] compiler: arm: vmov into two core registers writes both
+
+Backported from Free Pascal 14eda5775abd20782fd9a1bbe0d4fb92004beaf1.
+---
+ compiler/arm/aasmcpu.pas     | 12 +++++++-
+ tests/test/opt/tvmovpair1.pp | 60 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 71 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tvmovpair1.pp
+
+diff --git a/compiler/arm/aasmcpu.pas b/compiler/arm/aasmcpu.pas
+index 332effd5..bb0f6629 100644
+--- a/compiler/arm/aasmcpu.pas
++++ b/compiler/arm/aasmcpu.pas
+@@ -880,7 +880,7 @@ implementation
+             A_SXTB16,A_UXTB16,
+             A_UXTB,A_UXTH,A_SXTB,A_SXTH,
+             A_NEG,
+-            A_VABS,A_VADD,A_VCVT,A_VDIV,A_VLDR,A_VMOV,A_VMUL,A_VNEG,A_VSQRT,A_VSUB,
++            A_VABS,A_VADD,A_VCVT,A_VDIV,A_VLDR,A_VMUL,A_VNEG,A_VSQRT,A_VSUB,
+             A_VEOR,
+             A_VMRS,A_VMSR,
+             A_MRS,A_MSR:
+@@ -888,6 +888,16 @@ implementation
+                 result:=operand_write
+               else
+                 result:=operand_read;
++            A_VMOV:
++              { "vmov rt,rt2,dm" and "vmov rt,rt2,sm,sm1" also write their
++                second operand }
++              if (opnr=0) or
++                 ((opnr=1) and (ops>=3) and
++                  (oper[0]^.typ=top_reg) and (getregtype(oper[0]^.reg)=R_INTREGISTER) and
++                  (oper[1]^.typ=top_reg) and (getregtype(oper[1]^.reg)=R_INTREGISTER)) then
++                result:=operand_write
++              else
++                result:=operand_read;
+             A_BKPT,A_B,A_BL,A_BLX,A_BX,
+             A_CMN,A_CMP,A_TEQ,A_TST,
+             A_CMF,A_CMFE,A_WFS,A_CNF,
+diff --git a/tests/test/opt/tvmovpair1.pp b/tests/test/opt/tvmovpair1.pp
+new file mode 100644
+index 00000000..b1212cf8
+--- /dev/null
++++ b/tests/test/opt/tvmovpair1.pp
+@@ -0,0 +1,60 @@
++{ %opt=-O3 }
++
++{ A routine keeps a procedural value in a register across two calls through
++  it, and passes a Double argument each time.  On 32-bit ARM with the soft-float
++  calling convention the Double goes in a pair of core registers, moved there
++  from a VFP register by "vmov rX, rY, dZ", which writes BOTH core registers.
++  The optimizer must not take either of them for the call target afterwards. }
++
++program tvmovpair1;
++
++{$mode objfpc}
++
++type
++  TValueFunc = function(aValue: Double; aCode: LongInt): LongInt;
++
++var
++  Calls: LongInt;
++
++function Scaled(aValue: Double; aCode: LongInt): LongInt;
++begin
++  Inc(Calls);
++  if aValue = 36526.5 then
++    Result := aCode * 2
++  else
++    Result := -1;
++end;
++
++function CallTwice(aFirst: LongInt; aFunc: TValueFunc; aValue: Double; aCode: LongInt): LongInt; noinline;
++begin
++  Result := aFunc(aValue, aCode + aFirst);
++  if Result >= 0 then
++    Result := Result + aFunc(aValue, aCode + 1);
++end;
++
++function CallTwiceRev(aFunc: TValueFunc; aFirst: LongInt; aValue: Double; aCode: LongInt): LongInt; noinline;
++begin
++  Result := aFunc(aValue, aCode + aFirst);
++  if Result >= 0 then
++    Result := Result + aFunc(aValue, aCode + 1);
++end;
++
++var
++  r: LongInt;
++begin
++  Calls := 0;
++  r := CallTwice(0, @Scaled, 36526.5, 21);
++  if (r <> 86) or (Calls <> 2) then
++    begin
++      writeln('CallTwice: got ', r, ' after ', Calls, ' calls, expected 86 after 2');
++      halt(1);
++    end;
++  Calls := 0;
++  r := CallTwiceRev(@Scaled, 0, 36526.5, 21);
++  if (r <> 86) or (Calls <> 2) then
++    begin
++      writeln('CallTwiceRev: got ', r, ' after ', Calls, ' calls, expected 86 after 2');
++      halt(2);
++    end;
++  writeln('ok');
++end.

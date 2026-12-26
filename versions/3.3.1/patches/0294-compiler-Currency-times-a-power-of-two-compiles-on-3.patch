@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 26 Dec 2026 09:06:23 -0400
+Subject: [PATCH] compiler: Currency times a power of two compiles on 32-bit
+ processors without an x87
+
+The product became a shift whose count had the type Currency, and the compiler stopped with
+"Incompatible types: got Currency expected LongInt", for c*2 as for c*1.0. It is a
+multiplication now, as the 64-bit targets already have it.
+---
+ compiler/nadd.pas        |  2 ++
+ tests/test/tcurrency5.pp | 34 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+ create mode 100644 tests/test/tcurrency5.pp
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index ff991031..31e24622 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -4757,6 +4757,8 @@          else if is_implicit_pointer_object_type(ld) or (ld.typ=classrefdef) the
+         { can we use a shift instead of a mul? }
+         if not (cs_check_overflow in current_settings.localswitches) and
+            (right.nodetype = ordconstn) and
++           { a shift count cannot have the type Currency }
++           not is_currency(resultdef) and
+            ispowerof2(tordconstnode(right).value,power) then
+           begin
+             tordconstnode(right).value := power;
+diff --git a/tests/test/tcurrency5.pp b/tests/test/tcurrency5.pp
+new file mode 100644
+index 00000000..866d3402
+--- /dev/null
++++ b/tests/test/tcurrency5.pp
+@@ -0,0 +1,34 @@
++program tcurrency5;
++
++{ A product of a Currency value and a power of two: where Currency is a 64-bit
++  integer on a 32-bit processor, the compiler made it a shift whose count had
++  the type Currency, and stopped with "Incompatible types" }
++
++{$mode objfpc}
++
++var
++  c: currency;
++  i: longint;
++
++procedure check(const what: string; got, want: currency);
++begin
++  if got<>want then
++    begin
++      writeln(what,': got ',got:0:4,', expected ',want:0:4);
++      halt(1);
++    end;
++end;
++
++begin
++  c:=-1.2345;
++  i:=8;
++  check('c*2',c*2,-2.469);
++  check('4*c',4*c,-4.938);
++  check('c*2.0',c*2.0,-2.469);
++  check('c*1.0',c*1.0,-1.2345);
++  check('c*1',c*1,-1.2345);
++  check('c*i',c*i,-9.876);
++  c:=c*1024;
++  check('c*1024',c,-1264.128);
++  writeln('ok');
++end.

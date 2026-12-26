@@ -1,0 +1,453 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Wed, 18 Nov 2026 23:33:15 +1000
+Subject: [PATCH] compiler: end the "while i>0 do ... dec(i)" rewrite's repeat
+ loop at i<=0, not i=0
+
+Backported from Free Pascal 3b247fbc97a2ec9afc683cb58b6f653d441533a8.
+---
+ compiler/nflw.pas            |  14 +-
+ tests/test/opt/twhiledec1.pp | 352 +++++++++++++++++++++++++++++++++++
+ tests/test/opt/uwhiledec1.pp |  38 ++++
+ 3 files changed, 400 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/twhiledec1.pp
+ create mode 100644 tests/test/opt/uwhiledec1.pp
+
+diff --git a/compiler/nflw.pas b/compiler/nflw.pas
+index 14bfe0db..889f8263 100644
+--- a/compiler/nflw.pas
++++ b/compiler/nflw.pas
+@@ -1371,13 +1371,19 @@ implementation
+         p: tnode;
+       begin
+         result:=nil;
+-        { convert while i>0 do ... dec(i); to if i>0 then repeat ... dec(i) until i=0; ? }
++        { convert while i>0 do ... dec(i); to if i>0 then repeat ... dec(i) until i<=0; ?
++          the latch is the negation of the loop's own test: i=0 would end the
++          loop as i>0 does only while i is never below 0 there, which neither the
++          body (it may change i otherwise) nor a jump into it guarantees }
+         if (cs_opt_level2 in current_settings.optimizerswitches) and
+           { while loop? }
+           (lnf_testatbegin in loopflags) and not(lnf_checknegate in loopflags) then
+           begin
+-            if ((left.nodetype=gtn) and (taddnode(left).left.nodetype=loadn) and is_constintnode(taddnode(left).right) and
+-              (tordconstnode(taddnode(left).right).value=0)) then
++            { the latch tests the condition again, so like the rotation below
++              this costs size }
++            if not(cs_opt_size in current_settings.optimizerswitches) and
++              (left.nodetype=gtn) and (taddnode(left).left.nodetype=loadn) and is_constintnode(taddnode(left).right) and
++              (tordconstnode(taddnode(left).right).value=0) then
+               begin
+                 p:=GetLastStatement(right);
+                 if assigned(p) and (p.nodetype=inlinen) and (tinlinenode(p).inlinenumber=in_dec_x) and
+@@ -1387,7 +1393,7 @@ implementation
+                     result:=cifnode.create_internal(left.getcopy,cwhilerepeatnode.create(left,right,false,true),nil);
+                     left:=nil;
+                     right:=nil;
+-                    twhilerepeatnode(tifnode(result).right).left.nodetype:=equaln;
++                    twhilerepeatnode(tifnode(result).right).left.nodetype:=lten;
+                   end;
+               end
+             else if not(cs_opt_size in current_settings.optimizerswitches) and
+diff --git a/tests/test/opt/twhiledec1.pp b/tests/test/opt/twhiledec1.pp
+new file mode 100644
+index 00000000..24615412
+--- /dev/null
++++ b/tests/test/opt/twhiledec1.pp
+@@ -0,0 +1,352 @@
++{ %OPT=-O2 }
++{ "while i>0 do ... dec(i);" run as "if i>0 then repeat ... dec(i) until ..."
++  must end where the while loop ends, whatever else changes i in the loop or
++  however the body is entered: i can step from 1 past 0, or enter below 1 }
++program twhiledec1;
++
++{$mode objfpc}{$H+}{$modeswitch typehelpers}{$goto on}
++
++uses
++  uwhiledec1;
++
++const
++  Limit = 20;
++
++type
++  TCountHelper = type helper for longint
++    procedure Zero;
++    procedure Remember;
++  end;
++
++var
++  gK: longint;
++  gFailed: longint;
++  gRemembered: plongint;
++
++procedure ZeroGlobal;
++begin
++  gK:=0;
++end;
++
++procedure TCountHelper.Zero;
++begin
++  Self:=0;
++end;
++
++procedure TCountHelper.Remember;
++begin
++  gRemembered:=@Self;
++end;
++
++procedure ZeroRemembered;
++begin
++  gRemembered^:=0;
++end;
++
++procedure ZeroVar(var v: longint);
++begin
++  v:=0;
++end;
++
++{ the visit count each loop gives: Limit+1 means the loop did not stop }
++
++function InnerDec(n, at: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        dec(k);
++      dec(k);
++    end;
++end;
++
++function InnerAssign(n, at: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        k:=0;
++      dec(k);
++    end;
++end;
++
++function DoubledDashes(s: ansistring): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=length(s);
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if (k>0) and (k<length(s)) and (s[k]='-') and (s[k+1]='-') then
++        begin
++          delete(s,k,1);
++          dec(k);
++        end;
++      dec(k);
++    end;
++end;
++
++function ByVarParameter(n, at: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        ZeroVar(k);
++      dec(k);
++    end;
++end;
++
++function ByPointer(n, at: longint): longint;
++var
++  k: longint;
++  pk: plongint;
++begin
++  result:=0;
++  k:=n;
++  pk:=@k;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        pk^:=0;
++      dec(k);
++    end;
++end;
++
++function ByNestedRoutine(n, at: longint): longint;
++var
++  k: longint;
++
++  procedure ZeroK;
++  begin
++    k:=0;
++  end;
++
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        ZeroK;
++      dec(k);
++    end;
++end;
++
++function GlobalByCall(n, at: longint): longint;
++begin
++  result:=0;
++  gK:=n;
++  while gK>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if gK=at then
++        ZeroGlobal;
++      dec(gK);
++    end;
++end;
++
++function ByAbsolute(n, at: longint): longint;
++var
++  k: longint;
++  alias: longint absolute k;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        alias:=0;
++      dec(k);
++    end;
++end;
++
++function VarCounterByCall(var k: longint; at: longint): longint;
++begin
++  result:=0;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        ZeroGlobal;
++      dec(k);
++    end;
++end;
++
++function ByHelperSelf(n, at: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        k.Zero;
++      dec(k);
++    end;
++end;
++
++{ entered by a goto with k below 1: the body runs once and the test ends it }
++function GotoIntoBody(n: longint): longint;
++label
++  inside;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  if k<0 then
++    goto inside;
++  while k>0 do
++    begin
++    inside:
++      inc(result);
++      if result>Limit then
++        break;
++      dec(k);
++    end;
++end;
++
++{ k's address escapes through a method's Self before the loop, and a call
++  in the loop writes through it }
++function EscapedSelf(n, at: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  k.Remember;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      if k=at then
++        ZeroRemembered;
++      dec(k);
++    end;
++end;
++
++{$if (defined(CPUI386) or defined(CPUX86_64)) and not defined(CPULLVM)}
++{$asmmode intel}
++{ entered by a jump in assembler with k below 1 }
++function AsmLabelIntoBody(n: longint): longint;
++label
++  inside;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  if k<0 then
++    asm
++      jmp inside
++    end;
++  while k>0 do
++    begin
++      asm
++      inside:
++      end;
++      inc(result);
++      if result>Limit then
++        break;
++      dec(k);
++    end;
++end;
++{$endif}
++
++function Plain(n: longint): longint;
++var
++  k: longint;
++begin
++  result:=0;
++  k:=n;
++  while k>0 do
++    begin
++      inc(result);
++      if result>Limit then
++        break;
++      dec(k);
++    end;
++end;
++
++procedure Check(row, got, want: longint);
++begin
++  if got<>want then
++    begin
++      writeln('row ',row,': ',got,' visits, want ',want);
++      if gFailed=0 then
++        gFailed:=row;
++    end;
++end;
++
++begin
++  gFailed:=0;
++  Check(1,InnerDec(3,1),3);
++  Check(2,InnerDec(4,2),3);
++  Check(3,InnerAssign(3,2),2);
++  Check(4,DoubledDashes('--x'),3);
++  Check(5,DoubledDashes('----'),3);
++  Check(6,DoubledDashes('a-b'),3);
++  Check(7,ByVarParameter(3,2),2);
++  Check(8,ByPointer(3,2),2);
++  Check(9,ByNestedRoutine(3,2),2);
++  Check(10,GlobalByCall(3,2),2);
++  Check(11,ByAbsolute(3,2),2);
++  gK:=3;
++  Check(12,VarCounterByCall(gK,2),2);
++  Check(13,Plain(5),5);
++  Check(14,Plain(0),0);
++  Check(15,ByHelperSelf(3,2),2);
++  Check(16,GotoIntoBody(-1),1);
++  Check(17,UnitGlobalByCall(3,2,Limit),2);
++  Check(18,EscapedSelf(3,2),2);
++{$if (defined(CPUI386) or defined(CPUX86_64)) and not defined(CPULLVM)}
++  { with LLVM each assembler block stands alone: no jump from one into another }
++  Check(19,AsmLabelIntoBody(-1),1);
++{$endif}
++  if gFailed<>0 then
++    halt(gFailed);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/uwhiledec1.pp b/tests/test/opt/uwhiledec1.pp
+new file mode 100644
+index 00000000..53071353
+--- /dev/null
++++ b/tests/test/opt/uwhiledec1.pp
+@@ -0,0 +1,38 @@
++{ %OPT=-O2 }
++{ %norun }
++{ for twhiledec1: a loop counting an interface variable of this unit, which a
++  routine of this unit writes }
++unit uwhiledec1;
++
++{$mode objfpc}
++
++interface
++
++var
++  gUK: longint;
++
++function UnitGlobalByCall(n, at, limit: longint): longint;
++
++implementation
++
++procedure ZeroUK;
++begin
++  gUK:=0;
++end;
++
++function UnitGlobalByCall(n, at, limit: longint): longint;
++begin
++  result:=0;
++  gUK:=n;
++  while gUK>0 do
++    begin
++      inc(result);
++      if result>limit then
++        break;
++      if gUK=at then
++        ZeroUK;
++      dec(gUK);
++    end;
++end;
++
++end.

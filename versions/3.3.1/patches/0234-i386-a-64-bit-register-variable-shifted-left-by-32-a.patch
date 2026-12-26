@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Mon, 19 Oct 2026 05:16:28 +1000
+Subject: [PATCH] i386: a 64-bit register variable shifted left by 32 and
+ assigned to itself became 0
+
+Backported from Free Pascal b01ed65ca610ca0cca817f5d22a88fe641bf2856.
+---
+ compiler/i386/n386mat.pas |  7 +++--
+ tests/tbs/tb0751.pp       | 57 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 62 insertions(+), 2 deletions(-)
+ create mode 100644 tests/tbs/tb0751.pp
+
+diff --git a/compiler/i386/n386mat.pas b/compiler/i386/n386mat.pas
+index a780607a..9579338b 100644
+--- a/compiler/i386/n386mat.pas
++++ b/compiler/i386/n386mat.pas
+@@ -128,9 +128,12 @@ implementation
+           begin
+             v:=Tordconstnode(right).value and 63;
+ 
+-            { load left operator in a register }
++            { load left operator in a register; a register variable too when
++              the result is not its register pair as it stands: by 32, the
++              result would have its low register as the high one, which an
++              assignment back to the variable overwrites before reading it }
+             if not(left.location.loc in [LOC_REGISTER,LOC_CREGISTER]) or
+-              ((left.location.loc=LOC_CREGISTER) and ((v.svalue and 31)<>0)) then
++              ((left.location.loc=LOC_CREGISTER) and (v<>0)) then
+               hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,resultdef,false);
+             hreg64hi:=left.location.register64.reghi;
+             hreg64lo:=left.location.register64.reglo;
+diff --git a/tests/tbs/tb0751.pp b/tests/tbs/tb0751.pp
+new file mode 100644
+index 00000000..08e28128
+--- /dev/null
++++ b/tests/tbs/tb0751.pp
+@@ -0,0 +1,57 @@
++{ %opt=-O2 }
++
++{ a 64-bit variable kept in registers, shifted by 32 and assigned to itself
++  where its registers cannot follow the result: on a path that joins another }
++program tb0751;
++
++function shl32(a: qword; c: boolean): qword;
++var
++  x: qword;
++begin
++  x:=a;
++  if c then
++    x:=x shl 32;
++  shl32:=x;
++end;
++
++function shl32i(a: int64; c: boolean): int64;
++var
++  x: int64;
++begin
++  x:=a;
++  if c then
++    x:=x shl 32;
++  shl32i:=x;
++end;
++
++function shr32(a: qword; c: boolean): qword;
++var
++  x: qword;
++begin
++  x:=a;
++  if c then
++    x:=x shr 32;
++  shr32:=x;
++end;
++
++function shl33(a: qword; c: boolean): qword;
++var
++  x: qword;
++begin
++  x:=a;
++  if c then
++    x:=x shl 33;
++  shl33:=x;
++end;
++
++begin
++  if shl32($12345678,true)<>qword($1234567800000000) then
++    halt(1);
++  if shl32i($12345678,true)<>int64($1234567800000000) then
++    halt(2);
++  if shr32(qword($1234567800000000),true)<>$12345678 then
++    halt(3);
++  if shl33($12345678,true)<>qword($2468ACF000000000) then
++    halt(4);
++  writeln('ok');
++end.
