@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 08:43:35 -0400
+Subject: [PATCH] x86: peephole: do not merge shifts and extensions that a
+ later use needs
+
+- ShlAddLeaSubIncDec2Lea turned "shl $1,%reg; add %reg,%reg" and a LEA whose base
+  is the shifted register into a LEA that adds the value from before the shift, and
+  did not scale a constant that was added between the shift and a scaled LEA
+- HandleSHRMerge merged a shr behind a conditional jump, so it always ran
+- MovxOp2Op 1 and 2 removed the extension of a register that the operation behind it
+  read twice
+---
+ compiler/x86/aoptx86.pas      | 41 ++++++++++++++----
+ tests/test/opt/tpeepext2.pp   | 23 ++++++++++
+ tests/test/opt/tpeepshift1.pp | 79 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 136 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test/opt/tpeepext2.pp
+ create mode 100644 tests/test/opt/tpeepshift1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 739d3c62..cf8c9837 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -8546,17 +8546,27 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 if taicpu(hp1).opcode=A_LEA then
+                   begin
+                     if (TmpRef.base = NR_NO) and
++                       { The base must not read the shifted value, which only
++                         the index can express }
++                       (taicpu(hp1).oper[0]^.ref^.base <> taicpu(p).oper[1]^.reg) and
+                        (taicpu(hp1).oper[0]^.ref^.symbol=nil) and
+                        (taicpu(hp1).oper[0]^.ref^.relsymbol=nil) and
+                        { Segment register isn't a concern here }
+                        ((taicpu(hp1).oper[0]^.ref^.scalefactor=0) or
+-                       (taicpu(hp1).oper[0]^.ref^.scalefactor*tmpref.scalefactor<=8)) then
++                       (taicpu(hp1).oper[0]^.ref^.scalefactor*tmpref.scalefactor<=8)) and
++                       { Make sure the offset doesn't go out of range (use 64-bit arithmetic) }
++                       (Abs(Int64(tmpref.offset)*max(taicpu(hp1).oper[0]^.ref^.scalefactor,1)+
++                         taicpu(hp1).oper[0]^.ref^.offset)<=$7FFFFFFF) then
+                       begin
+                         TmpBool1 := True;
+                         TmpBool2 := True;
+-                        inc(TmpRef.offset, taicpu(hp1).oper[0]^.ref^.offset);
+                         if taicpu(hp1).oper[0]^.ref^.scalefactor<>0 then
+-                          tmpref.scalefactor:=tmpref.scalefactor*taicpu(hp1).oper[0]^.ref^.scalefactor;
++                          begin
++                            tmpref.scalefactor:=tmpref.scalefactor*taicpu(hp1).oper[0]^.ref^.scalefactor;
++                            { What was added before the LEA is scaled as well }
++                            tmpref.offset:=tmpref.offset*taicpu(hp1).oper[0]^.ref^.scalefactor;
++                          end;
++                        inc(TmpRef.offset, taicpu(hp1).oper[0]^.ref^.offset);
+                         TmpRef.base := taicpu(hp1).oper[0]^.ref^.base;
+                         RemoveInstruction(hp1);
+                       end
+@@ -8578,7 +8588,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 else
+                   if (taicpu(hp1).oper[0]^.typ = Top_Reg) and
+                      (((taicpu(hp1).opcode = A_ADD) and
+-                       (TmpRef.base = NR_NO)) or
++                       (TmpRef.base = NR_NO) and
++                       { Adding the register to itself doubles the shifted value }
++                       (taicpu(hp1).oper[0]^.reg <> taicpu(p).oper[1]^.reg)) or
+                       (taicpu(hp1).opcode = A_INC) or
+                       (taicpu(hp1).opcode = A_DEC)) then
+                     begin
+@@ -8950,8 +8962,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+               end;
+ 
+             A_Jcc:
+-              { Skip over conditional jumps and relevant comparisons }
+-              Continue;
++              { Skip over conditional jumps. A shift that follows one only runs
++                if the jump isn't taken, so it must not be merged }
++              begin
++                DoNotMerge := True;
++                Continue;
++              end;
+ 
+             A_MOVZX:
+               if MatchOpType(taicpu(hp1), top_reg, top_reg) and
+@@ -16239,7 +16255,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                 (taicpu(hp1).opsize=S_L))
+ {$endif x86_64}
+               ) and
+-              SuperRegistersEqual(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[0]^.reg) then
++              SuperRegistersEqual(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[0]^.reg) and
++              { "op %reg2,%reg2" would still read %reg2 }
++              not SuperRegistersEqual(taicpu(p).oper[1]^.reg,taicpu(hp1).oper[1]^.reg) then
+               begin
+                 { change
+                   movx   %reg1,%reg2
+@@ -16405,6 +16423,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+                         (taicpu(p).oper[0]^.typ = top_ref) and
+                         (taicpu(hp1).oper[0]^.typ = top_ref)
+                       ) and
++                      { The first operand would still read %reg2, which is only
++                        right if that is %reg1 }
++                      (
++                        not RegInOp(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[0]^) or
++                        (
++                          (taicpu(p).oper[0]^.typ = top_reg) and
++                          SuperRegistersEqual(taicpu(p).oper[0]^.reg, taicpu(p).oper[1]^.reg)
++                        )
++                      ) and
+                       not RegUsed
+                     ) or
+                     (
+diff --git a/tests/test/opt/tpeepext2.pp b/tests/test/opt/tpeepext2.pp
+new file mode 100644
+index 00000000..65ddb66f
+--- /dev/null
++++ b/tests/test/opt/tpeepext2.pp
+@@ -0,0 +1,23 @@
++{ %OPT=-O2 }
++{ The x86 peephole optimizer removed a sign extension although the operation behind it used
++  the extended register twice }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++function XorItself(X: Int64): Int64; noinline;
++var
++  V: LongInt;
++begin
++  V := LongInt(X);
++  V := LongInt(V * 1);
++  V := LongInt(V xor V);
++  Result := Int64(V) + X;
++end;
++
++begin
++  if XorItself(7) <> 7 then
++    Halt(1);
++  if XorItself(-123456) <> -123456 then
++    Halt(2);
++end.
+diff --git a/tests/test/opt/tpeepshift1.pp b/tests/test/opt/tpeepshift1.pp
+new file mode 100644
+index 00000000..d9b774f7
+--- /dev/null
++++ b/tests/test/opt/tpeepshift1.pp
+@@ -0,0 +1,79 @@
++{ %OPT=-O3 }
++{ The x86 peephole optimizer merged a shift with an addition or a LEA that used the shifted
++  value twice, with a shift that only runs if a jump in between isn't taken, and with a scaled
++  LEA without scaling what was added in between }
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++function Pass(X: LongInt): LongInt; noinline;
++begin
++  Result := X;
++end;
++
++function Quadruple(X: LongInt): LongInt; noinline;
++var
++  V: LongInt;
++begin
++  V := Pass(X);
++  V := V shl 1;
++  V := V + V;
++  if Pass(V) = 1 then
++    V := Pass(V);
++  Result := V;
++end;
++
++function TimesSix(X: LongInt): LongInt; noinline;
++var
++  V: LongInt;
++begin
++  V := X;
++  if Pass(X) = 0 then
++    V := 1;
++  V := V * 2;
++  V := V * 3;
++  if Pass(V) = 1 then
++    V := Pass(V);
++  Result := V;
++end;
++
++function ScaledAdd(X: LongInt): LongInt; noinline;
++var
++  V: LongInt;
++begin
++  V := Pass(X);
++  V := V shl 1;
++  V := V + 5;
++  V := V * 4 + 3;
++  if Pass(V) = 1 then
++    V := Pass(V);
++  Result := V;
++end;
++
++function ShiftIf(X, Y, Z: LongInt): LongInt; noinline;
++var
++  V, W: LongInt;
++begin
++  V := Pass(X);
++  W := Pass(Y);
++  Z := Pass(Z);
++  V := V shr 1;
++  if W > Z then
++    V := V shr 3;
++  if Pass(V) = 1 then
++    V := Pass(W + Z);
++  Result := V;
++end;
++
++begin
++  if Quadruple(10) <> 40 then
++    Halt(1);
++  if TimesSix(10) <> 60 then
++    Halt(2);
++  if ShiftIf(1600, 1, 5) <> 800 then
++    Halt(3);
++  if ShiftIf(1600, 5, 1) <> 100 then
++    Halt(4);
++  if ScaledAdd(10) <> 103 then
++    Halt(5);
++end.

@@ -9,8 +9,10 @@
   overflow check (check 26, patch 0196, issue 107). AArch64 compared "A and constant" with 0 as if the 0 were always
   on the right and the result never negative (checks 27 and 28, patch 0197, issue 108), and did "not" of a ShortInt as
   for a byte (check 6, patch 0198, issue 109). Known values that do not fit, and a known divisor of 0, stopped the
-  compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). Prints "peephole
-  ok". }
+  compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). A shift was merged
+  with an addition that uses the shifted value twice, with a shift that only runs under a condition and with a scaled
+  address that did not scale a constant added in between, and a sign extension went although the operation behind it
+  uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). Prints "peephole ok". }
 {$mode objfpc}{$R-}{$Q-}
 program peephole;
 
@@ -331,6 +333,77 @@ begin
 end;
 {$pop}
 
+function Pass(X: LongInt): LongInt; noinline;
+begin
+  Result := X;
+end;
+
+function Quadruple(X: LongInt): LongInt; noinline;
+var
+  V: LongInt;
+begin
+  V := Pass(X);
+  V := V shl 1;
+  V := V + V;
+  if Pass(V) = 1 then
+    V := Pass(V);
+  Result := V;
+end;
+
+function TimesSix(X: LongInt): LongInt; noinline;
+var
+  V: LongInt;
+begin
+  V := X;
+  if Pass(X) = 0 then
+    V := 1;
+  V := V * 2;
+  V := V * 3;
+  if Pass(V) = 1 then
+    V := Pass(V);
+  Result := V;
+end;
+
+function ScaledAdd(X: LongInt): LongInt; noinline;
+var
+  V: LongInt;
+begin
+  V := Pass(X);
+  V := V shl 1;
+  V := V + 5;
+  V := V * 4 + 3;
+  if Pass(V) = 1 then
+    V := Pass(V);
+  Result := V;
+end;
+
+function ShiftIf(X, Y, Z: LongInt): LongInt; noinline;
+var
+  V, W: LongInt;
+begin
+  V := Pass(X);
+  W := Pass(Y);
+  Z := Pass(Z);
+  V := V shr 1;
+  if W > Z then
+    V := V shr 3;
+  if Pass(V) = 1 then
+    V := Pass(W + Z);
+  Result := V;
+end;
+
+{$push}{$optimization nolevel3}
+function XorItself(X: Int64): Int64; noinline;
+var
+  V: LongInt;
+begin
+  V := LongInt(X);
+  V := LongInt(V * 1);
+  V := LongInt(V xor V);
+  Result := Int64(V) + X;
+end;
+{$pop}
+
 var
   B: Byte;
   L: LongWord;
@@ -413,6 +486,12 @@ begin
   Check(Longs[1], 22, 37);
   Check(Longs[2], 11, 38);
   Check(NotDivided(False, 5), 7, 39);
+  Check(Quadruple(10), 40, 40);
+  Check(TimesSix(10), 60, 41);
+  Check(ShiftIf(1600, 1, 5), 800, 42);
+  Check(ShiftIf(1600, 5, 1), 100, 43);
+  Check(XorItself(7), 7, 44);
+  Check(ScaledAdd(10), 103, 45);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');
