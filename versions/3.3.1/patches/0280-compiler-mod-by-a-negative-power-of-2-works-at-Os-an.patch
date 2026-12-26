@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sat, 28 Nov 2026 20:25:49 +0100
+Subject: [PATCH] compiler: mod by a negative power of 2 works at -Os, and
+ 32-bit divisions by a constant on 64-bit processors
+
+Backported from Free Pascal 57b079950a93e2d089408bf9132eb81c654b7060.
+---
+ compiler/aarch64/ncpumat.pas | 31 ++++++------
+ compiler/cgobj.pas           | 27 ++++++-----
+ tests/test/cg/tmoddiv7.pp    | 93 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 123 insertions(+), 28 deletions(-)
+ create mode 100644 tests/test/cg/tmoddiv7.pp
+
+diff --git a/compiler/aarch64/ncpumat.pas b/compiler/aarch64/ncpumat.pas
+index 357ab835..ac6db87c 100644
+--- a/compiler/aarch64/ncpumat.pas
++++ b/compiler/aarch64/ncpumat.pas
+@@ -211,22 +211,12 @@ implementation
+               isabspowerof2(tordconstnode(right).value,power)) then
+               begin
+ 
+-                { Store divisor for later (and executed at the same time as the multiplication) }
+-                if (nodetype=modn) then
++                if (nodetype=modn) and
++                  ((tordconstnode(right).value = 1) or (tordconstnode(right).value = int64(-1))) then
+                   begin
+-                    if (tordconstnode(right).value = 1) or (tordconstnode(right).value = int64(-1)) then
+-                      begin
+-                        { Just evaluates to zero }
+-                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_const(A_MOVZ,resultreg, 0));
+-                        Exit;
+-                      end
+-                    { "not cs_opt_size" saves from checking the value of the divisor again
+-                      (if cs_opt_size is not set, then the divisor is a power of 2) }
+-                    else if not (cs_opt_size in current_settings.optimizerswitches) then
+-                      begin
+-                        divider:=cg.getintregister(current_asmdata.CurrAsmList,opsize);
+-                        cg.a_load_const_reg(current_asmdata.CurrAsmList,opsize,tordconstnode(right).value.svalue,divider);
+-                      end
++                    { Just evaluates to zero }
++                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_const(A_MOVZ,resultreg, 0));
++                    Exit;
+                   end;
+ 
+                 genOrdConstNodeDiv;
+@@ -235,12 +225,19 @@ implementation
+                   from the numerator }
+                 if (nodetype=modn) then
+                   begin
+-                    if ispowerof2(tordconstnode(right).value,power) then
++                    { genOrdConstNodeDiv does not load the divider into a register
++                      if its absolute value is a power of 2 }
++                    if isabspowerof2(tordconstnode(right).value,power) then
+                       begin
++                        shifterop_reset(shifterop);
+                         shifterop.shiftmode := SM_LSL;
+                         shifterop.shiftimm := power;
+ 
+-                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg_shifterop(A_SUB,resultreg,numerator,resultreg,shifterop));
++                        { x mod -2^n = x - (x div -2^n)*(-2^n) = x + (x div -2^n) shl n }
++                        if tordconstnode(right).value < 0 then
++                          current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg_shifterop(A_ADD,resultreg,numerator,resultreg,shifterop))
++                        else
++                          current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg_shifterop(A_SUB,resultreg,numerator,resultreg,shifterop));
+                       end
+                     else
+                       current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg_reg(A_MSUB,resultreg,
+diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
+index 3f792a5c..32b14ed8 100644
+--- a/compiler/cgobj.pas
++++ b/compiler/cgobj.pas
+@@ -3067,7 +3067,12 @@ implementation
+         u_magic: aWord;
+         u_shift: byte;
+         u_add: boolean;
++        opsize: tcgsize;
+       begin
++        { do the arithmetic in the size of the division: on a 64 bit target, the
++          upper half of a register holding a 32 bit value is not guaranteed to be
++          a sign or zero extension, and the sign bit of a 32 bit value is bit 31 }
++        opsize:=tcgsize2unsigned[size];
+         divreg:=getintregister(list,OS_INT);
+         if (size in [OS_S32,OS_S64]) then
+           begin
+@@ -3078,17 +3083,17 @@ implementation
+             a_mul_reg_reg_pair(list,size,src,divreg,NR_NO,dst);
+             { add/subtract numerator }
+             if (a>0) and (magic<0) then
+-              a_op_reg_reg_reg(list,OP_ADD,OS_INT,src,dst,dst)
++              a_op_reg_reg_reg(list,OP_ADD,opsize,src,dst,dst)
+             else if (a<0) and (magic>0) then
+-              a_op_reg_reg_reg(list,OP_SUB,OS_INT,src,dst,dst);
++              a_op_reg_reg_reg(list,OP_SUB,opsize,src,dst,dst);
+             { shift shift places to the right (arithmetic) }
+-            a_op_const_reg_reg(list,OP_SAR,OS_INT,u_shift,dst,dst);
++            a_op_const_reg_reg(list,OP_SAR,opsize,u_shift,dst,dst);
+             { extract and add sign bit }
+             if (a>=0) then
+-              a_op_const_reg_reg(list,OP_SHR,OS_INT,tcgsize2size[size]*8-1,src,divreg)
++              a_op_const_reg_reg(list,OP_SHR,opsize,tcgsize2size[size]*8-1,src,divreg)
+             else
+-              a_op_const_reg_reg(list,OP_SHR,OS_INT,tcgsize2size[size]*8-1,dst,divreg);
+-            a_op_reg_reg_reg(list,OP_ADD,OS_INT,dst,divreg,dst);
++              a_op_const_reg_reg(list,OP_SHR,opsize,tcgsize2size[size]*8-1,dst,divreg);
++            a_op_reg_reg_reg(list,OP_ADD,opsize,dst,divreg,dst);
+           end
+         else if (size in [OS_32,OS_64]) then
+           begin
+@@ -3100,16 +3105,16 @@ implementation
+             if (u_add) then
+               begin
+                 { Calculate "(numerator+result) shr u_shift", avoiding possible overflow }
+-                a_op_reg_reg_reg(list,OP_SUB,OS_INT,dst,src,divreg);
++                a_op_reg_reg_reg(list,OP_SUB,opsize,dst,src,divreg);
+                 { divreg=(numerator-result) }
+-                a_op_const_reg_reg(list,OP_SHR,OS_INT,1,divreg,divreg);
++                a_op_const_reg_reg(list,OP_SHR,opsize,1,divreg,divreg);
+                 { divreg=(numerator-result)/2 }
+-                a_op_reg_reg_reg(list,OP_ADD,OS_INT,divreg,dst,divreg);
++                a_op_reg_reg_reg(list,OP_ADD,opsize,divreg,dst,divreg);
+                 { divreg=(numerator+result)/2, already shifted by 1, so decrease u_shift. }
+-                a_op_const_reg_reg(list,OP_SHR,OS_INT,u_shift-1,divreg,dst);
++                a_op_const_reg_reg(list,OP_SHR,opsize,u_shift-1,divreg,dst);
+               end
+             else
+-              a_op_const_reg_reg(list,OP_SHR,OS_INT,u_shift,dst,dst);
++              a_op_const_reg_reg(list,OP_SHR,opsize,u_shift,dst,dst);
+           end
+         else
+           InternalError(2014060601);
+diff --git a/tests/test/cg/tmoddiv7.pp b/tests/test/cg/tmoddiv7.pp
+new file mode 100644
+index 00000000..159adae1
+--- /dev/null
++++ b/tests/test/cg/tmoddiv7.pp
+@@ -0,0 +1,93 @@
++{ %OPT=-Os }
++
++{ mod and div by a constant whose absolute value is a power of 2, in
++  particular a negative one, when optimising for size }
++
++program tmoddiv7;
++
++{$mode objfpc}
++{$q-}
++{$r-}
++
++{ the divisor is a variable here, so these use the division instruction }
++function Quotient(AValue, ADivisor: Int64): Int64;
++begin
++  Result := AValue div ADivisor;
++end;
++
++function Remainder(AValue, ADivisor: Int64): Int64;
++begin
++  Result := AValue mod ADivisor;
++end;
++
++procedure Check(AActual, AValue, AExpected: Int64);
++begin
++  if AActual <> AExpected then
++    begin
++      writeln('value ', AValue, ': got ', AActual, ', expected ', AExpected);
++      Halt(1);
++    end;
++end;
++
++generic procedure CheckLongIntDivisor<const CDivisor: LongInt>(AValue: LongInt);
++var
++  LQuotient: LongInt;
++  LRemainder: LongInt;
++begin
++  LQuotient := AValue div CDivisor;
++  Check(LQuotient, AValue, Quotient(AValue, CDivisor));
++  LRemainder := AValue mod CDivisor;
++  Check(LRemainder, AValue, Remainder(AValue, CDivisor));
++end;
++
++procedure CheckLongIntValue(AValue: LongInt);
++begin
++  specialize CheckLongIntDivisor<-2>(AValue);
++  specialize CheckLongIntDivisor<-4>(AValue);
++  specialize CheckLongIntDivisor<-1024>(AValue);
++  specialize CheckLongIntDivisor<-1073741824>(AValue);
++  specialize CheckLongIntDivisor<Low(LongInt)>(AValue);
++  specialize CheckLongIntDivisor<2>(AValue);
++  specialize CheckLongIntDivisor<4>(AValue);
++  specialize CheckLongIntDivisor<1073741824>(AValue);
++end;
++
++generic procedure CheckInt64Divisor<const CDivisor: Int64>(AValue: Int64);
++var
++  LQuotient: Int64;
++  LRemainder: Int64;
++begin
++  LQuotient := AValue div CDivisor;
++  Check(LQuotient, AValue, Quotient(AValue, CDivisor));
++  LRemainder := AValue mod CDivisor;
++  Check(LRemainder, AValue, Remainder(AValue, CDivisor));
++end;
++
++procedure CheckInt64Value(AValue: Int64);
++begin
++  specialize CheckInt64Divisor<-2>(AValue);
++  specialize CheckInt64Divisor<-4>(AValue);
++  specialize CheckInt64Divisor<-4294967296>(AValue);
++  specialize CheckInt64Divisor<-4611686018427387904>(AValue);
++  specialize CheckInt64Divisor<2>(AValue);
++  specialize CheckInt64Divisor<4>(AValue);
++  specialize CheckInt64Divisor<4611686018427387904>(AValue);
++end;
++
++const
++  CEdgeCount = 1000;
++
++var
++  LOffset: LongInt;
++begin
++  for LOffset := 0 to CEdgeCount do
++    begin
++      CheckLongIntValue(LongInt(Low(LongInt) + LOffset));
++      CheckLongIntValue(LongInt(High(LongInt) - LOffset));
++      CheckLongIntValue(LongInt(LOffset - CEdgeCount div 2));
++      CheckInt64Value(Int64(Low(Int64) + LOffset));
++      CheckInt64Value(Int64(High(Int64) - LOffset));
++      CheckInt64Value(Int64(LOffset - CEdgeCount div 2));
++    end;
++  writeln('ok');
++end.

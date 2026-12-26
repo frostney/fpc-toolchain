@@ -5,19 +5,86 @@ Subject: [PATCH] x86: narrow a zero-extended comparison only for an unsigned
  reader
 
 Backported from Free Pascal ad23c1f3ddadfe9b82768d4f9f8fa5e5783c21ec.
-Only the parts that reject negative constants and a comparison of fewer bits than the
-extended register has: an earlier patch already checks how the flags are read.
+Adjusted: an earlier patch already checks how the flags are read. A comparison behind additions
+only keeps its smaller size where that is right, as upstream does since 7245a756.
+tests/test/opt/tmovzxcmp2.pp is ours.
 ---
- compiler/x86/aoptx86.pas     |  11 +-
+ compiler/x86/aoptx86.pas     |  37 ++--
  tests/test/opt/tmovzxcmp1.pp | 356 +++++++++++++++++++++++++++++++++++
- 2 files changed, 364 insertions(+), 3 deletions(-)
+ tests/test/opt/tmovzxcmp2.pp |  84 +++++++++
+ 3 files changed, 466 insertions(+), 11 deletions(-)
  create mode 100644 tests/test/opt/tmovzxcmp1.pp
+ create mode 100644 tests/test/opt/tmovzxcmp2.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 50bc8512..372fe5a9 100644
+index 50bc8512..4d17efbd 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
-@@ -19449,15 +19449,17 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -12759,8 +12759,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+         { Data flow analysis }
+         TestValMin, TestValMax, TestValSignedMax: TCgInt;
+-        BitwiseOnly, OrXorUsed, HighBitsRead,
+-        ShiftDownOverflow, UpperSignedOverflow, UpperUnsignedOverflow, LowerSignedOverflow, LowerUnsignedOverflow: Boolean;
++        BitwiseOnly, OrXorUsed, LinearOnly, HighBitsRead,
++        ShiftDownOverflow, UpperSignedOverflow, UpperUnsignedOverflow, LowerUnsignedOverflow: Boolean;
+ 
+         function CheckOverflowConditions: Boolean;
+           begin
+@@ -12768,9 +12768,6 @@       TJumpTrackingItem = class(TLinkedListItem)
+             if (TestValSignedMax > SignedUpperLimit) then
+               UpperSignedOverflow := True;
+ 
+-            if (TestValSignedMax > SignedLowerLimit) or (TestValSignedMax < SignedLowerLimitBottom) then
+-              LowerSignedOverflow := True;
+-
+             if (TestValMin > LowerLimit) or (TestValMax > LowerLimit) then
+               LowerUnsignedOverflow := True;
+ 
+@@ -13401,9 +13398,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+         RegChanged := False;
+         BitwiseOnly := True;
+         OrXorUsed := False;
++        LinearOnly := True;
+         HighBitsRead := False;
+         UpperSignedOverflow := False;
+-        LowerSignedOverflow := False;
+         UpperUnsignedOverflow := False;
+         LowerUnsignedOverflow := False;
+ 
+@@ -13516,9 +13513,19 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           { Exceeded lower bound but not upper bound }
+                           Exit;
+                         end
+-                      else if not LowerSignedOverflow or not LowerUnsignedOverflow then
++                      else if not LowerUnsignedOverflow or
++                        { The value left the range of MinSize, but only through
++                          additions: a comparison was checked with
++                          CompareFitsMinSize above, and a mask that is not
++                          negative tests bits that MinSize has }
++                        (
++                          LinearOnly and
++                          (
++                            (taicpu(hp1).opcode = A_CMP) or
++                            (taicpu(hp1).oper[0]^.val >= 0)
++                          )
++                        ) then
+                         begin
+-                          { Size didn't exceed lower bound }
+                           TargetSize := MinSize;
+                         end
+                       else
+@@ -13621,6 +13628,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     ) then
+                     Break;
+ 
++                  if (taicpu(hp1).opcode <> A_ADD) and (taicpu(hp1).opcode <> A_SUB) then
++                    LinearOnly := False;
++
+                   { Only process OR and XOR if there are only bitwise operations,
+                     since otherwise they can too easily fool the data flow
+                     analysis (they can cause non-linear behaviour) }
+@@ -19449,15 +19459,17 @@       TJumpTrackingItem = class(TLinkedListItem)
  
      function TX86AsmOptimizer.PostPeepholeOptMovzx(var p : tai) : Boolean;
  
@@ -38,7 +105,7 @@ index 50bc8512..372fe5a9 100644
              else
                Result := True;
            end;
-@@ -19500,6 +19502,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+@@ -19500,6 +19512,9 @@       TJumpTrackingItem = class(TLinkedListItem)
                  )
                ) and
                (reg2opsize(taicpu(hp1).oper[1]^.reg) <= reg2opsize(taicpu(p).oper[1]^.reg)) and
@@ -405,6 +472,96 @@ index 00000000..5bd424a7
 +        Check('LowByteBelow3',v,LowByteBelow3(v,nil),7)
 +      else
 +        Check('LowByteBelow3',v,LowByteBelow3(v,nil),v);
++    end;
++  if gErrors<>0 then
++    halt(1);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tmovzxcmp2.pp b/tests/test/opt/tmovzxcmp2.pp
+new file mode 100644
+index 00000000..360e88d5
+--- /dev/null
++++ b/tests/test/opt/tmovzxcmp2.pp
+@@ -0,0 +1,84 @@
++{ %OPT=-O2 }
++{ a byte or word from which more is subtracted than it holds is negative: a comparison of fewer bits than the
++  calculation has can then have another outcome }
++program tmovzxcmp2;
++
++{$mode objfpc}
++{$R-}{$Q-}
++
++var
++  gErrors: longint;
++
++function MaskIs1(p: pbyte): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-100) and $30F)=1;
++  end;
++
++function MaskIs0(p: pbyte): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-100) and $300)=0;
++  end;
++
++function MaskBelow4(p: pbyte): boolean; noinline;
++  begin
++    result:=dword((longint(p^)-1) and $103)<4;
++  end;
++
++function WordMaskIs2(p: pword): boolean; noinline;
++  begin
++    result:=longint((longint(p^)-30000) and $3000F)=2;
++  end;
++
++{ only additions: these stay right with fewer bits }
++function InRange(p: pbyte): boolean; noinline;
++  begin
++    result:=dword(longint(p^)-48)<=9;
++  end;
++
++function IsMinus3(p: pbyte): boolean; noinline;
++  begin
++    result:=longint(p^)-15=-3;
++  end;
++
++procedure Check(const n: string; v: longint; a, b: boolean);
++  begin
++    if a<>b then
++      begin
++        writeln(n,'(',v,'): got ',a,', expected ',b);
++        inc(gErrors);
++      end;
++  end;
++
++{ the same masks, applied to a value from memory in 32 bits }
++var
++  t: longint;
++
++function Masked(v, m: longint): longint; noinline;
++  begin
++    t:=v;
++    result:=volatile(t) and m;
++  end;
++
++var
++  i: longint;
++  b: byte;
++  w: word;
++begin
++  for i:=0 to 255 do
++    begin
++      b:=i;
++      Check('MaskIs1',i,MaskIs1(@b),Masked(i-100,$30F)=1);
++      Check('MaskIs0',i,MaskIs0(@b),Masked(i-100,$300)=0);
++      Check('MaskBelow4',i,MaskBelow4(@b),dword(Masked(i-1,$103))<4);
++      Check('InRange',i,InRange(@b),(i>=48) and (i<=57));
++      Check('IsMinus3',i,IsMinus3(@b),i=12);
++    end;
++  for i:=0 to 65535 do
++    begin
++      w:=i;
++      Check('WordMaskIs2',i,WordMaskIs2(@w),Masked(i-30000,$3000F)=2);
 +    end;
 +  if gErrors<>0 then
 +    halt(1);

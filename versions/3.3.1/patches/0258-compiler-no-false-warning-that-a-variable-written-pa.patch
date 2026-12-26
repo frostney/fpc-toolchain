@@ -10,16 +10,16 @@ its life, so the search for a read without a write stops at a definition itself.
 
 tests/test/opt/tdfawarn1.pp is ours.
 ---
- compiler/optdfa.pas         | 75 +++++++++++++++++++++++++++++++------
- tests/test/opt/tdfawarn1.pp | 68 +++++++++++++++++++++++++++++++++
- 2 files changed, 132 insertions(+), 11 deletions(-)
+ compiler/optdfa.pas         | 75 ++++++++++++++++++++++++++-----
+ tests/test/opt/tdfawarn1.pp | 88 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 152 insertions(+), 11 deletions(-)
  create mode 100644 tests/test/opt/tdfawarn1.pp
 
 diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
-index 2be3a011..15e0d283 100644
+index 83bdf969..89403031 100644
 --- a/compiler/optdfa.pas
 +++ b/compiler/optdfa.pas
-@@ -1020,7 +1020,10 @@                        (methodpointer.resultdef.typ=recorddef)
+@@ -1057,7 +1057,10 @@                        (methodpointer.resultdef.typ=recorddef)
        function DoCheck(node : tnode) : boolean;
          var
            i : longint;
@@ -31,7 +31,7 @@ index 2be3a011..15e0d283 100644
  
          procedure MaybeDoCheck(n : tnode);inline;
            begin
-@@ -1054,18 +1057,54 @@                        (methodpointer.resultdef.typ=recorddef)
+@@ -1091,18 +1094,54 @@                        (methodpointer.resultdef.typ=recorddef)
            else
              touchesnode:=false;
  
@@ -89,7 +89,7 @@ index 2be3a011..15e0d283 100644
                end;
  
              statementn:
-@@ -1077,17 +1116,31 @@                        (methodpointer.resultdef.typ=recorddef)
+@@ -1114,17 +1153,31 @@                        (methodpointer.resultdef.typ=recorddef)
              ifn:
                begin
                  MaybeSearchIn(tifnode(node).left);
@@ -126,7 +126,7 @@ index 2be3a011..15e0d283 100644
                end;
  
              { we are aware of the following nodes so if new node types are added to the compiler
-@@ -1139,8 +1192,8 @@                        (methodpointer.resultdef.typ=recorddef)
+@@ -1176,8 +1229,8 @@                        (methodpointer.resultdef.typ=recorddef)
                internalerror(2013111301);
            end;
  
@@ -139,15 +139,15 @@ index 2be3a011..15e0d283 100644
            if assigned(node.successor) then
 diff --git a/tests/test/opt/tdfawarn1.pp b/tests/test/opt/tdfawarn1.pp
 new file mode 100644
-index 00000000..ae73b350
+index 00000000..f4360da8
 --- /dev/null
 +++ b/tests/test/opt/tdfawarn1.pp
-@@ -0,0 +1,68 @@
-+{ %OPT=-O3 -Sew -vw }
-+{ a variable that is written part by part is initialized: no warning, which would be an error here }
+@@ -0,0 +1,88 @@
++{ %OPT=-O3 -Sewh -vwh }
++{ a variable that is written part by part is initialized: no warning or hint, which would be an error here }
 +program tdfawarn1;
 +
-+{$mode objfpc}
++{$mode objfpc}{$H+}
 +
 +uses
 +  sysutils;
@@ -155,6 +155,10 @@ index 00000000..ae73b350
 +type
 +  TPair = record
 +    A, B: longint;
++  end;
++  TNamed = record
++    S: string;
++    N: longint;
 +  end;
 +
 +function Sum(x: longint): longint;
@@ -164,6 +168,20 @@ index 00000000..ae73b350
 +    r.A:=x;
 +    r.B:=x*2;
 +    result:=r.A+r.B;
++  end;
++
++function Name(x: longint): string;
++  begin
++    result:=chr(ord('a')+x);
++  end;
++
++function Named(x: longint): longint;
++  var
++    r: TNamed;
++  begin
++    r.S:=Name(x);
++    r.N:=x;
++    result:=length(r.S)+r.N;
 +  end;
 +
 +function Elements(x: longint): longint;
@@ -209,5 +227,7 @@ index 00000000..ae73b350
 +    halt(3);
 +  if (Branches(3)<>6) or (Branches(5)<>5) then
 +    halt(4);
++  if Named(5)<>6 then
++    halt(5);
 +  writeln('ok');
 +end.

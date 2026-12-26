@@ -14,7 +14,7 @@ Backported from Free Pascal d645c97f3d5877d86419be712cca85576cb03c5b.
  create mode 100644 tests/test/opt/tdeadstr5.pp
 
 diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
-index 37d18ac8..2be3a011 100644
+index 303b697d..83bdf969 100644
 --- a/compiler/optdfa.pas
 +++ b/compiler/optdfa.pas
 @@ -58,11 +58,12 @@       TDFABuilder = class

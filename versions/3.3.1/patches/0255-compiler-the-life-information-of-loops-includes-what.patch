@@ -72,10 +72,10 @@ index c0dc3759..da32d90a 100644
        begin
          result:=nil;
 diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
-index 15e0d283..7d01eb8a 100644
+index 37d18ac8..9dbf0666 100644
 --- a/compiler/optdfa.pas
 +++ b/compiler/optdfa.pas
-@@ -234,6 +234,9 @@       tdfainfo = record
+@@ -149,6 +149,9 @@       tdfainfo = record
      function ResetProcessing(var n: tnode; arg: pointer): foreachnoderesult;
        begin
          exclude(n.transientflags,tnf_processing);
@@ -85,7 +85,7 @@ index 15e0d283..7d01eb8a 100644
          { dfa works only on normalized trees, so do not recurse into expressions, because
            ResetProcessing eats a significant amount of time of CheckAndWarn
  
-@@ -324,10 +327,40 @@       tdfainfo = record
+@@ -239,10 +242,40 @@       tdfainfo = record
              updatelifeinfo(n,l);
            end;
  
@@ -127,7 +127,7 @@ index 15e0d283..7d01eb8a 100644
            lv, hv: TConstExprInt;
            i : longint;
            counteruse_after_loop : boolean;
-@@ -367,45 +400,37 @@       tdfainfo = record
+@@ -282,45 +315,37 @@       tdfainfo = record
                      foreachnodestatic(pm_postprocess,twhilerepeatnode(node).left,@AddDefUse,@dfainfo);
                    end;
  
