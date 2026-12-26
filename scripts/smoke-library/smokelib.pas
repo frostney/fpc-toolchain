@@ -21,6 +21,8 @@ exports
   SmokeGrow,
   SmokeAttach,
   SmokeDetach,
-  SmokeCount;
+  SmokeCount,
+  SmokeUseThreadVars,
+  SmokeLoop;
 
 end.

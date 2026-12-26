@@ -37,11 +37,16 @@ procedure SmokeDetach; cdecl;
 { Adds 1 to a thread variable and returns it }
 function SmokeCount: LongInt; cdecl;
 
+{ Computes with many thread variables, and with ordinary ones for comparison. Returns 1 when the results are equal }
+function SmokeUseThreadVars(Value: LongInt): LongInt; cdecl;
+{ Changes several thread variables Count times, in branches and an inner loop }
+function SmokeLoop(Count: LongInt): LongInt; cdecl;
+
 implementation
 
 uses
   {$ifdef unix}cwstring,{$endif}
-  SysUtils, Classes;
+  SysUtils, Classes, smokethreadvars, smokeplainvars;
 
 const
   SlotCount = 64;
@@ -49,12 +54,15 @@ const
 threadvar
   Calls: LongInt;
   Converted: array[0..15] of WideChar;
+  Total: Int64;
+  Squares: array[0..15] of LongInt;
 
 var
   FinalizationCounter: PLongInt;
   Names: TStringList;
   Shared, Grown: string;
   Slots: array[0..SlotCount - 1] of Pointer;
+  PlainVars: TRTLCriticalSection;
 
 function IncOwnCalls(Data: Pointer): PtrInt;
 begin
@@ -200,10 +208,55 @@ begin
   Result := Calls;
 end;
 
+function SmokeUseThreadVars(Value: LongInt): LongInt; cdecl;
+var
+  Expected: LongInt;
+begin
+  EnterCriticalSection(PlainVars);
+  Expected := smokeplainvars.Run(Value);
+  LeaveCriticalSection(PlainVars);
+  Result := Ord(smokethreadvars.Run(Value) = Expected);
+end;
+
+function SmokeLoop(Count: LongInt): LongInt; cdecl;
+var
+  I, K: LongInt;
+begin
+  Total := 0;
+  for I := 1 to Count do
+  begin
+    Squares[I and 15] := I * I;
+    if Total < 0 then
+    begin
+      for K := 0 to I do
+        Inc(Calls, LongInt(Total) + K);
+      raise Exception.Create('negative');
+    end;
+    case I and 7 of
+      0: Total := Total + Squares[(I * 7) and 15];
+      1, 2:
+        begin
+          K := I;
+          while K > 0 do
+          begin
+            Total := Total + Squares[K and 15] and 63;
+            K := K div 3;
+          end;
+        end;
+    else
+      Total := Total xor 5;
+    end;
+    if Total > 1000000 then
+      Total := Total - 999999;
+  end;
+  Result := Total;
+end;
+
 var
   I: LongInt;
 
 initialization
+  InitCriticalSection(PlainVars);
   Names := TStringList.Create;
   Names.Add('one');
   Names.Add('two');
@@ -213,6 +266,7 @@ finalization
   for I := 0 to High(Slots) do
     FreeMem(Slots[I]);
   Names.Free;
+  DoneCriticalSection(PlainVars);
   if Assigned(FinalizationCounter) then
     Inc(FinalizationCounter^);
 

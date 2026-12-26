@@ -659,9 +659,9 @@ fi
 
 # a shared library in a host that is not a Pascal program (patches 0204-0218, issues #117 and #118):
 # smoke-library/host.c, built with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, also
-# from threads of its own, and checks what its first lines list. The library is built twice: with -O2, and with -O4 and
-# line information. Runs on the hosts listed in SMOKE_LIBRARY, and fails where there is no C compiler; --targets selects
-# it by its row name, <host>:library.
+# from threads of its own, and checks what its first lines list. The library is built with -O1, with -O2, with -O4 and
+# line information and, on Linux, with -O4 and the GNU assembler. Runs on the hosts listed in SMOKE_LIBRARY, and fails
+# where there is no C compiler; --targets selects it by its row name, <host>:library.
 lr="$hostcpu-$hostos:library"
 lrhosts=$(sed -n 's/^SMOKE_LIBRARY=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
@@ -672,11 +672,12 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
   cc=$(command -v cc || command -v clang || command -v gcc || true)
   if [ -z "$cc" ]; then
     c=FAIL; l=-; r=-; detail='no C compiler for host.c'
-  elif ! (cd "$d" && "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl) > host.log 2>&1); then
+  elif ! (cd "$d" && "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl -rdynamic) > host.log 2>&1); then
     c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 error "$d/host.log" | cut -c1-120)"
   else
-    for w in O2 O4lines; do
-      case $w in O2) wo=(-O2) ;; O4lines) wo=(-O4 -g -gl) ;; esac
+    ways='O1 O2 O4lines'; [ "$hostos" != linux ] || ways+=' O4gas'
+    for w in $ways; do
+      case $w in O1) wo=(-O1) ;; O2) wo=(-O2) ;; O4lines) wo=(-O4 -g -gl) ;; O4gas) wo=(-O4 -Aas) ;; esac
       mkdir -p "$d/$w"
       # $fpc is a command and its options: split it on purpose
       # shellcheck disable=SC2086
@@ -687,7 +688,7 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       if ! { txt=$(limit 120 "$d/host" "$lib" 2>&1) && grep -q "library ok" <<< "$txt"; }; then
         r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
       fi
-      detail='library ok (O2 O4lines)'
+      detail="library ok ($ways)"
     done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
