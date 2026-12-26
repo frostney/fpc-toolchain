@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 26 Dec 2026 09:08:34 -0400
+Subject: [PATCH] compiler: a product of 32-bit integers used as Currency keeps
+ that type on 32-bit processors
+
+The product became a call of a helper that returns Int64, so the parent node converted it to
+Currency and multiplied it by 10000 once more: currency+longint gave 20001 for 1+2 on ARM.
+---
+ compiler/nadd.pas        | 11 +++++++
+ tests/test/tcurrency6.pp | 66 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 77 insertions(+)
+ create mode 100644 tests/test/tcurrency6.pp
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 31e24622..6694c91a 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -4744,8 +4744,10 @@          else if is_implicit_pointer_object_type(ld) or (ld.typ=classrefdef) the
+       var
+         procname: string[31];
+         power: longint;
++        productdef: tdef;
+       begin
+         result := nil;
++        productdef:=resultdef;
+         { create helper calls mul }
+         if nodetype <> muln then
+           exit;
+@@ -4819,6 +4821,15 @@          else if is_implicit_pointer_object_type(ld) or (ld.typ=classrefdef) the
+             result := ccallnode.createintern(procname,right);
+             right := nil;
+           end;
++
++        { the helpers return an int64: without its type back, the parent node
++          converts the product to currency and scales it once more }
++        if is_currency(productdef) then
++          begin
++            result:=ctypeconvnode.create_internal(result,productdef);
++            if nf_is_currency in flags then
++              include(result.flags,nf_is_currency);
++          end;
+       end;
+ 
+ 
+diff --git a/tests/test/tcurrency6.pp b/tests/test/tcurrency6.pp
+new file mode 100644
+index 00000000..2ead90ee
+--- /dev/null
++++ b/tests/test/tcurrency6.pp
+@@ -0,0 +1,66 @@
++program tcurrency6;
++
++{ Currency with an integer operand, for every integer type: on a 32-bit
++  processor where Currency is a 64-bit integer, currency+longint was scaled
++  twice, and gave 20001 for 1+2 }
++
++{$mode objfpc}
++
++var
++  errors: longint;
++
++procedure check(const what: string; got, want: currency);
++begin
++  if got<>want then
++    begin
++      writeln(what,': got ',got:0:4,', expected ',want:0:4);
++      inc(errors);
++    end;
++end;
++
++generic procedure ops<T>(const name: string; c: currency; v: T);
++var
++  d: currency;
++begin
++  check(name+' :=',v,7);
++  check(name+' c+v',c+v,9.25);
++  check(name+' v+c',v+c,9.25);
++  check(name+' c-v',c-v,-4.75);
++  check(name+' v-c',v-c,4.75);
++  check(name+' c*v',c*v,15.75);
++  check(name+' v*c',v*c,15.75);
++  check(name+' v*v+c',v*v+c,51.25);
++  check(name+' (c+v)*v',(c+v)*v,64.75);
++  check(name+' c*c+v',c*c+v,12.0625);
++  check(name+' (v*c+c)*v',(v*c+c)*v,126);
++  d:=v;
++  d:=d+v;
++  check(name+' d+v',d,14);
++  d:=c;
++  d:=d-v*c;
++  check(name+' d-v*c',d,-13.5);
++  if (c>=v) or (v<=c) or (c=v) then
++    begin
++      writeln(name,' compare');
++      inc(errors);
++    end;
++  if (c+v<=v) or (c*v<>v*c) then
++    begin
++      writeln(name,' compare of a sum');
++      inc(errors);
++    end;
++end;
++
++begin
++  specialize ops<byte>('byte',2.25,7);
++  specialize ops<shortint>('shortint',2.25,7);
++  specialize ops<word>('word',2.25,7);
++  specialize ops<smallint>('smallint',2.25,7);
++  specialize ops<cardinal>('cardinal',2.25,7);
++  specialize ops<longint>('longint',2.25,7);
++  specialize ops<int64>('int64',2.25,7);
++  specialize ops<currency>('currency',2.25,7);
++  if errors<>0 then
++    halt(1);
++  writeln('ok');
++end.

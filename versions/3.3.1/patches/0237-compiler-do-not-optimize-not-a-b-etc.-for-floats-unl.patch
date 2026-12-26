@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 19 Nov 2026 22:49:28 +0100
+Subject: [PATCH] compiler: do not optimize not(a>b) etc. for floats unless
+ fast math is on
+
+Backported from Free Pascal c71ce38d0a101466754c4332c2a377aeefa11218.
+
+* do not optimize not(a>b) etc. for floats unless fast math is on
+---
+ compiler/i8086/cgcpu.pas    | 29 +++----------
+ compiler/nmat.pas           | 10 +++--
+ compiler/x86/cgx86.pas      | 11 ++---
+ compiler/x86/cpubase.pas    | 19 +++++---
+ tests/test/cg/tnotfloat1.pp | 86 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 116 insertions(+), 39 deletions(-)
+ create mode 100644 tests/test/cg/tnotfloat1.pp
+
+diff --git a/compiler/i8086/cgcpu.pas b/compiler/i8086/cgcpu.pas
+index 46c4a35e..cf958d25 100644
+--- a/compiler/i8086/cgcpu.pas
++++ b/compiler/i8086/cgcpu.pas
+@@ -2306,30 +2306,11 @@       tcg64f8086 = class(tcg64f32)
+             end;
+ 
+             current_asmdata.getjumplabel(hl_skip);
+-            { we can't just forward invf to a_jmp_flags for FA,FAE,FB and FBE, because
+-              in the case of NaNs:
+-               not(F_FA )<>F_FBE
+-               not(F_FAE)<>F_FB
+-               not(F_FB )<>F_FAE
+-               not(F_FBE)<>F_FA
+-            }
+-            case f of
+-              F_FA:
+-                invf:=FPUFlags2Flags[invf];
+-              F_FAE,F_FB:
+-                { F_FAE and F_FB are handled above, using ADC/RCL/SBB }
+-                internalerror(2015102101);
+-              F_FBE:
+-                begin
+-                  ai:=Taicpu.op_sym(A_Jcc,S_NO,hl_skip);
+-                  ai.SetCondition(C_P);
+-                  ai.is_jmp:=true;
+-                  list.concat(ai);
+-                  invf:=FPUFlags2Flags[invf];
+-                end;
+-              else
+-                ;
+-            end;
++            { inverse_flags takes care of NaNs: not(F_FA)=F_BE,
++              not(F_FBE)=F_FNBE etc. }
++            if f in [F_FAE,F_FB] then
++              { F_FAE and F_FB are handled above, using ADC/RCL/SBB }
++              internalerror(2015102101);
+             a_jmp_flags(list,invf,hl_skip);
+ 
+             { 16-bit INC is shorter than 8-bit }
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index ebef0ffd..63c9e5e7 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1417,9 +1417,13 @@ implementation
+          begin
+            { Not of boolean expression. Turn around the operator and remove
+              the not. This is not allowed for sets with the gten/lten,
+-             because there is no ltn/gtn support }
+-           if (taddnode(left).left.resultdef.typ<>setdef) or
+-              (left.nodetype in [equaln,unequaln]) then
++             because there is no ltn/gtn support, and for floating point
++             types with the ordering operators, because e.g. not(a<b) is
++             true and a>=b is false if a or b is NaN }
++           if (left.nodetype in [equaln,unequaln]) or
++              ((taddnode(left).left.resultdef.typ<>setdef) and
++               ((taddnode(left).left.resultdef.typ<>floatdef) or
++                (cs_opt_fastmath in current_settings.optimizerswitches))) then
+             begin
+               result:=left;
+               left.nodetype:=boolean_reverse[left.nodetype];
+diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
+index 70668980..9fd7d065 100644
+--- a/compiler/x86/cgx86.pas
++++ b/compiler/x86/cgx86.pas
+@@ -2688,13 +2688,13 @@       tcgx86 = class(tcg)
+          hl:=nil;
+          f2:=f;
+          case f of
+-           F_FNE:
++           F_FNE,F_FNB,F_FNBE:
+              begin
+                ai:=Taicpu.op_sym(A_Jcc,S_NO,l);
+                ai.SetCondition(C_P);
+                ai.is_jmp:=true;
+                list.concat(ai);
+-               f2:=F_NE;
++               f2:=FPUFlags2Flags[f];
+              end;
+            F_FE,F_FA,F_FAE,F_FB,F_FBE:
+              begin
+@@ -2730,11 +2730,12 @@       tcgx86 = class(tcg)
+         op:=A_AND;
+         f2:=f;
+         case f of
+-          F_FE,F_FNE,F_FB,F_FBE:
++          F_FE,F_FNE,F_FB,F_FBE,F_FNB,F_FNBE:
+             begin
+               hreg2:=getintregister(list,OS_8);
+               ai:=Taicpu.op_reg(A_SETcc,S_B,hreg2);
+-              if (f=F_FNE) then       { F_FNE means "PF or (not ZF)" }
++              { F_FNE means "PF or (not ZF)", F_FNB and F_FNBE likewise }
++              if f in [F_FNE,F_FNB,F_FNBE] then
+                 begin
+                   ai.setcondition(C_P);
+                   op:=A_OR;
+@@ -2768,7 +2769,7 @@       tcgx86 = class(tcg)
+       begin
+         f2:=f;
+         case f of
+-          F_FE,F_FNE,F_FB,F_FBE:
++          F_FE,F_FNE,F_FB,F_FBE,F_FNB,F_FNBE:
+             begin
+               inherited g_flags2ref(list,size,f,ref);
+               exit;
+diff --git a/compiler/x86/cpubase.pas b/compiler/x86/cpubase.pas
+index 42dc6294..ee0f1bf0 100644
+--- a/compiler/x86/cpubase.pas
++++ b/compiler/x86/cpubase.pas
+@@ -278,13 +278,16 @@ interface
+                    F_A,F_AE,F_B,F_BE,
+                    F_S,F_NS,F_O,F_NO,
+                    { For IEEE-compliant floating-point compares,
+-                     same as normal counterparts but additionally check PF }
+-                   F_FE,F_FNE,F_FA,F_FAE,F_FB,F_FBE);
++                     same as normal counterparts but additionally check PF:
++                     F_FE, F_FA, F_FAE, F_FB and F_FBE are false for an
++                     unordered result (PF=1), F_FNE, F_FNB and F_FNBE
++                     (the inverses of F_FE, F_FB and F_FBE) are true }
++                   F_FE,F_FNE,F_FA,F_FAE,F_FB,F_FBE,F_FNB,F_FNBE);
+ 
+     const
+-      FPUFlags = [F_FE,F_FNE,F_FA,F_FAE,F_FB,F_FBE];
+-      FPUFlags2Flags: array[F_FE..F_FBE] of TResFlags = (
+-        F_E,F_NE,F_A,F_AE,F_B,F_BE
++      FPUFlags = [F_FE,F_FNE,F_FA,F_FAE,F_FB,F_FBE,F_FNB,F_FNBE];
++      FPUFlags2Flags: array[F_FE..F_FNBE] of TResFlags = (
++        F_E,F_NE,F_A,F_AE,F_B,F_BE,F_AE,F_A
+       );
+ 
+ {*****************************************************************************
+@@ -606,7 +609,9 @@ implementation
+           (F_NE,F_E,F_LE,F_GE,F_L,F_G,F_NC,F_C,
+            F_BE,F_B,F_AE,F_A,
+            F_NS,F_S,F_NO,F_O,
+-           F_FNE,F_FE,F_FBE,F_FB,F_FAE,F_FA);
++           { an unordered result sets ZF and CF, so not(F_FA) and not(F_FAE)
++             are the plain F_BE and F_B }
++           F_FNE,F_FE,F_BE,F_B,F_FNB,F_FNBE,F_FB,F_FBE);
+       begin
+         f:=inv_flags[f];
+       end;
+@@ -616,7 +621,7 @@ implementation
+       const
+         flags_2_cond : array[TResFlags] of TAsmCond =
+           (C_E,C_NE,C_G,C_L,C_GE,C_LE,C_C,C_NC,C_A,C_AE,C_B,C_BE,C_S,C_NS,C_O,C_NO,
+-           C_None,C_None,C_None,C_None,C_None,C_None);
++           C_None,C_None,C_None,C_None,C_None,C_None,C_None,C_None);
+       begin
+         result := flags_2_cond[f];
+         if (result=C_None) then
+diff --git a/tests/test/cg/tnotfloat1.pp b/tests/test/cg/tnotfloat1.pp
+new file mode 100644
+index 00000000..4cc01813
+--- /dev/null
++++ b/tests/test/cg/tnotfloat1.pp
+@@ -0,0 +1,86 @@
++{ not(a<b) etc. must be true if an operand is NaN: it must not be turned
++  into a>=b for floating point types (except with fast math, which -O4
++  includes) }
++program tnotfloat1;
++
++{$optimization nofastmath}
++
++uses
++  math;
++
++var
++  errors: longint;
++
++procedure check(b: boolean; id: longint);
++  begin
++    if not b then
++      begin
++        writeln('error ',id);
++        inc(errors);
++      end;
++  end;
++
++procedure test_single(a, b: single; base: longint);
++  var
++    r: boolean;
++  begin
++    check(not(a<b),base+1);
++    check(not(a<=b),base+2);
++    check(not(a>b),base+3);
++    check(not(a>=b),base+4);
++    check(not(a=b),base+5);
++    r:=not(a<b); check(r,base+11);
++    r:=not(a<=b); check(r,base+12);
++    r:=not(a>b); check(r,base+13);
++    r:=not(a>=b); check(r,base+14);
++    r:=not(a=b); check(r,base+15);
++    r:=not(a<>b); check(not r,base+16);
++  end;
++
++procedure test_double(a, b: double; base: longint);
++  var
++    r: boolean;
++  begin
++    check(not(a<b),base+1);
++    check(not(a<=b),base+2);
++    check(not(a>b),base+3);
++    check(not(a>=b),base+4);
++    check(not(a=b),base+5);
++    r:=not(a<b); check(r,base+11);
++    r:=not(a<=b); check(r,base+12);
++    r:=not(a>b); check(r,base+13);
++    r:=not(a>=b); check(r,base+14);
++    r:=not(a=b); check(r,base+15);
++    r:=not(a<>b); check(not r,base+16);
++  end;
++
++procedure test_extended(a, b: extended; base: longint);
++  var
++    r: boolean;
++  begin
++    check(not(a<b),base+1);
++    check(not(a<=b),base+2);
++    check(not(a>b),base+3);
++    check(not(a>=b),base+4);
++    check(not(a=b),base+5);
++    r:=not(a<b); check(r,base+11);
++    r:=not(a<=b); check(r,base+12);
++    r:=not(a>b); check(r,base+13);
++    r:=not(a>=b); check(r,base+14);
++    r:=not(a=b); check(r,base+15);
++    r:=not(a<>b); check(not r,base+16);
++  end;
++
++begin
++  errors:=0;
++  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
++  test_single(1.0,NaN,100);
++  test_single(NaN,1.0,200);
++  test_double(1.0,NaN,300);
++  test_double(NaN,1.0,400);
++  test_extended(1.0,NaN,500);
++  test_extended(NaN,1.0,600);
++  if errors<>0 then
++    halt(1);
++  writeln('ok');
++end.

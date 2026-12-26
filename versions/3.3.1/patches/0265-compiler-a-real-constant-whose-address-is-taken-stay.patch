@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Mon, 14 Dec 2026 20:59:33 +0100
+Subject: [PATCH] compiler: a real constant whose address is taken stays in
+ memory
+
+Backported from Free Pascal 77215f3f11c78f01b7ab4a19c0b081891edb1f71.
+---
+ compiler/htypechk.pas   |  7 +++
+ compiler/optcse.pas     | 11 ++++-
+ tests/test/opt/tcse7.pp | 99 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 116 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tcse7.pp
+
+diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
+index 198e94ad..1693cd65 100644
+--- a/compiler/htypechk.pas
++++ b/compiler/htypechk.pas
+@@ -1113,6 +1113,13 @@                     (ttemprefnode(p).tempinfo^.typedef.typ = recorddef)) then
+                   ttemprefnode(p).excludetempflag(ti_may_be_in_reg);
+                 break;
+               end;
++            realconstn :
++              begin
++                { the constant must stay in memory, see do_consttovar }
++                if (ra_addr_taken in how) then
++                  include(p.flags,nf_address_taken);
++                break;
++              end;
+             else
+               break;
+           end;
+diff --git a/compiler/optcse.pas b/compiler/optcse.pas
+index 1455d8c5..d28d7ada 100644
+--- a/compiler/optcse.pas
++++ b/compiler/optcse.pas
+@@ -677,6 +677,13 @@       tconstentry = record
+           { x87 consts would end up in memory, so loading them in temps. makes no sense }
+           and use_vectorfpu(n.resultdef)
+ {$endif x86}
++          { a real constant whose address or the address of a part of it might
++            be taken (e.g. it is passed to a constref parameter of an inlined
++            routine) must stay in memory: a temp which might be put into a
++            register results in an internal error or in storing the register
++            into memory for each use; make_not_regable marks such a constant,
++            inlining copies the mark }
++          and not(nf_address_taken in n.flags)
+           ) or
+           CSEOnReference(n) then
+           begin
+@@ -717,7 +724,9 @@       tconstentry = record
+         hp: tnode;
+       begin
+         result:=fen_true;
+-        if tnode(pconstentry(arg)^.valuenode).isequal(n) then
++        if tnode(pconstentry(arg)^.valuenode).isequal(n) and
++          { see collectconsts, isequal ignores the flags }
++          not((n.nodetype=realconstn) and (nf_address_taken in n.flags)) then
+           begin
+             { shall we take the address? }
+             if CSEOnReference(pconstentry(arg)^.valuenode) then
+diff --git a/tests/test/opt/tcse7.pp b/tests/test/opt/tcse7.pp
+new file mode 100644
+index 00000000..5d833cf5
+--- /dev/null
++++ b/tests/test/opt/tcse7.pp
+@@ -0,0 +1,99 @@
++{ %OPT=-O2 }
++{ the CONSTS optimization (do_consttovar) may put a real constant into a
++  register, but not where the address of the constant or of a part of it is
++  taken, as it happens when inlining a routine with a constref parameter, see
++  also tests/webtbs/tw41011.pp }
++{$mode objfpc}
++type
++  trec = packed record
++    lo,hi: longword;
++  end;
++  tarr = array[0..7] of byte;
++  plongword = ^longword;
++
++const
++  c: double = 1.1;
++
++var
++  err: longint = 0;
++
++procedure checkv(d: double; code: longint); noinline;
++  begin
++    if d<>c then
++      err:=code;
++  end;
++
++procedure checkd(p: pointer; code: longint); noinline;
++  begin
++    if pdouble(p)^<>c then
++      err:=code;
++  end;
++
++procedure checkl(p: pointer; code: longint); noinline;
++  begin
++    if plongword(p)^<>trec(c).hi then
++      err:=code;
++  end;
++
++procedure checkb(p: pointer; code: longint); noinline;
++  begin
++    if pbyte(p)^<>tarr(c)[7] then
++      err:=code;
++  end;
++
++procedure addrwhole(constref d: double; code: longint); inline;
++  begin
++    checkd(@d,code);
++  end;
++
++procedure addrunaligned(constref d: double; code: longint); inline;
++  begin
++    checkd(@unaligned(d),code);
++  end;
++
++procedure addrfield(constref d: double; code: longint); inline;
++  begin
++    checkl(@trec(d).hi,code);
++  end;
++
++procedure addrelement(constref d: double; code: longint); inline;
++  begin
++    checkb(@tarr(d)[7],code);
++  end;
++
++procedure withfield(constref d: double; code: longint); inline;
++  begin
++    with trec(d) do
++      checkl(@hi,code);
++  end;
++
++{ the System V ABI has no callee-saved xmm registers, so the constant would
++  never be put into a register in a routine containing calls }
++procedure p;{$ifdef cpux86_64} ms_abi_default;{$endif}
++  begin
++    checkv(1.1,1);
++    checkv(1.1,2);
++    checkv(1.1,3);
++    checkv(1.1,4);
++    checkv(1.1,5);
++    addrwhole(1.1,6);
++    addrwhole(1.1,7);
++    addrunaligned(1.1,8);
++    addrunaligned(1.1,9);
++    addrfield(1.1,10);
++    addrfield(1.1,11);
++    addrelement(1.1,12);
++    addrelement(1.1,13);
++    withfield(1.1,14);
++    withfield(1.1,15);
++  end;
++
++begin
++  p;
++  if err<>0 then
++    begin
++      writeln('error ',err);
++      halt(err);
++    end;
++  writeln('ok');
++end.

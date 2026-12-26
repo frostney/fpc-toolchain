@@ -1,0 +1,480 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 5 Nov 2026 22:24:21 +0100
+Subject: [PATCH] compiler: the life information of loops includes what a
+ repeat condition and the code behind the loop read
+
+Backported from Free Pascal 74414fe5bfb5bf6b536a64c0a79efa43ebdf1c49.
+Adjusted to the copies of life information of an earlier patch. tests/test/opt/tdfaexc2.pp
+is ours: it covers what an exception handler reads, whose life only this series keeps.
+---
+ compiler/nflw.pas           |  18 +++---
+ compiler/optdfa.pas         |  91 ++++++++++++++++++-----------
+ compiler/optutils.pas       |  30 ++++++++--
+ tests/tbs/tb0734.pp         |  34 +++++++++++
+ tests/test/opt/tdeadstr6.pp | 111 ++++++++++++++++++++++++++++++++++++
+ tests/test/opt/tdfaexc2.pp  |  67 ++++++++++++++++++++++
+ 6 files changed, 301 insertions(+), 50 deletions(-)
+ create mode 100644 tests/tbs/tb0734.pp
+ create mode 100644 tests/test/opt/tdeadstr6.pp
+ create mode 100644 tests/test/opt/tdfaexc2.pp
+
+diff --git a/compiler/nflw.pas b/compiler/nflw.pas
+index c0dc3759..da32d90a 100644
+--- a/compiler/nflw.pas
++++ b/compiler/nflw.pas
+@@ -62,6 +62,10 @@        tlabelnode = class;
+        tloopnode = class(tbinarynode)
+           t1,t2 : tnode;
+           loopflags : tloopflags;
++          { this is a dummy node used by the dfa to store life information for the end of
++            an iteration of a for or repeat loop: the end of the body and continue statements
++            have it as successor }
++          loopiteration : tnode;
+           constructor create(tt : tnodetype;l,r,_t1,_t2 : tnode);virtual;
+           destructor destroy;override;
+           function dogetcopy : tnode;override;
+@@ -109,12 +113,9 @@        tfornode = class(tloopnode)
+           { if count isn't divisible by unrolls then
+             the for loop must jump to this label to get the correct
+             number of executions }
+-          entrylabel,
+-          { this is a dummy node used by the dfa to store life information for the loop iteration }
+-          loopiteration : tnode;
++          entrylabel : tnode;
+           loopvar_notid:cardinal;
+           constructor create(l,r,_t1,_t2 : tnode;back : boolean);virtual;reintroduce;
+-          destructor destroy;override;
+           function pass_typecheck:tnode;override;
+           function pass_1 : tnode;override;
+           function makewhileloop : tnode;
+@@ -1103,6 +1104,8 @@ implementation
+          t1 := nil;
+          t2.free;
+          t2 := nil;
++         loopiteration.free;
++         loopiteration := nil;
+          inherited destroy;
+       end;
+ 
+@@ -1940,13 +1943,6 @@       tassignmentquery = record
+          include(loopflags,lnf_testatbegin);
+       end;
+ 
+-    destructor tfornode.destroy;
+-      begin
+-         loopiteration.free;
+-         loopiteration := nil;
+-         inherited destroy;
+-      end;
+-
+     function tfornode.simplify(forinline : boolean) : tnode;
+       begin
+         result:=nil;
+diff --git a/compiler/optdfa.pas b/compiler/optdfa.pas
+index 37d18ac8..9dbf0666 100644
+--- a/compiler/optdfa.pas
++++ b/compiler/optdfa.pas
+@@ -149,6 +149,9 @@       tdfainfo = record
+     function ResetProcessing(var n: tnode; arg: pointer): foreachnoderesult;
+       begin
+         exclude(n.transientflags,tnf_processing);
++        { the dummy loop iteration nodes are not part of the tree }
++        if (n.nodetype in [whilerepeatn,forn]) and assigned(tloopnode(n).loopiteration) then
++          exclude(tloopnode(n).loopiteration.transientflags,tnf_processing);
+         { dfa works only on normalized trees, so do not recurse into expressions, because
+           ResetProcessing eats a significant amount of time of CheckAndWarn
+ 
+@@ -239,10 +242,40 @@       tdfainfo = record
+             updatelifeinfo(n,l);
+           end;
+ 
++        { calculates the life info at the condition of the while/repeat node n: after the condition,
++          the body is executed (again) or the loop is left }
++        procedure calcloopconditionlife(n : twhilerepeatnode);
++          var
++            l,lbody : TDFASet;
++            condnode : tnode;
++          begin
++            if lnf_testatbegin in n.loopflags then
++              condnode:=n
++            else
++              condnode:=n.loopiteration;
++            { leaving the loop, an endless loop can be left only by break or exit }
++            if assigned(n.successor) then
++              DynSetDiff(l,n.successor.optinfo^.life,n.optinfo^.def)
++            else if assigned(resultnode) then
++              DynSetDiff(l,resultnode.optinfo^.life,n.optinfo^.def)
++            else
++              l:=nil;
++            { executing the body (again), an empty body means evaluating the condition again which
++              is covered by keeping the old life info below }
++            if assigned(n.right) then
++              begin
++                DynSetDiff(lbody,n.right.optinfo^.life,n.optinfo^.def);
++                DynSetIncludeSet(l,lbody);
++              end;
++            DynSetIncludeSet(l,n.optinfo^.use);
++            { never remove life info }
++            DynSetIncludeSet(l,condnode.optinfo^.life);
++            updatelifeinfo(condnode,l);
++          end;
++
+         var
+           dfainfo : tdfainfo;
+           l : TDFASet;
+-          save: TDFASet;
+           lv, hv: TConstExprInt;
+           i : longint;
+           counteruse_after_loop : boolean;
+@@ -282,45 +315,37 @@       tdfainfo = record
+                     foreachnodestatic(pm_postprocess,twhilerepeatnode(node).left,@AddDefUse,@dfainfo);
+                   end;
+ 
+-                { NB: this node should typically have empty def set }
+-                if assigned(node.successor) then
+-                  DynSetDiff(l,node.successor.optinfo^.life,node.optinfo^.def)
+-                else if assigned(resultnode) then
+-                  DynSetDiff(l,resultnode.optinfo^.life,node.optinfo^.def)
+-                else
+-                  l:=nil;
+-
+-                { for repeat..until, node use set in included at the end of loop }
+-                if not (lnf_testatbegin in twhilerepeatnode(node).loopflags) then
+-                  DynSetIncludeSet(l,node.optinfo^.use);
+-
+-                DynSetIncludeSet(l,node.optinfo^.life);
++                if assigned(twhilerepeatnode(node).right) then
++                  twhilerepeatnode(node).right.allocoptinfo;
++                if not(lnf_testatbegin in twhilerepeatnode(node).loopflags) then
++                  begin
++                    { created by SetNodeSucessors }
++                    if not(assigned(twhilerepeatnode(node).loopiteration)) then
++                      internalerror(2026110501);
++                    twhilerepeatnode(node).loopiteration.allocoptinfo;
++                  end;
+ 
+-                save:=node.optinfo^.life;
+-                { to process body correctly, we need life info in place (because
+-                  whilerepeatnode is successor of its body). }
+-                node.optinfo^.life:=l;
++                { the condition of a while loop is evaluated at the while node, the one of a repeat loop
++                  at the loop iteration node which is the successor of the end of the body and of continue
++                  statements. Calculate its life info before processing the body, so the body
++                  gets the life info of the condition and the successor already in this pass }
++                calcloopconditionlife(twhilerepeatnode(node));
+ 
+-                { now process the body }
+                 CreateInfo(twhilerepeatnode(node).right);
+ 
+-                { restore, to prevent infinite recursion via changed flag }
+-                node.optinfo^.life:=save;
++                { update the life info of the condition with the one of the body }
++                calcloopconditionlife(twhilerepeatnode(node));
+ 
+-                { for while loops, node use set is included at the beginning of loop }
+-                l:=copy(twhilerepeatnode(node).right.optinfo^.life);
+-                if lnf_testatbegin in twhilerepeatnode(node).loopflags then
++                { a repeat loop starts with the body }
++                if not(lnf_testatbegin in twhilerepeatnode(node).loopflags) then
+                   begin
+-                    DynSetIncludeSet(l,node.optinfo^.use);
+-                    { ... loop body could be skipped, so include life info of the successor node }
+-                    if assigned(node.successor) then
+-                      DynSetIncludeSet(l,node.successor.optinfo^.life);
++                    if assigned(twhilerepeatnode(node).right) then
++                      l:=copy(twhilerepeatnode(node).right.optinfo^.life)
++                    else
++                      l:=copy(twhilerepeatnode(node).loopiteration.optinfo^.life);
++                    DynSetIncludeSet(l,node.optinfo^.life);
++                    UpdateLifeInfo(node,l);
+                   end;
+-
+-                UpdateLifeInfo(node,l);
+-
+-                { ... and a second iteration for fast convergence }
+-                CreateInfo(twhilerepeatnode(node).right);
+               end;
+ 
+             forn:
+diff --git a/compiler/optutils.pas b/compiler/optutils.pas
+index 56907fe1..17684f5c 100644
+--- a/compiler/optutils.pas
++++ b/compiler/optutils.pas
+@@ -287,11 +287,13 @@       TBreakContinueStackNode = record
+               end;
+             forn:
+               begin
+-                BreakContinueStack.Push(succ,p);
+                 result:=p;
+-                { the successor of the last node of the for body is the dummy loop iteration node
+-                  it allows the dfa to inject needed life information into the loop }
++                { the successor of the last node of the for body and of continue statements is the
++                  dummy loop iteration node, it allows the dfa to inject needed life information into
++                  the loop }
++                tfornode(p).loopiteration.free;
+                 tfornode(p).loopiteration:=cnothingnode.create;
++                BreakContinueStack.Push(succ,tfornode(p).loopiteration);
+ 
+                 DoSet(tfornode(p).t2,tfornode(p).loopiteration);
+                 p.successor:=succ;
+@@ -309,10 +311,26 @@       TBreakContinueStackNode = record
+               end;
+             whilerepeatn:
+               begin
+-                BreakContinueStack.Push(succ,p);
+                 result:=p;
+-                { the successor of the last node of the while/repeat body is the while node itself }
+-                DoSet(twhilerepeatnode(p).right,p);
++                twhilerepeatnode(p).loopiteration.free;
++                twhilerepeatnode(p).loopiteration:=nil;
++                if lnf_testatbegin in twhilerepeatnode(p).loopflags then
++                  begin
++                    { the condition of a while loop is evaluated at the while node, so the
++                      successor of the last node of the body and of continue statements is the
++                      while node itself }
++                    BreakContinueStack.Push(succ,p);
++                    DoSet(twhilerepeatnode(p).right,p);
++                  end
++                else
++                  begin
++                    { the condition of a repeat loop is evaluated after the body, this is represented
++                      by the dummy loop iteration node: it is the successor of the last node of the body
++                      and of continue statements, the repeat node itself represents the start of the body }
++                    twhilerepeatnode(p).loopiteration:=cnothingnode.create;
++                    BreakContinueStack.Push(succ,twhilerepeatnode(p).loopiteration);
++                    DoSet(twhilerepeatnode(p).right,twhilerepeatnode(p).loopiteration);
++                  end;
+ 
+                 p.successor:=succ;
+ 
+diff --git a/tests/tbs/tb0734.pp b/tests/tbs/tb0734.pp
+new file mode 100644
+index 00000000..0463e308
+--- /dev/null
++++ b/tests/tbs/tb0734.pp
+@@ -0,0 +1,34 @@
++{ %OPT=-O3 }
++{ global variables kept in registers must be initialized with zero if they are
++  live at the start of the program, also if they are read only by the condition
++  of a repeat loop or after it and the loop body is entered by a goto }
++program tb0734;
++
++{$goto on}
++
++label
++  again;
++
++var
++  i, x : longint;
++  second : boolean;
++
++begin
++  { occupy registers }
++  i:=paramcount+$12345;
++  if i=0 then
++    halt(2);
++  i:=0;
++  repeat
++  again:
++    inc(i);
++  until (i>=3) or (x<>0);
++  if not(second) then
++    begin
++      second:=true;
++      goto again;
++    end;
++  if i<>4 then
++    halt(1);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tdeadstr6.pp b/tests/test/opt/tdeadstr6.pp
+new file mode 100644
+index 00000000..c5dec583
+--- /dev/null
++++ b/tests/test/opt/tdeadstr6.pp
+@@ -0,0 +1,111 @@
++{ %OPT=-O3 -Oodeadstore }
++{ the life information at the condition of a repeat loop (also of while loops
++  converted into repeat loops) must contain the variables used by the condition
++  and after the loop, also if the body is entered by a goto }
++program tdeadstr6;
++
++{$mode objfpc}
++{$goto on}
++
++var
++  guard : longint;
++
++{ a variable read only after the loop }
++function afterloop(n : longint) : longint;
++  var
++    i, x : longint;
++  begin
++    i:=0;
++    x:=1;
++    repeat
++      inc(i);
++      x:=7;
++    until i>=n;
++    result:=x;
++  end;
++
++{ a flag read only by the condition }
++function flag(n : longint) : longint;
++  var
++    i : longint;
++    done : boolean;
++  begin
++    i:=0;
++    done:=false;
++    repeat
++      inc(i);
++      if i>=n then
++        begin
++          inc(guard);
++          done:=true;
++        end;
++    until done;
++    result:=i;
++  end;
++
++{ a goto into the body of a while loop }
++function gotowhile(n : longint) : longint;
++  label
++    again;
++  var
++    i : longint;
++    second : boolean;
++  begin
++    result:=0;
++    second:=false;
++    i:=1;
++    while i<=n do
++      begin
++      again:
++        inc(guard);
++        if guard>1000 then
++          halt(3);
++        inc(result);
++        inc(i);
++      end;
++    if not(second) then
++      begin
++        second:=true;
++        goto again;
++      end;
++  end;
++
++{ a goto into the body of a repeat loop }
++function gotorepeat(n : longint) : longint;
++  label
++    again;
++  var
++    i : longint;
++    second : boolean;
++  begin
++    result:=0;
++    second:=false;
++    i:=1;
++    repeat
++    again:
++      inc(guard);
++      if guard>1000 then
++        halt(4);
++      inc(result);
++      inc(i);
++    until i>n;
++    if not(second) then
++      begin
++        second:=true;
++        goto again;
++      end;
++  end;
++
++begin
++  if afterloop(paramcount+3)<>7 then
++    halt(1);
++  if flag(paramcount+3)<>3 then
++    halt(2);
++  guard:=0;
++  if gotowhile(paramcount+3)<>4 then
++    halt(5);
++  guard:=0;
++  if gotorepeat(paramcount+3)<>4 then
++    halt(6);
++  writeln('ok');
++end.
+diff --git a/tests/test/opt/tdfaexc2.pp b/tests/test/opt/tdfaexc2.pp
+new file mode 100644
+index 00000000..31c7df8b
+--- /dev/null
++++ b/tests/test/opt/tdfaexc2.pp
+@@ -0,0 +1,67 @@
++{ %OPT=-O4 -Oodeadstore }
++{ a variable that only an exception handler reads is live at the condition of a
++  repeat loop inside the try statement, as the condition can raise }
++program tdfaexc2;
++
++{$mode objfpc}
++
++uses
++  sysutils;
++
++function Next(var n: longint; limit: longint): boolean;
++  begin
++    inc(n);
++    if n>limit then
++      raise Exception.Create('limit');
++    result:=n<0;
++  end;
++
++function Last(limit: longint): longint;
++  var
++    n, x, y: longint;
++  begin
++    n:=0;
++    x:=-1;
++    result:=-2;
++    try
++      repeat
++        y:=n*3;
++        if odd(y) then
++          y:=y+paramcount;
++        x:=n+100;
++      until Next(n,limit);
++    except
++      result:=x;
++    end;
++  end;
++
++function LastInner(limit: longint): longint;
++  var
++    i, n, x: longint;
++  begin
++    result:=0;
++    for i:=1 to 3 do
++      begin
++        n:=0;
++        x:=-1;
++        try
++          repeat
++            if n=i then
++              continue;
++            x:=n*i;
++          until Next(n,limit);
++        except
++          result:=result*100+x;
++        end;
++      end;
++  end;
++
++begin
++  if Last(5)<>105 then
++    halt(1);
++  if Last(0)<>100 then
++    halt(2);
++  if LastInner(4)<>40812 then
++    halt(3);
++  writeln('ok');
++end.

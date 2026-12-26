@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Sat, 12 Dec 2026 15:31:00 +1000
+Subject: [PATCH] compiler: arm: load a spilled destination before a
+ conditional instruction writes it
+
+Backported from Free Pascal 78b3e96b63e03224d9e74a5918e5b31c0d0f9ba1.
+---
+ compiler/arm/aasmcpu.pas      |   5 ++
+ tests/test/opt/tcondspill1.pp | 123 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 128 insertions(+)
+ create mode 100644 tests/test/opt/tcondspill1.pp
+
+diff --git a/compiler/arm/aasmcpu.pas b/compiler/arm/aasmcpu.pas
+index 5a3e9c01..332effd5 100644
+--- a/compiler/arm/aasmcpu.pas
++++ b/compiler/arm/aasmcpu.pas
+@@ -959,6 +959,11 @@ implementation
+                 internalerror(2004031502);
+               end;
+           end;
++        { an instruction executed under a condition leaves its destination
++          unchanged when the condition fails, so the destination's old value
++          is still needed }
++        if (result=operand_write) and not(condition in [C_None,C_AL]) then
++          result:=operand_readwrite;
+       end;
+ 
+ 
+diff --git a/tests/test/opt/tcondspill1.pp b/tests/test/opt/tcondspill1.pp
+new file mode 100644
+index 00000000..a6332dd4
+--- /dev/null
++++ b/tests/test/opt/tcondspill1.pp
+@@ -0,0 +1,123 @@
++{ %opt=-O2 }
++{ Shifts of a 128-bit value, held in two QWords, by every count from 0 to
++  127, compared with shifts done one bit at a time.  The left and right
++  variable-count shifts are noinline routines, so that the register
++  allocator handles each separately. }
++program tcondspill1;
++
++{$mode objfpc}
++
++var
++  failed: longint = 0;
++
++procedure shr128(hi, lo: qword; count: longint; out rhi, rlo: qword); noinline;
++var
++  back: longint;
++  h, l: qword;
++begin
++  if count=0 then
++    begin
++      h:=hi;
++      l:=lo;
++    end
++  else if count<64 then
++    begin
++      back:=64-count;
++      l:=(hi shl back) or (lo shr count);
++      h:=hi shr count;
++    end
++  else
++    begin
++      l:=hi shr (count-64);
++      h:=0;
++    end;
++  rhi:=h;
++  rlo:=l;
++end;
++
++procedure shl128(hi, lo: qword; count: longint; out rhi, rlo: qword); noinline;
++var
++  back: longint;
++  h, l: qword;
++begin
++  if count=0 then
++    begin
++      h:=hi;
++      l:=lo;
++    end
++  else if count<64 then
++    begin
++      back:=64-count;
++      h:=(lo shr back) or (hi shl count);
++      l:=lo shl count;
++    end
++  else
++    begin
++      h:=lo shl (count-64);
++      l:=0;
++    end;
++  rhi:=h;
++  rlo:=l;
++end;
++
++{ the references shift by one bit at a time, by constants }
++procedure refshr128(hi, lo: qword; count: longint; out rhi, rlo: qword); noinline;
++var
++  i: longint;
++begin
++  for i:=1 to count do
++    begin
++      lo:=(lo shr 1) or ((hi and 1) shl 63);
++      hi:=hi shr 1;
++    end;
++  rhi:=hi;
++  rlo:=lo;
++end;
++
++procedure refshl128(hi, lo: qword; count: longint; out rhi, rlo: qword); noinline;
++var
++  i: longint;
++begin
++  for i:=1 to count do
++    begin
++      hi:=(hi shl 1) or (lo shr 63);
++      lo:=lo shl 1;
++    end;
++  rhi:=hi;
++  rlo:=lo;
++end;
++
++procedure check(const what: shortstring; count: longint; gothi, gotlo, hi, lo: qword);
++begin
++  if (gothi<>hi) or (gotlo<>lo) then
++    begin
++      writeln(what, ' ', count, ': got $', hexstr(gothi, 16), hexstr(gotlo, 16),
++        ', expected $', hexstr(hi, 16), hexstr(lo, 16));
++      inc(failed);
++    end;
++end;
++
++const
++  vhi = qword($F123456789ABCDEF);
++  vlo = qword($FEDCBA9876543211);
++
++var
++  count: longint;
++  gothi, gotlo, hi, lo: qword;
++begin
++  for count:=0 to 127 do
++    begin
++      shr128(vhi, vlo, count, gothi, gotlo);
++      refshr128(vhi, vlo, count, hi, lo);
++      check('shr', count, gothi, gotlo, hi, lo);
++      shl128(vhi, vlo, count, gothi, gotlo);
++      refshl128(vhi, vlo, count, hi, lo);
++      check('shl', count, gothi, gotlo, hi, lo);
++    end;
++  if failed<>0 then
++    begin
++      writeln(failed, ' failed');
++      halt(1);
++    end;
++  writeln('ok');
++end.

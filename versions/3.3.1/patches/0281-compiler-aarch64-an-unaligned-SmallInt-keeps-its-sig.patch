@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Sat, 31 Oct 2026 10:04:10 +0100
+Subject: [PATCH] compiler: aarch64: an unaligned SmallInt keeps its sign
+
+Backported from Free Pascal 0d45810d4930368281327733d77e9b6c23b5a3d7.
+---
+ compiler/aarch64/cgcpu.pas | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 6bbbf359..05d682fe 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1020,7 +1020,12 @@ implementation
+                       a_load_ref_reg(list,OS_8,OS_32,href,tmpreg2);
+                       list.concat(taicpu.op_reg_reg_const_const(A_BFI,tmpreg,tmpreg2,i*8,8));
+                     end;
+-                  a_load_reg_reg(list,fromsize,tosize,tmpreg,register);
++                  { tmpreg contains the value zero extended, but an OS_S16 value must be
++                    sign extended to 32 bit and a_load_reg_reg(OS_S16,OS_S16) does not do so }
++                  if (fromsize=OS_S16) and (tosize=OS_S16) then
++                    a_load_reg_reg(list,OS_S16,OS_S32,tmpreg,register)
++                  else
++                    a_load_reg_reg(list,fromsize,tosize,tmpreg,register);
+                 end;
+             end;
+           else

@@ -528,6 +528,86 @@ Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` 
 (`SMOKE_PEEPHOLE`) runs checks of all of them but 0231 and 0232 at `-O3` on all six hosts, i386 Linux and Windows, and
 arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
+## Upstream's fixes of wrong code after the base
+
+0234 to 0291 (issue #150) backport upstream commits that came after `fa51767875`. Most fix code that computed a wrong
+value or crashed, some an access violation or an internal error of the compiler. The message of each patch names the
+upstream commit and what was adjusted to fit the patches before it.
+
+| Patch | What went wrong | Test in `tests/test` (`tests/tbs` for `tb…`) |
+|---|---|---|
+| 0234 | i386: `V := V shl 32` of a 64-bit register variable gave 0 | `tb0751.pp` |
+| 0235 | x86: a conditional move overwrote a register that the next one reads | `cg/tcond3.pp` |
+| 0236 | x86: a write of the stack or frame pointer was removed | `tb0772.pp` |
+| 0237 | `not (A > B)` became `A <= B` for floating-point values, which differs for NaN | `cg/tnotfloat1.pp` |
+| 0238 | x86: a jump read flags that another instruction had changed | `opt/tsetcccmov1.pp` |
+| 0239 | `while I > 0 do ... Dec(I)` ran on when the body made `I` negative | `opt/twhiledec1.pp` |
+| 0240 | x86_64: a parameter on the stack behind an aligned one was read from the wrong place | `cg/tparastackalign1.pp` |
+| 0241 | x86_64: `BSF` and `BSR` of 0 read an index with upper bits set | none |
+| 0242, 0243 | x86: a store, `Inc` or `Dec` behind a condition always ran | `opt/tcmpjemov1.pp`, `opt/tjccincdec1.pp`, `opt/tjccincdec2.pp` |
+| 0244 | x86: a read of memory behind a condition always ran | none: upstream knows no source that reaches it |
+| 0245 | a variable that is read through `unaligned`, `aligned` or `volatile` lost a write | `opt/treg5.pp` |
+| 0246 | x86: two shifts right by more than the size together were merged | `opt/tshrmerge1.pp` |
+| 0247 | a copied call, as in a condition, lost arguments on the stack to the calls that compute later ones; one with variable arguments lost where they are | `cg/tcallcopy1.pp`, `cg/tvarargscopy1.pp` |
+| 0248 | x86: `in` read a set in a register with the wrong size | `tinsetfield1.pp` |
+| 0249 | a loop used a 32-bit product where it needs 64 bits | `opt/tstrengthred1.pp` |
+| 0250 | x86: two copies from a pointer were merged although the first one changes the source of the second | `opt/trefovl1.pp` |
+| 0251 | a loop with an inlined routine read a register that was in use for something else | `tinline12.pp`, `tinline13.pp` |
+| 0252 | `if A > P^ then P^ := A` always stored | `opt/tminmaxstore1.pp` |
+| 0253 | a simplified 32-bit calculation got a 64-bit result | `opt/tfoldsize1.pp` |
+| 0254 | x86: a byte or word with its highest bit set was equal to a negative constant, `Byte(W) = 2` compared all of `W`, and `(P^ - 100) and $30F = 1` compared one byte | `opt/tmovzxcmp1.pp`, `opt/tmovzxcmp2.pp` |
+| 0255 | a variable that only the condition of a `repeat` loop, the code behind it or an exception handler reads counted as unused | `tb0734.pp`, `opt/tdeadstr6.pp`, `opt/tdfaexc2.pp` |
+| 0256 | a false hint at `-O3` that a record is not initialized, when a string in it is set to a function's result | `tb0737.pp`, `opt/tdfawarn1.pp` |
+| 0257 | a global variable of which only a part is written first did not start as 0 at `-O3`; with `-Oodeadstore` an earlier write of the other parts was removed | `tb0775.pp`, `opt/tdeadstr5.pp` |
+| 0258 | false warnings at `-O3`, which 0257 would add without this fix, that a record or array written part by part is not initialized | `opt/tdfawarn1.pp` |
+| 0259 | i386: an assignment reused a temporary value of another size | `opt/tassigntemp1.pp` |
+| 0260 | i386: a copied `Double` could change, as a signaling NaN became a quiet one | `tb0768.pp` |
+| 0261 | `Copy` of a dynamic array called a function in its argument more than once | `tdynarrcopy1.pp` |
+| 0262 | targets that pass some of the parameters on the stack, such as i386, Win64 and ARM: a parameter was overwritten by the call that computes a later one | `tdynarrinsert1.pp` |
+| 0263 | an access violation in the compiler at the insertion of a constant, which 0262 would add without this fix | `tdynarrinsert2.pp` |
+| 0264 | a string in an array inside a typed constant record was written over an earlier field | `tb0770.pp` |
+| 0265 | an internal error at a floating-point constant passed by reference | `opt/tcse7.pp` |
+| 0266 | AArch64: a `cdecl` routine with an array of a managed type as a value parameter crashed or changed the caller's array | `cg/tcdeclmanagedarr1.pp` |
+| 0267 | range checks refused valid values of a subrange whose bounds are more than `High(LongInt)` apart (`High(Int64)` for 64-bit ones) | `trange6.pp` |
+| 0268 | x86: a `Currency` value lost its fraction when it was kept during a call, as in `A * F(X)` | `tcurrency2.pp` |
+| 0269 | processors that keep `Currency` as an integer, such as AArch64: `Ord` of a `Boolean`, converted to `Currency`, gave 0.0001 instead of 1 | `tb0767.pp` |
+| 0270 | `-O4`: a product of a constant and a `Currency` value had the wrong scale | `tcurrency2.pp` |
+| 0271 | an access violation in the compiler when it infers the type arguments of a generic routine | `timpfuncspez42.pp` |
+| 0272, 0273 | with `-Oodeadstore`, an assignment in front of `AnsiString(P) := S` or `Volatile(X) := Y` was removed | `opt/tdeadstr5.pp`, `tb0706.pp` |
+| 0274, 0275 | `{$Q+}` on 32-bit processors: some overflows of a 64-bit multiplication raised no error (0274: `QWord` on ARM; 0275: `Int64`) | `cg/toverflow2.pp` |
+| 0276 | AArch64: a `Double` from a helper routine could be lost at `-O2` | `tb0773.pp` |
+| 0277 | AArch64: comparisons with `Low(Int64)` and `Low(LongInt)` were wrong, as in `V > Low(Int64)` | `cg/tcmplowconst.pp` |
+| 0278 | AArch64, `{$Q+}`: `QWord` plus or minus a constant of 2^63 or more raised its overflow error when it should not, and not when it should | `cg/tovfconstneg.pp` |
+| 0279 | AArch64, `{$Q+}`: `Low(Int64) div -1` raised no overflow error | `cg/tdivovf64.pp` |
+| 0280 | AArch64: `X mod -4` did not assemble at `-Os`; 64-bit processors: a 32-bit division by a constant read the upper half of a register | `cg/tmoddiv7.pp` |
+| 0281 | AArch64: a `SmallInt` read from an unaligned address was not extended with its sign | none |
+| 0282 to 0284 | ARM, AArch64: a register counted as free, unchanged or set anew when it was not | `tb0781.pp` (0284) |
+| 0285 | AArch64: four byte stores were merged at an offset that the assembler refuses | `opt/tstrmergeofs1.pp` |
+| 0286 | ARM: a conditional instruction that did not run lost the value of a variable on the stack | `opt/tcondspill1.pp` |
+| 0287 | ARM: `vmov` of a `Double` into two registers counted as writing only one | `opt/tvmovpair1.pp` |
+| 0288 | ARM, `-Cg`: constants were placed inside the jump table of a `case` statement | `cg/tcasetablepool1.pp` |
+| 0289 | `-O2`: a recursive call at the end of a routine kept the first call's value of a parameter that an anonymous function uses | `opt/ttailcapture1.pp` |
+| 0290 | a large set with an empty range in its constructor, `[E, L..H]`, was undefined | `opt/tsetrange1.pp` |
+| 0291 | with `-Oodeadstore`, an inlined routine in a part of a condition that can be skipped always ran, and some programs stopped the compiler with internal error 200108231 | `opt/tdeadstr7.pp` |
+
+0292 and 0293 are ours, for two more defects of `-Oodeadstore`, which no `-O` level turns on. 0292: `X := 5` was
+removed in front of `if (N > 0) and Get(N, X)`, although `Get` may not run (`opt/tdfacond1.pp`). 0293: a `repeat` loop
+that is never reached could crash the compiler (`opt/tdfaloop1.pp`). Upstream has both defects.
+
+0294 and 0295 are ours too, for `Currency` on 32-bit processors where it is an integer, such as ARM, at every `-O`
+level. 0294: a product with a power of two, such as `C * 2`, did not compile (`tcurrency5.pp`). 0295: a 32-bit integer
+in a sum or difference with a `Currency` was multiplied by 10000 twice, so `1 + 2` gave 20001 (`tcurrency6.pp`).
+Check 30 in the `optvalue` row covers both.
+
+`opt/tdfaexc2.pp`, `opt/tdfawarn1.pp`, `opt/tmovzxcmp2.pp`, `opt/tsetrange1.pp` and `opt/ttailcapture1.pp` are ours too. The
+first covers what an exception handler reads behind a `repeat` loop, whose life only this series keeps: 0255 changes how
+that is computed for loops. Checks 23 to 29 in the `optvalue` row cover 0239, 0247, 0248, 0250, 0252, 0254 and 0261 at
+`-O3`. The others are only in `tests/`, which a build does not run.
+
+Upstream has more fixes since `fa51767875`. Not in this series are those for `Currency` with real operands and where it
+is an integer, for value parameters that AArch64 copies in the caller, for strings and code pages, generics, type
+information and libraries, and the overflow check of `Inc` and `Dec` under `{$Q+}`. They come with a newer base.
+
 ## x86 rules that read an address as a register
 
 0201 (issue #97) changes `compiler/x86/aoptx86.pas`. An instruction's operand, `TOper`, holds a register number (`reg`),

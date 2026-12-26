@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 10 Dec 2026 22:02:03 +0100
+Subject: [PATCH] x86_64: do not remove AND %reg,%reg before BSF or BSR
+
+Backported from Free Pascal ec665a4ad01453454c63545f37098ad0b14ebb58.
+
+* x86_64: do not remove AND %reg,%reg before BSF/BSR in OptPass1AND, as a zero source does not clear the upper 32 bits; update stale comment in FuncMov2Func
+---
+ compiler/x86/aoptx86.pas | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index c18e18d5..d07a533b 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -3488,8 +3488,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               (hp2.typ = ait_instruction) and
+               { Have to make sure it's an instruction that only reads from
+                 the first operands and only writes (not reads or modifies) to
+-                the last one; in essence, a pure function such as BSR, POPCNT
+-                or ANDN }
++                the last one; in essence, a pure function such as TZCNT, LZCNT,
++                POPCNT or ANDN }
+               (
+                 (
+                   (taicpu(hp2).ops = 1) and
+@@ -17622,8 +17622,12 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       end;
+                   A_ADD,
+                   A_AND,
++{$ifndef x86_64}
++                  { On x86_64, 32-bit BSF/BSR with a zero source does not write
++                    the destination and therefore does not clear the upper 32 bits }
+                   A_BSF,
+                   A_BSR,
++{$endif x86_64}
+                   A_BTC,
+                   A_BTR,
+                   A_BTS,

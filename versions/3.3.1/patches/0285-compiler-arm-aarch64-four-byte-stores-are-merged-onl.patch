@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Mon, 30 Nov 2026 05:23:23 +1000
+Subject: [PATCH] compiler: arm, aarch64: four byte stores are merged only at
+ an offset that is a multiple of 4
+
+Backported from Free Pascal d22a5ba1cfb3230ded8e2da451ffc602d20db6c5.
+---
+ compiler/armgen/aoptarm.pas     |   7 ++-
+ tests/test/opt/tstrmergeofs1.pp | 106 ++++++++++++++++++++++++++++++++
+ 2 files changed, 111 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/opt/tstrmergeofs1.pp
+
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index d8b1c602..9456d406 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -2314,8 +2314,11 @@   TARMAsmOptimizer = class(TAsmOptimizer)
+                                               RegEndOfLife(ThisReg, taicpu(hp1_second)) then
+                                               begin
+ 
+-                                                { See if we can merge 4 bytes at once (this benefits ARM mostly, but provides a speed boost for AArch64 too) }
+-                                                if GetNextInstruction(hp1_second, hp2) and
++                                                { See if we can merge 4 bytes at once (this benefits ARM mostly, but provides a speed boost for AArch64 too).
++                                                  The word write must be aligned, so its offset must be a multiple of 4; at an offset
++                                                  that is only even, AArch64 cannot even encode it outside STUR's range of -256 to 255 }
++                                                if ((taicpu(hp1).oper[1]^.ref^.offset mod 4) = 0) and
++                                                  GetNextInstruction(hp1_second, hp2) and
+                                                   (
+ {$ifdef ARM}
+                                                     MatchInstruction(hp2, A_MOVW, [taicpu(p).condition], []) or
+diff --git a/tests/test/opt/tstrmergeofs1.pp b/tests/test/opt/tstrmergeofs1.pp
+new file mode 100644
+index 00000000..90c1f378
+--- /dev/null
++++ b/tests/test/opt/tstrmergeofs1.pp
+@@ -0,0 +1,106 @@
++{ %opt=-O2 }
++
++{ Byte constants written to a stack temporary are merged into wider writes.
++  A word write needs an offset that is a multiple of 4: with a frame past 256 bytes,
++  aarch64 cannot encode a word write at an offset that is only even, and the
++  program did not assemble. }
++
++program tstrmergeofs1;
++
++{$mode objfpc}
++
++type
++  TBig = record
++    a: array[0..535] of byte;
++  end;
++
++const
++  cZeroSecond: array[0..10] of byte = ($D5, $00, $A1, $88, $77, $66, $55, $44, $33, $22, $11);
++  cZeroFirst: array[0..10] of byte = ($00, $11, $22, $33, $44, $55, $66, $77, $88, $99, $AA);
++  cZeroTwo: array[0..10] of byte = ($00, $00, $33, $44, $55, $66, $77, $88, $99, $AA, $BB);
++  cNoZero: array[0..14] of byte = ($01, $02, $03, $04, $05, $06, $07, $08, $09, $0A, $0B, $0C, $0D, $0E, $0F);
++
++procedure CheckBytes(const aGot, aWant: array of byte; aCode: longint);
++var
++  i: longint;
++begin
++  if Length(aGot) <> Length(aWant) then
++    begin
++      writeln('failed ', aCode, ': length ', Length(aGot), ', expected ', Length(aWant));
++      halt(aCode);
++    end;
++  for i := 0 to High(aWant) do
++    if aGot[i] <> aWant[i] then
++      begin
++        writeln('failed ', aCode, ': byte ', i, ' is ', aGot[i], ', expected ', aWant[i]);
++        halt(aCode);
++      end;
++end;
++
++procedure Fill(out aBig: TBig);
++begin
++  FillChar(aBig, SizeOf(aBig), 1);
++end;
++
++procedure CheckBig(const aBig: TBig; aCode: longint);
++var
++  i: longint;
++begin
++  for i := 0 to High(aBig.a) do
++    if aBig.a[i] <> 1 then
++      begin
++        writeln('failed ', aCode, ': the record''s byte ', i, ' changed');
++        halt(aCode);
++      end;
++end;
++
++procedure ZeroSecond;
++var
++  lBig: TBig;
++begin
++  Fill(lBig);
++  CheckBytes([$D5, $00, $A1, $88, $77, $66, $55, $44, $33, $22, $11], cZeroSecond, 1);
++  CheckBig(lBig, 2);
++end;
++
++procedure ZeroFirst;
++var
++  lBig: TBig;
++begin
++  Fill(lBig);
++  CheckBytes([$00, $11, $22, $33, $44, $55, $66, $77, $88, $99, $AA], cZeroFirst, 3);
++  CheckBig(lBig, 4);
++end;
++
++procedure ZeroTwo;
++var
++  lBig: TBig;
++begin
++  Fill(lBig);
++  CheckBytes([$00, $00, $33, $44, $55, $66, $77, $88, $99, $AA, $BB], cZeroTwo, 5);
++  CheckBig(lBig, 6);
++end;
++
++procedure NoZero;
++var
++  lBig: TBig;
++begin
++  Fill(lBig);
++  CheckBytes([$01, $02, $03, $04, $05, $06, $07, $08, $09, $0A, $0B, $0C, $0D, $0E, $0F], cNoZero, 7);
++  CheckBig(lBig, 8);
++end;
++
++procedure SmallFrame;
++begin
++  CheckBytes([$D5, $00, $A1, $88, $77, $66, $55, $44, $33, $22, $11], cZeroSecond, 9);
++  CheckBytes([$00, $11, $22, $33, $44, $55, $66, $77, $88, $99, $AA], cZeroFirst, 10);
++end;
++
++begin
++  ZeroSecond;
++  ZeroFirst;
++  ZeroTwo;
++  NoZero;
++  SmallFrame;
++  writeln('ok');
++end.

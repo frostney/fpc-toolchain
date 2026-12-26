@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: florian <florian@freepascal.org>
+Date: Thu, 24 Dec 2026 15:39:22 +0100
+Subject: [PATCH] compiler: arm, aarch64: an instruction that also reads a
+ register does not count as setting it
+
+Backported from Free Pascal f4b874ab30a73d82ceaf996db0c9aefddf9526d1.
+---
+ compiler/aarch64/aoptcpu.pas | 4 ++--
+ compiler/arm/aoptcpu.pas     | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/aarch64/aoptcpu.pas b/compiler/aarch64/aoptcpu.pas
+index f3854621..d737dd1e 100644
+--- a/compiler/aarch64/aoptcpu.pas
++++ b/compiler/aarch64/aoptcpu.pas
+@@ -191,7 +191,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+             operand_readwrite:
+               if RegInOp(reg,p.oper[i]^) then
+                 { Depends on register's previous value }
+-                exit;
++                exit(false);
+ 
+             operand_write:
+               case p.oper[i]^.typ of
+@@ -329,7 +329,7 @@       TCpuAsmOptimizer = class(TARMAsmOptimizer)
+            will be optimized to
+              str reg2, [reg1]
+          }
+-         RegLoadedWithNewValue(taicpu(p).oper[0]^.reg, p) then
++         (taicpu(p).spilling_get_operation_type(0)=operand_write) then
+         begin
+           dealloc:=FindRegDeAlloc(taicpu(p).oper[0]^.reg,tai(movp.Next));
+           if assigned(dealloc) then
+diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
+index 90ba53c8..09a471a4 100644
+--- a/compiler/arm/aoptcpu.pas
++++ b/compiler/arm/aoptcpu.pas
+@@ -298,7 +298,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+             operand_readwrite:
+               if RegInOp(reg,p.oper[i]^) then
+                 { Depends on register's previous value }
+-                exit;
++                exit(false);
+ 
+             operand_write:
+               case p.oper[i]^.typ of
+@@ -405,7 +405,7 @@   TCpuThumb2AsmOptimizer = class(TCpuAsmOptimizer)
+            will be optimized to
+              vstr reg2, [reg1]
+          }
+-         regLoadedWithNewValue(taicpu(p).oper[0]^.reg, p) then
++         (taicpu(p).spilling_get_operation_type(0)=operand_write) then
+         begin
+           dealloc:=FindRegDeAlloc(taicpu(p).oper[0]^.reg,tai(movp.Next));
+           if assigned(dealloc) then

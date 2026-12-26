@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Tue, 22 Dec 2026 18:30:04 +1000
+Subject: [PATCH] compiler: Keep what the first pass found out about the
+ parameters in the copy of a call
+
+Backported from Free Pascal 5f30e09bc6d44174a9c33d474a4d7080edeaaa6b.
+---
+ compiler/ncal.pas              |  7 +++
+ compiler/parabase.pas          | 15 ++++++
+ tests/test/cg/tcallcopy1.pp    | 64 +++++++++++++++++++++++
+ tests/test/cg/tvarargscopy1.pp | 95 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 181 insertions(+)
+ create mode 100644 tests/test/cg/tcallcopy1.pp
+ create mode 100644 tests/test/cg/tvarargscopy1.pp
+
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index 03d9060e..026ffccc 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -1049,6 +1049,9 @@      tobjectinfoitem = class(tlinkedlistitem)
+          n:=tcallparanode(inherited dogetcopy);
+          n.callparaflags:=callparaflags;
+          n.originalindex:=originalindex;
++         { determined in the first pass of the call, which its copy does not get again }
++         n.fcontains_stack_tainting_call_cached:=fcontains_stack_tainting_call_cached;
++         n.ffollowed_by_stack_tainting_call_cached:=ffollowed_by_stack_tainting_call_cached;
+          n.parasym:=parasym;
+          n.fparainit:=initcopy;
+          if assigned(fparacopyback) then
+@@ -1971,10 +1974,14 @@         if mp.resultdef.typ=classrefdef then
+          begin
+            n.varargsparas:=tvarargsparalist.create(true);
+            n.varargsparas.capacity:=varargsparas.count;
++           { the copy of a call whose first pass is done does not get another one, which
++             would determine the locations }
++           n.varargsparas.copyinfo(varargsparas);
+            for i:=0 to varargsparas.count-1 do
+              begin
+                hp:=tparavarsym(varargsparas[i]);
+                hpn:=cparavarsym.create(hp.realname,hp.paranr,hp.varspez,hp.vardef,[]);
++               hpn.paraloc[callerside]:=hp.paraloc[callerside].getcopy;
+                n.varargsparas.add(hpn);
+                para:=tcallparanode(n.left);
+                while assigned(para) do
+diff --git a/compiler/parabase.pas b/compiler/parabase.pas
+index 0345dc38..cc71aba6 100644
+--- a/compiler/parabase.pas
++++ b/compiler/parabase.pas
+@@ -143,6 +143,8 @@        tvarargsparalist = class(tparalist)
+           { x86_64 requires %al to contain the no. SSE regs passed }
+           mmregsused  : longint;
+ {$endif x86_64}
++          { copies what was determined for the list as a whole, not its parameters }
++          procedure copyinfo(src : tvarargsparalist);
+        end;
+ 
+ 
+@@ -473,4 +475,17 @@ implementation
+       end;
+ 
+ 
++{****************************************************************************
++                             TVarArgsParaList
++****************************************************************************}
++
++    procedure tvarargsparalist.copyinfo(src : tvarargsparalist);
++      begin
++        varargsinfo:=src.varargsinfo;
++{$ifdef x86_64}
++        mmregsused:=src.mmregsused;
++{$endif x86_64}
++      end;
++
++
+ end.
+diff --git a/tests/test/cg/tcallcopy1.pp b/tests/test/cg/tcallcopy1.pp
+new file mode 100644
+index 00000000..3781b740
+--- /dev/null
++++ b/tests/test/cg/tcallcopy1.pp
+@@ -0,0 +1,64 @@
++{ %OPT=-O2 }
++{ A call in a condition that the compiler copies: its arguments on the stack are not
++  overwritten by the calls that compute the later ones. }
++program tcallcopy1;
++
++{$mode objfpc}
++
++var
++  Failures: LongInt = 0;
++  Seen: ShortString;
++
++procedure Check(const aName: ShortString; aGot, aWanted: LongInt; const aText: ShortString);
++begin
++  if (aGot<>aWanted) or (Seen<>aText) then
++    begin
++      WriteLn(aName,': got ',aGot,' and ',Seen,', wanted ',aWanted,' and ',aText);
++      Inc(Failures);
++    end;
++end;
++
++function Inner(a,b,c,d,e,f,g,h,i,j,k: Int64): Int64; noinline;
++begin
++  Result:=a+i+j+k-297;
++end;
++
++function Outer(a,b,c,d,e,f,g,h,i,j,k: Int64): LongInt; noinline;
++var
++  s1,s2,s3: String[20];
++begin
++  Str(i,s1);
++  Str(j,s2);
++  Str(k,s3);
++  Seen:=s1+' '+s2+' '+s3;
++  Result:=i*100+j*10+k;
++end;
++
++function InAnd(x: Int64; d: LongInt): LongInt; noinline;
++begin
++  Result:=0;
++  if (Outer(0,0,0,0,0,0,0,0,Inner(x,0,0,0,0,0,0,0,99,99,99),Inner(x+1,0,0,0,0,0,0,0,99,99,99),Inner(x+2,0,0,0,0,0,0,0,99,99,99))=123) and (d=0) then
++    Result:=7;
++end;
++
++function InOr(x: Int64; d: LongInt): LongInt; noinline;
++begin
++  Result:=0;
++  if (Outer(0,0,0,0,0,0,0,0,x,Inner(x+1,0,0,0,0,0,0,0,99,99,99),Inner(x+2,0,0,0,0,0,0,0,99,99,99))=123) or (d=1) then
++    Result:=7;
++end;
++
++function Plain(x: Int64): LongInt; noinline;
++begin
++  Result:=Outer(0,0,0,0,0,0,0,0,Inner(x,0,0,0,0,0,0,0,99,99,99),Inner(x+1,0,0,0,0,0,0,0,99,99,99),Inner(x+2,0,0,0,0,0,0,0,99,99,99));
++end;
++
++begin
++  Check('Plain',Plain(1),123,'1 2 3');
++  Check('InAnd',InAnd(1,0),7,'1 2 3');
++  Check('InAnd, right side false',InAnd(1,1),0,'1 2 3');
++  Check('InOr',InOr(1,0),7,'1 2 3');
++  if Failures<>0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/cg/tvarargscopy1.pp b/tests/test/cg/tvarargscopy1.pp
+new file mode 100644
+index 00000000..fee7812e
+--- /dev/null
++++ b/tests/test/cg/tvarargscopy1.pp
+@@ -0,0 +1,95 @@
++{ %OPT=-O2 }
++{ %NOTE=This test requires a C library }
++{ Calls of a C function with variable arguments in conditions that the compiler copies. }
++program tvarargscopy1;
++
++{$mode objfpc}
++
++uses
++  ctypes;
++
++{$ifdef windows}
++const
++{$ifdef wince}
++  CrtLib = 'coredll.dll';
++{$else}
++  CrtLib = 'msvcrt.dll';
++{$endif}
++
++function c_sprintf(aBuf, aFormat: PAnsiChar): cint; cdecl; varargs; external CrtLib name 'sprintf';
++{$else}
++{$linklib c}
++function c_sprintf(aBuf, aFormat: PAnsiChar): cint; cdecl; varargs; external name 'sprintf';
++{$endif}
++
++var
++  Failures: LongInt = 0;
++  Buf: array[0..63] of AnsiChar;
++
++procedure Check(const aName: ShortString; aGot, aWanted: LongInt; const aText: ShortString);
++begin
++  if (aGot<>aWanted) or (ShortString(PAnsiChar(@Buf))<>aText) then
++    begin
++      WriteLn(aName,': got ',aGot,' and ',PAnsiChar(@Buf),', wanted ',aWanted,' and ',aText);
++      Inc(Failures);
++    end;
++end;
++
++function InAnd(aValue: cint): LongInt; noinline;
++begin
++  Result:=0;
++  if (c_sprintf(@Buf,'%d',aValue)<>0) and (aValue=5) then
++    Result:=7;
++end;
++
++function InOr(aValue: cint): LongInt; noinline;
++begin
++  Result:=0;
++  if (c_sprintf(@Buf,'%d %d',aValue,cint(aValue+1))=0) or (aValue=5) then
++    Result:=7;
++end;
++
++function WithDouble(const aValue: Double; aOther: cint): LongInt; noinline;
++begin
++  Result:=0;
++  if (c_sprintf(@Buf,'%d %.2f',aOther,aValue)=6) and (aOther=5) then
++    Result:=7;
++end;
++
++{$ifndef win64}
++{ more than there are registers for them. Not on win64: there the compiler stops
++  with an internal error at such a call, in a condition or not }
++function ManyDoubles(const aValue: Double; aOther: cint): LongInt; noinline;
++begin
++  Result:=0;
++  if (c_sprintf(@Buf,'%d %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %d',aOther,aValue,2.0,aValue,4.0,aValue,6.0,aValue,8.0,aValue,aOther)=21) and (aOther=5) then
++    Result:=7;
++end;
++{$endif win64}
++
++function InWhile(aValue: cint): LongInt; noinline;
++begin
++  Result:=0;
++  while (c_sprintf(@Buf,'%d',aValue)=1) and (aValue>3) do
++    begin
++      Dec(aValue);
++      Inc(Result);
++    end;
++end;
++
++begin
++  Check('InAnd 5',InAnd(5),7,'5');
++  Check('InAnd 6',InAnd(6),0,'6');
++  Check('InOr 5',InOr(5),7,'5 6');
++  Check('InOr 6',InOr(6),0,'6 7');
++  Check('WithDouble 5',WithDouble(1.25,5),7,'5 1.25');
++  Check('WithDouble 6',WithDouble(1.25,6),0,'6 1.25');
++{$ifndef win64}
++  Check('ManyDoubles 5',ManyDoubles(1.0,5),7,'5 1 2 1 4 1 6 1 8 1 5');
++  Check('ManyDoubles 6',ManyDoubles(1.0,6),0,'6 1 2 1 4 1 6 1 8 1 6');
++{$endif win64}
++  Check('InWhile',InWhile(8),5,'3');
++  if Failures<>0 then
++    Halt(1);
++  WriteLn('ok');
++end.

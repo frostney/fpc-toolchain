@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sergey Pechenko <9500609-tnt4brain@users.noreply.gitlab.com>
+Date: Sat, 28 Nov 2026 19:43:00 +0100
+Subject: [PATCH] compiler: no tail recursion as a loop in a routine with
+ captured variables
+
+Backported from Free Pascal d8e6aec6db5f388d6d411ff162065f3de95410a7.
+tests/test/opt/ttailcapture1.pp is ours.
+---
+ compiler/opttail.pas            | 15 +++++++++++++
+ tests/test/opt/ttailcapture1.pp | 37 +++++++++++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+ create mode 100644 tests/test/opt/ttailcapture1.pp
+
+diff --git a/compiler/opttail.pas b/compiler/opttail.pas
+index e19303af..e4ad7804 100644
+--- a/compiler/opttail.pas
++++ b/compiler/opttail.pas
+@@ -236,6 +236,21 @@
+         i : longint;
+         labelsym : tlabelsym;
+       begin
++        { a routine's capturer is allocated and populated with captured
++          parameters once at routine entry (before the label we would jump to),
++          while the body reads those copies; turning a tail call into a jump
++          would leave captured parameters unchanged and reuse the same capturer
++          across recursive invocations for captured locals }
++        if p.has_capturer then
++          begin
++{$ifdef debug_opttail}
++        writeln('====================================================================================');
++        writeln('callnode: ',p.gettypename,' tail call opt disabled because routine has a capturer');
++        writeln('====================================================================================');
++{$endif debug_opttail}
++            exit;
++          end;
++
+         { check if the parameters actually would support tail recursion elimination }
+         for i:=0 to p.paras.count-1 do
+           with tparavarsym(p.paras[i]) do
+diff --git a/tests/test/opt/ttailcapture1.pp b/tests/test/opt/ttailcapture1.pp
+new file mode 100644
+index 00000000..0cdf4be3
+--- /dev/null
++++ b/tests/test/opt/ttailcapture1.pp
+@@ -0,0 +1,37 @@
++{ %OPT=-O3 -Ootailrec }
++{ a routine whose parameter is captured by an anonymous function keeps one copy of it per call }
++program ttailcapture1;
++
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++
++type
++  TGet = reference to function: longint;
++
++var
++  gets: array[0..3] of TGet;
++  calls: longint;
++
++procedure Fill(n: longint);
++  begin
++    inc(calls);
++    if calls>4 then
++      halt(2);
++    gets[n]:=function: longint begin result:=n; end;
++    if n<high(gets) then
++      Fill(n+1);
++  end;
++
++var
++  i: longint;
++begin
++  Fill(0);
++  for i:=0 to high(gets) do
++    if gets[i]()<>i then
++      begin
++        writeln('gets[',i,']=',gets[i]());
++        halt(1);
++      end;
++  writeln('ok');
++end.
