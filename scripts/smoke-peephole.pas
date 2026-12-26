@@ -12,8 +12,10 @@
   compiler, although the code never runs (checks 32, 36 and 39, patches 0196 and 0200, issue 111). A shift was merged
   with an addition that uses the shifted value twice, with a shift that only runs under a condition and with a scaled
   address that did not scale a constant added in between, and a sign extension went although the operation behind it
-  uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). Prints "peephole ok". }
-{$mode objfpc}{$R-}{$Q-}
+  uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). A bit test of a field read through
+  a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0231, issue 148). Prints
+  "peephole ok". }
+{$mode objfpc}{$inline on}{$R-}{$Q-}
 program peephole;
 
 uses
@@ -26,6 +28,21 @@ type
   PShortInt = ^ShortInt;
   PSmallInt = ^SmallInt;
   PWord = ^Word;
+  TLink = QWord;
+  PNode = ^TNode;
+  TNode = record
+    Values: array[0..5] of LongInt;
+    Link: TLink;
+    Size: QWord;
+    Next: PNode;
+    Other: PNode;
+    Flags: Byte;
+    W: LongInt;
+  end;
+
+const
+  AddressMask = TLink($0000FFFFFFFFFFFF);
+  NoLink = TLink($FFFA000000000000);
 
 var
   Doubled, Total: Int64;
@@ -38,6 +55,8 @@ var
   Longs: array[0..3] of LongInt;
   Cards: array[0..3] of LongWord;
   Wide: array[0..3] of Int64;
+  NodeA, NodeB, NodeC: TNode;
+  I: LongInt;
   Failures: Integer;
 
 procedure Check(AActual, AExpected: Int64; ACode: Integer);
@@ -377,6 +396,91 @@ begin
   Result := V;
 end;
 
+function NodeOf(L: TLink): PNode; inline;
+begin
+  Result := PNode(PtrUInt(L and AddressMask));
+end;
+
+function SlowSize(P: PNode): LongInt; noinline;
+begin
+  Result := -P^.W;
+end;
+
+function SizeOfNode(P: PNode): LongInt; inline;
+begin
+  if (NodeOf(P^.Link)^.Flags and $E0) = 0 then
+    Exit(LongInt(P^.Size));
+  Result := SlowSize(P);
+end;
+
+function LinkedSize(P: PNode; N: LongInt): LongInt; noinline;
+var
+  V0, V1, V2: LongInt;
+  L: Int64;
+  T: TLink;
+begin
+  T := P^.Link;
+  V0 := P^.Values[0] xor N;
+  V1 := P^.Values[4];
+  V2 := P^.Values[5];
+  L := SizeOfNode(NodeOf(T));
+  Result := V0 + V1 + V2 + LongInt(L);
+end;
+
+function Adjusted(P: PNode; N: LongInt): LongInt; noinline;
+var
+  V0, V1, V2, V3, V4: LongInt;
+  T: TLink;
+begin
+  T := P^.Link;
+  V0 := P^.Values[0];
+  V1 := P^.Values[1];
+  V2 := P^.Values[4];
+  V3 := P^.Values[5];
+  V4 := P^.Values[1] + N;
+  if T = NoLink then
+    V4 := V1
+  else if V0 < SizeOfNode(NodeOf(T)) then
+    Inc(V4, V3);
+  Result := V0 + V2 + V4;
+end;
+
+function CountPlain(P, Q: PNode; N: LongInt): LongInt; noinline;
+var
+  V0, V1, V2, V3, V4, V5, V6: LongInt;
+  X, Y: PNode;
+  L: Int64;
+  T: TLink;
+begin
+  T := P^.Link;
+  L := 0;
+  X := P;
+  Y := X;
+  V0 := P^.Values[0];
+  V1 := P^.Values[1];
+  V2 := P^.Values[2];
+  V3 := P^.Values[3];
+  V4 := P^.Values[4];
+  V5 := P^.Values[5] xor N;
+  V6 := P^.Values[0];
+  while N > 0 do
+    begin
+      X := P^.Next;
+      Y := P^.Other;
+      Y := X;
+      if (Y^.Flags and $E0) = 0 then
+        Inc(V1, V2);
+      L := SizeOfNode(NodeOf(P^.Link));
+      Dec(N);
+    end;
+  Result := V0 + V3 + V4 + V5 + V6 + LongInt(T);
+end;
+
+function LinkTo(P: PNode): TLink;
+begin
+  Result := TLink($FFFB000000000000) or TLink(PtrUInt(P));
+end;
+
 function ShiftIf(X, Y, Z: LongInt): LongInt; noinline;
 var
   V, W: LongInt;
@@ -492,6 +596,20 @@ begin
   Check(ShiftIf(1600, 5, 1), 100, 43);
   Check(XorItself(7), 7, 44);
   Check(ScaledAdd(10), 103, 45);
+  NodeA := Default(TNode);
+  for I := 0 to 5 do
+    NodeA.Values[I] := 3 * I + 1;
+  NodeB := NodeA;
+  NodeC := NodeA;
+  NodeA.Next := @NodeB;
+  NodeA.Other := @NodeC;
+  NodeA.Link := LinkTo(@NodeB);
+  NodeB.Link := LinkTo(@NodeC);
+  NodeB.Size := 9;
+  NodeC.Link := LinkTo(@NodeA);
+  Check(LinkedSize(@NodeA, 2), 41, 46);
+  Check(Adjusted(@NodeA, 2), 36, 47);
+  Check(LongInt(CountPlain(@NodeA, @NodeC, 2) - LongInt(NodeA.Link)), 43, 48);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');

@@ -510,12 +510,17 @@ arm. Most of the rules below are upstream's.
   conditional jump was merged into one before the jump and always ran. `movslq %a,%b; xorl %b,%b` became `xorl %a,%b`,
   and nothing had set `%b`. The same check in the rule for `and` and `test` is a precaution without a test: the
   compiler removes `V and V` before, and no source was found that reaches it.
+- 0231, x86 (issue #148): `mov 43(%a),%dl; and $224,%dl; test %dl,%dl` became `test $224,43(%a)`, so `%a` is read later
+  than before, but it still counted as free from in front of the `test`. When `%a` was loaded and then copied
+  (`Y := P^.Next`), a later rule loaded the copy only, and the `test` read through whatever `%a` held. At `-O3` that
+  happened in routines that use most registers. Five more rules that move a register or an address to a later
+  instruction now keep it allocated too. They are a precaution without a test: no source was found that they broke.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp` (0193
 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at `-O2`),
 `opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194), `opt/tconstrange1.pp` and
-`opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220), `tandcmp0.pp` (0197) and
-`tnotint1.pp` (0198). The smoke row `<target>:peephole`
+`opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220), `opt/tpeeptest1.pp` (0231),
+`tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
 (`SMOKE_PEEPHOLE`) runs checks of all of them at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the
 `-O1` case of 0190 is in the row `testsize`.
 

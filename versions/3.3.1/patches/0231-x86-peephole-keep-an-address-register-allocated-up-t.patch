@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 26 Dec 2026 02:54:09 -0400
+Subject: [PATCH] x86: peephole: keep an address register allocated up to the
+ TEST that now reads it
+
+- MovAndTest2Test turned "mov (%reg),%tmp; and $x,%tmp; test %tmp,%tmp" into
+  "test $x,(%reg)", but left the point where %reg is released in front of the TEST.
+  A later rule took %reg for unused there and removed the instruction that loads it
+- five more rules that move a register or an address to a later instruction had the
+  same omission: MovapXOpMovapX2Op, its FMA variant, MovapXComisX2ComisX2,
+  MovMovD/Q2MovD/Q and the MOV in front of a MOVZX or MOVSX
+---
+ compiler/x86/aoptx86.pas     |  31 ++++++++
+ tests/test/opt/tpeeptest1.pp | 136 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 167 insertions(+)
+ create mode 100644 tests/test/opt/tpeeptest1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 20a36d88..687afb16 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -157,6 +157,10 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+         function DeepMOVOpt(const p_mov: taicpu; const hp: taicpu): Boolean;
+ 
++        { Keeps the registers that oper reads allocated from p1 to p2, for an operand
++          that moves from p1 to the later instruction p2 }
++        procedure AllocOperRegsBetween(const oper: toper; const p1, p2: tai);
++
+         function FuncMov2Func(var p: tai; const hp1: tai): Boolean;
+ 
+         { True if an instruction uses the flags that p sets, for example ADC, or
+@@ -2911,6 +2915,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     if not(RegUsedAfterInstruction(taicpu(p).oper[1]^.reg,hp2,TmpUsedRegs)) then
+                       begin
+                         taicpu(hp1).loadoper(2,taicpu(p).oper[0]^);
++                        AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp2);
+                         if (cs_opt_level3 in current_settings.optimizerswitches) then
+                           RemoveCurrentP(p)
+                         else
+@@ -2951,6 +2956,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               debug_op2str(taicpu(p).opcode)+' '+
+                               debug_op2str(taicpu(hp1).opcode)+' '+
+                               debug_op2str(taicpu(hp2).opcode)+') done',p);
++                        AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp2);
+                         { we cannot eliminate the first move if
+                           the operations uses the same register for source and dest }
+                         if not(OpsEqual(taicpu(hp1).oper[1]^,taicpu(hp1).oper[0]^)) then
+@@ -2988,6 +2994,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                           taicpu(hp1).loadoper(0, taicpu(p).oper[0]^);
+                         if OpsEqual(taicpu(p).oper[1]^,taicpu(hp1).oper[1]^) then
+                           taicpu(hp1).loadoper(1, taicpu(p).oper[0]^);
++                        AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp1);
+                         RemoveCurrentP(p);
+                         result:=true;
+                         exit;
+@@ -3400,6 +3407,24 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++    procedure TX86AsmOptimizer.AllocOperRegsBetween(const oper: toper; const p1, p2: tai);
++      begin
++        case oper.typ of
++          top_reg:
++            AllocRegBetween(oper.reg, p1, p2, UsedRegs);
++          top_ref:
++            begin
++              if oper.ref^.base <> NR_NO then
++                AllocRegBetween(oper.ref^.base, p1, p2, UsedRegs);
++              if (oper.ref^.index <> NR_NO) and (oper.ref^.index <> oper.ref^.base) then
++                AllocRegBetween(oper.ref^.index, p1, p2, UsedRegs);
++            end;
++          else
++            ;
++        end;
++      end;
++
++
+     function TX86AsmOptimizer.FlagsUsedAfter(const p, hp1: tai): Boolean;
+       begin
+         Result := RegInUsedRegs(NR_DEFAULTFLAGS, UsedRegs);
+@@ -3920,6 +3945,10 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                   taicpu(hp1).loadoper(1,taicpu(p).oper[0]^);
+                                   taicpu(hp1).opcode:=A_TEST;
+ 
++                                  { hp1 now reads what p read, so an earlier instruction
++                                    that sets one of these registers must stay }
++                                  AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp1);
++
+                                   { Shrink the TEST instruction down to the smallest possible size }
+                                   case taicpu(hp1).oper[0]^.val of
+                                     0..255:
+@@ -5166,6 +5195,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                   taicpu(p).oper[0]^.ref^.relsymbol.decrefs;
+ 
+                 DebugMsg(SPeepholeOptimization+'Merged MOV and (V)MOVD/(V)MOVQ to eliminate intermediate register (MovMovD/Q2MovD/Q)',p);
++                AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp1);
+                 RemoveCurrentP(p,hp1);
+                 Result:=True;
+                 Exit;
+@@ -12073,6 +12103,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+           begin
+             taicpu(hp1).oper[0]^.reg := taicpu(p).oper[0]^.reg;
+             DebugMsg(SPeepholeOptimization + 'mov %reg1,%reg2; movzx/sx %reg2,%reg3 -> mov %reg1,%reg2;movzx/sx %reg1,%reg3',p);
++            AllocOperRegsBetween(taicpu(p).oper[0]^,p,hp1);
+ 
+             { Don't remove the MOV command without first checking that reg2 isn't used afterwards,
+               or unless supreg(reg3) = supreg(reg2)). [Kit] }
+diff --git a/tests/test/opt/tpeeptest1.pp b/tests/test/opt/tpeeptest1.pp
+new file mode 100644
+index 00000000..c930aa21
+--- /dev/null
++++ b/tests/test/opt/tpeeptest1.pp
+@@ -0,0 +1,136 @@
++{ %OPT=-O3 }
++{ The x86 peephole optimizer moved the operand of a MOV into a later TEST, but did not keep
++  the registers of its address allocated up to there. With few registers left, it then took
++  the instruction that loads the address for unused and removed it }
++
++{$mode objfpc}{$inline on}
++{$R-}{$Q-}
++
++type
++  TLink = QWord;
++  PNode = ^TNode;
++  TNode = record
++    Values: array[0..5] of LongInt;
++    Link: TLink;
++    Size: QWord;
++    Next: PNode;
++    Other: PNode;
++    Flags: Byte;
++    W: LongInt;
++  end;
++
++const
++  AddressMask = TLink($0000FFFFFFFFFFFF);
++  NoLink = TLink($FFFA000000000000);
++
++function NodeOf(L: TLink): PNode; inline;
++begin
++  Result := PNode(PtrUInt(L and AddressMask));
++end;
++
++function SlowSize(P: PNode): LongInt; noinline;
++begin
++  Result := -P^.W;
++end;
++
++function SizeOfNode(P: PNode): LongInt; inline;
++begin
++  if (NodeOf(P^.Link)^.Flags and $E0) = 0 then
++    Exit(LongInt(P^.Size));
++  Result := SlowSize(P);
++end;
++
++{ failed on i386 }
++function LinkedSize(P: PNode; N: LongInt): LongInt; noinline;
++var
++  V0, V1, V2: LongInt;
++  L: Int64;
++  T: TLink;
++begin
++  T := P^.Link;
++  V0 := P^.Values[0] xor N;
++  V1 := P^.Values[4];
++  V2 := P^.Values[5];
++  L := SizeOfNode(NodeOf(T));
++  Result := V0 + V1 + V2 + LongInt(L);
++end;
++
++{ failed on i386 }
++function Adjusted(P: PNode; N: LongInt): LongInt; noinline;
++var
++  V0, V1, V2, V3, V4: LongInt;
++  T: TLink;
++begin
++  T := P^.Link;
++  V0 := P^.Values[0];
++  V1 := P^.Values[1];
++  V2 := P^.Values[4];
++  V3 := P^.Values[5];
++  V4 := P^.Values[1] + N;
++  if T = NoLink then
++    V4 := V1
++  else if V0 < SizeOfNode(NodeOf(T)) then
++    Inc(V4, V3);
++  Result := V0 + V2 + V4;
++end;
++
++{ failed on x86_64 }
++function CountPlain(P, Q: PNode; N: LongInt): LongInt; noinline;
++var
++  V0, V1, V2, V3, V4, V5, V6: LongInt;
++  X, Y: PNode;
++  L: Int64;
++  T: TLink;
++begin
++  T := P^.Link;
++  L := 0;
++  X := P;
++  Y := X;
++  V0 := P^.Values[0];
++  V1 := P^.Values[1];
++  V2 := P^.Values[2];
++  V3 := P^.Values[3];
++  V4 := P^.Values[4];
++  V5 := P^.Values[5] xor N;
++  V6 := P^.Values[0];
++  while N > 0 do
++    begin
++      X := P^.Next;
++      Y := P^.Other;
++      Y := X;
++      if (Y^.Flags and $E0) = 0 then
++        Inc(V1, V2);
++      L := SizeOfNode(NodeOf(P^.Link));
++      Dec(N);
++    end;
++  Result := V0 + V3 + V4 + V5 + V6 + LongInt(T);
++end;
++
++var
++  A, B, C: TNode;
++  I: LongInt;
++
++function LinkTo(P: PNode): TLink;
++begin
++  Result := TLink($FFFB000000000000) or TLink(PtrUInt(P));
++end;
++
++begin
++  FillChar(A, SizeOf(A), 0);
++  for I := 0 to 5 do
++    A.Values[I] := 3 * I + 1;
++  B := A;
++  C := A;
++  A.Next := @B;
++  A.Other := @C;
++  A.Link := LinkTo(@B);
++  B.Link := LinkTo(@C);
++  B.Size := 9;
++  C.Link := LinkTo(@A);
++  if LinkedSize(@A, 2) <> 41 then
++    Halt(1);
++  if Adjusted(@A, 2) <> 36 then
++    Halt(2);
++  if CountPlain(@A, @C, 2) - LongInt(A.Link) <> 43 then
++    Halt(3);
++end.
