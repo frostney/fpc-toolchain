@@ -28,7 +28,10 @@ overflow of a thread ended the process.
   StackBottom was wrong too.
 - macOS, in a program: the check uses the real size of the main thread's stack. It took
   the stack for 8 MB, 16 kB more than the default, and the program crashed.
+- x86_64-darwin: the default stack size is 8 MB, as on AArch64. The check took the main
+  thread's stack for 256 kB and reported an overflow when most of it was free.
 ---
+ compiler/systems/i_darwin.pas     |   2 +-
  rtl/bsd/system.pp                 |  36 ++++++++++
  rtl/inc/except.inc                |   6 ++
  rtl/inc/system.inc                | 112 ++++++++++++++++++++++++++++++
@@ -43,11 +46,24 @@ overflow of a thread ended the process.
  tests/test/library/tlibstack1a.pp |  43 ++++++++++++
  tests/test/library/tlibstack1b.pp |  60 ++++++++++++++++
  tests/test/tstackcheck1.pp        |  32 +++++++++
- 14 files changed, 407 insertions(+), 7 deletions(-)
+ 15 files changed, 408 insertions(+), 8 deletions(-)
  create mode 100644 tests/test/library/tlibstack1a.pp
  create mode 100644 tests/test/library/tlibstack1b.pp
  create mode 100644 tests/test/tstackcheck1.pp
 
+diff --git a/compiler/systems/i_darwin.pas b/compiler/systems/i_darwin.pas
+index 946f3b78..75f26c46 100644
+--- a/compiler/systems/i_darwin.pas
++++ b/compiler/systems/i_darwin.pas
+@@ -388,7 +388,7 @@ interface
+             maxCrecordalign : 16
+           );
+         first_parm_offset : 16;
+-        stacksize   : 262144;
++        stacksize   : 8*1024*1024;
+         stackalign   : 16;
+         abi : abi_default;
+         llvmdatalayout : 'e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v64:64:64-v128:128:128-a0:0:64-s0:64:64-f80:128:128-n8:16:32:64-S128';
 diff --git a/rtl/bsd/system.pp b/rtl/bsd/system.pp
 index 71cb8bb5..8d59ba5e 100644
 --- a/rtl/bsd/system.pp
