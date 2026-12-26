@@ -1,0 +1,488 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 25 Dec 2026 07:24:47 -0400
+Subject: [PATCH] x86_64: branches placed out of line keep the registers they
+ use
+
+A branch that ends in raise goes to the end of the routine, and the register
+allocator takes the live range of a register from the order in which its uses were
+generated. register_cold_code corrected these ranges for some of the cases only:
+
+- a loop marks the registers that its next pass needs with a sync behind its
+  last instruction. Only instructions counted, so a register read at the start of
+  such a loop went to a value further down in the loop (tcoldraise3).
+- a register whose first use was the sync before such a loop kept a live range that
+  began at the end of the routine, and went to other values before (tcoldraise4).
+- a branch inside a loop of another one was placed in front of it, outside of the
+  live ranges of the loop's values (tcoldraise5).
+
+Such a branch is now placed behind the one it lies in, syncs count as uses, and each
+register that starts in such a branch lives from its first use in the finished code.
+---
+ compiler/ncgflw.pas           |  20 +++-
+ compiler/psub.pas             | 195 +++++++++++++++-------------------
+ tests/test/opt/tcoldraise3.pp |  50 +++++++++
+ tests/test/opt/tcoldraise4.pp |  51 +++++++++
+ tests/test/opt/tcoldraise5.pp |  60 +++++++++++
+ 5 files changed, 262 insertions(+), 114 deletions(-)
+ create mode 100644 tests/test/opt/tcoldraise3.pp
+ create mode 100644 tests/test/opt/tcoldraise4.pp
+ create mode 100644 tests/test/opt/tcoldraise5.pp
+
+diff --git a/compiler/ncgflw.pas b/compiler/ncgflw.pas
+index a6a1b137..3a024c2c 100644
+--- a/compiler/ncgflw.pas
++++ b/compiler/ncgflw.pas
+@@ -272,7 +272,7 @@ implementation
+       var
+          hl : tasmlabel;
+          oldflowcontrol: tflowcontrol;
+-         coldlist,oldlist : TAsmList;
++         coldlist,coldcode,oldlist : TAsmList;
+          coldthen,coldelse : boolean;
+ (*
+          org_regvar_loaded_other,
+@@ -310,10 +310,16 @@ implementation
+          if coldthen or coldelse then
+            begin
+              { the cold branch goes to the end of the routine, the other one
+-               falls through }
++               falls through. A cold branch inside this one goes behind it, so
++               that its uses of registers are behind the loops around it (see
++               register_cold_code) }
+              oldlist:=current_asmdata.CurrAsmList;
+              coldlist:=TAsmList.create;
+              current_asmdata.CurrAsmList:=coldlist;
++             coldcode:=current_procinfo.coldcode;
++             if not assigned(coldcode) then
++               coldcode:=TAsmList.create;
++             current_procinfo.coldcode:=nil;
+              if coldthen then
+                begin
+                  hlcg.a_label(current_asmdata.CurrAsmList,left.location.truelabel);
+@@ -325,10 +331,14 @@ implementation
+                  secondpass(t1);
+                end;
+              current_asmdata.CurrAsmList:=oldlist;
+-             if not assigned(current_procinfo.coldcode) then
+-               current_procinfo.coldcode:=TAsmList.create;
+-             current_procinfo.coldcode.concatlist(coldlist);
++             coldcode.concatlist(coldlist);
+              coldlist.free;
++             if assigned(current_procinfo.coldcode) then
++               begin
++                 coldcode.concatlist(current_procinfo.coldcode);
++                 current_procinfo.coldcode.free;
++               end;
++             current_procinfo.coldcode:=coldcode;
+              if coldthen then
+                begin
+                  hlcg.a_label(current_asmdata.CurrAsmList,left.location.falselabel);
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index 9bdd1640..d66e1053 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -1993,138 +1993,115 @@               if (def.typ=recorddef) and
+       end;
+ 
+ 
+-    { the register allocator takes the live range of a register from the
+-      first to the last instruction that used it in the order of code
+-      generation; the cold code (generated in the middle of the body) is
+-      placed at the end, so its uses are registered again here, which makes
+-      them the last ones.
+-      A register that the cold code used first in that order (the counter
+-      of a loop in a raise branch near the start of the routine, used again
+-      by a loop further down) also had its live range start in the cold
+-      code, now at the end of the routine: the allocator saw it free
+-      everywhere before and gave its register to other values there. Its
+-      start goes back to its first use in the rest of the code (hot). }
++    { the register allocator takes the live range of a register from its first
++      to its last use, in the order in which the code was generated. The cold
++      code (tcgifnode) was generated in the middle of the body and is placed at
++      the end, with a branch inside another one behind that one. So a register
++      that the cold code uses lives from its first to its last use in the order
++      of the finished code. No value lives past the end of such a branch,
++      because it never returns.
++      The uses are the instructions and the syncs: a loop names the registers
++      that it needs in every pass with a sync before and behind it. }
+ {$ifdef x86_64}
+     procedure register_cold_code(list,hot: TAsmList);
+-      var
+-        hp: tai;
+-        i,k: longint;
+-        oldweight: longint;
+-        regs,firsthot,coldinstrs: TFPList;
+-        r: tregister;
+-        start: tai;
+-
+-      function key(reg: tregister): pointer;
+-        begin
+-          result:=pointer(ptruint(newreg(getregtype(reg),getsupreg(reg),R_SUBWHOLE)));
+-        end;
+-
+-      procedure addcold(reg: tregister);
+-        begin
+-          if (reg<>NR_NO) and (regs.IndexOf(key(reg))<0) then
+-            begin
+-              regs.Add(key(reg));
+-              firsthot.Add(nil);
+-            end;
++      type
++        tcoldpass = (
++          { finds the registers whose live range starts in the cold code }
++          cp_find_starts,
++          { finds the first use of these registers }
++          cp_first_use,
++          { makes the uses in the cold code the last ones }
++          cp_register
++        );
++        tsupregs = array of record
++          startscold: boolean;
++          firstuse: tai;
+         end;
++      var
++        pass: tcoldpass;
++        regs: array[tregistertype] of tsupregs;
+ 
+-      procedure notehot(reg: tregister; instr: tai);
++      procedure use(reg: tregister; hp: tai);
+         var
+-          j: longint;
++          rt: tregistertype;
++          sr: tsuperregister;
+         begin
+           if reg=NR_NO then
+             exit;
+-          j:=regs.IndexOf(key(reg));
+-          if (j>=0) and not assigned(firsthot[j]) then
+-            firsthot[j]:=instr;
++          rt:=getregtype(reg);
++          sr:=getsupreg(reg);
++          if not assigned(cg.rg[rt]) then
++            exit;
++          case pass of
++            cp_find_starts:
++              if cg.rg[rt].live_start[sr]=hp then
++                begin
++                  if sr>=length(regs[rt]) then
++                    setlength(regs[rt],sr+64);
++                  regs[rt][sr].startscold:=true;
++                end;
++            cp_first_use:
++              if (sr<length(regs[rt])) and
++                 regs[rt][sr].startscold and
++                 not assigned(regs[rt][sr].firstuse) then
++                regs[rt][sr].firstuse:=hp;
++            cp_register:
++              cg.add_reg_instruction(hp,reg);
++          end;
+         end;
+ 
+-      begin
+-        regs:=TFPList.Create;
+-        firsthot:=TFPList.Create;
+-        coldinstrs:=TFPList.Create;
+-        hp:=tai(list.first);
+-        while assigned(hp) do
+-          begin
+-            if hp.typ=ait_instruction then
+-              begin
+-                coldinstrs.Add(hp);
+-                for i:=0 to taicpu(hp).ops-1 do
+-                  with taicpu(hp).oper[i]^ do
+-                    case typ of
+-                      top_reg:
+-                        addcold(reg);
+-                      top_ref:
+-                        begin
+-                          addcold(ref^.base);
+-                          addcold(ref^.index);
+-                        end;
+-                      else
+-                        ;
+-                    end;
+-              end;
+-            hp:=tai(hp.next);
+-          end;
+-        if regs.Count>0 then
+-          begin
+-            hp:=tai(hot.first);
+-            while assigned(hp) do
+-              begin
+-                if hp.typ=ait_instruction then
++      procedure uses_of_list(l: TAsmList);
++        var
++          hp: tai;
++          i: longint;
++        begin
++          hp:=tai(l.first);
++          while assigned(hp) do
++            begin
++              case hp.typ of
++                ait_instruction:
+                   for i:=0 to taicpu(hp).ops-1 do
+                     with taicpu(hp).oper[i]^ do
+                       case typ of
+                         top_reg:
+-                          notehot(reg,hp);
++                          use(reg,hp);
+                         top_ref:
+                           begin
+-                            notehot(ref^.base,hp);
+-                            notehot(ref^.index,hp);
++                            use(ref^.base,hp);
++                            use(ref^.index,hp);
+                           end;
+                         else
+                           ;
+                       end;
+-                hp:=tai(hp.next);
++                ait_regalloc:
++                  if tai_regalloc(hp).ratype=ra_sync then
++                    use(tai_regalloc(hp).reg,hp);
++                else
++                  ;
+               end;
+-            for k:=0 to regs.Count-1 do
+-              if assigned(firsthot[k]) then
+-                begin
+-                  r:=tregister(ptruint(regs[k]));
+-                  if not assigned(cg.rg[getregtype(r)]) then
+-                    continue;
+-                  { only imaginary registers have a live range }
+-                  start:=cg.rg[getregtype(r)].live_start[getsupreg(r)];
+-                  if assigned(start) and (coldinstrs.IndexOf(start)>=0) then
+-                    cg.rg[getregtype(r)].live_start[getsupreg(r)]:=tai(firsthot[k]);
+-                end;
+-          end;
+-        regs.Free;
+-        firsthot.Free;
+-        coldinstrs.Free;
++              hp:=tai(hp.next);
++            end;
++        end;
++
++      var
++        rt: tregistertype;
++        sr: longint;
++        oldweight: longint;
++      begin
++        pass:=cp_find_starts;
++        uses_of_list(list);
++        pass:=cp_first_use;
++        uses_of_list(hot);
++        uses_of_list(list);
++        for rt:=low(regs) to high(regs) do
++          for sr:=0 to high(regs[rt]) do
++            if regs[rt][sr].startscold then
++              cg.rg[rt].live_start[sr]:=regs[rt][sr].firstuse;
++        { the branches hardly ever run }
+         oldweight:=cg.executionweight;
+         cg.executionweight:=0;
+-        hp:=tai(list.first);
+-        while assigned(hp) do
+-          begin
+-            if hp.typ=ait_instruction then
+-              for i:=0 to taicpu(hp).ops-1 do
+-                with taicpu(hp).oper[i]^ do
+-                  case typ of
+-                    top_reg:
+-                      if reg<>NR_NO then
+-                        cg.add_reg_instruction(hp,reg);
+-                    top_ref:
+-                      begin
+-                        if ref^.base<>NR_NO then
+-                          cg.add_reg_instruction(hp,ref^.base);
+-                        if ref^.index<>NR_NO then
+-                          cg.add_reg_instruction(hp,ref^.index);
+-                      end;
+-                    else
+-                      ;
+-                  end;
+-            hp:=tai(hp.next);
+-          end;
++        pass:=cp_register;
++        uses_of_list(list);
+         cg.executionweight:=oldweight;
+       end;
+ {$endif x86_64}
+diff --git a/tests/test/opt/tcoldraise3.pp b/tests/test/opt/tcoldraise3.pp
+new file mode 100644
+index 00000000..fa991ff8
+--- /dev/null
++++ b/tests/test/opt/tcoldraise3.pp
+@@ -0,0 +1,50 @@
++{ %OPT=-O2 }
++{ a loop in a branch that ends in raise keeps the values that its next pass needs,
++  also when the branch is placed at the end of the routine }
++program tcoldraise3;
++
++{$mode objfpc}{$h+}
++
++uses
++  sysutils;
++
++function f(a,b,c,d: longint): longint; noinline;
++begin
++  result:=a+2*b+3*c+4*d;
++end;
++
++procedure check(x,y,z,n: longint; p: pinteger); noinline;
++var
++  i,t,u,v,w: longint;
++begin
++  if n>3 then
++    begin
++      t:=0;
++      for i:=1 to n do
++        begin
++          t:=t+f(x,y,z,i);
++          u:=p[i]*3; v:=p[i+1]*5; w:=p[i+2]*7;
++          t:=t xor f(u,v,w,t);
++          t:=t+u*v-w*f(v,w,u,t);
++        end;
++      raise exception.create(inttostr(t));
++    end;
++end;
++
++var
++  a: array[0..20] of longint;
++  i: longint;
++begin
++  for i:=0 to 20 do
++    a[i]:=i*i+1;
++  try
++    check(11,13,17,10,@a);
++  except
++    on e: exception do
++      begin
++        writeln(e.message);
++        if e.message<>'-541502831' then
++          halt(1);
++      end;
++  end;
++end.
+diff --git a/tests/test/opt/tcoldraise4.pp b/tests/test/opt/tcoldraise4.pp
+new file mode 100644
+index 00000000..6d227ee9
+--- /dev/null
++++ b/tests/test/opt/tcoldraise4.pp
+@@ -0,0 +1,51 @@
++{ %OPT=-O2 }
++{ a variable that a loop in a branch that ends in raise sets first keeps its
++  value in a loop further down }
++program tcoldraise4;
++
++{$mode objfpc}{$h+}
++
++type
++  tfail = class
++  end;
++
++function g(a,b: longint): longint; noinline;
++begin
++  result:=a*3+b;
++end;
++
++function check(n: longint; p: pinteger): longint; noinline;
++var
++  i,s,u,a,b: longint;
++begin
++  s:=0;
++  if n>100 then
++    begin
++      for i:=1 to n do
++        begin
++          u:=p[i];
++          s:=s+u;
++        end;
++      raise tfail.create;
++    end;
++  for i:=1 to n do
++    begin
++      u:=p[i]*3;
++      a:=g(u,i);
++      b:=g(a,u);
++      s:=s+a*b+u;
++    end;
++  result:=s;
++end;
++
++var
++  a: array[0..10] of longint;
++  i: longint;
++begin
++  for i:=0 to 10 do
++    a[i]:=i*i+1;
++  i:=check(10,@a);
++  writeln(i);
++  if i<>7228410 then
++    halt(1);
++end.
+diff --git a/tests/test/opt/tcoldraise5.pp b/tests/test/opt/tcoldraise5.pp
+new file mode 100644
+index 00000000..a2b6528d
+--- /dev/null
++++ b/tests/test/opt/tcoldraise5.pp
+@@ -0,0 +1,60 @@
++{ %OPT=-O2 }
++{ a branch that ends in raise, in a loop in another such branch, gets the values
++  of the loop }
++program tcoldraise5;
++
++{$mode objfpc}{$h+}
++
++type
++  tfail = class
++    a,b: longint;
++    constructor create(aa,ab: longint);
++  end;
++
++constructor tfail.create(aa,ab: longint);
++begin
++  a:=aa;
++  b:=ab;
++end;
++
++procedure check(n: longint; p: pinteger); noinline;
++var
++  i,s,x: longint;
++begin
++  if n>5 then
++    begin
++      s:=0;
++      for i:=1 to n do
++        begin
++          x:=p[i]*3+s;
++          if x>1000 then
++            raise tfail.create(i*7+s*5,x*3+i);
++          s:=s+x;
++        end;
++      raise tfail.create(s,0);
++    end;
++end;
++
++procedure expect(n,a,b: longint; p: pinteger);
++begin
++  try
++    check(n,p);
++  except
++    on e: tfail do
++      begin
++        writeln(e.a,' ',e.b);
++        if (e.a<>a) or (e.b<>b) then
++          halt(1);
++      end;
++  end;
++end;
++
++var
++  a: array[0..20] of longint;
++  i: longint;
++begin
++  for i:=0 to 20 do
++    a[i]:=i*i+1;
++  expect(6,1143,0,@a);
++  expect(20,5764,3886,@a);
++end.
