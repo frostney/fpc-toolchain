@@ -1139,9 +1139,10 @@ The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`
 `SMOKE_FFIPROP`) run the programs of `rtticall` and `rttiprop` with `ffi.manager` on macOS, whose SDK has `libffi`;
 `fficdecl` is `fficall` with the convention `cdecl`, which returns static arrays another way on AArch64. A build has no
 `libffi` for its other targets. On i386 the rules for small records on Windows, FreeBSD, OpenBSD and macOS are taken
-from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6 on x86_64,
-i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit makes the
-calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC and SPARC64.
+from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6
+on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit
+makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
+and SPARC64.
 
 ## Updating the series
 
