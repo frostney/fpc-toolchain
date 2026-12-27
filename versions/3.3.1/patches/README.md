@@ -1025,7 +1025,7 @@ A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 59 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 64 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
 
@@ -1043,9 +1043,9 @@ cannot make at run time.
   record of 1, 2, 4 or 8 bytes. A unit compiled before has the bit clear and works as it did. With `{$VARPROPSETTER ON}`
   a write method can take the value itself as `constref`, which the type information cannot say: `SetValue` passes it as
   a `const` one.
-- `ffi.manager` of the `libffi` package, which the unit uses on 64-bit Linux and macOS, passes a `const` record by
-  address where the compiler does so for the target. It did so for each record with a string or the like that is larger
-  than a pointer, and for no other. No smoke row covers it, as it needs libffi.
+- `ffi.manager` of the `libffi` package passes a `const` record by address where the compiler does so for the target.
+  It did so for each record with a string or the like that is larger than a pointer, and for no other. 0307 below has
+  the processors and the smoke rows of that unit.
 - An indexed property calls the virtual methods of the instance's class. It finds its write method also when the read
   access is of another kind.
 - A `Currency` keeps all its digits. Properties went through an `Extended`, which is a `Double` on 64-bit Windows, and
@@ -1122,22 +1122,25 @@ The same holds for code that the compiler keeps for inlining.
 A named routine that is converted to a function reference has a copy that is such a method, and the routine under its
 own name calls the copy. The routines inside it move to the copy, and the captured variables of the routine that it is
 in are found from there. A call by name that the parser reads before the conversion gave the copy neither its frame
-pointer nor its new parameters: a wrong value, a crash or internal error 200412152. A routine with an open array
-parameter did not convert at all.
+pointer nor its new parameters: a wrong value, a crash or internal error 200412152. That is now corrected when the
+outermost routine, the main program or the `initialization` or `finalization` section is complete. A routine with an
+open array parameter did not convert at all.
 
-The compiler reports some code that it accepted before:
+The compiler reports some code that it accepted before. The first two hold for an anonymous function that becomes a
+procedure variable or a method pointer, too, which cannot be done once it captures something:
 
 - a routine that is converted inside its own code, as in recursion: its code cannot move while it is read
   (`tests/test/tanoninner2.pp`). The compiler did not come to an end;
 - a call of a routine beside the anonymous function from a named routine inside it, and a pointer to such a routine
-  (`tests/test/tanoninner3.pp`). The anonymous function itself could not make the call before either. When the routine
-  beside it used no variables of the outer routine, this worked; move it out of the outer routine. When it did, the
-  program used a wrong address;
-- a `goto` out of the anonymous function in every case, where some jumped to a wrong place.
+  (`tests/test/tanoninner4.pp` and `tanoninner3.pp`). The anonymous function itself could not make the call before
+  either. When the routine beside it used no variables of the outer routine, this worked; move it out of the outer
+  routine. When it did, the program used a wrong address;
+- a `goto` out of the anonymous function in every case, where some jumped to a wrong place, also with the mode switch
+  `nonlocalgoto` (`tests/test/tanoninner5.pp`).
 
 The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this at `-O2` with local variables, parameters and `Self`,
-one and two levels deep, with routines called by name before and after, inline routines and open arrays, and after the
-outer routine has returned.
+one and two levels deep, in a routine and in the main program, with routines called by name before and after, inline
+routines and open arrays, and after the outer routine has returned.
 
 ## Records of a one-element array on AArch64
 
@@ -1159,7 +1162,9 @@ fields. On AArch64 the caller gives a routine the address of a copy of a large r
 `libffi` does not make; the unit makes it. The types of a call and of a callback are freed now. On i386 the unit serves
 the conventions `cdecl` and `stdcall` only. `register` stays with the `Rtti` unit, and `pascal` with no manager, since
 `libffi` puts the arguments of both at wrong places on the stack. A value of up to 16 bytes with a `bitpacked` field
-raises `EInvocationError` on x86_64 Linux and macOS: the type information does not say where its fields are.
+raises `EInvocationError` on x86_64 Linux and macOS: the type information does not say where its fields are. Nor does it
+say that a record of `Single`s or `Double`s is aligned to 16 bytes, as with `{$codealign recordmin=16}`: the compiler
+passes such a record in one register of 16 bytes there, and the unit in two of 8, so its second half is wrong.
 
 `ffi.pp` uses the ABI O32 on 32-bit MIPS, as the compiler does, where N32 was the default. Its record `ffi_cif` has the
 fields that `libffi` adds on MIPS, RISC-V and AArch64 Windows; without them `ffi_prep_cif` wrote behind the record.
@@ -1167,20 +1172,33 @@ fields that `libffi` adds on MIPS, RISC-V and AArch64 Windows; without them `ffi
 The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`SMOKE_FFICALL`, `SMOKE_FFICDECL`,
 `SMOKE_FFIPROP`) run the programs of `rtticall` and `rttiprop` with `ffi.manager` on macOS, whose SDK has `libffi`;
 `fficdecl` is `fficall` with the convention `cdecl`, which returns static arrays another way on AArch64. A build has no
-`libffi` for its other targets. By hand, the three programs ran without a wrong value with `libffi` 3.4.6 on x86_64,
-i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit makes the
-calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC and SPARC64.
+`libffi` for its other targets. On i386 the rules for small records on Windows, FreeBSD, OpenBSD and macOS are taken
+from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6
+on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit
+makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
+and SPARC64.
 
 ## Records with floating-point values on RISC-V and LoongArch
 
 0309 (issue #171): the C ABIs of 64-bit RISC-V and LoongArch pass a record of one floating-point number like the number,
-and a record of two values, one or both of them floating-point numbers, in a register for each value. When too few
-registers are free, the record goes to integer registers and the stack as its bytes. The compiler stopped with internal
-error 2002090904 or 2022111939 at a record of one `Double` or `Single` when all eight floating-point registers were
-used. It missed two values in a nested record or an array, and split a record of two values between a register and the
-stack. On RISC-V it put a plain number on the stack when an integer register was free, and it did not set the upper half
-of the register of a `Single` that has padding behind it. `ffi.manager` describes a record of one number to `libffi` as
-the number, because `libffi` 3.4.6 uses a floating-point register for such a record even when none is left.
+and a record of two values, one of them a floating-point number and the other one a floating-point number or an integer,
+in a register for each value. When too few registers are free, the record goes to integer registers and the stack as its
+bytes. The compiler did this differently:
+
+- at a record of one `Double` or `Single` it stopped with internal error 2002090904 (RISC-V) or 2022111939 (LoongArch)
+  when all eight floating-point registers were used;
+- on RISC-V every record of two values went to integer registers, and so did a record of an array of one number;
+- on LoongArch a record of two values had a register for each when both were direct fields, but not when they were in a
+  nested record or an array. An address counted as an integer, which it is not for the ABI. With too few registers, one
+  half went to a register and the other to the stack;
+- on both, a plain number went to the stack when an integer register was free.
+
+On RISC-V, a `Single` that has padding behind it is now loaded so that the upper half of its register is set, as the ABI
+says. On 32-bit RISC-V, a record of one `Double` goes to integer registers when no floating-point register is free. That
+was not tested, since there is no 32-bit RISC-V build here.
+
+`ffi.manager` describes a record of one number to `libffi` as the number, because `libffi` 3.4.6 uses a floating-point
+register for such a record even when none is left, and a packed record of two values as these values.
 
 Both sides of a call have to agree: compile units again that pass such values. The Pascal convention changes with
 `cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls

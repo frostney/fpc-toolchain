@@ -1,30 +1,33 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 13:30:37 -0400
+Date: Sun, 27 Dec 2026 14:16:34 -0400
 Subject: [PATCH] riscv64, loongarch64: pass records with floating-point values
  as the C ABIs do
 
 Without a free floating-point register, a record of one Double or Single stopped the compiler with an internal error,
-since its location kept the size of the number. It goes the way of any other record now. On RISC-V a plain number goes
-to an integer register when there is one, where it went to the stack.
+since its location kept the size of the number. It goes the way of any other record now, and a plain number goes to an
+integer register when there is one, where it went to the stack.
 
-A record of two values, one of them a floating-point number, is passed in a register for each of them. That was done
-for two direct fields only, so a nested record or an array was missed; with too few registers, one half went to a
-register and the other to the stack. create_paralocs_for_two_values decides this for both processors now, before any
-register is used. A Single with padding behind it is loaded as a Single, so that the upper half of its register is set.
+A record of two values, one of them a floating-point number and the other one a floating-point number or an integer,
+is passed in a register for each of them. RISC-V never did that. LoongArch did it for two direct fields, also for an
+address, which the ABI does not name; a nested record or an array was missed, and with too few registers one half went
+to a register and the other to the stack. create_paralocs_for_two_values decides this for both processors now, before
+any register is used. On RISC-V a Single with padding behind it is loaded as a Single, so that the upper half of its
+register is set. A record with an empty record beside the number counts as the number.
 
-ffi.manager: describe a record of one floating-point number as the number. libffi passes the record in a
-floating-point register even when none is left.
+ffi.manager: describe a record of one floating-point number as the number, since libffi passes the record in a
+floating-point register even when none is left, and the two values of a packed record as such.
 ---
  compiler/cgobj.pas                 |  11 ++-
- compiler/loongarch64/cgcpu.pas     | 123 ----------------------------
+ compiler/loongarch64/cgcpu.pas     | 123 -----------------------------
  compiler/loongarch64/cpupara.pas   |  99 +++++------------------
- compiler/paramgr.pas               |  80 ++++++++++++++++++
+ compiler/paramgr.pas               |  83 +++++++++++++++++++
  compiler/riscv/cgrv.pas            |  37 +++++++++
- compiler/riscv/pararv.pas          |  25 ++++--
- compiler/symtable.pas              | 126 ++++++++++++++++++++---------
- packages/libffi/src/ffi.manager.pp |   8 ++
- 8 files changed, 260 insertions(+), 249 deletions(-)
+ compiler/riscv/pararv.pas          |  41 ++++++++--
+ compiler/symdef.pas                |   7 +-
+ compiler/symtable.pas              | 123 ++++++++++++++++++++---------
+ packages/libffi/src/ffi.manager.pp |  23 ++++++
+ 9 files changed, 294 insertions(+), 253 deletions(-)
 
 diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
 index 94d01bce..56a29470 100644
@@ -67,7 +70,7 @@ diff --git a/compiler/loongarch64/cgcpu.pas b/compiler/loongarch64/cgcpu.pas
 index 27a328d0..cd52d589 100644
 --- a/compiler/loongarch64/cgcpu.pas
 +++ b/compiler/loongarch64/cgcpu.pas
-@@ -43,7 +43,6 @@       tcgloongarch64 = class(tcg)
+@@ -43,7 +43,6 @@ unit cgcpu;
          procedure init_register_allocators; override;
          procedure done_register_allocators; override;
  
@@ -205,7 +208,7 @@ index 27a328d0..cd52d589 100644
        begin
          if a=0 then
 diff --git a/compiler/loongarch64/cpupara.pas b/compiler/loongarch64/cpupara.pas
-index 04a2c96a..48607eae 100644
+index 04a2c96a..8f0ea505 100644
 --- a/compiler/loongarch64/cpupara.pas
 +++ b/compiler/loongarch64/cpupara.pas
 @@ -301,19 +301,14 @@ implementation
@@ -235,7 +238,7 @@ index 04a2c96a..48607eae 100644
            begin
 +            { a record of two values with a floating-point number }
 +            if not isVararg and
-+               create_paralocs_for_two_values(para,paradef,nextfloatreg,nextintreg,RS_F7,RS_R11) then
++               create_paralocs_for_two_values(para,paradef,nextfloatreg,nextintreg,RS_F7,RS_R11,8) then
 +              exit;
 +
              if not is_special_array(paradef) then
@@ -252,7 +255,7 @@ index 04a2c96a..48607eae 100644
                begin
                  paradef:=tmpdef;
                  loc:=getparaloc(paradef);
-@@ -347,25 +349,6 @@                     (paradef.typ=recorddef) and (varspez in [vs_value,vs_const])
+@@ -347,25 +349,6 @@ implementation
                    without special adjustments (incl. Darwin h) }
                  loc:=LOC_REGISTER;
                  paracgsize:=int_cgsize(paralen);
@@ -278,7 +281,7 @@ index 04a2c96a..48607eae 100644
                end
              else
                begin
-@@ -380,14 +363,16 @@                     (paradef.typ=recorddef) and (varspez in [vs_value,vs_const])
+@@ -380,14 +363,16 @@ implementation
                end
            end;
  
@@ -301,7 +304,7 @@ index 04a2c96a..48607eae 100644
            end;
  
          para.alignment := std_param_align;
-@@ -440,21 +425,7 @@           if (paradef.typ = recorddef) then
+@@ -440,21 +425,7 @@ implementation
                      paracgsize := int_cgsize(paralen);
                      locdef:=get_paraloc_def(paradef, paralen, firstparaloc);
                    end;
@@ -324,7 +327,7 @@ index 04a2c96a..48607eae 100644
                    begin
                      if (paralen>4) then
                        begin
-@@ -482,38 +453,8 @@           if (paradef.typ = recorddef) then
+@@ -482,38 +453,8 @@ implementation
                      (nextfloatreg <= RS_F7) then
                begin
                  paraloc^.loc := loc;
@@ -366,25 +369,26 @@ index 04a2c96a..48607eae 100644
                  inc(nextfloatreg);
                  dec(paralen, tcgsize2size[paraloc^.size]);
 diff --git a/compiler/paramgr.pas b/compiler/paramgr.pas
-index eb5c7712..7f480e4e 100644
+index eb5c7712..24ba535a 100644
 --- a/compiler/paramgr.pas
 +++ b/compiler/paramgr.pas
-@@ -185,6 +185,14 @@        tparamanager = class
+@@ -185,6 +185,15 @@ unit paramgr;
              itself as well; parameter retinparam is only valid if function
              returns true }
            function handle_common_ret_in_param(def:tdef;pd:tabstractprocdef;out retinparam:boolean):boolean;
 +{$if defined(riscv64) or defined(loongarch64)}
 +          { creates the two locations of a record of two values, at least one of
 +            them a floating-point number, that is passed in a register for each
-+            of them; returns false if def is not such a record or if there are
-+            not enough registers left, then the record goes the way of a record
-+            of integers }
-+          function create_paralocs_for_two_values(var para:tcgpara;def:tdef;var nextfloatreg,nextintreg:tsuperregister;maxfloatreg,maxintreg:tsuperregister):boolean;
++            of them; returns false if def is not such a record, if the ABI has
++            floating-point registers for smaller numbers only or if there are not
++            enough registers left, then the record goes the way of a record of
++            integers }
++          function create_paralocs_for_two_values(var para:tcgpara;def:tdef;var nextfloatreg,nextintreg:tsuperregister;maxfloatreg,maxintreg:tsuperregister;maxfloatsize:longint):boolean;
 +{$endif}
  
            { returns the def to use for a tparalocation part of a cgpara for paradef,
              for which the def is paradef and the integer length is restlen.
-@@ -208,6 +216,9 @@ implementation
+@@ -208,6 +217,9 @@ implementation
         systems,
         globals,
         cgobj,tgobj,
@@ -394,12 +398,12 @@ index eb5c7712..7f480e4e 100644
         defutil,verbose,
         hlcgobj;
  
-@@ -296,6 +307,75 @@            (def.typ=recorddef) or
+@@ -296,6 +308,77 @@ implementation
        end;
  
  
 +{$if defined(riscv64) or defined(loongarch64)}
-+    function tparamanager.create_paralocs_for_two_values(var para:tcgpara;def:tdef;var nextfloatreg,nextintreg:tsuperregister;maxfloatreg,maxintreg:tsuperregister):boolean;
++    function tparamanager.create_paralocs_for_two_values(var para:tcgpara;def:tdef;var nextfloatreg,nextintreg:tsuperregister;maxfloatreg,maxintreg:tsuperregister;maxfloatsize:longint):boolean;
 +
 +      procedure add_value(valuedef:tdef;size:asizeint);
 +        var
@@ -439,6 +443,8 @@ index eb5c7712..7f480e4e 100644
 +           not tabstractrecordsymtable(trecorddef(def).symtable).has_two_values_with_float(def1,def2,offset2) or
 +           (def1.size>sizeof(aint)) or
 +           (def2.size>sizeof(aint)) or
++           ((def1.typ=floatdef) and (def1.size>maxfloatsize)) or
++           ((def2.typ=floatdef) and (def2.size>maxfloatsize)) or
 +           { only possible with an alignment set by the programmer }
 +           (offset2<def1.size) or
 +           not(offset2 in [1,2,4,8]) then
@@ -474,7 +480,7 @@ diff --git a/compiler/riscv/cgrv.pas b/compiler/riscv/cgrv.pas
 index 587c0e08..bff6ae1f 100644
 --- a/compiler/riscv/cgrv.pas
 +++ b/compiler/riscv/cgrv.pas
-@@ -33,6 +33,8 @@
+@@ -33,6 +33,8 @@ unit cgrv;
  
      type
        tcgrv = class(tcg)
@@ -483,7 +489,7 @@ index 587c0e08..bff6ae1f 100644
          procedure a_loadaddr_ref_cgpara(list : TAsmList;const r : treference;const paraloc : tcgpara); override;
  
          procedure a_bit_scan_reg_reg(list: TAsmList; reverse,not_zero: boolean; srcsize, dstsize: tcgsize; src, dst: TRegister); override;
-@@ -80,6 +82,8 @@       tcgrv = class(tcg)
+@@ -80,6 +82,8 @@ unit cgrv;
          procedure g_check_for_fpu_exception(list: TAsmList;force,clear : boolean); override;
        protected
          function  fixref(list: TAsmList; var ref: treference): boolean;
@@ -492,7 +498,7 @@ index 587c0e08..bff6ae1f 100644
          procedure maybeadjustresult(list: TAsmList; op: topcg; size: tcgsize; dst: tregister);
        end;
  
-@@ -175,6 +179,39 @@       tcgrv = class(tcg)
+@@ -175,6 +179,39 @@ unit cgrv;
        end;
  
  
@@ -533,24 +539,47 @@ index 587c0e08..bff6ae1f 100644
        var
          ref: treference;
 diff --git a/compiler/riscv/pararv.pas b/compiler/riscv/pararv.pas
-index 48136d8e..ccc19204 100644
+index 48136d8e..6ba780df 100644
 --- a/compiler/riscv/pararv.pas
 +++ b/compiler/riscv/pararv.pas
-@@ -417,6 +417,13 @@ implementation
+@@ -80,6 +80,22 @@ implementation
+           rv_max_int_param_reg:=RS_X17;
+       end;
+ 
++    { Size of the largest number that the active ABI passes in a floating-point
++      register }
++    function rv_max_float_param_size: longint;
++      begin
++        case target_info.abi of
++          abi_riscv_ilp32d,
++          abi_riscv_lp64d:
++            result:=8;
++          abi_riscv_ilp32f,
++          abi_riscv_lp64f:
++            result:=4;
++          else
++            result:=0;
++        end;
++      end;
++
+     function getparaloc(p : tdef) : tcgloc;
+       begin
+          case p.typ of
+@@ -417,6 +433,13 @@ implementation
            end
          else
            begin
 +{$ifdef RISCV64}
 +            { a record of two values with a floating-point number }
 +            if not isVararg and
-+               create_paralocs_for_two_values(para,paradef,nextfloatreg,nextintreg,RS_F17,rv_max_int_param_reg) then
++               create_paralocs_for_two_values(para,paradef,nextfloatreg,nextintreg,RS_F17,rv_max_int_param_reg,rv_max_float_param_size) then
 +              exit;
 +{$endif RISCV64}
 +
              if not is_special_array(paradef) then
                paralen := paradef.size
              else
-@@ -424,7 +431,9 @@ implementation
+@@ -424,7 +447,9 @@ implementation
  
              if (paradef.typ=recorddef) and not(is_implicit_pointer_object_type(paradef)) and
                 tabstractrecordsymtable(tabstractrecorddef(paradef).symtable).has_single_field(tmpdef) and
@@ -561,7 +590,7 @@ index 48136d8e..ccc19204 100644
                begin
                  paradef:=tmpdef;
                  loc:=getparaloc(paradef);
-@@ -450,14 +459,16 @@                 (paradef.typ=recorddef)) then
+@@ -450,14 +475,16 @@ implementation
                end
            end;
  
@@ -584,11 +613,31 @@ index 48136d8e..ccc19204 100644
            end;
  
          para.alignment := std_param_align;
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 5c168ffb..493b724e 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -5192,11 +5192,12 @@ implementation
+             def:=tfieldvarsym(symtable.symlist[i]).vardef;
+             if assigned(def) then
+               begin
+-{$ifdef wasm32}
+-                { an array of one element is passed and returned like the element, see defToWasmBasic }
++{$if defined(wasm32) or defined(riscv64) or defined(loongarch64)}
++                { an array of one element is passed and returned like the element, see defToWasmBasic and
++                  tparamanager.create_paralocs_for_two_values }
+                 while (def.typ=arraydef) and (tarraydef(def).elecount=1) do
+                   def:=tarraydef(def).elementdef;
+-{$endif wasm32}
++{$endif}
+                 if tstoreddef(def).is_fpuregable then
+                   exit;
+                 { search recursively }
 diff --git a/compiler/symtable.pas b/compiler/symtable.pas
-index d6d7f45e..0da8dce7 100644
+index d6d7f45e..43b8312a 100644
 --- a/compiler/symtable.pas
 +++ b/compiler/symtable.pas
-@@ -141,7 +141,10 @@        tabstractrecordsymtable = class(tstoredsymtable)
+@@ -141,7 +141,10 @@ interface
            procedure insertdef(def:TDefEntry);override;
            function is_packed: boolean;
            function has_single_field(out def:tdef): boolean;
@@ -600,7 +649,7 @@ index d6d7f45e..0da8dce7 100644
            { collects all management operators of the specified type in list (which
              is not cleared); the entries are copies and thus must be freed by the
              caller }
-@@ -1671,44 +1674,93 @@               padalignment:=recordalignment
+@@ -1671,44 +1674,82 @@ implementation
        end;
  
  
@@ -636,32 +685,21 @@ index d6d7f45e..0da8dce7 100644
 +                exit;
 +              end;
 +            arraydef:
-+              if not is_dynamic_array(def) then
-+                begin
-+                  if is_special_array(def) or is_packed_array(def) then
-+                    exit;
-+                  if def.size>0 then
-+                    for i:=0 to tarraydef(def).elecount-1 do
-+                      if not add_values(tarraydef(def).elementdef,offset+i*tarraydef(def).elesize) then
-+                        exit;
-+                  result:=true;
++              begin
++                if is_special_array(def) or is_packed_array(def) then
 +                  exit;
-+                end;
++                if def.size>0 then
++                  for i:=0 to tarraydef(def).elecount-1 do
++                    if not add_values(tarraydef(def).elementdef,offset+i*tarraydef(def).elesize) then
++                      exit;
++                result:=true;
++                exit;
++              end;
++            { the ABIs name integers and bitfields only, so not an address }
 +            orddef,
 +            enumdef,
-+            floatdef,
-+            pointerdef,
-+            classrefdef:
++            floatdef:
 +              ;
-+            procvardef:
-+              if not tprocvardef(def).is_addressonly then
-+                exit;
-+            objectdef:
-+              if not is_implicit_pointer_object_type(def) then
-+                exit;
-+            stringdef:
-+              if is_shortstring(def) or is_longstring(def) then
-+                exit;
 +            setdef:
 +              if not is_smallset(def) then
 +                exit;
@@ -730,11 +768,37 @@ index d6d7f45e..0da8dce7 100644
        end;
  
  
+@@ -1736,7 +1777,13 @@ implementation
+             { record has one field? }
+             for i:=0 to currentsymlist.Count-1 do
+               begin
+-                if is_normal_fieldvarsym(tsym(currentsymlist[i])) then
++                if is_normal_fieldvarsym(tsym(currentsymlist[i]))
++{$if defined(riscv64) or defined(loongarch64)}
++                   { the ABIs ignore an empty record }
++                   and not((tfieldvarsym(currentsymlist[i]).vardef.typ=recorddef) and
++                           (tfieldvarsym(currentsymlist[i]).vardef.size=0))
++{$endif}
++                   then
+                   begin
+                     if result then
+                       begin
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index 22faeaf5..93cb4f67 100644
+index 3edccb5c..b5ba40f7 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
-@@ -665,6 +665,14 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+@@ -65,6 +65,10 @@ type
+     FFIType: ffi_type;
+     Next: PFFIAggregate;
+     Elements: array[0..MaxLeaves] of pffi_type;
++{$if defined(CPURISCV64) or defined(CPULOONGARCH64)}
++    { the second value of a packed record }
++    PackedType: ffi_type;
++{$endif}
+   end;
+ 
+   { the memory of a value that is passed by address follows }
+@@ -665,6 +669,14 @@ var
  begin
    size := TypeSize(aTypeInfo);
    GetLeaves(aTypeInfo, leaves);
@@ -749,3 +813,21 @@ index 22faeaf5..93cb4f67 100644
    New(aggregate);
    aggregate^.Next := aData.Aggregates;
    aData.Aggregates := aggregate;
+@@ -688,6 +700,17 @@ begin
+   else
+     Add(@ffi_type_uint8);
+ {$else}
++{$if defined(CPURISCV64) or defined(CPULOONGARCH64)}
++  if leaves.Unaligned and (leaves.Count = 2) and not (leaves.Opaque or leaves.Overlaps) and
++      (leaves.Items[1].Offset in [1, 2, 4, 8]) then begin
++    { these ABIs pass two values in two registers also if the record is packed. libffi takes the offset of the second
++      one from its alignment. }
++    aggregate^.PackedType := leaves.Items[1].FFIType^;
++    aggregate^.PackedType.alignment := leaves.Items[1].Offset;
++    Add(leaves.Items[0].FFIType);
++    Add(@aggregate^.PackedType);
++  end else
++{$endif}
+   if leaves.Opaque or leaves.Unaligned or leaves.Overlaps then
+     AddBytes(size)
+   else

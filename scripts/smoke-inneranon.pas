@@ -28,6 +28,7 @@ type
   TPoint = record
     X: LongInt;
     procedure Move;
+    procedure MoveEvent;
   end;
 
   TShape = class
@@ -81,6 +82,19 @@ begin
     end;
     begin
       Inner;
+    end);
+end;
+
+{ a function reference inside a method pointer of a record }
+procedure TPoint.MoveEvent;
+begin
+  RunEvent(procedure
+    begin
+      Inc(X);
+      Run(procedure
+        begin
+          Inc(X, 10);
+        end);
     end);
 end;
 
@@ -583,6 +597,29 @@ begin
   Check(Number = 23, 'inline routine in a routine');
 end;
 
+generic function Same<T>(V: T): T;
+begin
+  Result := V;
+end;
+
+{ the compiler makes the generic function before it converts the calls here }
+procedure GenericBetween;
+var
+  Number: LongInt;
+
+  procedure Named;
+  begin
+    Inc(Number);
+  end;
+
+begin
+  Number := specialize Same<LongInt>(5);
+  Named;
+  Run(@Named);
+  Named;
+  Check(Number = 8, 'a named routine beside a generic one');
+end;
+
 var
   Shape: TShape;
   Point: TPoint;
@@ -611,6 +648,8 @@ begin
   Point.X := 1;
   Point.Move;
   Check(Point.X = 4, 'Self of a record');
+  Point.MoveEvent;
+  Check(Point.X = 15, 'Self of a record in a method pointer');
   Big := Default(TBig);
   Big.C := 1000;
   Count := Counter(10000, 'name', Big);
@@ -627,6 +666,33 @@ begin
   Parameters;
   Beside;
   Mixed;
+  GenericBetween;
+  Global := 0;
+  Run(procedure
+    var
+      Own: LongInt;
+
+    procedure Plain;
+    begin
+      Inc(Global);
+    end;
+
+    procedure Named;
+    begin
+      Inc(Own);
+    end;
+
+    begin
+      Own := 0;
+      Plain;
+      Named;
+      Run(@Plain);
+      Run(@Named);
+      Plain;
+      Named;
+      Check(Own = 3, 'a named routine with variables in the main program');
+    end);
+  Check(Global = 3, 'a named routine in the main program');
   Count := nil;
   Other := nil;
   Later := nil;

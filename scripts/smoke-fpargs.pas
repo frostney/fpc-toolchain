@@ -16,6 +16,11 @@ type
   TSingleNumber = record A: Single; B: LongInt; end;
   TNumberSingle = record A: Int64; B: Single; end;
   TThree = record A, B, C: Single; end;
+  TPointerDouble = record A: Pointer; B: Double; end;
+  TPacked = packed record A: Byte; B: Double; end;
+  TOneOf = record A: array[0..0] of Double; end;
+  TEmpty = record end;
+  TWithEmpty = record A: TEmpty; B: Double; end;
 
   TNineDoubles = function(A, B, C, D, E, F, G, H, I: Double; J: Single): Int64; cdecl;
   TRecords = function(A, B, C, D, E, F, G, H: Double; I: TOne; J: TOneSingle): Int64; cdecl;
@@ -24,7 +29,10 @@ type
   TPadded = function(A: TSingleDouble; B: Single): Int64; cdecl;
   TStacked = function(A, B, C, D, E, F, G, H: Double; I, J, K, L, M, N, O, P: Int64; Q: TOne; R: Double): Int64; cdecl;
   TThreeCall = function(A: TThree; B: Double): Int64; cdecl;
+  TMixed = function(A: TPointerDouble; B: TPacked; C: TOneOf; D: TWithEmpty): Int64; cdecl;
   TSingleResult = function(A: Double): Single; cdecl;
+  TNumberResult = function(A: Double): Int64; cdecl;
+  TDoubleResult = function(A: Double): Double; cdecl;
 
 var
   Failures: LongInt;
@@ -83,10 +91,27 @@ begin
   Result := Ord((Firsts.A = 1) and (Firsts.B = 2)) + 2 * Ord(LongInt(B) = BitsOf(3)) + 4 * Ord(C = 4);
 end;
 
+{ a pointer is no number for the ABIs, so its record goes to integer registers }
+function Mixed(A, B, C: Int64; D, E, F: Double): Int64; cdecl;
+begin
+  Result := Ord((A = 1) and (B = Bits(2))) + 2 * Ord((Byte(C) = 3) and (D = 4)) + 4 * Ord(E = 5) + 8 * Ord(F = 6);
+end;
+
 function Give(A: Double): TSingleDouble; cdecl;
 begin
   Result.A := A + 1;
   Result.B := A + 2;
+end;
+
+function GiveNumber(A: Double): TNumberSingle; cdecl;
+begin
+  Result.A := 7;
+  Result.B := A + 1;
+end;
+
+function GiveOneOf(A: Double): TOneOf; cdecl;
+begin
+  Result.A[0] := A + 1;
 end;
 
 { the same types on both sides, as compiled code calls them }
@@ -108,6 +133,10 @@ var
   SingleDouble: TSingleDouble = (A: 1; B: 2);
   Other: TSingleDouble = (A: 3; B: 4);
   Singles: TThree = (A: 1; B: 2; C: 3);
+  PointerDouble: TPointerDouble = (A: Pointer(1); B: 2);
+  PackedRecord: TPacked = (A: 3; B: 4);
+  OneOf: TOneOf = (A: (5));
+  WithEmpty: TWithEmpty;
 begin
   Check('the ninth number', TNineDoubles(@Late)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 7);
   Check('a record after eight numbers', TRecords(@Late)(1, 2, 3, 4, 5, 6, 7, 8, One, OneSingle), 7);
@@ -116,7 +145,13 @@ begin
   Check('a record with padding', TPadded(@Padded)(SingleDouble, 3), 7);
   Check('numbers on the stack', TStacked(@Stacked)(1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, One, 10), 7);
   Check('a record of three values', TThreeCall(@Three)(Singles, 4), 7);
+  WithEmpty.B := 6;
+  Check('a pointer, a packed record and records of one number',
+    TMixed(@Mixed)(PointerDouble, PackedRecord, OneOf, WithEmpty), 15);
   Check('a result with padding', Trunc(TSingleResult(@Give)(5)), 6);
+  Check('the integer of a result', TNumberResult(@GiveNumber)(5), 7);
+  Check('the number of a result', Trunc(TSingleResult(@GiveNumber)(5)), 6);
+  Check('a result of one number', Trunc(TDoubleResult(@GiveOneOf)(5)), 6);
   SingleDouble := Plain(1, 2, 3, 4, 5, 6, 7, 8, One, Two, Other, NumberSingle);
   Check('a plain result', Ord((SingleDouble.A = 3) and (SingleDouble.B = 4)), 1);
   if Failures = 0 then
