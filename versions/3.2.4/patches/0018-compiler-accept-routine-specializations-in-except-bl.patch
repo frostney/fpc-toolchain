@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:01:37 -0400
+Subject: [PATCH] compiler: accept routine specializations in except blocks
+
+The parser gives the except part of a try statement a block type of its own, bt_except. A specialized routine was
+allowed in bt_body only, and "specialize" was not known there at all.
+
+This is the part of 3.3.1's fix for what 3.2.4 has: it knows no anonymous functions.
+---
+ compiler/pexpr.pas    | 8 ++++----
+ compiler/pgentype.pas | 2 +-
+ 2 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 3b6cc532..3e59d45a 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1488,7 +1488,7 @@                  isrecordtype:=(p1.nodetype=typen) and (p1.resultdef.typ=recordd
+                   end;
+                 procdef:
+                   begin
+-                    if block_type<>bt_body then
++                    if not (block_type in [bt_body,bt_except]) then
+                       begin
+                         message(parser_e_illegal_expression);
+                         spezcontext.free;
+@@ -2948,7 +2948,7 @@               if (hdef.typ=classrefdef) then
+                            else
+                              if hdef.typ=procdef then
+                                begin
+-                                 if block_type<>bt_body then
++                                 if not (block_type in [bt_body,bt_except]) then
+                                    begin
+                                      message(parser_e_illegal_expression);
+                                      srsym:=generrorsym;
+@@ -3481,7 +3481,7 @@                             if srsymtable.symtabletype=recordsymtable then
+              dopostfix:=false
+            else
+              if (m_delphi in current_settings.modeswitches) and
+-                 (block_type=bt_body) and
++                 (block_type in [bt_body,bt_except]) and
+                  (token in [_LT,_LSHARPBRACKET]) then
+                begin
+                  if p1.nodetype=typen then
+@@ -4210,7 +4210,7 @@                          (current_structdef.typ=recorddef) then
+               end;
+             procdef:
+               begin
+-                if block_type<>bt_body then
++                if not (block_type in [bt_body,bt_except]) then
+                   begin
+                     message(parser_e_illegal_expression);
+                     gensym:=generrorsym;
+diff --git a/compiler/pgentype.pas b/compiler/pgentype.pas
+index b2847c78..1eeaa236 100644
+--- a/compiler/pgentype.pas
++++ b/compiler/pgentype.pas
+@@ -31,7 +31,7 @@ interface
+   symtype,symbase;
+ 
+ const
+-  inline_specialization_block_types = [bt_type,bt_var_type,bt_const_type,bt_body];
++  inline_specialization_block_types = [bt_type,bt_var_type,bt_const_type,bt_body,bt_except];
+ 
+ type
+   tspecializationstate = record

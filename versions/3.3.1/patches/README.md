@@ -1073,6 +1073,15 @@ zero back, and for a record of one float that zero had the wrong type. Code for 
 compiled again: a unit from before passes them in the other way. The smoke row `wasm32-wasip1:onefield`
 (`SMOKE_ONEFIELD`) passes and returns 22 types.
 
+## Expressions in an except block
+
+0303 (issue #164): the parser gives the `except` part of a `try` statement a block type of its own, `bt_except`. A
+routine specialized through its type, as in `TValue.specialize From<Byte>(1)`, and an anonymous function were allowed
+in `bt_body` only, so there they gave "Illegal expression". An anonymous function in an `on E: Exception do` part can
+use every variable of the routine except `E` itself, which is in a temporary of the routine: the compiler reports that
+it cannot be captured. The smoke row `<target>:exceptexpr` (`SMOKE_EXCEPTEXPR`) uses these expressions with and without
+`on`.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

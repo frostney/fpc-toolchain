@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:01:36 -0400
+Subject: [PATCH] compiler: accept routine specializations and anonymous
+ functions in except blocks
+
+The parser gives the except part of a try statement a block type of its own, bt_except. A specialized routine that is
+called through its type, and an anonymous function, were allowed in bt_body only and gave "Illegal expression".
+
+An anonymous function in an "on" part goes into the symtable of the routine, not into that of the exception variable.
+The variable itself is in a temp of the routine, so using it there gives "Symbol can not be captured".
+---
+ compiler/nld.pas     | 7 +++++++
+ compiler/pdecsub.pas | 6 +++---
+ compiler/pexpr.pas   | 4 ++--
+ 3 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 1f32aa91..a1a9cd58 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -401,6 +401,13 @@ implementation
+              begin
+                tabstractvarsym(symtableentry).IncRefCountBy(1);
+                resultdef:=tabstractvarsym(symtableentry).vardef;
++               { the exception variable of an "on" part lives in a temp of its
++                 routine }
++               if assigned(current_procinfo) and
++                  (symtable.symtabletype=exceptsymtable) and
++                  (symtable.defowner<>current_procinfo.procdef) and
++                  (po_anonymous in current_procinfo.procdef.procoptions) then
++                 CGMessage1(sym_e_symbol_no_capture,symtableentry.realname);
+                { Nested variable? The we need to load the framepointer of
+                  the parent procedure }
+                if assigned(current_procinfo) and
+diff --git a/compiler/pdecsub.pas b/compiler/pdecsub.pas
+index 13660446..f9ad3e13 100644
+--- a/compiler/pdecsub.pas
++++ b/compiler/pdecsub.pas
+@@ -864,10 +864,10 @@         if obj.typ=recorddef then
+         hadspecialize:=false;
+         addgendummy:=false;
+ 
+-        { ensure that we don't insert into a withsymtable (can happen with
+-          anonymous functions) }
++        { ensure that we don't insert into a withsymtable or the symtable of an
++          "on" part (can happen with anonymous functions) }
+         checkstack:=symtablestack.stack;
+-        while checkstack^.symtable.symtabletype in [withsymtable] do
++        while checkstack^.symtable.symtabletype in [withsymtable,exceptsymtable] do
+           checkstack:=checkstack^.next;
+         insertst:=checkstack^.symtable;
+ 
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 9392378d..daf13e7a 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1830,7 +1830,7 @@                                (tloadnode(p1).left.resultdef.typ=classrefdef)
+                   end;
+                 procdef:
+                   begin
+-                    if block_type<>bt_body then
++                    if not (block_type in [bt_body,bt_except]) then
+                       begin
+                         message(parser_e_illegal_expression);
+                         spezcontext.free;
+@@ -4633,7 +4633,7 @@                          (current_structdef.typ=recorddef) then
+              _PROCEDURE,
+              _FUNCTION:
+                begin
+-                 if (block_type=bt_body) and
++                 if (block_type in [bt_body,bt_except]) and
+                      (m_anonymous_functions in current_settings.modeswitches) then
+                    begin
+                      filepos:=current_filepos;
