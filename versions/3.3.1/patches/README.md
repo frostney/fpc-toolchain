@@ -1296,8 +1296,8 @@ or two for a `Single` each. The compiler counted both kinds of registers separat
 - a `Double` as a variable argument was in a floating-point register, not in an integer register.
 
 A `Single` can now be in the second half of the register of a `Double`. `trgcpu.add_edge` in
-`compiler/sparcgen/rgcpu.pas` tells the register allocator that the two exclude each other. The Pascal convention changes with `cdecl`, since the
-compiler uses one set of rules for both. Compile units again that pass such values.
+`compiler/sparcgen/rgcpu.pas` tells the register allocator that the two exclude each other. The Pascal convention
+changes with `cdecl`, since the compiler uses one set of rules for both. Compile units again that pass such values.
 
 A generated test with 786 calls between Pascal and gcc in both directions did not get to its end before. It has no wrong
 value now, at `-O-` to `-O3`. The smoke row `cargs` has these cases.
