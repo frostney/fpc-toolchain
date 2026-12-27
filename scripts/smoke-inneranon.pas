@@ -1,10 +1,13 @@
+{ %OPT=-O2 }
 { smoke-inneranon.pas: the smoke row <target>:inneranon (SMOKE_INNERANON in toolchain.conf). A named routine inside an
   anonymous function used a wrong address for the variables of the routine around the anonymous function, when that
   was converted to a function reference (issue #170). Reads and writes local variables, parameters and Self in such
-  routines, one and two levels deep, also after the outer routine has returned. Prints "inneranon ok". }
+  routines, one and two levels deep, also after the outer routine has returned. Converts named routines that are called
+  by name before, that are inline, that contain other functions or that belong to a routine further out. -O2 leaves out
+  a frame pointer that a routine does not use. Prints "inneranon ok". }
 {$mode objfpc}{$h+}
 {$modeswitch advancedrecords}{$modeswitch anonymousfunctions}{$modeswitch functionreferences}
-{$modeswitch nestedprocvars}
+{$modeswitch nestedprocvars}{$inline on}
 program inneranon;
 
 type
@@ -13,6 +16,9 @@ type
   TStep = reference to function(Depth: LongInt): LongInt;
   TEvent = procedure of object;
   TNestedProc = procedure is nested;
+
+  TFormat = reference to function(const A: string; var B: LongInt; C: array of LongInt; const D: array of const;
+    E: Currency): string;
 
   TBig = record
     A, B, C: Int64;
@@ -31,11 +37,12 @@ type
     procedure ChangeTwice;
     procedure ChangeNamed;
     procedure ChangeEvent;
+    procedure ChangeEventTwice;
     function Later: TCount;
   end;
 
 var
-  Failures: LongInt;
+  Failures, Global: LongInt;
 
 procedure Check(Right: Boolean; const What: string);
 begin
@@ -165,6 +172,39 @@ begin
     end;
     begin
       Inner;
+    end);
+end;
+
+{ a function reference inside a method pointer }
+procedure TShape.ChangeEventTwice;
+begin
+  RunEvent(procedure
+    var
+      Number: LongInt;
+
+    procedure Inner;
+    begin
+      Run(procedure
+        begin
+          Inc(X, 100);
+          Inc(Number);
+        end);
+    end;
+
+    begin
+      Number := 0;
+      Inc(X);
+      Run(procedure
+        begin
+          Inc(X, 10);
+          Run(procedure
+            begin
+              Inc(Self.X, 1000);
+              Inc(Number);
+            end);
+        end);
+      Inner;
+      Inc(X, Number);
     end);
 end;
 
@@ -328,6 +368,221 @@ begin
   Check(Number = 13, 'exception');
 end;
 
+{ the routine is called by name before and after the conversion, directly and through routines beside it; Plain itself
+  uses no variable of this routine, so its first callers pass no frame pointer }
+procedure CallByName;
+var
+  Number: LongInt;
+  Pointer: TNestedProc;
+
+  procedure Plain;
+  begin
+    Inc(Global);
+  end;
+
+  procedure CallPlain;
+  begin
+    Plain;
+  end;
+
+  procedure CallCallPlain;
+  begin
+    CallPlain;
+  end;
+
+  procedure Named; inline;
+  begin
+    Inc(Number);
+  end;
+
+  procedure CallNamed; inline;
+  begin
+    Named;
+    Named;
+  end;
+
+begin
+  Global := 0;
+  CallCallPlain;
+  Run(@Plain);
+  CallCallPlain;
+  Plain;
+  Check(Global = 4, 'a named routine without variables');
+  Number := 0;
+  Pointer := @Named;
+  Named;
+  CallNamed;
+  RunNested(@Named);
+  Run(@Named);
+  Named;
+  CallNamed;
+  Pointer();
+  RunNested(@Named);
+  Run(@Named);
+  Check(Number = 11, 'a named routine, called before');
+end;
+
+function Call(const Format: TFormat): string;
+var
+  Number: LongInt;
+begin
+  Number := 7;
+  Result := Format('abc', Number, [1, 2, 3], [1, 'b'], 1.5);
+  Check(Number = 8, 'var parameter');
+end;
+
+function Global5(const A: string; var B: LongInt; C: array of LongInt; const D: array of const; E: Currency): string;
+begin
+  Inc(B);
+  Str(High(C) * 100 + High(D) * 10 + C[High(C)], Result);
+  Result := A + Result;
+  Check(E = 1.5, 'Currency');
+end;
+
+{ all kinds of parameters, also open arrays }
+procedure Parameters;
+var
+  Sum: Currency;
+  Number: LongInt;
+
+  function Named(const A: string; var B: LongInt; C: array of LongInt; const D: array of const; E: Currency): string;
+  begin
+    Inc(B);
+    Sum := Sum + E + High(C) * 1000 + High(D) * 100 + C[High(C)];
+    if E < 6 then
+      Result := Named(A + 'x', B, C, D, E * 2)
+    else
+      Result := A;
+    Dec(B);
+    if Length(A) = 3 then
+      Inc(B);
+  end;
+
+  function CallNamed: string;
+  begin
+    Result := Named('q', Number, [5], ['a'], 6) + '!';
+  end;
+
+begin
+  Sum := 0;
+  Number := 10;
+  Check(CallNamed = 'q!', 'parameters, before');
+  Check(Sum = 11, 'sum, before');
+  Check(Call(@Global5) = 'abc213', 'parameters of a global routine');
+  Check(Call(@Named) = 'abcxx', 'parameters');
+  Check(Sum = 11 + 3 * 2103 + 10.5, 'sum');
+  Check(CallNamed = 'q!', 'parameters, after');
+  Check(Named('abc', Number, [1, 2], [], 1.5) = 'abcxx', 'parameters by name');
+  Check(Number = 11, 'var parameter by name');
+end;
+
+{ the routines belong to a routine further out than the one that converts them }
+procedure Beside;
+var
+  Number: LongInt;
+
+  procedure First;
+
+    procedure Inner;
+    begin
+      Inc(Number);
+    end;
+
+  begin
+    Inner;
+  end;
+
+  procedure Second;
+
+    procedure Inner;
+    begin
+      Run(@First);
+      First;
+    end;
+
+  begin
+    Inner;
+    Run(@First);
+  end;
+
+begin
+  Number := 0;
+  Second;
+  Check(Number = 3, 'routine beside another one');
+  Run(procedure
+    procedure Inner;
+    var
+      Later: TProc;
+    begin
+      Later := @First;
+      Later();
+      Run(@First);
+    end;
+    begin
+      Inner;
+      Run(@First);
+    end);
+  First;
+  Check(Number = 7, 'routine beside a function');
+end;
+
+{ named routines with functions inside them, and inline routines in functions }
+procedure Mixed;
+var
+  Number: LongInt;
+
+  procedure Named;
+  var
+    Own: LongInt;
+
+    procedure Inner;
+    begin
+      Run(procedure
+        begin
+          Inc(Own);
+          Inc(Number, Own);
+        end);
+    end;
+
+  begin
+    Own := 5;
+    Inner;
+    Run(@Inner);
+    Inc(Number, Own);
+  end;
+
+begin
+  Number := 0;
+  Run(@Named);
+  Check(Number = 20, 'function in a named routine');
+  Named;
+  Check(Number = 40, 'function in a named routine, called by name');
+  Number := 1;
+  Run(procedure
+    procedure Add(By: LongInt); inline;
+    begin
+      Inc(Number, By);
+    end;
+
+    function Next(From: LongInt): LongInt; inline;
+    begin
+      Result := From + Number;
+    end;
+
+    procedure Inner;
+    begin
+      Number := Next(Next(3));
+    end;
+
+    begin
+      Add(4);
+      Add(5);
+      Check(Number = 10, 'inline routine');
+      Inner;
+    end);
+  Check(Number = 23, 'inline routine in a routine');
+end;
+
 var
   Shape: TShape;
   Point: TPoint;
@@ -347,6 +602,10 @@ begin
   Shape.X := 0;
   Shape.ChangeEvent;
   Check(Shape.X = 4, 'Self of a method pointer');
+  Shape.X := 0;
+  Shape.ChangeEventTwice;
+  Check(Shape.X = 1113, 'Self of a function in a method pointer');
+  Shape.X := 4;
   Later := Shape.Later();
   Check((Later() = 5) and (Later() = 6) and (Shape.X = 6), 'Self afterwards');
   Point.X := 1;
@@ -364,6 +623,10 @@ begin
   Check(specialize Double<LongInt>(21) = 42, 'generic');
   Check(specialize Double<string>('ab') = 'abab', 'generic, string');
   Leave;
+  CallByName;
+  Parameters;
+  Beside;
+  Mixed;
   Count := nil;
   Other := nil;
   Later := nil;

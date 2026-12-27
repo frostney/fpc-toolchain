@@ -1117,12 +1117,27 @@ wrote memory at a wrong address. The variables that it uses are captured now, an
 method. What the anonymous function itself cannot capture, such as a `var` parameter, gives the same error in a named
 routine inside it (`tests/test/tanoninner1.pp`); it compiled before.
 
-A named routine that is converted to a function reference has a copy that is such a method. The routines inside it move
-to the copy too, and the call by its name goes through the copy. From `-O2` that call did not give the routine its
-frame pointer.
+The same holds for code that the compiler keeps for inlining.
 
-The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this with local variables, parameters and `Self`, one and
-two levels deep, and after the outer routine has returned.
+A named routine that is converted to a function reference has a copy that is such a method, and the routine under its
+own name calls the copy. The routines inside it move to the copy, and the captured variables of the routine that it is
+in are found from there. A call by name that the parser reads before the conversion gave the copy neither its frame
+pointer nor its new parameters: a wrong value, a crash or internal error 200412152. A routine with an open array
+parameter did not convert at all.
+
+The compiler reports some code that it accepted before:
+
+- a routine that is converted inside its own code, as in recursion: its code cannot move while it is read
+  (`tests/test/tanoninner2.pp`). The compiler did not come to an end;
+- a call of a routine beside the anonymous function from a named routine inside it, and a pointer to such a routine
+  (`tests/test/tanoninner3.pp`). The anonymous function itself could not make the call before either. When the routine
+  beside it used no variables of the outer routine, this worked; move it out of the outer routine. When it did, the
+  program used a wrong address;
+- a `goto` out of the anonymous function in every case, where some jumped to a wrong place.
+
+The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this at `-O2` with local variables, parameters and `Self`,
+one and two levels deep, with routines called by name before and after, inline routines and open arrays, and after the
+outer routine has returned.
 
 ## Records of a one-element array on AArch64
 
