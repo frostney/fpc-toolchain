@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 10:14:34 -0400
-Subject: [PATCH 301/302] rtl-objpas: on wasm32 Invoke of the Rtti unit passes
- values as the compiler does
+Date: Sun, 27 Dec 2026 11:09:47 -0400
+Subject: [PATCH] rtl-objpas: on wasm32 Invoke of the Rtti unit passes values
+ as the compiler does
 
 Invoke follows push_addr_param and ret_in_param of the compiler now:
 
@@ -14,14 +14,14 @@ Invoke follows push_addr_param and ret_in_param of the compiler now:
 
 Invoke writes no more than the size of a record or set that is returned as a value.
 ---
- packages/rtl-objpas/src/wasm32/invoke.inc | 168 ++++++++++++----------
- 1 file changed, 89 insertions(+), 79 deletions(-)
+ packages/rtl-objpas/src/wasm32/invoke.inc | 171 ++++++++++++----------
+ 1 file changed, 92 insertions(+), 79 deletions(-)
 
 diff --git a/packages/rtl-objpas/src/wasm32/invoke.inc b/packages/rtl-objpas/src/wasm32/invoke.inc
-index 60b5aa11..ceb7ef88 100644
+index 60b5aa11..05c6ac55 100644
 --- a/packages/rtl-objpas/src/wasm32/invoke.inc
 +++ b/packages/rtl-objpas/src/wasm32/invoke.inc
-@@ -32,9 +32,31 @@
+@@ -32,9 +32,34 @@
  
  procedure WasmInvokeHelper(CodeAddress: CodePointer; Args: Pointer; Result: Pointer); external name 'fpc_wasm_invoke_helper';
  
@@ -44,6 +44,9 @@ index 60b5aa11..ceb7ef88 100644
 +    tkArray:
 +      Result := (td^.ArrayData.Size in [1, 2, 4, 8]) and (td^.ArrayData.ElCount = 1) and
 +        IsSingleScalar(td^.ArrayData.ElType);
++    { for the compiler an array of no elements }
++    tkDynArray:
++      Result := False;
 +    else
 +      Result := True;
 +  end;
@@ -54,7 +57,7 @@ index 60b5aa11..ceb7ef88 100644
  begin
    Result := False;
    if Assigned(aType) then begin
-@@ -45,26 +67,15 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+@@ -45,26 +70,15 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
        tkUString,
        tkWString,
        tkInterface,
@@ -89,7 +92,7 @@ index 60b5aa11..ceb7ef88 100644
      end;
    end;
  end;
-@@ -135,31 +146,29 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+@@ -135,31 +149,29 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
      begin
        td := GetTypeData(param.Info.ParamType);
        case param.Info.ParamType^.Kind of
@@ -137,7 +140,7 @@ index 60b5aa11..ceb7ef88 100644
          tkWString,
          tkUString,
          tkAString,
-@@ -175,33 +184,18 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+@@ -175,33 +187,18 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
          tkQWord:
            AddParam_i64(PUInt64(param.ValueRef)^, pass);
          tkSet:
@@ -182,7 +185,7 @@ index 60b5aa11..ceb7ef88 100644
          tkEnumeration,
          tkInteger:
            begin
-@@ -262,32 +256,41 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+@@ -262,32 +259,41 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
      end;
    end;
  
@@ -238,7 +241,7 @@ index 60b5aa11..ceb7ef88 100644
    end;
  
    WasmInvokeHelper(aCodeAddress, ParamBuf, @ResultBuf);
-@@ -295,7 +298,7 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+@@ -295,7 +301,7 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
    if ParamSize > 0 then
      FreeMem(ParamBuf, ParamSize);
  
@@ -247,7 +250,7 @@ index 60b5aa11..ceb7ef88 100644
    begin
      case aResultType^.Kind of
        tkFloat:
-@@ -315,6 +318,13 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+@@ -315,6 +321,13 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
          end;
        tkQWord, tkInt64:
          PUInt64(aResultValue)^ := PUInt64(@ResultBuf)^;
