@@ -1,18 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 10:14:35 -0400
-Subject: [PATCH 302/302] rtl-objpas: the Rtti unit uses properties and
- callbacks as compiled code does
+Date: Sun, 27 Dec 2026 10:46:51 -0400
+Subject: [PATCH] rtl-objpas: the Rtti unit uses properties and callbacks as
+ compiled code does
 
 The type information says now whether the write method of a property takes the value as const (bit 7 of PropProcs), and
-whether the read or write method takes an index parameter so (pfReadConst and pfWriteConst). SetValue and GetValue
-pass a const record by address where the compiler does, and a constref index parameter too.
+whether the read or write method takes an index parameter so or by address (pfReadConst, pfWriteConst and pfWriteRef).
+SetValue and GetValue pass such a parameter as the compiler does. ffi.manager follows each processor's compiler for a
+const record too: it passed each managed one that is larger than a pointer by address, and no other.
 
 An indexed property calls the virtual methods of the instance's class, not those of the class it was looked up in. It
 finds its write method also when the read access is of another kind.
 
 GetValue, SetValue and, on i386, Invoke keep all digits of a Currency. They went through a Double or were divided by
-10000 as an Extended.
+10000 as an Extended. ffi.manager did the latter as well.
 
 Callbacks, and the thunks that the compiler makes for TVirtualInterface on wasm32:
 
@@ -22,16 +23,17 @@ Callbacks, and the thunks that the compiler makes for TVirtualInterface on wasm3
 - A value of another type than the parameter or the result is converted. One that cannot be and has another size raises
   EInvalidCast. It was copied with its own size. A nil for an untyped parameter is still written.
 ---
- compiler/ncgrtti.pas                    |  59 +++-
- compiler/symconst.pas                   |   3 +
+ compiler/ncgrtti.pas                    |  64 +++-
+ compiler/symconst.pas                   |   5 +
  compiler/symcreat.pas                   |  18 +-
+ packages/libffi/src/ffi.manager.pp      |  72 ++--
  packages/rtl-objpas/src/i386/invoke.inc |   3 +-
- packages/rtl-objpas/src/inc/rtti.pp     | 402 ++++++++++++++++++++++--
- rtl/objpas/typinfo.pp                   |   8 +-
- 6 files changed, 443 insertions(+), 50 deletions(-)
+ packages/rtl-objpas/src/inc/rtti.pp     | 470 ++++++++++++++++++++++--
+ rtl/objpas/typinfo.pp                   |   9 +-
+ 7 files changed, 546 insertions(+), 95 deletions(-)
 
 diff --git a/compiler/ncgrtti.pas b/compiler/ncgrtti.pas
-index df878db1..bcceda8e 100644
+index df878db1..67bdcf18 100644
 --- a/compiler/ncgrtti.pas
 +++ b/compiler/ncgrtti.pas
 @@ -68,8 +68,8 @@       TRTTIWriter=class
@@ -80,19 +82,18 @@ index df878db1..bcceda8e 100644
  
          maybe_add_comment(tcb,#9'name');
          tcb.emit_pooled_shortstring_const_ref(para.realname);
-@@ -1114,6 +1115,37 @@                                   ((def.typ=recorddef) or
+@@ -1114,6 +1115,36 @@                                   ((def.typ=recorddef) or
             proctypesinfo:=proctypesinfo or (typvalue shl shiftvalue);
          end;
  
-+        { whether a property's read or write procedure takes its visible parameter number paranr as a const one; -1: its
-+          last one }
-+        function accessor_takes_const(hpropsym:tpropertysym;pap:tpropaccesslisttypes;paranr:longint):boolean;
++        { how a property's read or write procedure declares its visible parameter number paranr; -1: its last one }
++        function accessor_varspez(hpropsym:tpropertysym;pap:tpropaccesslisttypes;paranr:longint):tvarspez;
 +          var
 +            i : longint;
 +            para : tparavarsym;
 +            propaccesslist : tpropaccesslist;
 +          begin
-+            result:=false;
++            result:=vs_value;
 +            repeat
 +              propaccesslist:=hpropsym.propaccesslist[pap];
 +              if not propaccesslist.empty then
@@ -108,7 +109,7 @@ index df878db1..bcceda8e 100644
 +                para:=tparavarsym(tprocdef(propaccesslist.procdef).paras[i]);
 +                if vo_is_hidden_para in para.varoptions then
 +                  continue;
-+                result:=para.varspez in [vs_const,vs_constref];
++                result:=para.varspez;
 +                if paranr=0 then
 +                  exit;
 +                dec(paranr);
@@ -118,7 +119,7 @@ index df878db1..bcceda8e 100644
          function properties_count(st:tsymtable):longint;
            var
              i   : longint;
-@@ -1133,13 +1165,16 @@                                   ((def.typ=recorddef) or
+@@ -1133,13 +1164,16 @@                                   ((def.typ=recorddef) or
                end;
            end;
  
@@ -136,31 +137,37 @@ index df878db1..bcceda8e 100644
                tcb.start_internal_data_builder(current_asmdata.AsmLists[al_rtti],sec_rodata,'',paramtcb,paramlbl);
  
                paramtcb.begin_anonymous_record('',defaultpacking,min(reqalign,SizeOf(PInt)),
-@@ -1151,7 +1186,13 @@                                   ((def.typ=recorddef) or
+@@ -1151,7 +1185,19 @@                                   ((def.typ=recorddef) or
                  begin
                    if tsym(paramst.symlist[i]).typ<>paravarsym then
                      Internalerror(2024103101);
 -                  write_param(paramtcb,tparavarsym(paramst.symlist[i]));
 +                  { the read and write procedure can declare it otherwise than the property }
 +                  extraflags:=0;
-+                  if accessor_takes_const(propsym,palt_read,i) then
++                  if accessor_varspez(propsym,palt_read,i)=vs_const then
 +                    extraflags:=extraflags or pfReadConst;
-+                  if accessor_takes_const(propsym,palt_write,i) then
-+                    extraflags:=extraflags or pfWriteConst;
++                  case accessor_varspez(propsym,palt_write,i) of
++                    vs_value:
++                      ;
++                    vs_const:
++                      extraflags:=extraflags or pfWriteConst;
++                    else
++                      extraflags:=extraflags or pfWriteRef;
++                  end;
 +                  write_param(paramtcb,tparavarsym(paramst.symlist[i]),extraflags);
                  end;
  
  
-@@ -1194,6 +1235,8 @@                                   ((def.typ=recorddef) or
+@@ -1194,6 +1240,8 @@                                   ((def.typ=recorddef) or
              if addcomments then
                tcb.emit_comment(#9'write access');
              writeaccessproc(tcb,palt_write,2,0);
-+            if accessor_takes_const(sym,palt_write,-1) then
++            if accessor_varspez(sym,palt_write,-1) in [vs_const,vs_constref] then
 +              proctypesinfo:=proctypesinfo or $80;
              { is it stored ? }
              if addcomments then
                tcb.emit_comment(#9'stored ?');
-@@ -1227,7 +1270,7 @@                                   ((def.typ=recorddef) or
+@@ -1227,7 +1275,7 @@                                   ((def.typ=recorddef) or
              if addcomments then
                tcb.emit_comment(#9'indexed params');
              if extended_rtti and assigned(tpropertysym(sym).parast) then
@@ -170,16 +177,18 @@ index df878db1..bcceda8e 100644
                tcb.emit_tai(tai_const.create_nil_dataptr,voidpointertype);
              { write reference to attribute table }
 diff --git a/compiler/symconst.pas b/compiler/symconst.pas
-index c4e56d35..dfadb141 100644
+index c4e56d35..4b00b79b 100644
 --- a/compiler/symconst.pas
 +++ b/compiler/symconst.pas
-@@ -110,6 +110,9 @@ interface
+@@ -110,6 +110,11 @@ interface
    pfSelf     = 512;
    pfVmt      = 1024;
    pfResult   = 2048;
-+  { of an index parameter of a property: the read or write procedure takes it as a const one }
++  { of an index parameter of a property: the read or write procedure takes it as a const one, or the write procedure takes
++    its address, which it can do for any parameter with VARPROPSETTER on }
 +  pfReadConst  = 4096;
 +  pfWriteConst = 8192;
++  pfWriteRef   = 16384;
  
    riifNonTrivialChild          = 1;
    riifParentHasNonTrivialChild = 2;
@@ -235,6 +244,172 @@ index 39a096c3..d2684ab4 100644
      str:=str+'  Thunk('+tostr(pd.extnumber)+','+tostr(argcount)+',@Data);'#10;
      if HaveResult then
        str:=str+'  Result:=res;'#10;
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index b3c7cb71..22d96392 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -49,8 +49,8 @@ procedure FreeFFIType(t: pffi_type);
+ end;
+ 
+ 
+-function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type; forward;
+-function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aIsResult: Boolean): Boolean; forward;
++function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): pffi_type; forward;
++function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv; aIsResult: Boolean): Boolean; forward;
+ 
+ function RecordOrObjectToFFIType(aTypeInfo: PTypeInfo): pffi_type;
+ var
+@@ -139,11 +139,11 @@ function RecordOrObjectToFFIType(aTypeInfo: PTypeInfo): pffi_type;
+         aSize:=aSize+AddElement(@ffi_type_uint8);
+     end else if field^.TypeRef^.Kind = tkArray then begin
+       fieldtd := GetTypeData(field^.TypeRef);
+-      ffitype := TypeInfoToFFIType(fieldtd^.ArrayData.ElType, []);
++      ffitype := TypeInfoToFFIType(fieldtd^.ArrayData.ElType, [], ccReg);
+       for j := 0 to fieldtd^.ArrayData.ElCount - 1 do
+         aSize:=aSize+AddElement(ffitype);
+     end else
+-      aSize:=AddElement(TypeInfoToFFIType(field^.TypeRef, []));
++      aSize:=AddElement(TypeInfoToFFIType(field^.TypeRef, [], ccReg));
+     expoffset := field^.FldOffset + aSize;
+     Inc(field);
+   end;
+@@ -206,7 +206,7 @@ function SetToFFIType(aSize: SizeInt): pffi_type;
+   Tpffi_typeArray(Result^.elements) := elements;
+ end;
+ 
+-function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type;
++function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): pffi_type;
+ 
+   function TypeKindName: String;
+   begin
+@@ -220,7 +220,7 @@ function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type
+   Result := @ffi_type_void;
+   if Assigned(aTypeInfo) then begin
+     td := GetTypeData(aTypeInfo);
+-    if ArgIsIndirect(aTypeInfo,aFlags,False)  then
++    if ArgIsIndirect(aTypeInfo, aFlags, aCallConv, False)  then
+       Result := @ffi_type_pointer
+     else
+       case aTypeInfo^.Kind of
+@@ -317,27 +317,26 @@ function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type
+     Result := @ffi_type_pointer;
+ end;
+ 
+-function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aIsResult: Boolean): Boolean;
+-  function IsManaged(aTypeInfo: PTypeInfo): boolean;
+-  begin
+-    Result := False;
+-    if aTypeInfo = nil then Exit;
+-
+-    case aTypeInfo^.Kind of
+-      tkAString,
+-      tkLString,
+-      tkWString,
+-      tkUString,
+-      tkInterface,
+-      tkDynArray,
+-      tkVariant: Result := True;
+-
+-      tkRecord,
+-      tkObject:
+-        Result := GetTypeData(aTypeInfo)^.RecInitData^.ManagedFieldCount > 0;
+-    end;
+-  end;
++{ whether the compiler passes a const record by address where it passes another record by value: push_addr_param of its
++  cpupara.pas. What both pass by address, such as a large record on AArch64, is up to libffi. }
++function ConstRecordIsIndirect(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
++begin
++{$if defined(CPUX86_64)}
++  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 16);
++{$elseif defined(CPUI386)}
++  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 4);
++{$elseif defined(CPUPOWERPC64) or (defined(CPUPOWERPC) and (defined(AIX) or defined(DARWIN)))}
++  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 8);
++{$elseif defined(CPUM68K)}
++  Result := aCallConv = ccReg;
++{$elseif defined(CPUARM) or defined(CPURISCV) or defined(CPUXTENSA)}
++  Result := True;
++{$else}
++  Result := False;
++{$endif}
++end;
+ 
++function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv; aIsResult: Boolean): Boolean;
+ const
+   ResultTypeNeedsIndirection = [
+    tkAString,
+@@ -357,7 +356,8 @@ function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aIsResult: Boo
+   if (Kind = tkSString) or
+       (aIsResult and (Kind in ResultTypeNeedsIndirection)) or
+       (aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> []) or
+-      ((pfConst in aFlags) and (Kind in [tkRecord, tkObject]) and (GetTypeData(aTypeInfo)^.RecSize > SizeOf(Pointer)) and IsManaged(aTypeInfo)) or
++      ((pfConst in aFlags) and (Kind = tkObject)) or
++      ((pfConst in aFlags) and (Kind = tkRecord) and ConstRecordIsIndirect(aTypeInfo, aCallConv)) or
+       ((Kind = tkUnknown) and (pfConst in aFlags))
+       // This is true for all CPUs except sparc64/xtensa and i386/X86_64 on windows.
+       // The latter 2 are handled by the i386-specific invoke, so need not concern us here.
+@@ -558,8 +558,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+   { the order is Self/Vmt (if any), Result param (if any), other params }
+ 
+   if not (fcfStatic in aFlags) and retparam then begin
+-    aData.Types[0] := TypeInfoToFFIType(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags);
+-    aData.Indirect[0] := ArgIsIndirect(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags, False);
++    aData.Types[0] := TypeInfoToFFIType(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags, aCallConv);
++    aData.Indirect[0] := ArgIsIndirect(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags, aCallConv, False);
+     if usevalues then
+       if aData.Indirect[0] then
+         aData.Values[0] := @aArgValues[0]
+@@ -572,10 +572,10 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+     argstart := 0;
+ 
+   for i := argstart to High(aArgInfos) do begin
+-    aData.Types[i + argoffset] := TypeInfoToFFIType(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags);
++    aData.Types[i + argoffset] := TypeInfoToFFIType(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv);
+     if (pfResult in aArgInfos[i].ParamFlags) and not retparam then
+       aData.ResultIndex := i + argoffset;
+-    aData.Indirect[i + argoffset] := ArgIsIndirect(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, False);
++    aData.Indirect[i + argoffset] := ArgIsIndirect(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv, False);
+     if usevalues then
+       if aData.Indirect[i + argoffset] then
+         aData.Values[i + argoffset] := @aArgValues[i]
+@@ -584,8 +584,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+   end;
+ 
+   if retparam then begin
+-    aData.Types[aData.ResultIndex] := TypeInfoToFFIType(aResultType, []);
+-    aData.Indirect[aData.ResultIndex] := ArgIsIndirect(aResultType, [], True);
++    aData.Types[aData.ResultIndex] := TypeInfoToFFIType(aResultType, [], aCallConv);
++    aData.Indirect[aData.ResultIndex] := ArgIsIndirect(aResultType, [], aCallConv, True);
+     if usevalues then
+       if aData.Indirect[aData.ResultIndex] then
+         aData.Values[aData.ResultIndex] := @aResultValue
+@@ -621,7 +621,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+       aData.ResultTypeData := Nil;
+ {$endif}
+     if not Assigned(aData.ResultValue) then begin
+-      aData.ResultType := TypeInfoToFFIType(aResultType, []);
++      aData.ResultType := TypeInfoToFFIType(aResultType, [], aCallConv);
+       if Assigned(aResultType) then
+         aData.ResultValue := aResultValue
+       else
+@@ -673,7 +673,7 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+     case ffidata.ResultTypeData^.FloatType of
+ {$ifndef FPC_CURRENCY_IS_INT64}
+       ftCurr:
+-        PCurrency(aResultValue)^ := Currency(ffidata.ResultExtended / 10000);
++        PInt64(aResultValue)^ := Round(ffidata.ResultExtended);
+ {$endif}
+ {$ifndef FPC_COMP_IS_INT64}
+       ftComp:
+@@ -793,7 +793,7 @@ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
+ {$endif}
+ {$ifndef FPC_CURR_IS_INT64}
+       ftCurr:
+-        PExtended(aRet) ^ := rescurr * 10000;
++        PExtended(aRet)^ := PInt64(@rescurr)^;
+ {$endif}
+     end;
+   end;
 diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
 index 9641220e..bd945d5e 100644
 --- a/packages/rtl-objpas/src/i386/invoke.inc
@@ -250,7 +425,7 @@ index 9641220e..bd945d5e 100644
            PComp(aResultValue)^ := Comp(floatres);
        end;
 diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
-index e1ebbd06..98f6c035 100644
+index e1ebbd06..312e9fc7 100644
 --- a/packages/rtl-objpas/src/inc/rtti.pp
 +++ b/packages/rtl-objpas/src/inc/rtti.pp
 @@ -672,8 +672,11 @@   TMethodImplementation = class
@@ -392,35 +567,33 @@ index e1ebbd06..98f6c035 100644
  procedure TValue.SetArrayElement(AIndex: SizeInt; constref AValue: TValue);
  var
    data: Pointer;
-+  short: ShortString;
++  text: PShortString;
    eltype: PTypeInfo;
    elsize: SizeInt;
    td: PTypeData;
-@@ -5100,7 +5182,13 @@ procedure TValue.SetArrayElement(AIndex: SizeInt; constref AValue: TValue);
+@@ -5100,7 +5182,11 @@ procedure TValue.SetArrayElement(AIndex: SizeInt; constref AValue: TValue);
      raise EInvalidCast.Create(SErrInvalidTypecast);
    if Assigned(elvalue.FData.FValueData) and (eltype^.Kind <> tkSString) then
      IntCopy(elvalue.FData.FValueData.GetReferenceToRawData, data, eltype)
 -  else
 +  else if eltype^.Kind = tkSString then begin
-+    { DataSize does not tell the maximum length }
-+    short := PShortString(elvalue.GetReferenceToRawData)^;
-+    if Length(short) > GetTypeData(eltype)^.MaxLength then
-+      SetLength(short, GetTypeData(eltype)^.MaxLength);
-+    Move(short, data^, Length(short) + 1);
++    { it fits, but DataSize does not tell the maximum length }
++    text := elvalue.GetReferenceToRawData;
++    Move(text^, data^, Length(text^) + 1);
 +  end else
      Move(elvalue.GetReferenceToRawData^, data^, elvalue.DataSize);
  end;
  
-@@ -5471,7 +5559,7 @@ function TRttiVmtMethodParameter.GetName: String;
+@@ -5471,7 +5557,7 @@ function TRttiVmtMethodParameter.GetName: String;
  
  function TRttiVmtMethodParameter.GetFlags: TParamFlags;
  begin
 -  Result := FVmtMethodParam^.Flags;
-+  Result := FVmtMethodParam^.Flags - [pfReadConst, pfWriteConst];
++  Result := FVmtMethodParam^.Flags - [pfReadConst, pfWriteConst, pfWriteRef];
  end;
  
  function TRttiVmtMethodParameter.GetParamType: TRttiType;
-@@ -5940,9 +6028,14 @@ procedure TMethodImplementation.InitArgs;
+@@ -5940,9 +6026,14 @@ procedure TMethodImplementation.InitArgs;
    i := 0;
    refargs := 0;
    SetLength(fRefArgs, Length(fArgs));
@@ -436,7 +609,7 @@ index e1ebbd06..98f6c035 100644
        Inc(refargs);
      end;
  
-@@ -5951,24 +6044,242 @@ procedure TMethodImplementation.InitArgs;
+@@ -5951,24 +6042,300 @@ procedure TMethodImplementation.InitArgs;
        if (i = Length(fArgs)) or not (pfHigh in fArgs[i].ParamFlags) then
          raise EInsufficientRtti.Create(SErrMethodImplCreateFailed);
        Inc(fArgLen);
@@ -579,15 +752,73 @@ index e1ebbd06..98f6c035 100644
 +  Result := True;
 +end;
 +
++{ like an assignment of compiled code: True of another boolean type has another number, and characters go through the
++  string manager }
++function ConvertOrdinal(aTypeInfo: PTypeInfo; constref aValue: TValue): TValue;
++var
++  c: AnsiChar;
++  w: WideChar;
++begin
++  if aTypeInfo^.Kind = tkBool then begin
++    if aValue.AsOrdinal = 0 then
++      Result := TValue.FromOrdinal(aTypeInfo, 0)
++    else if GetTypeData(aTypeInfo)^.OrdType in [otSByte, otSWord, otSLong, otSQWord] then
++      { ByteBool and the like }
++      Result := TValue.FromOrdinal(aTypeInfo, -1)
++    else
++      Result := TValue.FromOrdinal(aTypeInfo, 1);
++  end else if (aTypeInfo^.Kind = tkChar) and (aValue.Kind in [tkWChar, tkUChar]) then begin
++    c := PWideChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@c, aTypeInfo, Result);
++  end else if (aTypeInfo^.Kind in [tkWChar, tkUChar]) and (aValue.Kind = tkChar) then begin
++    w := PAnsiChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@w, aTypeInfo, Result);
++  end else
++    Result := TValue.FromOrdinal(aTypeInfo, aValue.AsOrdinal);
++end;
++
 +{ converts a value that a callback gives with another type than the variable has, such as a Byte for a LongInt; False:
 +  it can only be copied as it is }
 +function ConvertValue(aTypeInfo: PTypeInfo; constref aValue: TValue; out aResult: TValue): Boolean;
 +var
 +  v: Variant;
++  given: TValue;
++  text: UnicodeString;
 +begin
 +  Result := True;
-+  if (aTypeInfo^.Kind in OrdinalKinds) and (aValue.Kind in OrdinalKinds) then
-+    aResult := TValue.FromOrdinal(aTypeInfo, aValue.AsOrdinal)
++  if aValue.Kind = tkVariant then begin
++    { first to the closest type that a Variant converts to, as TryCast gives such a type back }
++    v := aValue.AsVariant;
++    case aTypeInfo^.Kind of
++      tkBool:
++        given := Boolean(v);
++      tkQWord:
++        given := QWord(v);
++      tkInteger, tkInt64, tkEnumeration:
++        given := Int64(v);
++      tkChar, tkWChar, tkUChar: begin
++        text := v;
++        if Length(text) <> 1 then
++          Exit(False);
++        given := text[1];
++      end;
++      tkSString, tkAString:
++        given := AnsiString(v);
++      tkUString, tkWString:
++        given := UnicodeString(v);
++      tkFloat:
++        case GetTypeData(aTypeInfo)^.FloatType of
++          ftComp: given := Int64(v);
++          ftCurr: given := Currency(v);
++          else given := Extended(v);
++        end;
++      else
++        Exit(aValue.TryCast(aTypeInfo, aResult));
++    end;
++    if (given.TypeInfo = aTypeInfo) or not ConvertValue(aTypeInfo, given, aResult) then
++      aResult := given;
++  end else if (aTypeInfo^.Kind in OrdinalKinds) and (aValue.Kind in OrdinalKinds) then
++    aResult := ConvertOrdinal(aTypeInfo, aValue)
 +  else if (aTypeInfo^.Kind = tkFloat) and (aValue.Kind in [tkInteger, tkInt64, tkQWord, tkFloat]) then
 +    Result := ConvertNumber(aTypeInfo, aValue, aResult)
 +  else if (aTypeInfo^.Kind in TextKinds - OrdinalKinds) and (aValue.Kind in TextKinds) then
@@ -683,7 +914,7 @@ index e1ebbd06..98f6c035 100644
  end;
  
  procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
-@@ -5977,7 +6288,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -5977,7 +6344,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
    args: TValueArray;
    res: TValue;
  begin
@@ -692,7 +923,7 @@ index e1ebbd06..98f6c035 100644
    args:=[];
    SetLength(args, fArgLen);
    argidx := 0;
-@@ -5988,7 +6299,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -5988,7 +6355,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
        Inc(validx);
        Inc(i);
        Assert((i < Length(fArgs)) and (pfHigh in fArgs[i].ParamFlags), 'Expected high parameter after open array parameter');
@@ -701,7 +932,7 @@ index e1ebbd06..98f6c035 100644
        Inc(argidx);
        Inc(validx);
      end else if not (pfHidden in fArgs[i].ParamFlags) or (pfSelf in fArgs[i].ParamFlags) then begin
-@@ -6007,7 +6318,10 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -6007,7 +6374,10 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
  
    { copy back var/out parameters }
    for i := 0 to High(fRefArgs) do begin
@@ -713,31 +944,46 @@ index e1ebbd06..98f6c035 100644
    end;
  
    if Assigned(fResult) then
-@@ -6289,7 +6603,7 @@ function TRttiIndexedProperty.GetReadProc: CodePointer;
+@@ -6278,22 +6648,28 @@ function TRttiIndexedProperty.GetWriteMethod: TRttiMethod;
+   end;
+ end;
+ 
+-function TRttiIndexedProperty.GetReadProc: CodePointer;
++{ the method to call; a virtual one can be overridden in the class of the instance. Nil: that of the class itself }
++function TRttiIndexedProperty.AccessorOf(aInstance: Pointer; aKind: Byte; aProc: CodePointer): CodePointer;
++var
++  cls: TClass;
+ begin
+-  if (FPropInfo^.PropProcs and 3)=ptStatic then
+-    Result := FPropInfo^.GetProc
++  if aKind = ptStatic then
++    Exit(aProc);
++  if not Assigned(aInstance) or FPropInfo^.IsStatic or not (Parent is TRttiInstanceType) then
++    cls := Parent.AsInstance.MetaClassType
+   else
+-    { ptVirtual }
+-    Result := PCodePointer(Pointer(Parent.AsInstance.MetaClassType)+PtrUInt(FPropInfo^.GetProc))^;
++    cls := TObject(aInstance).ClassType;
++  Result := PCodePointer(Pointer(cls) + PtrUInt(aProc))^;
++end;
++
++function TRttiIndexedProperty.GetReadProc: CodePointer;
++begin
++  Result := AccessorOf(Nil, FPropInfo^.PropProcs and 3, FPropInfo^.GetProc);
+ end;
  
  function TRttiIndexedProperty.GetWriteProc: CodePointer;
  begin
 -  if (FPropInfo^.PropProcs and 3)=ptStatic then
-+  if ((FPropInfo^.PropProcs shr 2) and 3)=ptStatic then
-     Result := FPropInfo^.SetProc
-   else
-     { ptVirtual }
-@@ -6345,10 +6659,22 @@ function TRttiIndexedProperty.GetAttributes: TCustomAttributeArray;
-   result := FAttributes;
+-    Result := FPropInfo^.SetProc
+-  else
+-    { ptVirtual }
+-    Result := PCodePointer(Pointer(Parent.AsInstance.MetaClassType)+PtrUInt(FPropInfo^.SetProc))^;
++  Result := AccessorOf(Nil, (FPropInfo^.PropProcs shr 2) and 3, FPropInfo^.SetProc);
  end;
  
-+{ the method to call for an instance: a virtual one can be overridden in a descendant of the parent }
-+function TRttiIndexedProperty.AccessorOf(aInstance: Pointer; aKind: Byte; aProc: CodePointer): CodePointer;
-+begin
-+  if aKind = ptStatic then
-+    Result := aProc
-+  else if FPropInfo^.IsStatic or not (Parent is TRttiInstanceType) then
-+    Result := PCodePointer(Pointer(Parent.AsInstance.MetaClassType) + PtrUInt(aProc))^
-+  else
-+    Result := PCodePointer(Pointer(TObject(aInstance).ClassType) + PtrUInt(aProc))^;
-+end;
-+
- function TRttiIndexedProperty.GetValue(aInstance: Pointer;
+ function TRttiIndexedProperty.GetName: string;
+@@ -6349,6 +6725,7 @@ function TRttiIndexedProperty.GetValue(aInstance: Pointer;
    const aArgs: array of TValue): TValue;
  var
    argList: TValueArray;
@@ -745,7 +991,7 @@ index e1ebbd06..98f6c035 100644
    I, J: Integer;
    params: TRttiParameterArray;
  begin
-@@ -6362,7 +6688,9 @@ function TRttiIndexedProperty.GetValue(aInstance: Pointer;
+@@ -6362,7 +6739,9 @@ function TRttiIndexedProperty.GetValue(aInstance: Pointer;
    else
      J := 1;
    argList := [];
@@ -755,13 +1001,13 @@ index e1ebbd06..98f6c035 100644
    if not FPropInfo^.IsStatic then
      if Parent is TRttiInstanceType then
        argList[0] := TObject(aInstance)
-@@ -6371,15 +6699,22 @@ function TRttiIndexedProperty.GetValue(aInstance: Pointer;
+@@ -6371,15 +6750,22 @@ function TRttiIndexedProperty.GetValue(aInstance: Pointer;
    for I := 0 to Length(aArgs)-1 do
      begin
      argList[J] := aArgs[I].Cast(TypeInfoFromRtti(params[I].ParamType));
 +    if pfReadConst in FPropInfo^.PropParams^.Params[I].Flags then
 +      Include(paramflags[J], pfConst);
-+    { an accessor has a constref parameter only for a constref one of the property }
++    { a read method declares it as the property does }
 +    if pfConstRef in FPropInfo^.PropParams^.Params[I].Flags then
 +      Include(paramflags[J], pfConstRef);
      Inc(J);
@@ -779,7 +1025,7 @@ index e1ebbd06..98f6c035 100644
    I, J: Integer;
    params: TRttiParameterArray;
  begin
-@@ -6394,7 +6729,9 @@ procedure TRttiIndexedProperty.SetValue(aInstance: Pointer;
+@@ -6394,7 +6780,9 @@ procedure TRttiIndexedProperty.SetValue(aInstance: Pointer;
      J := 1;
  
    argList := [];
@@ -789,14 +1035,13 @@ index e1ebbd06..98f6c035 100644
  
    if not FPropInfo^.IsStatic then
      if Parent is TRttiInstanceType then
-@@ -6405,11 +6742,16 @@ procedure TRttiIndexedProperty.SetValue(aInstance: Pointer;
+@@ -6405,11 +6793,15 @@ procedure TRttiIndexedProperty.SetValue(aInstance: Pointer;
    for I := 0 to Length(aArgs)-1 do
    begin
      argList[J] := aArgs[I].Cast(TypeInfoFromRtti(params[I].ParamType));
 +    if pfWriteConst in FPropInfo^.PropParams^.Params[I].Flags then
 +      Include(paramflags[J], pfConst);
-+    { an accessor has a constref parameter only for a constref one of the property }
-+    if pfConstRef in FPropInfo^.PropParams^.Params[I].Flags then
++    if pfWriteRef in FPropInfo^.PropParams^.Params[I].Flags then
 +      Include(paramflags[J], pfConstRef);
      Inc(J);
    end;
@@ -807,7 +1052,7 @@ index e1ebbd06..98f6c035 100644
  end;
  
  function TRttiIndexedProperty.ToString: string;
-@@ -7788,7 +8130,7 @@ function TRttiProperty.GetValue(Instance: pointer): TValue;
+@@ -7788,7 +8180,7 @@ function TRttiProperty.GetValue(Instance: pointer): TValue;
        case GetTypeData(FPropInfo^.PropType)^.FloatType of
          ftCurr   :
            begin
@@ -816,7 +1061,7 @@ index e1ebbd06..98f6c035 100644
              TValue.Make(@Values.Cur, FPropInfo^.PropType, Result);
            end;
          ftSingle :
-@@ -7868,7 +8210,7 @@ procedure TRttiProperty.SetStaticPropValue(const AValue: TValue);
+@@ -7868,7 +8260,7 @@ procedure TRttiProperty.SetStaticPropValue(const AValue: TValue);
            Args := [AValue.Cast(FPropInfo^.PropType)]
          else
            Args := [FPropInfo^.Index, AValue.Cast(FPropInfo^.PropType)];
@@ -825,7 +1070,7 @@ index e1ebbd06..98f6c035 100644
        end;
    else
      raise EPropertyError.CreateFmt(SErrCannotWriteToClassProperty, [FPropInfo^.Name]);
-@@ -7909,7 +8251,10 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
+@@ -7909,7 +8301,10 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
      tkInterface:
        SetInterfaceProp(TObject(Instance), FPropInfo, AValue.AsInterface);
      tkFloat:
@@ -837,7 +1082,7 @@ index e1ebbd06..98f6c035 100644
      tkDynArray:
        SetDynArrayProp(TObject(Instance), FPropInfo, PPointer(AValue.GetReferenceToRawData)^);
    else
-@@ -7933,7 +8278,7 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
+@@ -7933,7 +8328,7 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
              Args := [Instance, AValue.Cast(FPropInfo^.PropType)]
            else
              Args := [Instance, FPropInfo^.Index, AValue.Cast(FPropInfo^.PropType)];
@@ -846,7 +1091,7 @@ index e1ebbd06..98f6c035 100644
          end;
      else
        raise EPropertyError.CreateFmt(SErrCannotWriteToProperty, [FPropInfo^.Name]);
-@@ -8688,7 +9033,7 @@ constructor TVirtualInterface.Create(aPIID: PTypeInfo);
+@@ -8688,7 +9083,7 @@ constructor TVirtualInterface.Create(aPIID: PTypeInfo);
      begin
      ParamInfo:=ParamInfos[aData[i].idx];
      if pfArray in ParamInfo.Flags then
@@ -855,7 +1100,7 @@ index e1ebbd06..98f6c035 100644
      else
        if Assigned(aData[i].info) then
          TValue.Make(aData[i].addr, aData[i].Info,ParamValues[i])
-@@ -8705,8 +9050,12 @@ constructor TVirtualInterface.Create(aPIID: PTypeInfo);
+@@ -8705,8 +9100,12 @@ constructor TVirtualInterface.Create(aPIID: PTypeInfo);
    for i:=1 to aCount do
      begin
      ParamInfo:=ParamInfos[aData[i].idx];
@@ -870,7 +1115,7 @@ index e1ebbd06..98f6c035 100644
      end;
    // Copy back result
    if Assigned(aData[0].addr) then
-@@ -9340,6 +9689,7 @@ initialization
+@@ -9340,6 +9739,7 @@ initialization
  finalization
    FreeAndNil(GRttiPool[False]);
    FreeAndNil(GRttiPool[True]);
@@ -879,21 +1124,22 @@ index e1ebbd06..98f6c035 100644
    DoneCriticalSection(PoolLock);
  {$endif}
 diff --git a/rtl/objpas/typinfo.pp b/rtl/objpas/typinfo.pp
-index b18ffc1f..736387a8 100644
+index b18ffc1f..09e1b3fa 100644
 --- a/rtl/objpas/typinfo.pp
 +++ b/rtl/objpas/typinfo.pp
-@@ -92,7 +92,9 @@
+@@ -92,7 +92,10 @@
                        mkClassProcedure,mkClassFunction,mkClassConstructor,
                        mkClassDestructor,mkOperatorOverload);
         TParamFlag     = (pfVar,pfConst,pfArray,pfAddress,pfReference,pfOut,pfConstRef
 -                         ,pfHidden,pfHigh,pfSelf,pfVmt,pfResult);
 +                         ,pfHidden,pfHigh,pfSelf,pfVmt,pfResult
-+                         // PropParams only: the read or write procedure has a const parameter there
-+                         ,pfReadConst,pfWriteConst);
++                         // PropParams only: the read or write procedure has a const parameter there, or the write
++                         // procedure takes the address
++                         ,pfReadConst,pfWriteConst,pfWriteRef);
         TParamFlags    = set of TParamFlag;
         TIntfFlag      = (ifHasGuid,ifDispInterface,ifDispatch,ifHasStrGUID);
         TIntfFlags     = set of TIntfFlag;
-@@ -148,6 +150,9 @@
+@@ -148,6 +151,9 @@
        ptVirtual = 2;
        ptConst = 3;
  
@@ -903,7 +1149,7 @@ index b18ffc1f..736387a8 100644
        RTTIFlagVisibilityMask   = 3;
        RTTIFlagStrictVisibility = 1 shl 2;
  
-@@ -1122,6 +1127,7 @@       TTypeInfo = record
+@@ -1122,6 +1128,7 @@       TTypeInfo = record
          //     2..3 SetProc
          //     4..5 StoredProc
          //     6 : true, constant index property

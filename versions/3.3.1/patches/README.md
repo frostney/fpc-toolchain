@@ -1039,19 +1039,25 @@ cannot make at run time.
 
 - `SetValue` passes the value of a property by address if its write method takes it as `const` and the compiler does
   so. The type information says it: bit 7 of `PropProcs` (`PropProcsSetterConst` of `TypInfo`) for the value, and
-  `pfReadConst` and `pfWriteConst` for an index parameter. A 64-bit Windows program crashed there with a record of 2,
-  4 or 8 bytes. A unit compiled before has the bit clear and works as it did.
+  `pfReadConst`, `pfWriteConst` and `pfWriteRef` for an index parameter. A 64-bit Windows program crashed there with a
+  record of 1, 2, 4 or 8 bytes. A unit compiled before has the bit clear and works as it did. With `{$VARPROPSETTER ON}`
+  a write method can take the value itself as `constref`, which the type information cannot say: `SetValue` passes it as
+  a `const` one.
+- `ffi.manager` of the `libffi` package, which the unit uses on 64-bit Linux and macOS, passes a `const` record by
+  address where the compiler of the processor does. It did so for each record with a string or the like that is larger
+  than a pointer, and for no other. No smoke row covers it, as it needs libffi.
 - An indexed property calls the virtual methods of the instance's class. It finds its write method also when the read
   access is of another kind.
 - A `Currency` keeps all its digits. Properties went through an `Extended`, which is a `Double` on 64-bit Windows, and
-  `Invoke` on i386 divided the result by 10000 and rounded it.
+  `Invoke` on i386 and in `ffi.manager` divided the result by 10000 and rounded it.
 - A callback gets an open array with its length and the type of its elements. Its elements are the caller's, so
   `SetArrayElement` changes a `var` array.
 - An untyped parameter reaches a callback as the address of the variable. The callback writes through it, or stores
   what the variable gets in the `TValue` itself. When it did neither, the address was written into the variable.
 - A result or `var` parameter that a callback gives as a value of another type is converted. `aResult := 77` makes a
   `TValue` of one byte, and a `LongInt` result kept three bytes of garbage. Short strings are cut to the length of the
-  variable. A value that cannot be converted is copied when it has the same size, and raises `EInvalidCast` otherwise.
+  variable, and `True` gets the number that the variable's type has for it. A value that cannot be converted is copied
+  when it has the same size, and raises `EInvalidCast` otherwise.
 
 The smoke row `<target>:rttiprop` (`SMOKE_RTTIPROP`) does all this on 64-bit Windows, i386 and wasm32. On wasm32 the
 callbacks are those of `TVirtualInterface`.
@@ -1063,7 +1069,8 @@ agree which records those are. `defToWasmBasic`, which gives a function its type
 and `contains_float_field`, which chooses between `f64` and `i64`, did not. A function with a record of an
 `array[0..0] of Double` made a module that does not load. A one-element array of a record with two fields counted as
 one value too, which is not what clang does; it is passed by address now. A function that never sets its result gives a
-zero back, and for a record of one float that zero had the wrong type. The smoke row `wasm32-wasip1:onefield`
+zero back, and for a record of one float that zero had the wrong type. Code for wasm32 with such records has to be
+compiled again: a unit from before passes them in the other way. The smoke row `wasm32-wasip1:onefield`
 (`SMOKE_ONEFIELD`) passes and returns 22 types.
 
 ## Updating the series

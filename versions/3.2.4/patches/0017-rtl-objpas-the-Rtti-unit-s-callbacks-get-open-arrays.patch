@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 10:14:35 -0400
+Date: Sun, 27 Dec 2026 10:46:51 -0400
 Subject: [PATCH] rtl-objpas: the Rtti unit's callbacks get open arrays and
  leave untyped parameters alone
 
@@ -10,14 +10,37 @@ Subject: [PATCH] rtl-objpas: the Rtti unit's callbacks get open arrays and
   EInvalidCast. It was copied with its own size. A nil for an untyped parameter is still written.
 
 GetValue, SetValue and, on i386, Invoke keep all digits of a Currency. They went through a Double or were divided by
-10000 as an Extended.
+10000 as an Extended. ffi.manager did the latter as well.
 
 This is the part of 3.3.1's fix for what 3.2.4 has: it knows no indexed properties and writes no record properties.
 ---
+ packages/libffi/src/ffi.manager.pp      |   4 +-
  packages/rtl-objpas/src/i386/invoke.inc |   3 +-
- packages/rtl-objpas/src/inc/rtti.pp     | 318 +++++++++++++++++++++++-
- 2 files changed, 307 insertions(+), 14 deletions(-)
+ packages/rtl-objpas/src/inc/rtti.pp     | 343 +++++++++++++++++++++++-
+ 3 files changed, 334 insertions(+), 16 deletions(-)
 
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 502587c0..73b28c57 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -605,7 +605,7 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+     case ffidata.ResultTypeData^.FloatType of
+ {$ifndef FPC_CURRENCY_IS_INT64}
+       ftCurr:
+-        PCurrency(aResultValue)^ := Currency(ffidata.ResultExtended / 10000);
++        PInt64(aResultValue)^ := Round(ffidata.ResultExtended);
+ {$endif}
+ {$ifndef FPC_COMP_IS_INT64}
+       ftComp:
+@@ -725,7 +725,7 @@ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
+ {$endif}
+ {$ifndef FPC_CURR_IS_INT64}
+       ftCurr:
+-        PExtended(aRet) ^ := rescurr * 10000;
++        PExtended(aRet)^ := PInt64(@rescurr)^;
+ {$endif}
+     end;
+   end;
 diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
 index baeb32e0..b63ae780 100644
 --- a/packages/rtl-objpas/src/i386/invoke.inc
@@ -33,7 +56,7 @@ index baeb32e0..b63ae780 100644
            PComp(aResultValue)^ := Comp(floatres);
        end;
 diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
-index 3fe48460..dbac8e99 100644
+index 3fe48460..86b88188 100644
 --- a/packages/rtl-objpas/src/inc/rtti.pp
 +++ b/packages/rtl-objpas/src/inc/rtti.pp
 @@ -361,8 +361,11 @@   TMethodImplementation = class
@@ -99,7 +122,7 @@ index 3fe48460..dbac8e99 100644
        Inc(refargs);
      end;
  
-@@ -2992,24 +3010,238 @@ procedure TMethodImplementation.InitArgs;
+@@ -2992,24 +3010,263 @@ procedure TMethodImplementation.InitArgs;
        if (i = Length(fArgs)) or not (pfHigh in fArgs[i].ParamFlags) then
          raise EInsufficientRtti.Create(SErrMethodImplCreateFailed);
        Inc(fArgLen);
@@ -242,13 +265,38 @@ index 3fe48460..dbac8e99 100644
 +  Result := True;
 +end;
 +
++{ like an assignment of compiled code: True of another boolean type has another number, and characters go through the
++  string manager }
++function ConvertOrdinal(aTypeInfo: PTypeInfo; constref aValue: TValue): TValue;
++var
++  c: AnsiChar;
++  w: WideChar;
++begin
++  if aTypeInfo^.Kind = tkBool then begin
++    if aValue.AsOrdinal = 0 then
++      Result := TValue.FromOrdinal(aTypeInfo, 0)
++    else if GetTypeData(aTypeInfo)^.OrdType in [otSByte, otSWord, otSLong, otSQWord] then
++      { ByteBool and the like }
++      Result := TValue.FromOrdinal(aTypeInfo, -1)
++    else
++      Result := TValue.FromOrdinal(aTypeInfo, 1);
++  end else if (aTypeInfo^.Kind = tkChar) and (aValue.Kind in [tkWChar, tkUChar]) then begin
++    c := PWideChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@c, aTypeInfo, Result);
++  end else if (aTypeInfo^.Kind in [tkWChar, tkUChar]) and (aValue.Kind = tkChar) then begin
++    w := PAnsiChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@w, aTypeInfo, Result);
++  end else
++    Result := TValue.FromOrdinal(aTypeInfo, aValue.AsOrdinal);
++end;
++
 +{ converts a value that a callback gives with another type than the variable has, such as a Byte for a LongInt; False:
 +  it can only be copied as it is }
 +function ConvertValue(aTypeInfo: PTypeInfo; constref aValue: TValue; out aResult: TValue): Boolean;
 +begin
 +  Result := True;
 +  if (aTypeInfo^.Kind in OrdinalKinds) and (aValue.Kind in OrdinalKinds) then
-+    aResult := TValue.FromOrdinal(aTypeInfo, aValue.AsOrdinal)
++    aResult := ConvertOrdinal(aTypeInfo, aValue)
 +  else if (aTypeInfo^.Kind = tkFloat) and (aValue.Kind in [tkInteger, tkInt64, tkQWord, tkFloat]) then
 +    Result := ConvertNumber(aTypeInfo, aValue, aResult)
 +  else if (aTypeInfo^.Kind in TextKinds - OrdinalKinds) and (aValue.Kind in TextKinds) then
@@ -342,7 +390,7 @@ index 3fe48460..dbac8e99 100644
  end;
  
  procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
-@@ -3018,7 +3250,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -3018,7 +3275,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
    args: TValueArray;
    res: TValue;
  begin
@@ -351,7 +399,7 @@ index 3fe48460..dbac8e99 100644
    SetLength(args, fArgLen);
    argidx := 0;
    validx := 0;
-@@ -3028,7 +3260,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -3028,7 +3285,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
        Inc(validx);
        Inc(i);
        Assert((i < Length(fArgs)) and (pfHigh in fArgs[i].ParamFlags), 'Expected high parameter after open array parameter');
@@ -360,7 +408,7 @@ index 3fe48460..dbac8e99 100644
        Inc(argidx);
        Inc(validx);
      end else if not (pfHidden in fArgs[i].ParamFlags) or (pfSelf in fArgs[i].ParamFlags) then begin
-@@ -3050,7 +3282,10 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+@@ -3050,7 +3307,10 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
  
    { copy back var/out parameters }
    for i := 0 to High(fRefArgs) do begin
@@ -372,7 +420,7 @@ index 3fe48460..dbac8e99 100644
    end;
  
    if Assigned(fResult) then
-@@ -3818,6 +4053,56 @@ constructor TRttiProperty.Create(AParent: TRttiType; APropInfo: PPropInfo);
+@@ -3818,6 +4078,56 @@ constructor TRttiProperty.Create(AParent: TRttiType; APropInfo: PPropInfo);
    FPropInfo := APropInfo;
  end;
  
@@ -429,7 +477,7 @@ index 3fe48460..dbac8e99 100644
  function TRttiProperty.GetValue(Instance: pointer): TValue;
  
    procedure ValueFromBool(value: Int64);
-@@ -3977,7 +4262,7 @@ function TRttiProperty.GetValue(Instance: pointer): TValue;
+@@ -3977,7 +4287,7 @@ function TRttiProperty.GetValue(Instance: pointer): TValue;
        case GetTypeData(FPropInfo^.PropType)^.FloatType of
          ftCurr   :
            begin
@@ -438,7 +486,7 @@ index 3fe48460..dbac8e99 100644
              TValue.Make(@Values.Cur, FPropInfo^.PropType, Result);
            end;
          ftSingle :
-@@ -4031,7 +4316,11 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
+@@ -4031,7 +4341,11 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
      tkInterface:
        SetInterfaceProp(TObject(Instance), FPropInfo, AValue.AsInterface);
      tkFloat:
@@ -451,7 +499,7 @@ index 3fe48460..dbac8e99 100644
      tkDynArray:
        SetDynArrayProp(TObject(Instance), FPropInfo, PPointer(AValue.GetReferenceToRawData)^);
    else
-@@ -4379,5 +4668,8 @@ initialization
+@@ -4379,5 +4693,8 @@ initialization
  {$ifdef SYSTEM_HAS_INVOKE}
    InitSystemFunctionCallManager;
  {$endif}

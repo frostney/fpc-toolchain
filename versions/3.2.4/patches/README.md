@@ -4,8 +4,8 @@ Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commit
 from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201, 0223 and
 0227. So are 0009, which is the part of 0222 for macOS programs, and 0010 and 0011, the ports of 0228 and 0229.
 0012 is the same part of an upstream commit as 3.3.1's 0296, and 0013 is the port of
-0297. 0014 is an upstream fix that 3.3.1's base has, 0015 and 0016 are the ports of 0298 and 0299, and 0017 is that
-of 0302.
+0297. 0014 is an upstream fix that 3.3.1's base has, 0015 and 0016 are the ports of 0298 and 0299, and 0017 is
+the part of 0302 that 3.2.4 needs: its unit has no indexed properties and does not write record properties.
 
 | patch | upstream | why |
 |---|---|---|
@@ -25,7 +25,7 @@ of 0302.
 | 0014 | [`1923c8a6`](https://gitlab.com/freepascal.org/fpc/source/-/commit/1923c8a6117876ed9646ed0ea8a7f8f2f49123bf), in 3.3.1's base | A record whose only field is a `Single` or a `Double` went in an xmm register on 64-bit Windows, so a C function got a wrong value, and a `const` record of one `Single` that a routine passes on stopped the compiler with internal error 2009112505 ([#159](https://github.com/frostney/fpc-toolchain/issues/159)). |
 | 0015 | none | The `Rtti` unit's calls and callbacks passed and returned records, static arrays, objects, large sets, characters and 64-bit Booleans differently from the compiler on 64-bit Windows and i386, and callbacks on 64-bit Windows gave wrong arguments to every method whose result is in memory ([#156](https://github.com/frostney/fpc-toolchain/issues/156)). On every processor, a callback that returned a record with a string left its caller a string that was already freed, and never freed what its result and `var` parameters held before. |
 | 0016 | none | The defect of 0013 on m68k Linux ([#157](https://github.com/frostney/fpc-toolchain/issues/157)): the address is in `a0`, where gcc returns it, and in `d0`, where LLVM does. On a 68000 or ColdFire, a routine with more than 32 KB of variables no longer loses the result in `a0` when it restores its registers. |
-| 0017 | none | The `Rtti` unit's callbacks failed with an open array parameter, and wrote the address of an untyped `var` parameter into the variable. A result or `var` parameter given as a value of another type was copied with the wrong size. `Currency` values lost digits, through `Invoke` on i386 and in properties on 64-bit Windows ([#163](https://github.com/frostney/fpc-toolchain/issues/163)). |
+| 0017 | none | The `Rtti` unit's callbacks failed with an open array parameter, and wrote the address of an untyped `var` parameter into the variable. A result or `var` parameter given as a value of another type was copied with the wrong size. `Currency` values lost digits, through `Invoke` on i386 and `ffi.manager`, and in properties on 64-bit Windows. On 64-bit Windows a callback made at run time cannot raise an exception for its caller, as it has no unwind information, so the `EInvalidCast` for a value that does not fit ends the program there ([#163](https://github.com/frostney/fpc-toolchain/issues/163)). |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
