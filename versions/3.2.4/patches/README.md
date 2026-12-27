@@ -6,8 +6,8 @@ from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 0012 is the same part of an upstream commit as 3.3.1's 0296, and 0013 is the port of
 0297. 0014 is an upstream fix that 3.3.1's base has, 0015 and 0016 are the ports of 0298 and 0299, and 0017 is
 the part of 0302 that 3.2.4 needs: its unit has no indexed properties and does not write record properties. 0018 is
-the part of 0303 that it needs, as it has no anonymous functions. 0019 is from 3.3.1's base, and 0020 to 0022 are the
-ports of 0305, 0307 and 0310.
+the part of 0303 that it needs, as it has no anonymous functions. 0019 is from 3.3.1's base, and 0020 to 0023 are the
+ports of 0305, 0307, 0310 and 0311.
 
 | patch | upstream | why |
 |---|---|---|
@@ -33,6 +33,7 @@ ports of 0305, 0307 and 0310.
 | 0020 | none | On AArch64, from `-O2`, a routine that takes or returns a record of a one-element array of `Double` or `Single` did not assemble ([#168](https://github.com/frostney/fpc-toolchain/issues/168)). |
 | 0021 | none | `ffi.manager`, which makes the `Rtti` unit's calls and callbacks with `libffi`, passed arrays, objects, sets, short strings, Variants and many records differently from the compiler. On x86_64 Linux and macOS no call worked at all, because `ffi.pp` had another number for the calling convention than `libffi`, and on macOS it did not link the library. The address of a callback was that of its data, not of its code. On MIPS, RISC-V and AArch64 Windows `libffi` wrote behind the record `ffi_cif`. On i386 the unit serves `cdecl` and `stdcall` only, on x86_64 Linux and macOS it refuses small `bitpacked` records and passes records aligned to 16 bytes wrongly, and [#172](https://github.com/frostney/fpc-toolchain/issues/172) has what is wrong on 32-bit ARM, MIPS, PowerPC and SPARC64 ([#165](https://github.com/frostney/fpc-toolchain/issues/165)). |
 | 0022 | none | A unit did not store that a record has a variant part, so on big-endian PowerPC64 a program passed some of these records in other registers than the unit's routine expected ([#173](https://github.com/frostney/fpc-toolchain/issues/173)). The format of the units changes, so units from before have to be compiled again; the compiler says so. |
+| 0023 | none | Some arguments and results of C functions were not where the C compilers put them: small values and records on the stack of PowerPC, big-endian PowerPC64 and SPARC64, `Int64` and `Double` on the stack of PowerPC, records of 8 bytes on MIPS, and small records as results on m68k Linux ([#174](https://github.com/frostney/fpc-toolchain/issues/174)). On m68k, a call that passes a `Double` directly below the frame pointer changed that pointer, and the program crashed. Units that pass such values have to be compiled again; the compiler does that for all units because of 0022. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

@@ -1222,6 +1222,27 @@ where their source is found, and are refused otherwise.
 The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
 results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
 
+## Arguments and results of C functions on other processors
+
+0311 (issue #174): on five processors some values were not where the C compilers put them, in calls and in callbacks.
+
+| processor | before | the C ABI |
+|---|---|---|
+| PowerPC, PowerPC64 (big-endian), SPARC64 | a number smaller than its place on the stack was at the start of it | at the end |
+| PowerPC64 (big-endian) | a record smaller than 8 bytes on the stack was at the start of its place | at the end |
+| PowerPC | `Int64` and `Double` on the stack were at any multiple of 4, and a `Double` there used up integer registers | at a multiple of 8, and it uses none |
+| MIPS | every record of 8 bytes was at a multiple of 8 | only one with a field that needs it |
+| m68k Linux, `cdecl` results | a record of 8 bytes, or of one `Single` or `Double`, was in memory | in `d0` and `d1`, or in `fp0` |
+
+On m68k, `a_loadfpu_ref_cgpara` pushed a `Double` by decrementing the register that its address is based on. For a
+variable directly below the frame pointer that was the frame pointer itself, so the routine went on with a wrong one and
+crashed. It uses a register of its own now. This had nothing to do with C functions.
+
+A generated test with 578 calls between Pascal and gcc in both directions, with integers, floating-point numbers and
+small records, had 214 wrong on PowerPC64 and 76 on MIPS, and crashed on PowerPC and m68k. It has none wrong now, at
+`-O-` to `-O3`. The smoke row `<target>:cargs` (`SMOKE_CARGS`) needs no C compiler: it calls functions through types that
+have the same places in another form.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
