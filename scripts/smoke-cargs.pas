@@ -1,9 +1,9 @@
 { %OPT=-O2 }
-{ smoke-cargs.pas: the smoke row <target>:cargs (SMOKE_CARGS in toolchain.conf). The C ABIs of PowerPC, PowerPC64, MIPS,
-  SPARC64 and m68k say where an argument is on the stack and which records are returned in registers. The compiler did
-  it another way, so a C function got wrong values (issues #174 and #177). Calls each function through a type that has
-  the same registers and stack places in another form, so no C compiler is needed. Also uses a packed record with
-  numbers that are not aligned (issue #178). Prints "cargs ok". }
+{ smoke-cargs.pas: the smoke row <target>:cargs (SMOKE_CARGS in toolchain.conf). The C ABIs of ARM, PowerPC, PowerPC64,
+  MIPS, SPARC64 and m68k say where an argument is on the stack and which records are returned in registers. The compiler
+  did it another way, so a C function got wrong values (issues #174, #177 and #183). Calls each function through a type
+  that has the same registers and stack places in another form, so no C compiler is needed. Also uses a packed record
+  with numbers that are not aligned (issue #178). Prints "cargs ok". }
 {$mode objfpc}
 program cargs;
 
@@ -13,6 +13,9 @@ type
   TOneSingle = record A: Single; end;
   TOneDouble = record A: Double; end;
   TPacked = packed record A: Byte; B: Double; C: Single; end;
+  TOneByte = record A: Byte; end;
+  TEmpty = record end;
+  TNested = record A: TEmpty; B: Double; end;
 
   { fourteen numbers fill the registers of each processor }
   TWideCall = function(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q: NativeInt): LongInt; cdecl;
@@ -49,9 +52,28 @@ begin
   Small.C := Small.B + 1;
 end;
 
+{ the address of a parameter makes the routine store it }
+function FirstByte(A: TOneByte; B: LongInt): LongInt; cdecl;
+begin
+  Result := PByte(@A)^ + B;
+end;
+
 {$if defined(cpupowerpc64)}
 type
   TRecordCall = function(A, B, C, D, E, F, G, H: Int64; I: TThreeBytes; J: Int64): LongInt; cdecl;
+  TNestedCall = function(A: LongInt; B: TNested): LongInt; cdecl;
+  TInt64Call = function(A: Int64): LongInt; cdecl;
+
+{ an empty record beside a number does not count }
+function GetNested(A: LongInt; B: Double): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2);
+end;
+
+function GetThree(A: TThreeBytes): LongInt; cdecl;
+begin
+  Result := A.A + 10 * A.B + 100 * A.C;
+end;
 
 { a record smaller than a doubleword is at the end of it }
 function GetRecord(A, B, C, D, E, F, G, H, I, J: Int64): LongInt; cdecl;
@@ -62,8 +84,14 @@ end;
 procedure CheckProcessor;
 const
   Bytes: TThreeBytes = (A: 1; B: 2; C: 3);
+var
+  Nested: TNested;
 begin
   Check('a record of three bytes on the stack', TRecordCall(@GetRecord)(1, 2, 3, 4, 5, 6, 7, 8, Bytes, 10), 3);
+  Nested.B := 2;
+  Check('a record of a Double and an empty record', TNestedCall(@GetNested)(1, Nested), 3);
+  Check('a record of three bytes in a register',
+    TInt64Call(@GetThree)({$ifdef ENDIAN_BIG}$010203{$else}$030201{$endif}), 321);
 end;
 {$elseif defined(cpupowerpc)}
 type
@@ -87,8 +115,10 @@ begin
   Check('numbers of 64 bits on the stack', TAlignedCall(@Aligned)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12), 15);
   Check('a number behind nine Doubles', TNinthDouble(@Ninth)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 7);
 end;
-{$elseif defined(cpumips)}
+{$elseif defined(cpumips) or defined(cpuarm)}
 type
+  TPackedNumber = packed record A: Int64; end;
+  TPackedCall = function(A: LongInt; B: TPackedNumber; C: LongInt): LongInt; cdecl;
   TRecordCall = function(A: LongInt; B: TTwoNumbers; C: LongInt; D: TTwoNumbers): LongInt; cdecl;
 
 { a record of two numbers has the alignment of a number }
@@ -97,11 +127,19 @@ begin
   Result := Ord(A = 1) + 2 * Ord((B1 = 2) and (B2 = 3)) + 4 * Ord(C = 4) + 8 * Ord((D1 = 5) and (D2 = 6));
 end;
 
+{ a packed record has the alignment of a byte, whatever its fields are }
+function GetPacked(A, B1, B2, C: LongInt): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B1 + B2 = 5) + 4 * Ord(C = 4);
+end;
+
 procedure CheckProcessor;
 const
   First: TTwoNumbers = (A: 2; B: 3);
   Second: TTwoNumbers = (A: 5; B: 6);
+  Number: TPackedNumber = (A: 3 * Int64(4294967296) + 2);
 begin
+  Check('a packed record of one number', TPackedCall(@GetPacked)(1, Number, 4), 7);
   Check('records of two numbers', TRecordCall(@GetRecord)(1, First, 4, Second), 15);
 end;
 {$elseif defined(cpum68k)}
@@ -124,6 +162,16 @@ end;
 function GiveDouble(A: LongInt): TOneDouble; cdecl;
 begin
   Result.A := A;
+end;
+
+var
+  Other: Double;
+
+{ the second number takes the place of the first one in the floating-point register }
+function GiveNested(A: LongInt): TNested; cdecl;
+begin
+  Result.B := A;
+  Other := Other + 1;
 end;
 
 function Half(A: Double): Double; cdecl;
@@ -152,6 +200,7 @@ begin
   Check('a result of two numbers in Pascal', Ord((Two.A = 7) and (Two.B = 8)), 1);
   Check('a result of one Single', Trunc(TSingleResult(@GiveSingle)(5)), 5);
   Check('a result of one Double', Trunc(TDoubleResult(@GiveDouble)(5)), 5);
+  Check('a result of a Double and an empty record', Trunc(TDoubleResult(@GiveNested)(5)), 5);
   Check('a Double below the frame pointer', KeepFrame(10), 7);
 end;
 {$elseif defined(cpusparc64)}
@@ -231,6 +280,8 @@ begin
 end;
 {$endif}
 
+const
+  OneByte: TOneByte = (A: 200);
 var
   Small: TPacked;
 
@@ -239,6 +290,7 @@ begin
     -70000), 15);
   Check('small numbers on the stack, passed', TNarrowCall(@Wide)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 200,
     -300, -70000), 15);
+  Check('a record of one byte', FirstByte(OneByte, 1), 201);
   FillPacked(Small, 2);
   Check('a packed record', Ord((Small.B = 2) and (Small.C = 3)), 1);
   CheckProcessor;

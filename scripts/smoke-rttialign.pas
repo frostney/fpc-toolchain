@@ -1,7 +1,8 @@
 { smoke-rttialign.pas: the smoke row <target>:rttialign (SMOKE_RTTIALIGN in toolchain.conf). On 32-bit ARM and MIPS the
   compiler aligns some type information to 8 bytes and some to 4. TTypeData.RecInitData and the parameter types of a
   method type were read with the other alignment (issue #172), so the Rtti unit took a record with a string for one
-  without. Prints "rttialign ok". }
+  without. The maximum length of a short string and the properties of a class have the same fault in 3.2.4, and the
+  kind of a Currency type in 3.3.1, on every processor that needs aligned data. Prints "rttialign ok". }
 {$mode objfpc}{$h+}
 program rttialign;
 
@@ -22,6 +23,24 @@ type
   TMab = function(A: Int64; const B: string): TA of object;
   TMabc = procedure(A: string) of object;
   TMabcd = procedure(A: Double; B, C: Byte) of object;
+  TS = string[10];
+  TSa = string[11];
+  TSab = string[12];
+  TSabc = string[13];
+  TC = type Currency;
+  TCa = type Currency;
+  TCab = type Currency;
+  TCabc = type Currency;
+  {$M+}
+  TWithProperties = class
+  private
+    FFirst: LongInt;
+    FSecond: string;
+  published
+    property First: LongInt read FFirst;
+    property Second: string read FSecond;
+  end;
+  {$M-}
 
 var
   Failures: LongInt;
@@ -62,6 +81,32 @@ begin
   Context.Free;
 end;
 
+procedure CheckString(Info: PTypeInfo; Size: LongInt);
+begin
+  if GetTypeData(Info)^.MaxLength <> Size then
+    Fail(Info^.Name + ' has another maximum length');
+end;
+
+procedure CheckCurrency(Info: PTypeInfo);
+begin
+  if (Info^.Kind = tkFloat) and (GetTypeData(Info)^.FloatType <> ftCurr) then
+    Fail(Info^.Name + ' is another floating-point type');
+end;
+
+procedure CheckProperties;
+var
+  Context: TRttiContext;
+  Properties: specialize TArray<TRttiProperty>;
+begin
+  Context := TRttiContext.Create;
+  Properties := Context.GetType(TWithProperties).GetProperties;
+  if Length(Properties) <> 2 then
+    Fail('TWithProperties has another number of properties')
+  else if (Properties[0].Name <> 'First') or (Properties[1].Name <> 'Second') then
+    Fail('TWithProperties has other properties');
+  Context.Free;
+end;
+
 begin
   CheckRecord(TypeInfo(TA), 1);
   CheckRecord(TypeInfo(TAb), 1);
@@ -75,6 +120,17 @@ begin
   CheckMethod(TypeInfo(TMab), [TypeInfo(Int64), TypeInfo(string)]);
   CheckMethod(TypeInfo(TMabc), [TypeInfo(string)]);
   CheckMethod(TypeInfo(TMabcd), [TypeInfo(Double), TypeInfo(Byte), TypeInfo(Byte)]);
+  CheckString(TypeInfo(ShortString), 255);
+  CheckString(TypeInfo(TS), 10);
+  CheckString(TypeInfo(TSa), 11);
+  CheckString(TypeInfo(TSab), 12);
+  CheckString(TypeInfo(TSabc), 13);
+  CheckCurrency(TypeInfo(Currency));
+  CheckCurrency(TypeInfo(TC));
+  CheckCurrency(TypeInfo(TCa));
+  CheckCurrency(TypeInfo(TCab));
+  CheckCurrency(TypeInfo(TCabc));
+  CheckProperties;
   if Failures = 0 then
     WriteLn('rttialign ok')
   else

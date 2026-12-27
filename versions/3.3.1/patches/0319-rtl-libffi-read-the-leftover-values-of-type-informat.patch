@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 16:53:19 -0400
+Subject: [PATCH] rtl, libffi: read the leftover values of type information at
+ their aligned places
+
+The kind of a distinct Currency type follows the rules of a record of its own. On MIPS, ffi.manager passes a dynamic
+array by address and a floating-point field after an empty record in integer registers. On ARM and MIPS it passes a
+packed record to a cdecl routine at the alignment of its packing.
+---
+ compiler/ncgrtti.pas               |  6 ++++++
+ packages/libffi/src/ffi.manager.pp | 31 ++++++++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/compiler/ncgrtti.pas b/compiler/ncgrtti.pas
+index 67bdcf18..7e23b201 100644
+--- a/compiler/ncgrtti.pas
++++ b/compiler/ncgrtti.pas
+@@ -1588,8 +1588,14 @@ implementation
+                   defaultpacking,reqalign,
+                   targetinfos[target_info.system]^.alignment.recordalignmin);
+                 write_common_rtti_data(tcb,def,rt);
++                { as in floatdef_rtti }
++                tcb.begin_anonymous_record(
++                  internaltypeprefixName[itp_rtti_float],
++                  defaultpacking,reqalign,
++                  targetinfos[target_info.system]^.alignment.recordalignmin);
+                 tcb.emit_ord_const(ftCurr,u8inttype);
+                 tcb.end_anonymous_record;
++                tcb.end_anonymous_record;
+               end;
+             else
+               dointeger(tkInteger);
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 7b3f351c..27cb1566 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -122,6 +122,9 @@ type
+     { of a callback: libffi takes the first argument, an address, for that of the result, so that the callback removes it
+       from the stack }
+     FirstIsReturn: Boolean;
++{$if defined(CPUARM) or defined(CPUMIPS)}
++    IsC: Boolean;
++{$endif}
+     { put this at the end just in case we messed up the size }
+     CIF: ffi_cif;
+   end;
+@@ -501,6 +504,10 @@ begin
+       Result := iscdecl or (size > 4);
+ {$else}
+       Result := True;
++{$endif}
++{$if defined(CPUMIPS)}
++    tkDynArray:
++      Result := True;
+ {$endif}
+     tkSet:
+ {$if defined(CPUAARCH64)}
+@@ -706,6 +713,12 @@ begin
+   aggregate^.FFIType.size := size;
+   aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
+   aggregate^.FFIType.alignment := leaves.Alignment;
++{$if defined(CPUARM) or defined(CPUMIPS)}
++  { C passes a packed record at a multiple of 4. The type information does not say that a record is packed, but its size
++    and its fields can show it. }
++  if aData.IsC and (leaves.Alignment = 8) and (leaves.Unaligned or (size mod 8 <> 0)) then
++    aggregate^.FFIType.alignment := 4;
++{$endif}
+ {$if defined(CPUX86_64) and not defined(WIN64)}
+   if InMemory(aTypeInfo, leaves) or (EightbyteClass(leaves, 0) = ebX87) then
+     { libffi puts it on the stack }
+@@ -943,6 +956,9 @@ var
+   abi: ffi_abi;
+   i, count: SizeInt;
+   argtype: pffi_type;
++{$ifdef CPUMIPS}
++  afteremptyrecord: Boolean;
++{$endif}
+ 
+   procedure Add(aType: pffi_type; aValue: Pointer);
+   begin
+@@ -979,6 +995,9 @@ begin
+   aData.ResultArgument := -1;
+   aData.ResultValue := aResultValue;
+   aData.ResultSize := 0;
++{$if defined(CPUARM) or defined(CPUMIPS)}
++  aData.IsC := aCallConv in [ccCdecl, ccCppdecl];
++{$endif}
+   aData.FirstIsReturn := False;
+ 
+   if not (fcfStatic in aFlags) and (Length(aArgInfos) = 0) then
+@@ -1030,6 +1049,9 @@ begin
+     SetLength(aData.Types, Length(aArgInfos) + 1);
+     SetLength(aData.Values, Length(aArgInfos) + 1);
+     count := 0;
++{$ifdef CPUMIPS}
++    afteremptyrecord := False;
++{$endif}
+ 
+     { the order is Self/Vmt (if any), Result param (if any), other params }
+     if ResultIsFirst or (fcfStatic in aFlags) then
+@@ -1046,6 +1068,15 @@ begin
+           argtype := ValueType(aData, aArgInfos[i].ParamType)
+         else
+           argtype := Nil;
++{$ifdef CPUMIPS}
++        { behind an empty record, gcc and the compiler pass a floating-point number in general registers }
++        if not Assigned(argtype) then
++          afteremptyrecord := True
++        else if afteremptyrecord and (argtype = @ffi_type_float) then
++          argtype := @ffi_type_uint32
++        else if afteremptyrecord and (argtype = @ffi_type_double) then
++          argtype := @ffi_type_uint64;
++{$endif}
+         if Assigned(argtype) then begin
+           aData.Arguments[i].Index := count;
+ {$ifdef CALLER_COPIES}

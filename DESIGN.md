@@ -268,9 +268,10 @@ Notes:
   (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
   Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux),
   `variantrec` (thirteen targets of Linux, macOS, Windows and WASI, at `-O3`), `cargs` (32-bit and big-endian 64-bit
-  PowerPC, MIPS, SPARC64 and m68k Linux), `rttialign` (32-bit ARM and MIPS Linux), and `fficall`, `fficdecl` and
-  `ffiprop`
-  (x86_64 and aarch64 macOS, whose SDK has `libffi`).
+  PowerPC, 32-bit ARM, MIPS, SPARC64 and m68k Linux, at `-O2`), `rttialign` (the same without 32-bit PowerPC),
+  `zeroext` (MIPS, SPARC64 and big-endian PowerPC64 Linux, at `-O2`), `elemreg` (eighteen targets of Linux, macOS,
+  Windows and WASI, at `-O2`), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has
+  `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -320,9 +321,11 @@ Notes:
   #170). `fpargs` passes floating-point numbers and records of them in the registers of the C ABI (patch 0309, issue
   #171). `variantrec` uses records with variants whose type is from a unit, in loops and as parameters (patch 0310,
   issue #173). `cargs` passes numbers and records on the stack and returns small ones, as the C ABIs say, and uses the
-  numbers of a packed record (patches 0311, 0315 and 0316, issues #174, #177 and #178). `rttialign` reads the managed
-  fields of records and the parameter types of method types (patch 0312, issue #172). `elemreg` writes to the elements
-  of small arrays, alone and in records (patch 0314, issue #176).
+  numbers of a packed record (patches 0311, 0315, 0316 and 0318, issues #174, #177, #178 and #183). `rttialign` reads
+  the managed fields of records, the parameter types of method types, the length of short strings, the kind of
+  `Currency` types and the properties of a class (patches 0312 and 0319, issue #172). `elemreg` writes to the elements
+  of small arrays, alone and in records (patch 0314, issue #176). `zeroext` stores numbers that are cut to 8 or 16 bits
+  (patch 0317, issue #182).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -349,7 +352,8 @@ Notes:
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
   `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patch 0020), `variantrec`
-  (patch 0022), `cargs` (patches 0023, 0026 and 0027), `rttialign` (patch 0024), and `fficall`, `fficdecl` and
+  (patch 0022), `cargs` (patches 0023, 0026, 0027 and 0029), `rttialign` (patches 0024 and 0030), `zeroext`
+  (patch 0028), and `fficall`, `fficdecl` and
   `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.

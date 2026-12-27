@@ -1175,8 +1175,8 @@ The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`
 `libffi` for its other targets. On i386 the rules for small records on Windows, FreeBSD, OpenBSD and macOS are taken
 from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6
 on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit
-makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
-and SPARC64.
+makes the calls of the other two itself. 0311, 0312, 0315, 0318 and 0319 corrected what was left on 32-bit ARM, MIPS,
+PowerPC and SPARC64 (issue #172).
 
 ## Records with floating-point values on RISC-V and LoongArch
 
@@ -1307,6 +1307,37 @@ value now, at `-O-` to `-O3`. The smoke row `cargs` has these cases.
 0316 (issue #178): a field of a packed record can be at any address, and these processors stop the program at a
 floating-point load or store that is not aligned. `a_loadfpu_ref_reg` and `a_loadfpu_reg_ref` go through an aligned copy
 in that case, as the loads and stores of integers do. The smoke row `cargs` writes and reads such a record.
+
+## Byte and word stores on MIPS
+
+0317 (issue #182): `TCpuAsmOptimizer.PeepHoleOptPass1Cpu` in `compiler/mips/aoptcpu.pas` removes an `andi` that cuts a
+value to 8 or 16 bits when the next instruction stores only these bits. A missing pair of parentheses left out, for
+bytes, the test that the store writes the register of the `andi`. From `-O2`, the store of another variable then wrote
+the value that was to be cut. The smoke row `<target>:zeroext` (`SMOKE_ZEROEXT`) stores two such values one after the
+other.
+
+## Packed and nested records in C functions
+
+0318 (issue #183): in C a packed record has the alignment of its packing. On ARM and MIPS the compiler started one whose
+first field needs a multiple of 8 at an even register, in `cdecl` and `cppdecl` routines too. `is_aligned_to_8` in
+`compiler/paramgr.pas` decides it for these conventions now; the others are as before. On big-endian PowerPC64 and on
+m68k, a record of an empty record and one `Double` or `Single` is passed or returned like the number, since the C
+compilers ignore the empty record. RISC-V and LoongArch had that already.
+
+A generated test with 818 calls between Pascal and gcc in both directions had 18 wrong on ARM, 20 on MIPS, 37 on
+PowerPC64 and 6 on m68k. It has none wrong now, and the smoke row `cargs` has these cases.
+
+## What 0307 and 0312 left
+
+0319 (issue #172): the type information of `type TMoney = type Currency` has its kind of floating-point type at the
+place of a record of its own, as for the other types, so `FloatType` is right on processors that need aligned data. In
+`ffi.manager`, on MIPS a dynamic array is passed by address, and a floating-point number behind an empty record in
+integer registers, as the compiler and gcc do.
+
+On ARM and MIPS the unit passes a packed record to a `cdecl` routine at a multiple of 4, as 0318 does. The type
+information does not say that a record is packed. The unit sees it only where a record that could need a multiple of 8
+has a size that is none, or a field that is not aligned. A packed record without these signs, such as one of a single
+`Double`, can still be passed at the wrong place to a `cdecl` routine.
 
 ## Updating the series
 
