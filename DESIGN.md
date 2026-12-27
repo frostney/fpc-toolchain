@@ -327,10 +327,10 @@ Notes:
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
-  `keepxmm` (patch 0012), `retaddr` (patch 0013) and `rtticall` (patches 0014 and 0015, issues #159 and #156). A program that
-  needs the C library, such as `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the
-  host's own only. Such a row fails on any compile, link or run failure, whatever the target's class, and the host's
-  own target fails when its row is missing or did not run.
+  `keepxmm` (patch 0012), `retaddr` (patch 0013) and `rtticall` (patches 0014 and 0015, issues #159 and #156). A
+  program that needs the C library, such as `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for
+  its Linux targets, so of those the program is built for the host's own only. Such a row fails on any compile, link or
+  run failure, whatever the target's class, and the host's own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 
