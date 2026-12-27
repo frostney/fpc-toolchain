@@ -985,12 +985,32 @@ function return that address, and a caller built with Microsoft's compiler reads
   riscv, loongarch64 and wasm32 do not ask for it either.
 - m68k, sparc64 and i8086 are as they were, and what their ABIs ask for has not been checked.
 
-On 64-bit Windows the callbacks of the `Rtti` unit return the address too, when the result is listed as a parameter
-(`pfResult`), as `TVirtualInterface` and `CreateImplementation` do.
+On 64-bit Windows the callbacks of the `Rtti` unit return the address too.
 
 The smoke row `<target>:retaddr` (`SMOKE_RETADDR`) calls 13 to 15 routines of each convention
 (`scripts/smoke-retaddr/`), compiled without optimization and with `-O1` to `-O4`, and compares the address. The C
 program of the row `<host>:library` does so with a function of a shared library.
+
+## The Rtti unit's calls and callbacks
+
+`Invoke`, `CreateImplementation`, `TVirtualInterface` and `CreateCallbackProc` decide in `invoke.inc` which parameters
+are passed by address and which results are returned in memory. 0298 (issue #156) makes them agree with the compiler
+on 64-bit Windows and on i386:
+
+| type | before | now |
+|---|---|---|
+| static arrays of 1, 2, 4 or 8 bytes, sets of 8 bytes (64-bit Windows) | a value in a register | by address, result in memory |
+| `const` records of 1, 2, 4 or 8 bytes (64-bit Windows callbacks) | a value in a register | by address |
+| records and static arrays (i386 callbacks) | up to 4 bytes by address, larger ones as a value | the other way round |
+| `object` types | a pointer | by address, result in memory |
+| `Variant` (i386) | an error | by address, result in memory |
+| sets of more than 8 bytes, as result of `Invoke` | no memory for it | memory for it |
+
+A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes its place among the parameters now:
+on 64-bit Windows the first one or the one after `Self`, on i386 the last one. A callback with an open array parameter
+still raises an error, because the RTTI of the parameter does not have the array's type.
+
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 29 types through each of these ways.
 
 ## Updating the series
 

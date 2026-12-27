@@ -1,0 +1,312 @@
+{ smoke-rtticall.pas: the smoke row <target>:rtticall (SMOKE_RTTICALL in toolchain.conf). The Rtti unit calls
+  compiled routines (Invoke) and makes routines that compiled code calls (CreateImplementation, CreateCallbackProc),
+  and decided on its own which parameters are passed by address and which results are returned in memory. For
+  records, static arrays, objects, sets and variants it differed from the compiler: values were wrong or the program
+  crashed (issue #156). Passes two values of each type, one of them const, and returns one, with functions and
+  methods, both ways. Prints "rtticall ok". }
+{$mode objfpc}{$h+}
+program rtticall;
+
+uses
+  SysUtils, {$if FPC_FULLVERSION >= 30301}Variants,{$endif} TypInfo, Rtti;
+
+type
+  TRec1 = record A: Byte; end;
+  TRec2 = record A: Word; end;
+  TRec3 = record A, B, C: Byte; end;
+  TRec4 = record A: LongInt; end;
+  TRec8 = record A, B: LongInt; end;
+  TRec12 = record A, B, C: LongInt; end;
+  TArr1 = array[0..0] of Byte;
+  TArr2 = array[0..1] of Byte;
+  TArr3 = array[0..2] of Byte;
+  TArr4 = array[0..3] of Byte;
+  TArr8 = array[0..7] of Byte;
+  TArr12 = array[0..11] of Byte;
+  TSet4 = set of 0..31;
+  TSet32 = set of Byte;
+{$push}{$packset 1}
+  TSet1 = set of 0..7;
+  TSet3 = set of 0..23;
+  TSet8 = set of 0..63;
+{$pop}
+  TObj4 = object A: LongInt; end;
+  TObj12 = object A, B, C: LongInt; end;
+  TEvent = procedure(Sender: TObject) of object;
+  TBig = record A, B, C: Int64; end;
+  TBigCall = function(X, Y: PtrInt): TBig;
+  TBigMethod = function(X, Y: PtrInt): TBig of object;
+
+  TAnswer = class
+    procedure Go(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+  end;
+
+  generic TSweep<T> = class
+  type
+    TCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+    TPlain = function(X: PtrInt; V, W: T; Y: PtrInt): T;
+    TMethodCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T of object;
+    class function Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; static;
+    class function Plain(X: PtrInt; V, W: T; Y: PtrInt): T; static;
+    function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+    class procedure Test(const Name: string; const V, W: T); static;
+  end;
+
+var
+  Answer: TAnswer;
+  Context: TRttiContext;
+  What: string;
+  Want: array[0..1] of Pointer;
+  First, Checks, Failures: LongInt;
+
+procedure Check(Right: Boolean; const Which: string);
+begin
+  Inc(Checks);
+  if Right then
+    Exit;
+  Inc(Failures);
+  WriteLn(What, ': wrong ', Which);
+end;
+
+{ whether two values of a type are the same, of a short string only the part in use }
+function Same(const One, Other; Info: PTypeInfo; Size: SizeInt): Boolean;
+begin
+  if Info^.Kind = tkSString then
+    Size := Byte(One) + 1;
+  Result := CompareByte(One, Other, Size) = 0;
+end;
+
+procedure Crashed(E: TObject);
+begin
+  Inc(Failures);
+  WriteLn(What, ': ', E.ClassName);
+end;
+
+{ a callback with four arguments, after Self in a method: checks them and returns the third }
+procedure TAnswer.Go(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+var
+  I: LongInt;
+begin
+  Check((aArgs[First].AsOrdinal = 11) and (aArgs[First + 3].AsOrdinal = 22), 'numbers');
+  for I := 0 to 1 do
+    Check(Same(Want[I]^, aArgs[First + 1 + I].GetReferenceToRawData^, aArgs[First + 1 + I].TypeInfo,
+      aArgs[First + 1 + I].DataSize), 'argument');
+  TValue.Make(aArgs[First + 2].GetReferenceToRawData, aArgs[First + 2].TypeInfo, aResult);
+end;
+
+function InvokePlain(Code: CodePointer; const Values: array of TValue; Returned: PTypeInfo): TValue;
+var
+  List: TValueArray;
+  I: LongInt;
+begin
+  List := nil;
+  SetLength(List, Length(Values));
+  for I := 0 to High(Values) do
+    List[I] := Values[I];
+  Result := Rtti.Invoke(Code, List, ccReg, Returned, True, False);
+end;
+
+class function TSweep.Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+begin
+  Check((X = 11) and (Y = 22), 'numbers');
+  Check(Same(V, Want[0]^, TypeInfo(T), SizeOf(T)) and Same(W, Want[1]^, TypeInfo(T), SizeOf(T)), 'argument');
+  Result := W;
+end;
+
+class function TSweep.Plain(X: PtrInt; V, W: T; Y: PtrInt): T;
+begin
+  Result := Call(X, V, W, Y);
+end;
+
+function TSweep.Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+begin
+  Result := Call(X, V, W, Y);
+end;
+
+class procedure TSweep.Test(const Name: string; const V, W: T);
+var
+  Made: TMethodImplementation;
+  Code: TMethod;
+  Owner: specialize TSweep<T>;
+  AsCall: TCall;
+  AsPlain: TPlain;
+  AsMethod: TMethodCall;
+  Got: T;
+  Target, Returned, X, Y, A, B: TValue;
+begin
+  Want[0] := @V;
+  Want[1] := @W;
+  First := 0;
+  What := Name + ', a function made at run time';
+  try
+    Made := (Context.GetType(TypeInfo(TCall)) as TRttiInvokableType).CreateImplementation(@Answer.Go);
+    Got := TCall(Made.CodeAddress)(11, V, W, 22);
+    Check(Same(W, Got, TypeInfo(T), SizeOf(T)), 'result');
+    Made.Free;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  First := 1;
+  What := Name + ', a method made at run time';
+  try
+    Made := (Context.GetType(TypeInfo(TMethodCall)) as TRttiInvokableType).CreateImplementation(@Answer.Go);
+    Code.Code := Made.CodeAddress;
+    Code.Data := Answer;
+    Got := TMethodCall(Code)(11, V, W, 22);
+    Check(Same(W, Got, TypeInfo(T), SizeOf(T)), 'result');
+    Made.Free;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  X := TValue.specialize From<PtrInt>(11);
+  Y := TValue.specialize From<PtrInt>(22);
+  TValue.Make(@V, TypeInfo(T), A);
+  TValue.Make(@W, TypeInfo(T), B);
+  Owner := specialize TSweep<T>.Create;
+  What := Name + ', Invoke of a function';
+  try
+    AsCall := @Call;
+    TValue.Make(@AsCall, TypeInfo(TCall), Target);
+    Returned := (Context.GetType(TypeInfo(TCall)) as TRttiInvokableType).Invoke(Target, [X, A, B, Y]);
+    Check(Same(W, Returned.GetReferenceToRawData^, TypeInfo(T), SizeOf(T)), 'result');
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  What := Name + ', Invoke of a method';
+  try
+    AsMethod := @Owner.Method;
+    TValue.Make(@AsMethod, TypeInfo(TMethodCall), Target);
+    Returned := (Context.GetType(TypeInfo(TMethodCall)) as TRttiInvokableType).Invoke(Target, [X, A, B, Y]);
+    Check(Same(W, Returned.GetReferenceToRawData^, TypeInfo(T), SizeOf(T)), 'result');
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  What := Name + ', Invoke of an address';
+  try
+    AsPlain := @Plain;
+    Returned := InvokePlain(CodePointer(AsPlain), [X, A, B, Y], TypeInfo(T));
+    Check(Same(W, Returned.GetReferenceToRawData^, TypeInfo(T), SizeOf(T)), 'result');
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  Owner.Free;
+end;
+
+{ the functions beneath: the result is given as a type, not as a parameter }
+procedure AnswerBig(const Args: specialize TArray<Pointer>; Return: Pointer; Ignored: Pointer);
+begin
+  Check((PPtrInt(Args[High(Args) - 1])^ = 11) and (PPtrInt(Args[High(Args)])^ = 22), 'numbers');
+  TBig(Return^).C := 77;
+end;
+
+procedure TestCreateCallbackProc;
+var
+  Parameters: array[0..2] of TFunctionCallParameterInfo;
+  Made: TFunctionCallCallback;
+  Code: TMethod;
+  Got: TBig;
+  I: LongInt;
+begin
+  for I := 0 to 2 do
+  begin
+    Parameters[I] := Default(TFunctionCallParameterInfo);
+    Parameters[I].ParamType := TypeInfo(PtrInt);
+  end;
+  What := 'CreateCallbackProc, a function';
+  try
+    Made := CreateCallbackProc(@AnswerBig, ccReg, [Parameters[0], Parameters[1]], TypeInfo(TBig), [fcfStatic], nil);
+    Got.C := 0;
+    Got := TBigCall(Made.CodeAddress)(11, 22);
+    Check(Got.C = 77, 'result');
+    Made.Free;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  What := 'CreateCallbackProc, a method';
+  try
+    Made := CreateCallbackProc(@AnswerBig, ccReg, Parameters, TypeInfo(TBig), [], nil);
+    Code.Code := Made.CodeAddress;
+    Code.Data := Answer;
+    Got.C := 0;
+    Got := TBigMethod(Code)(11, 22);
+    Check(Got.C = 77, 'result');
+    Made.Free;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+end;
+
+var
+  Bytes: array[0..127] of Byte;
+  Text, OtherText: string;
+  Wide, OtherWide: UnicodeString;
+  Short, OtherShort: ShortString;
+  Event, OtherEvent: TMethod;
+{$if FPC_FULLVERSION >= 30301}
+  Value, OtherValue: Variant;
+{$endif}
+  I: LongInt;
+
+begin
+  Answer := TAnswer.Create;
+  Context := TRttiContext.Create;
+  for I := 0 to High(Bytes) do
+    Bytes[I] := I + 1;
+  specialize TSweep<TRec1>.Test('record of 1 byte', TRec1((@Bytes[0])^), TRec1((@Bytes[64])^));
+  specialize TSweep<TRec2>.Test('record of 2 bytes', TRec2((@Bytes[0])^), TRec2((@Bytes[64])^));
+  specialize TSweep<TRec3>.Test('record of 3 bytes', TRec3((@Bytes[0])^), TRec3((@Bytes[64])^));
+  specialize TSweep<TRec4>.Test('record of 4 bytes', TRec4((@Bytes[0])^), TRec4((@Bytes[64])^));
+  specialize TSweep<TRec8>.Test('record of 8 bytes', TRec8((@Bytes[0])^), TRec8((@Bytes[64])^));
+  specialize TSweep<TRec12>.Test('record of 12 bytes', TRec12((@Bytes[0])^), TRec12((@Bytes[64])^));
+  specialize TSweep<TArr1>.Test('array of 1 byte', TArr1((@Bytes[0])^), TArr1((@Bytes[64])^));
+  specialize TSweep<TArr2>.Test('array of 2 bytes', TArr2((@Bytes[0])^), TArr2((@Bytes[64])^));
+  specialize TSweep<TArr3>.Test('array of 3 bytes', TArr3((@Bytes[0])^), TArr3((@Bytes[64])^));
+  specialize TSweep<TArr4>.Test('array of 4 bytes', TArr4((@Bytes[0])^), TArr4((@Bytes[64])^));
+  specialize TSweep<TArr8>.Test('array of 8 bytes', TArr8((@Bytes[0])^), TArr8((@Bytes[64])^));
+  specialize TSweep<TArr12>.Test('array of 12 bytes', TArr12((@Bytes[0])^), TArr12((@Bytes[64])^));
+  specialize TSweep<TSet1>.Test('set of 1 byte', [1, 3], [2, 5]);
+  specialize TSweep<TSet3>.Test('set of 3 bytes', [1, 20], [3, 10]);
+  specialize TSweep<TSet4>.Test('set of 4 bytes', [1, 30], [2, 29]);
+  specialize TSweep<TSet8>.Test('set of 8 bytes', [1, 60], [3, 50]);
+  specialize TSweep<TSet32>.Test('set of 32 bytes', [1, 200], [3, 250]);
+  specialize TSweep<TObj4>.Test('object of 4 bytes', TObj4((@Bytes[0])^), TObj4((@Bytes[64])^));
+  specialize TSweep<TObj12>.Test('object of 12 bytes', TObj12((@Bytes[0])^), TObj12((@Bytes[64])^));
+  specialize TSweep<Byte>.Test('Byte', 3, 200);
+  specialize TSweep<Int64>.Test('Int64', 3, -5);
+  specialize TSweep<Single>.Test('Single', 1.5, 2.5);
+  specialize TSweep<Double>.Test('Double', 1.5, 2.5);
+  specialize TSweep<Currency>.Test('Currency', 1.5, 2.5);
+  Text := 'first ' + IntToStr(1);
+  OtherText := 'second ' + IntToStr(2);
+  specialize TSweep<string>.Test('AnsiString', Text, OtherText);
+  Wide := UnicodeString(Text);
+  OtherWide := UnicodeString(OtherText);
+  specialize TSweep<UnicodeString>.Test('UnicodeString', Wide, OtherWide);
+  Short := Text;
+  OtherShort := OtherText;
+  specialize TSweep<ShortString>.Test('ShortString', Short, OtherShort);
+  Event.Code := @Bytes[0];
+  Event.Data := @Bytes[1];
+  OtherEvent.Code := @Bytes[2];
+  OtherEvent.Data := @Bytes[3];
+  specialize TSweep<TEvent>.Test('method pointer', TEvent(Event), TEvent(OtherEvent));
+{$if FPC_FULLVERSION >= 30301} { the TValue of 3.2.4 holds no Variant }
+  Value := 5;
+  OtherValue := 7;
+  specialize TSweep<Variant>.Test('Variant', Value, OtherValue);
+{$endif}
+  TestCreateCallbackProc;
+  if (Failures <> 0) or (Checks < 400) then
+  begin
+    WriteLn('rtti: ', Failures, ' wrong of ', Checks);
+    Halt(1);
+  end;
+  WriteLn('rtticall ok');
+end.

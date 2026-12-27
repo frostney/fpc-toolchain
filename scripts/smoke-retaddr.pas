@@ -5,7 +5,7 @@
   (issue #155). Calls routines of each convention that write their result in different ways, compiled without
   optimization and with -O1 to -O4 (smoke-retaddr/), and compares the returned address. Prints "retaddr ok". }
 {$mode objfpc}
-{$if defined(windows) and defined(cpux86_64) and (FPC_FULLVERSION >= 30301)}{$define CALLBACK}{$endif}
+{$if defined(windows) and defined(cpux86_64)}{$define CALLBACK}{$endif}
 program retaddr;
 
 uses
