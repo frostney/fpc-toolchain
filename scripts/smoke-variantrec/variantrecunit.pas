@@ -1,7 +1,7 @@
 { the types and routines of smoke-variantrec.pas, in a unit of their own: the compiler decides how to pass a record
   here from what it parsed, and in the program from what it stored }
 {$mode objfpc}
-unit variantrec;
+unit variantrecunit;
 
 interface
 
