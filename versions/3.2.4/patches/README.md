@@ -3,6 +3,7 @@
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
 from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201, 0223 and
 0227. So are 0009, which is the part of 0222 for macOS programs, and 0010 and 0011, the ports of 0228 and 0229.
+0012 is the same part of an upstream commit as 3.3.1's 0296.
 
 | patch | upstream | why |
 |---|---|---|
@@ -17,6 +18,7 @@ from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 | 0009 | none | On macOS a program with stack checking (`-Ct`) crashed when its main thread's stack was full, where it should have reported the overflow, and on x86_64 it reported one after 256 KB ([#135](https://github.com/frostney/fpc-toolchain/issues/135)). macOS. |
 | 0010 | none | On Windows a stack overflow found in a routine with 4 KB or more of local variables could end the program without a message, on x86_64 always ([#139](https://github.com/frostney/fpc-toolchain/issues/139)). Windows. |
 | 0011 | none | The same end when the overflow came at an unlucky place, because the RTL never asked Windows to keep room for the exception's handlers. Windows. |
+| 0012 | c842e6b6b5, in part | A routine could return with the upper half of its caller's `xmm6` to `xmm15` changed ([#153](https://github.com/frostney/fpc-toolchain/issues/153)), which a C program that calls a library notices. x86_64 Windows. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
