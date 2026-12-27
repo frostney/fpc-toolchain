@@ -1133,10 +1133,11 @@ procedure variable or a method pointer, too, which cannot be done once it captur
   (`tests/test/tanoninner2.pp`). The compiler did not come to an end;
 - a call of a routine beside the anonymous function from a named routine inside it, and a pointer to such a routine
   (`tests/test/tanoninner4.pp` and `tanoninner3.pp`). The anonymous function itself could not make the call before
-  either. When the routine beside it used no variables of the outer routine, this worked; move it out of the outer
-  routine. When it did, the program used a wrong address;
+  either. The same holds for a routine that the anonymous function itself converts to a function reference, such as in
+  `Use(@F, F())` (`tests/test/tanoninner7.pp`). When the routine beside it used no variables of the outer routine, this
+  worked; move it out of the outer routine. When it did, the program used a wrong address;
 - a `goto` out of the anonymous function in every case, where some jumped to a wrong place, also with the mode switch
-  `nonlocalgoto` (`tests/test/tanoninner5.pp`).
+  `nonlocalgoto` and out of two routines (`tests/test/tanoninner5.pp` and `tanoninner6.pp`).
 
 The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this at `-O2` with local variables, parameters and `Self`,
 one and two levels deep, in a routine and in the main program, with routines called by name before and after, inline
