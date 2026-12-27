@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 12:12:54 -0400
+Subject: [PATCH] compiler: capture the variable of a with statement in
+ anonymous functions
+
+A with statement parses its expression once, in the routine that contains it, and every use of a member gets a copy of
+that node. In an anonymous function inside the statement, and in a routine of that function, the copy loaded the outer
+routine's variable as if it were a local variable: the program used a wrong address, or the compiler stopped with
+internal error 200108231.
+
+Check the types of the copied load again there, as for a variable that the function names itself, so that it is
+captured. When the expression is more than a variable, its value is in a temp of the outer routine, which cannot be
+captured: report that, as for other symbols. A member that needs no instance, such as a class variable or a static
+method, captures nothing.
+---
+ compiler/nutils.pas      | 91 +++++++++++++++++++++++++++++++++++++++-
+ compiler/pexpr.pas       | 12 +++---
+ tests/test/twithanon1.pp | 24 +++++++++++
+ 3 files changed, 120 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test/twithanon1.pp
+
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index d3fc4501..afaa5086 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -116,6 +116,9 @@ interface
+       containing no code }
+     function has_no_code(n : tnode) : boolean;
+ 
++    { the expression of a with statement, for a use of its member sym in the current routine, which can be an anonymous
++      function inside the statement, or a routine of one }
++    function load_with_node(st:twithsymtable;sym:tsym):tnode;
+     procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
+     function node_to_propaccesslist(p1:tnode):tpropaccesslist;
+ 
+@@ -1148,6 +1151,92 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+       end;
+ 
+ 
++    function load_with_node_of_outer_routine(var n:tnode;arg:pointer):foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          loadn:
++            begin
++              { again, now in the anonymous function: this is what records the symbol as captured and reaches it through the
++                outer routine's frame }
++              n.resultdef:=nil;
++              { an error is about the use of the member }
++              n.fileinfo:=current_tokenpos;
++              typecheckpass(n);
++              result:=fen_norecurse_true;
++            end;
++          temprefn:
++            { a temp of the outer routine, there is no symbol to capture }
++            CGMessage1(sym_e_symbol_no_capture,'with');
++          else
++            ;
++        end;
++      end;
++
++
++    { whether a member needs the instance or class that the with statement names }
++    function member_needs_instance(sym:tsym):boolean;
++      var
++        i : longint;
++        accesslist : tpropaccesslist;
++        access : tpropaccesslisttypes;
++      begin
++        case sym.typ of
++          fieldvarsym:
++            result:=not (sp_static in sym.symoptions);
++          propertysym:
++            begin
++              { a class variable or a static method can be behind it }
++              result:=false;
++              if not (sp_static in sym.symoptions) then
++                for access:=palt_read to palt_write do
++                  if tpropertysym(sym).getpropaccesslist(access,accesslist) and
++                     member_needs_instance(accesslist.firstsym^.sym) then
++                    exit(true);
++            end;
++          procsym:
++            begin
++              { with "overload" the call can go to a routine of a parent; the
++                static method of an object that is no class method has a Self }
++              result:=false;
++              for i:=0 to tprocsym(sym).procdeflist.count-1 do
++                if not tprocdef(tprocsym(sym).procdeflist[i]).no_self_node or
++                   (po_overload in tprocdef(tprocsym(sym).procdeflist[i]).procoptions) then
++                  exit(true);
++            end;
++          constsym,
++          typesym,
++          staticvarsym,
++          absolutevarsym:
++            result:=false;
++          else
++            result:=true;
++        end;
++      end;
++
++
++    function load_with_node(st:twithsymtable;sym:tsym):tnode;
++      var
++        item : psymtablestackitem;
++      begin
++        result:=tnode(st.withrefnode).getcopy;
++        if not assigned(current_procinfo) or
++           not member_needs_instance(sym) then
++          exit;
++        { is the current routine inside the with statement? }
++        item:=symtablestack.stack;
++        while assigned(item) and (item^.symtable<>tsymtable(st)) do
++          begin
++            if item^.symtable=current_procinfo.procdef.parast then
++              begin
++                foreachnodestatic(result,@load_with_node_of_outer_routine,nil);
++                exit;
++              end;
++            item:=item^.next;
++          end;
++      end;
++
++
+     procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
+       var
+         plist : ppropaccesslistitem;
+@@ -1170,7 +1259,7 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+                       begin
+                         case st.symtabletype of
+                           withsymtable :
+-                            p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++                            p1:=load_with_node(twithsymtable(st),plist^.sym);
+                           ObjectSymtable :
+                             p1:=load_self_node;
+                           else
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index daf13e7a..9c1b3c8e 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1125,7 +1125,7 @@                    (p1.resultdef.typ=classrefdef))) then
+       end;
+ 
+ 
+-    function maybe_load_methodpointer(st:TSymtable;var p1:tnode):boolean;
++    function maybe_load_methodpointer(st:TSymtable;sym:tsym;var p1:tnode):boolean;
+       var
+         pd: tprocdef;
+       begin
+@@ -1136,7 +1136,7 @@                    (p1.resultdef.typ=classrefdef))) then
+              withsymtable :
+                begin
+                  if (st.defowner.typ=objectdef) then
+-                   p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++                   p1:=load_with_node(twithsymtable(st),sym);
+                end;
+              ObjectSymtable,
+              recordsymtable:
+@@ -1187,7 +1187,7 @@                        if st.symtabletype=recordsymtable then
+          { when it is a call to a member we need to load the
+            methodpointer first
+          }
+-         membercall:=maybe_load_methodpointer(st,p1);
++         membercall:=maybe_load_methodpointer(st,sym,p1);
+ 
+          { When we are expecting a procvar we also need
+            to get the address in some cases }
+@@ -1477,7 +1477,7 @@                     if (p1.resultdef.typ=classrefdef) and
+                        begin
+                          callflags:=[];
+                          { generate the method call }
+-                         membercall:=maybe_load_methodpointer(st,p1);
++                         membercall:=maybe_load_methodpointer(st,sym,p1);
+                          if membercall then
+                            include(callflags,cnf_member_call);
+                          p1:=ccallnode.create(paras,tprocsym(sym),st,p1,callflags,nil);
+@@ -1553,7 +1553,7 @@                     if (p1.resultdef.typ=classrefdef) and
+                        begin
+                           callflags:=[];
+                           { generate the method call }
+-                          membercall:=maybe_load_methodpointer(st,p1);
++                          membercall:=maybe_load_methodpointer(st,sym,p1);
+                           if membercall then
+                             include(callflags,cnf_member_call);
+                           p1:=ccallnode.create(paras,tprocsym(sym),st,p1,callflags,nil);
+@@ -3174,7 +3174,7 @@                                (tloadnode(p1).left.resultdef.typ=classrefdef)
+                internalerror(2007012002);
+ 
+               hdef:=tnode(twithsymtable(st).withrefnode).resultdef;
+-              p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++              p1:=load_with_node(twithsymtable(st),sym);
+ 
+               if not(hdef.typ in [objectdef,classrefdef]) then
+                 exit;
+diff --git a/tests/test/twithanon1.pp b/tests/test/twithanon1.pp
+new file mode 100644
+index 00000000..b82202e8
+--- /dev/null
++++ b/tests/test/twithanon1.pp
+@@ -0,0 +1,24 @@
++{ %FAIL }
++{ the value of the expression is in a temp of the routine, so an anonymous function cannot capture it }
++program twithanon1;
++
++{$mode objfpc}{$modeswitch anonymousfunctions}{$modeswitch functionreferences}
++
++type
++  TProc = reference to procedure;
++  TShape = class
++    X: LongInt;
++  end;
++
++procedure Run(Proc: TProc);
++begin
++  Proc();
++end;
++
++begin
++  with TShape.Create do
++    Run(procedure
++      begin
++        X := 1;
++      end);
++end.

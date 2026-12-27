@@ -1083,6 +1083,26 @@ reports that it cannot be captured, also in a routine inside the anonymous funct
 smoke row `<target>:exceptexpr` (`SMOKE_EXCEPTEXPR`) uses these expressions with and without `on`, and a specialized
 routine in Delphi mode.
 
+## Anonymous functions in a with statement
+
+0304 (issue #166): the parser keeps the expression of a `with` statement as one node and copies it for each use of a
+member. In an anonymous function inside the statement, and in a routine of that function, the copy still loaded a local
+variable of the outer routine, so the program used a wrong address (often runtime error 216) or the compiler stopped
+with internal error 200108231 or 2021121201. The copy's types are now checked again there, which captures the variable.
+
+This holds for a `with` on a variable of the routine that contains the statement, one of its parameters, a global
+variable, `Self` in a method, a class typecast of one of these, and an element of such an array with a constant index. A
+function reference cannot capture some of them, such as `var` parameters and `Result`. For any other expression, such as
+`with List.First do` or `with Rec.Inner do`, the value or its address is in a temporary of the outer routine: the
+compiler reports that `with` cannot be captured (`tests/test/twithanon1.pp`). The same holds for a variable that an
+anonymous function around the statement captures. Put a class instance into a variable first; write the full name for a
+record, such as `Rec.Inner.X`, because a variable would be a copy. Class variables, typed constants and static class
+methods need no instance and work with every expression. The compiler reports three uses that it accepted before
+although `with` has such an expression: a static class method that is declared `overload`, a property of which only the
+other accessor needs the instance, and `SizeOf` and the like of a field. Put the instance into a variable there, too.
+
+The smoke row `<target>:withanon` (`SMOKE_WITHANON`) uses fields, properties and methods this way.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
