@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 08:27:40 +0000
+Subject: [PATCH] compiler: a C function returns the address of its result in
+ memory
+
+The caller of a function whose result does not fit into registers passes the address of the memory for it. The ABIs
+of x86_64, i386, MIPS and 32-bit SPARC have the function return that address in its return register. Microsoft's
+compiler reads the result through it. Nothing loaded it: gen_load_return_value skips such results.
+
+get_result_address_reg of the parameter manager names the register for a routine: NR_NO by default, and for safecall,
+which returns its error code there, and Pascal's own conventions. gen_load_return_value loads it, whether the routine
+uses its result or not, and gen_proc_exit_code releases it behind the return, so the register allocator and the
+peephole optimizer see that it is used. A pure assembler routine whose parameters come in registers has to do it
+itself.
+---
+ compiler/hlcgobj.pas        |  27 +++++++++-
+ compiler/i386/cpupara.pas   |  17 ++++++
+ compiler/mips/cpupara.pas   |  15 ++++++
+ compiler/ncgutil.pas        |   8 ++-
+ compiler/paramgr.pas        |  15 ++++++
+ compiler/sparc/cpupara.pas  |  16 ++++++
+ compiler/x86/aoptx86.pas    |   5 ++
+ compiler/x86_64/cpupara.pas |  19 +++++++
+ tests/test/tretaddr1.pp     | 101 ++++++++++++++++++++++++++++++++++++
+ 9 files changed, 221 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tretaddr1.pp
+
+diff --git a/compiler/hlcgobj.pas b/compiler/hlcgobj.pas
+index 2e4d3ede..45d526d6 100644
+--- a/compiler/hlcgobj.pas
++++ b/compiler/hlcgobj.pas
+@@ -636,6 +636,10 @@        thlcgobj = class
+           { load a cgpara into a tlocation }
+           procedure gen_load_cgpara_loc(list: TAsmList; vardef: tdef; const para: TCGPara; var destloc: tlocation; reusepara: boolean);virtual;
+ 
++          { loads the address of the result, which the caller passed as the
++            hidden parameter ressym, into reg (see
++            tparamanager.get_result_address_reg) }
++          procedure gen_load_result_address(list:TAsmList;ressym:tabstractnormalvarsym;reg:tregister);virtual;
+           { load the function return value into the ABI-defined function return location }
+           procedure gen_load_return_value(list:TAsmList);virtual;
+ 
+@@ -5241,10 +5245,28 @@ implementation
+       end;
+     end;
+ 
++  procedure thlcgobj.gen_load_result_address(list: TAsmList; ressym: tabstractnormalvarsym; reg: tregister);
++    var
++      addrdef: tdef;
++    begin
++      { a pure assembler routine keeps its parameters where they were passed: in
++        a register that it can have changed, only the routine itself can hand
++        the address back }
++      if (po_assembler in current_procinfo.procdef.procoptions) and
++         not(ressym.localloc.loc in [LOC_REFERENCE,LOC_CREFERENCE]) then
++        exit;
++      addrdef:=cpointerdef.getreusable(ressym.vardef);
++      { released in gen_proc_exit_code, behind the return }
++      getcpuregister(list,reg);
++      a_load_loc_reg(list,addrdef,addrdef,ressym.localloc,reg);
++    end;
++
++
+   procedure thlcgobj.gen_load_return_value(list: TAsmList);
+     var
+       ressym : tabstractnormalvarsym;
+       retdef : tdef;
++      addrreg : tregister;
+     begin
+       { Is the loading needed? }
+       if is_void(current_procinfo.procdef.returndef) or
+@@ -5270,7 +5292,10 @@ implementation
+           ressym:=tabstractnormalvarsym(current_procinfo.procdef.funcretsym);
+           retdef:=ressym.vardef;
+         end;
+-      if (ressym.refs>0) or
++      addrreg:=paramanager.get_result_address_reg(current_procinfo.procdef);
++      if addrreg<>NR_NO then
++        gen_load_result_address(list,ressym,addrreg)
++      else if (ressym.refs>0) or
+          is_managed_type(retdef) then
+         begin
+           { was: don't do anything if funcretloc.loc in [LOC_INVALID,LOC_REFERENCE] }
+diff --git a/compiler/i386/cpupara.pas b/compiler/i386/cpupara.pas
+index 4d36705d..daa0ae5b 100644
+--- a/compiler/i386/cpupara.pas
++++ b/compiler/i386/cpupara.pas
+@@ -35,6 +35,7 @@
+        tcpuparamanager = class(tparamanager)
+           function param_use_paraloc(const cgpara:tcgpara):boolean;override;
+           function ret_in_param(def:tdef;pd:tabstractprocdef):boolean;override;
++          function get_result_address_reg(pd:tabstractprocdef):tregister;override;
+           function push_addr_param(varspez:tvarspez;def : tdef;calloption : tproccalloption) : boolean;override;
+           function get_para_align(calloption : tproccalloption):byte;override;
+           function get_volatile_registers_int(calloption : tproccalloption):tcpuregisterset;override;
+@@ -165,6 +166,22 @@        tcpuparamanager = class(tparamanager)
+       end;
+ 
+ 
++    { The System V ABI for i386 and Microsoft's compilers have a function return
++      the address of its result in eax when the caller passes that address. A
++      safecall routine does not: it returns its HRESULT there. Pascal's own
++      conventions do not promise it. }
++    function tcpuparamanager.get_result_address_reg(pd:tabstractprocdef):tregister;
++      begin
++        if (pd.proccalloption in [pocall_cdecl,pocall_cppdecl,pocall_mwpascal,pocall_stdcall]) and
++           (pd.proctypeoption<>potype_constructor) and
++           not is_void(pd.returndef) and
++           ret_in_param(pd.returndef,pd) then
++          result:=NR_FUNCTION_RETURN_REG
++        else
++          result:=NR_NO;
++      end;
++
++
+     function tcpuparamanager.push_addr_param(varspez:tvarspez;def : tdef;calloption : tproccalloption) : boolean;
+       begin
+         result:=false;
+diff --git a/compiler/mips/cpupara.pas b/compiler/mips/cpupara.pas
+index d3c1ef12..03c129a2 100644
+--- a/compiler/mips/cpupara.pas
++++ b/compiler/mips/cpupara.pas
+@@ -76,6 +76,7 @@       tcpuparamanager=class(TParaManager)
+         function  create_varargs_paraloc_info(p : TAbstractProcDef; varargspara:tvarargsparalist):longint;override;
+         function  get_funcretloc(p : tabstractprocdef; side: tcallercallee; forcetempdef: tdef): tcgpara;override;
+         function  param_use_paraloc(const cgpara: tcgpara): boolean; override;
++        function  get_result_address_reg(pd: tabstractprocdef): tregister; override;
+       private
+         intparareg,
+         intparasize : longint;
+@@ -125,6 +126,20 @@         result:=(def.typ=recorddef) or
+       end;
+ 
+ 
++    { The ABI has a function return the address of its result in $2 when the
++      caller passes that address. Pascal's own convention does not promise it. }
++    function tcpuparamanager.get_result_address_reg(pd: tabstractprocdef): tregister;
++      begin
++        if (pd.proccalloption in [pocall_cdecl,pocall_cppdecl]) and
++           (pd.proctypeoption<>potype_constructor) and
++           not is_void(pd.returndef) and
++           ret_in_param(pd.returndef,pd) then
++          result:=NR_FUNCTION_RETURN_REG
++        else
++          result:=NR_NO;
++      end;
++
++
+     function tcpuparamanager.param_use_paraloc(const cgpara: tcgpara): boolean;
+       var
+         paraloc: pcgparalocation;
+diff --git a/compiler/ncgutil.pas b/compiler/ncgutil.pas
+index 26fba4d5..5d8fd70d 100644
+--- a/compiler/ncgutil.pas
++++ b/compiler/ncgutil.pas
+@@ -1382,6 +1382,7 @@ implementation
+     procedure gen_proc_exit_code(list:TAsmList);
+       var
+         parasize : longint;
++        addrreg : tregister;
+       begin
+         { c style clearstack does not need to remove parameters from the stack, only the
+           return value when it was pushed by arguments }
+@@ -1410,7 +1411,12 @@ implementation
+ 
+         { release return registers, needed for optimizer }
+         if not is_void(current_procinfo.procdef.returndef) then
+-          paramanager.freecgpara(list,current_procinfo.procdef.funcretloc[calleeside]);
++          begin
++            paramanager.freecgpara(list,current_procinfo.procdef.funcretloc[calleeside]);
++            addrreg:=paramanager.get_result_address_reg(current_procinfo.procdef);
++            if addrreg<>NR_NO then
++              cg.ungetcpuregister(list,addrreg);
++          end;
+ 
+         { end of frame marker for call frame info }
+         current_asmdata.asmcfi.end_frame(list);
+diff --git a/compiler/paramgr.pas b/compiler/paramgr.pas
+index c8ae4a4d..16d2c5fd 100644
+--- a/compiler/paramgr.pas
++++ b/compiler/paramgr.pas
+@@ -46,6 +46,15 @@        tparamanager = class
+           function param_use_paraloc(const cgpara:tcgpara):boolean;virtual;
+           { Returns true if the return value is actually a parameter pointer }
+           function ret_in_param(def:tdef;pd:tabstractprocdef):boolean;virtual;
++
++          { Returns the register in which pd has to hand the address of its
++            result back to its caller, or NR_NO if it does not have to. Several
++            C ABIs ask for this when the caller passes that address, i.e. when
++            ret_in_param is true. Must be overridden for those.
++
++            @param(pd procedure definition of the routine that returns)
++          }
++          function get_result_address_reg(pd:tabstractprocdef):tregister;virtual;
+           { Returns true if a result variable should be allocated for an assembler routine }
+           function asm_result_var(def:tdef;pd:tabstractprocdef):boolean;virtual;
+ 
+@@ -672,6 +681,12 @@            (def.typ=recorddef) or
+       end;
+ 
+ 
++    function tparamanager.get_result_address_reg(pd:tabstractprocdef):tregister;
++      begin
++        result:=NR_NO;
++      end;
++
++
+     function tparamanager.handle_common_ret_in_param(def: tdef;
+       pd: tabstractprocdef; out retinparam: boolean): boolean;
+       begin
+diff --git a/compiler/sparc/cpupara.pas b/compiler/sparc/cpupara.pas
+index 9d4ff823..bd8ba1f4 100644
+--- a/compiler/sparc/cpupara.pas
++++ b/compiler/sparc/cpupara.pas
+@@ -37,6 +37,7 @@       tcpuparamanager=class(TSparcParaManager)
+                                              var curintreg: LongInt; curfloatreg: tsuperregister; var cur_stack_offset: aword);override;
+         function push_addr_param(varspez : tvarspez; def : tdef; calloption : tproccalloption) : boolean;override;
+         function  get_funcretloc(p : tabstractprocdef; side: tcallercallee; forcetempdef: tdef): tcgpara;override;
++        function  get_result_address_reg(pd: tabstractprocdef): tregister;override;
+       end;
+ 
+ implementation
+@@ -46,6 +47,21 @@ implementation
+       defutil,
+       cgobj;
+ 
++    { The ABI has a function return the address of its result in the first
++      register of the return value when the caller passes that address. Pascal's
++      own convention does not promise it. }
++    function tcpuparamanager.get_result_address_reg(pd: tabstractprocdef): tregister;
++      begin
++        if (pd.proccalloption in [pocall_cdecl,pocall_cppdecl]) and
++           (pd.proctypeoption<>potype_constructor) and
++           not is_void(pd.returndef) and
++           ret_in_param(pd.returndef,pd) then
++          result:=NR_FUNCTION_RETURN_REG
++        else
++          result:=NR_NO;
++      end;
++
++
+     { true if a parameter is too large to copy and only the address is pushed }
+     function tcpuparamanager.push_addr_param(varspez:tvarspez;def : tdef;calloption : tproccalloption) : boolean;
+       begin
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 40f9f5f4..de3bdaf9 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -123,6 +123,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+       globals,
+       cpuinfo,
+       procinfo,
++      paramgr,
+       aasmbase,
+       aoptutils,
+       symconst,symsym,
+@@ -932,6 +933,10 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+         end;
+ 
+       begin
++        { the address of a result in memory }
++        if paramanager.get_result_address_reg(current_procinfo.procdef)<>NR_NO then
++          DoRemoveLastDeallocForFuncRes(RS_EAX)
++        else
+           case current_procinfo.procdef.returndef.typ of
+             arraydef,recorddef,pointerdef,
+                stringdef,enumdef,procdef,objectdef,errordef,
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index dcbfb74b..71031fd4 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -40,6 +40,7 @@        tcpuparamanager = class(tparamanager)
+           function param_use_paraloc(const cgpara:tcgpara):boolean;override;
+           function push_addr_param(varspez:tvarspez;def : tdef;calloption : tproccalloption) : boolean;override;
+           function ret_in_param(def:tdef;pd:tabstractprocdef):boolean;override;
++          function get_result_address_reg(pd:tabstractprocdef):tregister;override;
+           function get_volatile_registers_int(calloption : tproccalloption):tcpuregisterset;override;
+           function get_volatile_registers_mm(calloption : tproccalloption):tcpuregisterset;override;
+           function get_volatile_registers_fpu(calloption : tproccalloption):tcpuregisterset;override;
+@@ -1227,6 +1228,24 @@               numclasses:=classify_argument(pd.proccalloption,def,nil,vs_value,d
+       end;
+ 
+ 
++    { Both the System V ABI and Microsoft's x64 calling convention have a function
++      return the address of its result in rax when the caller passes that address.
++      A safecall routine does not: it returns its HRESULT there. Pascal's own
++      convention does not promise it. }
++    function tcpuparamanager.get_result_address_reg(pd:tabstractprocdef):tregister;
++      begin
++        if (pd.proccalloption in [pocall_cdecl,pocall_cppdecl,pocall_mwpascal,pocall_stdcall,
++                                  pocall_sysv_abi_default,pocall_sysv_abi_cdecl,
++                                  pocall_ms_abi_default,pocall_ms_abi_cdecl,pocall_vectorcall]) and
++           (pd.proctypeoption<>potype_constructor) and
++           not is_void(pd.returndef) and
++           ret_in_param(pd.returndef,pd) then
++          result:=NR_FUNCTION_RETURN_REG
++        else
++          result:=NR_NO;
++      end;
++
++
+     function tcpuparamanager.param_use_paraloc(const cgpara:tcgpara):boolean;
+       var
+         paraloc : pcgparalocation;
+diff --git a/tests/test/tretaddr1.pp b/tests/test/tretaddr1.pp
+new file mode 100644
+index 00000000..887bacde
+--- /dev/null
++++ b/tests/test/tretaddr1.pp
+@@ -0,0 +1,101 @@
++{ %CPU=x86_64,i386,mips,mipsel }
++{ %OPT=-O3 }
++{ a function with a C calling convention whose result is in memory returns the address of that memory, which its
++  caller passed }
++{$mode objfpc}
++{$ifdef cpui386}{$asmmode att}{$endif}
++
++type
++  TBig = record
++    A, B, C: Int64;
++  end;
++  TCall = function(Address: Pointer; X: PtrInt): Pointer; cdecl;
++
++var
++  Seen: Int64;
++
++procedure Note(X: Int64);
++begin
++  Seen := Seen * 3 + X;
++end;
++
++function Assigned(X: PtrInt): TBig; cdecl;
++begin
++  Result.A := X;
++  Result.B := 1;
++  Seen := X * 7;
++end;
++
++function FromCall(X: PtrInt): TBig; cdecl;
++begin
++  Result := Assigned(X);
++  Note(X);
++end;
++
++function Untouched(X: PtrInt): TBig; cdecl;
++begin
++  Note(X);
++end;
++
++function FinallyExit(X: PtrInt): TBig; cdecl;
++var
++  S: AnsiString;
++begin
++  Str(X, S);
++  try
++    Result.A := Length(S);
++    if X = 5 then
++      Exit(Assigned(X));
++  finally
++    Note(X);
++  end;
++  Note(X);
++end;
++
++function Text(X: PtrInt): AnsiString; cdecl;
++begin
++  Str(X, Result);
++  Note(X);
++end;
++
++{$ifdef cpui386}
++{ callees differ in who takes the address off the stack }
++function CallRoutine(F: CodePointer; Address: Pointer; X: PtrInt): Pointer; assembler; nostackframe; register;
++asm
++  pushl %ebx
++  movl %esp, %ebx
++  andl $-16, %esp
++  subl $8, %esp
++  pushl %ecx
++  pushl %edx
++  call *%eax
++  movl %ebx, %esp
++  popl %ebx
++end;
++{$else}
++function CallRoutine(F: CodePointer; Address: Pointer; X: PtrInt): Pointer;
++begin
++  Result := TCall(F)(Address, X);
++end;
++{$endif}
++
++procedure Check(F: CodePointer; Address: Pointer; Code: LongInt);
++begin
++  if CallRoutine(F, Address, 5) <> Address then
++    Halt(Code);
++end;
++
++var
++  Buffer: TBig;
++  S: AnsiString;
++begin
++  Check(@Assigned, @Buffer, 1);
++  Check(@FromCall, @Buffer, 2);
++  Check(@Untouched, @Buffer, 3);
++  Check(@FinallyExit, @Buffer, 4);
++  if Buffer.A <> 5 then
++    Halt(5);
++  Check(@Text, @S, 6);
++  if S <> '5' then
++    Halt(7);
++end.

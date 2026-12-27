@@ -963,6 +963,35 @@ then shared its upper half with a local variable. Pascal code keeps only a `Doub
 and does not notice, but a C program that calls a library does. The smoke row `x86_64-win64:keepxmm` (`SMOKE_KEEPXMM`)
 calls five routines with a value in every one of these registers.
 
+## The address of a C function's result
+
+A caller passes the address of the memory for a result that does not fit into registers. Several ABIs have the
+function return that address, and a caller built with Microsoft's compiler reads the result through it. 0297 (issue
+#155) loads it at the end of each routine with one of these conventions, also in one that never uses its result:
+
+| processor | register | conventions |
+|---|---|---|
+| x86_64 | `rax` | `cdecl`, `cppdecl`, `mwpascal`, `stdcall`, `vectorcall`, `sysv_abi_default`, `sysv_abi_cdecl`, `ms_abi_default`, `ms_abi_cdecl` |
+| i386 | `eax` | `cdecl`, `cppdecl`, `mwpascal`, `stdcall` |
+| mips, mipsel | `$2` | `cdecl`, `cppdecl` |
+| sparc (32-bit) | `%i0`, the caller's `%o0` | `cdecl`, `cppdecl` |
+
+- `safecall` returns its error code in that register, so it stays as it is, and so do Pascal's own conventions
+  (`register` and `pascal` on x86, `stdcall` on mips and sparc), which do not promise the address.
+- An assembler block in a routine needs nothing. A pure assembler routine gets the load where the address is on the
+  stack, on i386 and sparc, when it has a stack frame and uses its result by name. On x86_64 and mips its parameters
+  stay in registers that it may have changed, so it has to return the address itself.
+- aarch64 needs nothing: the address comes in `x8`, and the ABI does not ask for it back. The ABIs of arm, powerpc,
+  riscv, loongarch64 and wasm32 do not ask for it either.
+- m68k, sparc64 and i8086 are as they were, and what their ABIs ask for has not been checked.
+
+On 64-bit Windows the callbacks of the `Rtti` unit return the address too, when the result is listed as a parameter
+(`pfResult`), as `TVirtualInterface` and `CreateImplementation` do.
+
+The smoke row `<target>:retaddr` (`SMOKE_RETADDR`) calls 13 to 15 routines of each convention
+(`scripts/smoke-retaddr/`), compiled without optimization and with `-O1` to `-O4`, and compares the address. The C
+program of the row `<host>:library` does so with a function of a shared library.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

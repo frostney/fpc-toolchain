@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229) and of a caller's registers on 64-bit Windows (3.3.1's 0296) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296) and of the address that a C function returns (3.3.1's 0297) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -262,8 +262,8 @@ Notes:
   `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
   six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), `cpuname` (aarch64 Linux, macOS and Windows,
   with `-Cparmv8.1-a-lse`), `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`), `bigframe` (x86_64 and
-  aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), and `keepxmm` (x86_64 Windows,
-  at `-O2`).
+  aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), `keepxmm` (x86_64 Windows, at
+  `-O2`), and `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel and 32-bit sparc Linux).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -298,7 +298,8 @@ Notes:
   main one, and that the caller's registers survive it (patches 0228 and 0229, issue #139). `noreturn` checks the same
   for exceptions that leave routines declared `noreturn`, and that one from a unit's finalization reaches the handler
   for unhandled exceptions (patch 0230, issue #140). `keepxmm` checks that a routine keeps all 128 bits of its caller's
-  `xmm6` to `xmm15` (patch 0296, issue #153).
+  `xmm6` to `xmm15` (patch 0296, issue #153). `retaddr` checks that functions with a C calling convention return the
+  address of a result that is in memory, without optimization and at `-O1` to `-O4` (patch 0297, issue #155).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -315,18 +316,18 @@ Notes:
   too. The row fails when the host's floating-point control registers change, the library's finalization does not run,
   its thread keys or its memory do not come back, a string that threads share gets a wrong reference count, a thread's
   first call fails, a stack overflow is not reported or one is reported that is none, a routine computes something else
-  with thread variables than with other variables or, on Linux, the library has text relocations or (x86_64) calls
-  `__tls_get_addr` more than once for a loop over its thread variables (3.3.1's patches 0204 to 0218, 0221 and 0222,
-  issues #117 to #119 and #129).
+  with thread variables than with other variables, a record comes back wrong or without its address or, on Linux, the
+  library has text relocations or (x86_64) calls `__tls_get_addr` more than once for a loop over its thread variables
+  (3.3.1's patches 0204 to 0218, 0221, 0222 and 0297, issues #117 to #119, #129 and #155).
   The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
-  `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011) and
-  `keepxmm` (patch 0012). A program that needs the C library, such as `atomic`, says so in its first line, `{
-  %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the host's own only. Such
-  a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
-  its row is missing or did not run.
+  `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
+  `keepxmm` (patch 0012) and `retaddr` (patch 0013). A program that needs the C library, such as `atomic`, says so in
+  its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the
+  host's own only. Such a row fails on any compile, link or run failure, whatever the target's class, and the host's
+  own target fails when its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 
