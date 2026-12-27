@@ -1282,6 +1282,32 @@ value written to the element went to that copy and was lost, without a message:
 Such a record stays in memory now, as in 3.2.4. An array that is a variable of its own can still be in a register. The
 smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types, alone and in records.
 
+## The C ABI of SPARC64
+
+0315 (issue #177): the SPARC V9 ABI gives each argument one or more places of 8 bytes, and the place decides the
+register. The first six places have an integer register, and the first sixteen a floating-point register for a `Double`
+or two for a `Single` each. The compiler counted both kinds of registers separately, so these values were elsewhere:
+
+- a `Double` or `Single` after the sixth argument was on the stack, not in `%d12` to `%d30`;
+- a record with floating-point fields was in integer registers. Now each such field is in the floating-point register of
+  its place. The ABI does not do this for fields in arrays, variants and packed records;
+- a record whose size is no multiple of 8 was at the end of its place, not at the start;
+- the address of a result larger than 32 bytes was at a fixed place on the stack, not the first argument;
+- a `Double` as a variable argument was in a floating-point register, not in an integer register.
+
+A `Single` can now be in the second half of the register of a `Double`. `trgcpu.add_edge` in
+`compiler/sparcgen/rgcpu.pas` tells the register allocator that the two exclude each other. The Pascal convention changes with `cdecl`, since the
+compiler uses one set of rules for both. Compile units again that pass such values.
+
+A generated test with 786 calls between Pascal and gcc in both directions did not get to its end before. It has no wrong
+value now, at `-O-` to `-O3`. The smoke row `cargs` has these cases.
+
+## Floating-point fields of packed records on SPARC64 and MIPS
+
+0316 (issue #178): a field of a packed record can be at any address, and these processors stop the program at a
+floating-point load or store that is not aligned. `a_loadfpu_ref_reg` and `a_loadfpu_reg_ref` go through an aligned copy
+in that case, as the loads and stores of integers do. The smoke row `cargs` writes and reads such a record.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

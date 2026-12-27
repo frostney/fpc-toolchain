@@ -1,7 +1,9 @@
+{ %OPT=-O2 }
 { smoke-cargs.pas: the smoke row <target>:cargs (SMOKE_CARGS in toolchain.conf). The C ABIs of PowerPC, PowerPC64, MIPS,
   SPARC64 and m68k say where an argument is on the stack and which records are returned in registers. The compiler did
-  it another way, so a C function got wrong values (issue #174). Calls each function through a type that has the same
-  registers and stack places in another form, so no C compiler is needed. Prints "cargs ok". }
+  it another way, so a C function got wrong values (issues #174 and #177). Calls each function through a type that has
+  the same registers and stack places in another form, so no C compiler is needed. Also uses a packed record with
+  numbers that are not aligned (issue #178). Prints "cargs ok". }
 {$mode objfpc}
 program cargs;
 
@@ -10,6 +12,7 @@ type
   TTwoNumbers = record A, B: LongInt; end;
   TOneSingle = record A: Single; end;
   TOneDouble = record A: Double; end;
+  TPacked = packed record A: Byte; B: Double; C: Single; end;
 
   { fourteen numbers fill the registers of each processor }
   TWideCall = function(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q: NativeInt): LongInt; cdecl;
@@ -37,6 +40,13 @@ function Wide(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q: NativeInt): Lon
 begin
   Result := Ord((A = 1) and (N = 14)) + 2 * Ord(Byte(O) = 200) + 4 * Ord(SmallInt(P) = -300) +
     8 * Ord(LongInt(Q) = -70000);
+end;
+
+{ some processors stop the program at a floating-point load or store that is not aligned }
+procedure FillPacked(var Small: TPacked; Value: Double);
+begin
+  Small.B := Value;
+  Small.C := Small.B + 1;
 end;
 
 {$if defined(cpupowerpc64)}
@@ -144,17 +154,93 @@ begin
   Check('a result of one Double', Trunc(TDoubleResult(@GiveDouble)(5)), 5);
   Check('a Double below the frame pointer', KeepFrame(10), 7);
 end;
+{$elseif defined(cpusparc64)}
+type
+  TMixed = record A: Double; B: Int64; end;
+  TFiveNumbers = record A: array[0..4] of Int64; end;
+  TDoubleCall = function(A, B, C, D, E, F, G, H: Int64; I: Double; J: Int64; K: Double): LongInt; cdecl;
+  TMixedCall = function(A: LongInt; B: TMixed; C: LongInt): LongInt; cdecl;
+  TBytesCall = function(A: LongInt; B: TThreeBytes): LongInt; cdecl;
+  TAddressCall = function(var R: TFiveNumbers; A: Int64): Pointer; cdecl;
+
+{ a Double as argument nine has a floating-point register; a record of a Double has the same one }
+function GetDoubles(A, B, C, D, E, F, G, H: Int64; I: TOneDouble; J: Int64; K: TOneDouble): LongInt; cdecl;
+begin
+  Result := Ord((A = 1) and (H = 8)) + 2 * Ord(I.A = 9) + 4 * Ord(J = 10) + 8 * Ord(K.A = 11);
+end;
+
+{ each number of a record has the register it would have alone }
+function GetMixed(A: LongInt; B1: Double; B2: Int64; C: LongInt): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord((B1 = 2) and (B2 = 3)) + 4 * Ord(C = 4);
+end;
+
+{ a small record is at the start of its register }
+function GetBytes(A: LongInt; B: Int64): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B shr 40 = $010203);
+end;
+
+{ the address of a large result is the first argument }
+function GiveFive(A: Int64): TFiveNumbers; cdecl;
+begin
+  Result.A[0] := A;
+  Result.A[4] := A + 4;
+end;
+
+{ a Double for "..." is in an integer register }
+function GetBits(A, B: Int64): LongInt; cdecl; public name 'smoke_cargs_bits';
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = $4000000000000000);
+end;
+
+function PassVariable(A: Int64): LongInt; cdecl; varargs; external name 'smoke_cargs_bits';
+
+{ a Single is in the second half of a register for a Double, whose first half looks free }
+function KeepSingles(A, B: Single; C, D: LongInt): LongInt; cdecl;
+var
+  X, Y, Z: Double;
+begin
+  X := C;
+  Y := D;
+  Z := X * Y;
+  X := X + Z;
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord((X = 15) and (Y = 4) and (Z = 12));
+end;
+
+procedure CheckProcessor;
+const
+  Bytes: TThreeBytes = (A: 1; B: 2; C: 3);
+  Mixed: TMixed = (A: 2; B: 3);
+var
+  Five: TFiveNumbers;
+  Number: Double;
+begin
+  Check('Doubles behind the sixth argument', TDoubleCall(@GetDoubles)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), 15);
+  Check('a record with a Double', TMixedCall(@GetMixed)(1, Mixed, 4), 7);
+  Check('a record of three bytes', TBytesCall(@GetBytes)(1, Bytes), 3);
+  TAddressCall(@GiveFive)(Five, 7);
+  Check('a large result', Ord((Five.A[0] = 7) and (Five.A[4] = 11)), 1);
+  Number := 2;
+  Check('a Double as a variable argument', PassVariable(1, Number), 3);
+  Check('two Singles beside Doubles', KeepSingles(1, 2, 3, 4), 7);
+end;
 {$else}
 procedure CheckProcessor;
 begin
 end;
 {$endif}
 
+var
+  Small: TPacked;
+
 begin
   Check('small numbers on the stack, read', TWideCall(@Narrow)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 200, -300,
     -70000), 15);
   Check('small numbers on the stack, passed', TNarrowCall(@Wide)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 200,
     -300, -70000), 15);
+  FillPacked(Small, 2);
+  Check('a packed record', Ord((Small.B = 2) and (Small.C = 3)), 1);
   CheckProcessor;
   if Failures = 0 then
     WriteLn('cargs ok')

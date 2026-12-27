@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 15:46:48 -0400
+Subject: [PATCH] sparc, mips: load and store floating-point values at
+ addresses that are not aligned
+
+A field of a packed record can be at any address, and the processor stops the program at a floating-point load or store
+that is not aligned. Go through an aligned copy in that case.
+---
+ compiler/mips/cgcpu.pas       | 24 +++++++++++++++++++++++
+ compiler/sparcgen/cgsparc.pas | 37 +++++++++++++++++++++++++++++++++--
+ 2 files changed, 59 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
+index a6fc1459..f1b2bf67 100644
+--- a/compiler/mips/cgcpu.pas
++++ b/compiler/mips/cgcpu.pas
+@@ -715,10 +715,26 @@ begin
+ end;
+ 
+ 
++{ the loads and stores of floating-point registers stop the program at an address that is not aligned, such as that of a
++  field of a packed record }
++function is_unaligned_fpu_ref(size: tcgsize; const ref: treference): boolean;
++begin
++  result:=(ref.alignment<>0) and (ref.alignment<tcgsize2size[size]);
++end;
++
++
+ procedure TCGMIPS.a_loadfpu_ref_reg(list: tasmlist; fromsize, tosize: tcgsize; const ref: TReference; reg: tregister);
+ var
+   href: TReference;
+ begin
++  if is_unaligned_fpu_ref(fromsize,ref) then
++    begin
++      tg.GetTemp(list,TCGSize2Size[fromsize],TCGSize2Size[fromsize],tt_normal,href);
++      g_concatcopy(list,ref,href,TCGSize2Size[fromsize]);
++      a_loadfpu_ref_reg(list,fromsize,tosize,href,reg);
++      tg.Ungettemp(list,href);
++      exit;
++    end;
+   href:=ref;
+   make_simple_ref(list,href);
+   case fromsize of
+@@ -739,6 +755,14 @@ var
+ begin
+   if tosize<>fromsize then
+     a_loadfpu_reg_reg(list,fromsize,tosize,reg,reg);
++  if is_unaligned_fpu_ref(tosize,ref) then
++    begin
++      tg.GetTemp(list,TCGSize2Size[tosize],TCGSize2Size[tosize],tt_normal,href);
++      a_loadfpu_reg_ref(list,tosize,tosize,reg,href);
++      g_concatcopy(list,href,ref,TCGSize2Size[tosize]);
++      tg.Ungettemp(list,href);
++      exit;
++    end;
+   href:=ref;
+   make_simple_ref(list,href);
+   case tosize of
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index 53628413..daa186b7 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -597,12 +597,28 @@ implementation
+       end;
+ 
+ 
++    { the loads and stores of floating-point registers stop the program at an
++      address that is not aligned, such as that of a field of a packed record }
++    function is_unaligned_fpu_ref(size: tcgsize; const ref: treference): boolean;
++      begin
++        result:=(ref.alignment<>0) and
++{$ifdef SPARC64}
++          (ref.alignment<tcgsize2size[size]);
++{$else SPARC64}
++          { parameters of 8 bytes are at multiples of 4 on the stack, which the
++            system corrects }
++          (ref.alignment<4);
++{$endif SPARC64}
++      end;
++
++
+     procedure TCGSparcGen.a_loadfpu_ref_reg(list:TAsmList;fromsize,tosize:tcgsize;const ref:TReference;reg:tregister);
+        const
+          FpuLoadInstr : Array[OS_F32..OS_F64] of TAsmOp =
+            (A_LDF,A_LDDF);
+        var
+          tmpreg: tregister;
++         href: treference;
+        begin
+          tmpreg:=NR_NO;
+          if (fromsize<>tosize) then
+@@ -610,7 +626,15 @@ implementation
+              tmpreg:=reg;
+              reg:=getfpuregister(list,fromsize);
+            end;
+-         handle_load_store(list,false,fpuloadinstr[fromsize],reg,ref);
++         if is_unaligned_fpu_ref(fromsize,ref) then
++           begin
++             tg.GetTemp(list,TCGSize2Size[fromsize],TCGSize2Size[fromsize],tt_normal,href);
++             g_concatcopy_unaligned(list,ref,href,TCGSize2Size[fromsize]);
++             handle_load_store(list,false,fpuloadinstr[fromsize],reg,href);
++             tg.Ungettemp(list,href);
++           end
++         else
++           handle_load_store(list,false,fpuloadinstr[fromsize],reg,ref);
+          if (fromsize<>tosize) then
+            a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
+        end;
+@@ -622,6 +646,7 @@ implementation
+            (A_STF,A_STDF);
+        var
+          tmpreg: tregister;
++         href: treference;
+        begin
+          if (fromsize<>tosize) then
+            begin
+@@ -629,7 +654,15 @@ implementation
+              a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
+              reg:=tmpreg;
+            end;
+-         handle_load_store(list,true,fpuloadinstr[tosize],reg,ref);
++         if is_unaligned_fpu_ref(tosize,ref) then
++           begin
++             tg.GetTemp(list,TCGSize2Size[tosize],TCGSize2Size[tosize],tt_normal,href);
++             handle_load_store(list,true,fpuloadinstr[tosize],reg,href);
++             g_concatcopy_unaligned(list,href,ref,TCGSize2Size[tosize]);
++             tg.Ungettemp(list,href);
++           end
++         else
++           handle_load_store(list,true,fpuloadinstr[tosize],reg,ref);
+        end;
+ 
+ 
