@@ -1,0 +1,1510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 13:26:08 -0400
+Subject: [PATCH] compiler: a named routine inside an anonymous function uses
+ the captured variables
+
+When an anonymous function is converted to a function reference, its code becomes a method of the capturer, but only
+the symbols that it uses itself were captured. A named routine inside it still went through the frame pointers to the
+outer routine, which the method does not have, and read and wrote memory at a wrong address.
+
+Record a captured symbol in all routines between its owner and the routine that uses it, and load it from the Self of
+the method, also in the code kept for inlining. A pointer to a nested routine counts as a use of that routine.
+
+When a named routine is converted, move the routines inside it and its capturer to the method, too, put the method
+into the capturer of the routine that contains the named one, keep the bounds of open arrays, and give calls by name
+the new parameters and the frame pointer, also those that were parsed before. Refuse a routine that is still being
+parsed.
+
+A function reference inside an anonymous function that becomes a method pointer gets Self from that method. A goto
+out of such a method gives an error in every case.
+---
+ compiler/ncnv.pas         |  73 +++---
+ compiler/nflw.pas         |  38 ++-
+ compiler/pexpr.pas        |   4 +-
+ compiler/procdefutil.pas  | 533 ++++++++++++++++++++++++++++++++++----
+ compiler/procinfo.pas     |  38 ++-
+ compiler/psub.pas         |  40 +--
+ compiler/symdef.pas       |   8 +-
+ tests/test/tanoninner1.pp |  34 +++
+ tests/test/tanoninner2.pp |  34 +++
+ tests/test/tanoninner3.pp |  43 +++
+ tests/test/tanoninner4.pp |  40 +++
+ tests/test/tanoninner5.pp |  34 +++
+ tests/test/tanoninner6.pp |  40 +++
+ tests/test/tanoninner7.pp |  44 ++++
+ 14 files changed, 887 insertions(+), 116 deletions(-)
+ create mode 100644 tests/test/tanoninner1.pp
+ create mode 100644 tests/test/tanoninner2.pp
+ create mode 100644 tests/test/tanoninner3.pp
+ create mode 100644 tests/test/tanoninner4.pp
+ create mode 100644 tests/test/tanoninner5.pp
+ create mode 100644 tests/test/tanoninner6.pp
+ create mode 100644 tests/test/tanoninner7.pp
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index cf287d1a..45fca5f6 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -2471,40 +2471,6 @@ implementation
+       end;
+ 
+ 
+-    type
+-      tsym_mapping = record
+-        oldsym:tsym;
+-        newsym:tsym;
+-      end;
+-      psym_mapping = ^tsym_mapping;
+-
+-
+-    function replace_self_sym(var n:tnode;arg:pointer):foreachnoderesult;
+-      var
+-        mapping : psym_mapping absolute arg;
+-        ld : tloadnode;
+-      begin
+-        if n.nodetype=loadn then
+-          begin
+-            ld:=tloadnode(n);
+-            if ld.symtableentry=mapping^.oldsym then
+-              begin
+-                ld.symtableentry:=mapping^.newsym;
+-                { make sure that the node is processed again }
+-                ld.resultdef:=nil;
+-                if assigned(ld.left) then
+-                  begin
+-                    { no longer loaded through the frame pointer }
+-                    ld.left.free;
+-                    ld.left:=nil;
+-                  end;
+-                typecheckpass(n);
+-              end;
+-          end;
+-        result:=fen_true;
+-      end;
+-
+-
+     function ttypeconvnode.typecheck_proc_to_procvar : tnode;
+ 
+       function is_self_sym(sym:tsym):boolean;
+@@ -2515,12 +2481,29 @@ implementation
+ 
+       var
+         pd : tabstractprocdef;
++
++      { the pointer to a nested routine contains the frame pointer of the
++        routine around that one, so this routine uses it }
++      procedure capture_parent_routine;
++        begin
++          if (pd.typ=procdef) and
++              not(po_anonymous in pd.procoptions) and
++              (left.nodetype=loadn) and
++              assigned(current_procinfo) and
++              is_nested_pd(pd) and
++              is_nested_pd(current_procinfo.procdef) and
++              (pd.parast.symtablelevel<=current_procinfo.procdef.parast.symtablelevel) then
++            current_procinfo.add_captured_sym(tloadnode(left).symtableentry,pd,left.fileinfo);
++        end;
++
++      var
+         copytype : tproccopytyp;
+         source: pnode;
+         fpsym,
+         selfsym,
+         sym : tsym;
+-        mapping : tsym_mapping;
++        oldself,
++        newself : tsym;
+         pi : tprocinfo;
+         i : longint;
+       begin
+@@ -2636,8 +2619,8 @@ implementation
+ 
+                             insert_self_and_vmt_para(pd);
+ 
+-                            mapping.oldsym:=tsym(pcapturedsyminfo(tprocdef(pd).capturedsyms[0])^.sym);
+-                            mapping.newsym:=nil;
++                            oldself:=tsym(pcapturedsyminfo(tprocdef(pd).capturedsyms[0])^.sym);
++                            newself:=nil;
+ 
+                             { find the new self parameter }
+                             for i:=0 to tprocdef(pd).parast.symlist.count-1 do
+@@ -2645,13 +2628,13 @@ implementation
+                                 sym:=tsym(tprocdef(pd).parast.symlist[i]);
+                                 if (sym.typ=paravarsym) and (vo_is_self in tparavarsym(sym).varoptions) then
+                                   begin
+-                                    mapping.newsym:=sym;
++                                    newself:=sym;
+ 
+                                     break;
+                                   end;
+                               end;
+ 
+-                            if not assigned(mapping.newsym) then
++                            if not assigned(newself) then
+                               internalerror(2021062202);
+ 
+                             { the anonymous function can only be a direct child of the
+@@ -2669,7 +2652,8 @@ implementation
+ 
+                             { replace all uses of the captured Self by the new Self
+                               parameter }
+-                            foreachnodestatic(pm_preprocess,tcgprocinfo(pi).code,@replace_self_sym,@mapping);
++                            replace_self(pi,oldself,newself);
++                            attach_capturer_to_self(tprocdef(pd),newself);
+                           end
+                         else
+                           begin
+@@ -2741,7 +2725,9 @@ implementation
+                         pi.set_needs_parentfp(tprocdef(tloadnode(left).symtable.defowner).parast.symtablelevel);
+                       end;
+                   end;
+-              end;
++              end
++            else if not tprocvardef(totypedef).is_addressonly then
++              capture_parent_routine;
+             resultdef:=totypedef;
+           end
+         else
+@@ -2755,7 +2741,10 @@ implementation
+                not is_nested_pd(tabstractprocdef(tloadnode(left).resultdef))) then
+              copytype:=pc_address_only
+            else
+-             copytype:=pc_normal;
++             begin
++               copytype:=pc_normal;
++               capture_parent_routine;
++             end;
+            resultdef:=cprocvardef.getreusableprocaddr(pd,copytype);
+          end;
+       end;
+diff --git a/compiler/nflw.pas b/compiler/nflw.pas
+index da32d90a..b183fee7 100644
+--- a/compiler/nflw.pas
++++ b/compiler/nflw.pas
+@@ -2465,6 +2465,32 @@ implementation
+ 
+ 
+     function tgotonode.pass_1 : tnode;
++
++      { a function that became a method of a capturer is at the level of a
++        normal routine again, so the levels do not tell that it cannot reach the
++        labels of the routines around the capturer }
++      function is_label_around_capturer: boolean;
++        var
++          st : tsymtable;
++          outside : boolean;
++        begin
++          result:=false;
++          outside:=false;
++          st:=current_procinfo.procdef.owner;
++          while assigned(st) and
++              (st<>labelsym.owner) and
++              (st.symtabletype in [localsymtable,ObjectSymtable]) do
++            begin
++              if st.symtabletype=ObjectSymtable then
++                outside:=outside or
++                  ((tdef(st.defowner).typ=objectdef) and
++                   (oo_is_capturer in tobjectdef(st.defowner).objectoptions));
++              st:=tdef(st.defowner).owner;
++            end;
++          result:=outside and assigned(st) and (st=labelsym.owner) and
++            (st.symtabletype=localsymtable);
++        end;
++
+       var
+         p2 : tprocinfo;
+       begin
+@@ -2477,6 +2503,7 @@ implementation
+           begin
+             { inner procedure goto? }
+             if assigned(labelsym.code) and
++              not is_label_around_capturer and
+               ((assigned(labelsym.owner) and (current_procinfo.procdef.parast.symtablelevel=labelsym.owner.symtablelevel)) or
+               { generated by the optimizer? }
+                not(assigned(labelsym.owner))) then
+@@ -2505,10 +2532,17 @@ implementation
+                           Message(cg_e_goto_across_procedures_with_exceptions_not_allowed);
+                         if labelsym.owner=p2.procdef.localst then
+                           break;
+-                        p2:=p2.parent
++                        if p2.procdef.was_anonymous then
++                          { this routine became a method of a capturer, which
++                            cannot reach the frame of the routine around it }
++                          p2:=nil
++                        else
++                          p2:=p2.parent;
++                        if not assigned(p2) then
++                          break;
+                       end;
+ 
+-                    if assigned(labelsym.jumpbuf) then
++                    if assigned(p2) and assigned(labelsym.jumpbuf) then
+                       begin
+                         result:=ccallnode.createintern('fpc_longjmp',
+                           ccallparanode.create(cordconstnode.create(1,sinttype,true),
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 9c1b3c8e..fc0ec42b 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1248,9 +1248,11 @@ implementation
+                 assigned(getfuncrefdef) then
+                aprocdef:=Tprocsym(sym).Find_procdef_byfuncrefdef(getfuncrefdef);
+ 
+-             { ensure that the correct function is considered as captured }
++             { ensure that the correct function is considered as captured; a
++               function reference does not need its frame pointer }
+              if assigned(current_procinfo) and
+                  assigned(aprocdef) and
++                 not assigned(getfuncrefdef) and
+                  (aprocdef.parast.symtablelevel<=current_procinfo.procdef.parast.symtablelevel) and
+                  (aprocdef.parast.symtablelevel>normal_function_level) and
+                  (current_procinfo.procdef.parast.symtablelevel>normal_function_level) then
+diff --git a/compiler/procdefutil.pas b/compiler/procdefutil.pas
+index 0eb26c2c..502bfdff 100644
+--- a/compiler/procdefutil.pas
++++ b/compiler/procdefutil.pas
+@@ -43,9 +43,18 @@ function adjust_funcref(var def:tdef;sym,dummysym:tsym):boolean;
+ function get_or_create_capturer(pd:tprocdef):tsym;
+ function capturer_add_anonymous_proc(owner:tprocinfo;pd:tprocdef;out capturer:tsym):tobjectdef;
+ function capturer_add_procvar_or_proc(owner:tprocinfo;var n:tnode;out capturer:tsym;out capturen:tnode):tobjectdef;
++{ replace all uses of a Self parameter in a routine and in the routines nested in
++  it }
++procedure replace_self(pi:tprocinfo;oldself,newself:tsym);
++{ the anonymous function pd became a method with the Self parameter newself: the
++  capturer that it has for functions inside it gets Self from there }
++procedure attach_capturer_to_self(pd:tprocdef;newself:tsym);
+ procedure initialize_capturer(ctx:tprocinfo;var stmt:tstatementnode);
+ procedure postprocess_capturer(ctx:tprocinfo);
+-procedure convert_captured_syms(pd:tprocdef;tree:tnode);
++procedure convert_captured_syms(pd:tprocdef;tree:tnode;earlier_calls:boolean);
++{ pass the frame pointer in all calls whose routine turned out to need it after
++  they were parsed }
++procedure correct_parentfp_paras(pi:tprocinfo);
+ 
+ implementation
+ 
+@@ -53,9 +62,9 @@ implementation
+     cutils,cclasses,verbose,globals,
+     fmodule,
+     pass_1,
+-    nobj,ncal,nmem,nld,nutils,
++    nobj,ncal,ncnv,ncon,nmem,nld,nutils,
+     ngenutil,
+-    symbase,symsym,symtable,defutil,defcmp,
++    symbase,symsym,symtable,defutil,defcmp,parabase,
+     htypechk,
+     pparautl,psub;
+ 
+@@ -529,10 +538,24 @@ implementation
+     end;
+ 
+ 
+-  function can_be_captured(sym:tsym;curpd:tprocdef):boolean;
++  { the capturer of a routine or the interface that keeps it alive }
++  function is_capturer_sym(sym:tsym):boolean;
++    begin
++      result:=(sym.typ=localvarsym) and
++        (vo_is_internal in tabstractvarsym(sym).varoptions) and
++        assigned(sym.owner) and
++        (
++          (sym=tsym(sym.owner.find(capturer_var_name))) or
++          (sym=tsym(sym.owner.find(capturer_var_name+keepalive_suffix)))
++        );
++    end;
++
++
++  { def is the overload that is used if sym is a routine }
++  function can_be_captured(sym:tsym;def:tdef;curpd:tprocdef):boolean;
+     begin
+       result:=false;
+-      if (sym.typ=procsym) and assigned(curpd) and (curpd.procsym=sym) then
++      if (sym.typ=procsym) and assigned(curpd) and (curpd=def) then
+         exit(true);
+       if not (sym.typ in [localvarsym,paravarsym]) then
+         exit;
+@@ -550,6 +573,51 @@ implementation
+     end;
+ 
+ 
++  { forget that the routine pi and those around it use a symbol at a position }
++  procedure remove_captured_use(pi:tprocinfo;sym:tsym;def:tdef;const fileinfo:tfileposinfo);
++    var
++      i : longint;
++      info : pcapturedsyminfo;
++    begin
++      while assigned(pi) do
++        begin
++          if assigned(pi.procdef.capturedsyms) then
++            for i:=pi.procdef.capturedsyms.count-1 downto 0 do
++              begin
++                info:=pcapturedsyminfo(pi.procdef.capturedsyms[i]);
++                if (info^.sym=sym) and
++                    (info^.def=def) and
++                    (info^.fileinfo.line=fileinfo.line) and
++                    (info^.fileinfo.column=fileinfo.column) and
++                    (info^.fileinfo.fileindex=fileinfo.fileindex) then
++                  begin
++                    dispose(info);
++                    pi.procdef.capturedsyms.delete(i);
++                  end;
++              end;
++          pi:=pi.parent;
++        end;
++    end;
++
++
++  function remove_routine_use(var n:tnode;arg:pointer):foreachnoderesult;
++    begin
++      result:=fen_false;
++      if (n.nodetype=loadn) and
++          (tloadnode(n).symtableentry.typ=procsym) then
++        remove_captured_use(tprocinfo(arg),tsym(tloadnode(n).symtableentry),tloadnode(n).procdef,n.fileinfo);
++    end;
++
++
++  { report that a function reference cannot capture a symbol; owner, the routine
++    around it, and those further out do not report the same use again }
++  procedure report_no_capture(owner:tprocinfo;info:pcapturedsyminfo);
++    begin
++      MessagePos1(info^.fileinfo,sym_e_symbol_no_capture,info^.sym.realname);
++      remove_captured_use(owner,info^.sym,info^.def,info^.fileinfo);
++    end;
++
++
+   type
+     tsym_mapping = record
+       oldsym:tsym;
+@@ -584,6 +652,99 @@ implementation
+     end;
+ 
+ 
++  procedure replace_self(pi:tprocinfo;oldself,newself:tsym);
++    var
++      mapping : tsym_mapping;
++      i : longint;
++      info : pcapturedsyminfo;
++      old_current_procinfo : tprocinfo;
++    begin
++      mapping.oldsym:=oldself;
++      mapping.newsym:=newself;
++      { the type check of a load depends on the routine that it is in }
++      old_current_procinfo:=current_procinfo;
++      current_procinfo:=pi;
++      if assigned(tcgprocinfo(pi).code) then
++        foreachnodestatic(pm_preprocess,tcgprocinfo(pi).code,@replace_self_sym,@mapping);
++      if pi.procdef.has_inlininginfo then
++        foreachnodestatic(pm_preprocess,pi.procdef.inlininginfo^.code,@replace_self_sym,@mapping);
++      if assigned(pi.procdef.capturedsyms) then
++        for i:=0 to pi.procdef.capturedsyms.count-1 do
++          begin
++            info:=pcapturedsyminfo(pi.procdef.capturedsyms[i]);
++            if info^.sym=oldself then
++              begin
++                info^.sym:=newself;
++                info^.def:=tabstractvarsym(newself).vardef;
++              end;
++          end;
++      current_procinfo:=old_current_procinfo;
++      pi:=pi.get_first_nestedproc;
++      while assigned(pi) do
++        begin
++          replace_self(pi,oldself,newself);
++          pi:=tprocinfo(pi.next);
++        end;
++    end;
++
++
++  procedure attach_capturer_to_self(pd:tprocdef;newself:tsym);
++    var
++      selffield : tfieldvarsym;
++    begin
++      if not pd.has_capturer then
++        exit;
++      selffield:=tfieldvarsym(tobjectdef(get_capturer(pd).vardef).symtable.find(outer_self_field_name));
++      if not assigned(selffield) then
++        exit;
++      { this was the capturer of the method around pd, which held its Self }
++      selffield.vardef:=tabstractvarsym(newself).vardef;
++      if not is_implicit_pointer_object_type(selffield.vardef) then
++        selffield.vardef:=cpointerdef.getreusable(selffield.vardef);
++      tabstractnormalvarsym(newself).capture_sym:=selffield;
++    end;
++
++
++  type
++    tprocdef_mapping = record
++      oldpd,
++      newpd : tprocdef;
++    end;
++    pprocdef_mapping = ^tprocdef_mapping;
++
++
++  function replace_parentfp_pd(var n:tnode;arg:pointer):foreachnoderesult;
++    var
++      mapping : pprocdef_mapping absolute arg;
++    begin
++      result:=fen_false;
++      if (n.nodetype=loadparentfpn) and
++          (tloadparentfpnode(n).parentpd=mapping^.oldpd) then
++        tloadparentfpnode(n).parentpd:=mapping^.newpd;
++    end;
++
++
++  { the code of the routine oldpd and its nested routines moved to newpd: use the
++    frame of that one }
++  procedure replace_parentfp(pi:tprocinfo;oldpd,newpd:tprocdef);
++    var
++      mapping : tprocdef_mapping;
++    begin
++      mapping.oldpd:=oldpd;
++      mapping.newpd:=newpd;
++      if assigned(tcgprocinfo(pi).code) then
++        foreachnodestatic(pm_preprocess,tcgprocinfo(pi).code,@replace_parentfp_pd,@mapping);
++      if pi.procdef.has_inlininginfo then
++        foreachnodestatic(pm_preprocess,pi.procdef.inlininginfo^.code,@replace_parentfp_pd,@mapping);
++      pi:=pi.get_first_nestedproc;
++      while assigned(pi) do
++        begin
++          replace_parentfp(pi,oldpd,newpd);
++          pi:=tprocinfo(pi.next);
++        end;
++    end;
++
++
+   procedure capture_captured_syms(pd:tprocdef;owner:tprocinfo;capturedef:tobjectdef;oldpd:tprocdef);
+     var
+       curpd : tprocdef;
+@@ -602,7 +763,7 @@ implementation
+       subcapturer:=capturedef;
+       symstodo:=tfplist.create;
+       for i:=0 to pd.capturedsyms.count-1 do
+-        if can_be_captured(pcapturedsyminfo(pd.capturedsyms[i])^.sym,oldpd) and
++        if can_be_captured(pcapturedsyminfo(pd.capturedsyms[i])^.sym,pcapturedsyminfo(pd.capturedsyms[i])^.def,oldpd) and
+             (pcapturedsyminfo(pd.capturedsyms[i])^.sym.typ<>procsym) then
+           symstodo.add(pcapturedsyminfo(pd.capturedsyms[i])^.sym);
+       while symstodo.count>0 do
+@@ -618,7 +779,10 @@ implementation
+           while i<symstodo.count do
+             begin
+               sym:=tsym(symstodo[i]);
+-              if (sym.owner=curpd.localst) or
++              if (sym.owner=curpd.localst) and is_capturer_sym(sym) then
++                { this is what the outer self leads to }
++                symstodo.delete(i)
++              else if (sym.owner=curpd.localst) or
+                   (sym.owner=curpd.parast) then
+                 begin
+                   {$ifdef DEBUG_CAPTURER}writeln('Symbol ',sym.name,' captured from ',curpd.procsym.name);{$endif}
+@@ -838,7 +1002,7 @@ implementation
+           if (sym.owner.symtabletype in [localsymtable,parasymtable]) and
+               (sym.owner.symtablelevel>=normal_function_level) then
+             begin
+-              if not can_be_captured(sym,nil) then
++              if not can_be_captured(sym,nil,nil) then
+                 MessagePos1(n.fileinfo,sym_e_symbol_no_capture,sym.realname)
+               else
+                 info^.pd.add_captured_sym(sym,tloadnode(n).resultdef,info^.fileinfo);
+@@ -939,11 +1103,13 @@ implementation
+         end;
+ 
+     var
++      outermost : tprocinfo;
+       ps : tprocsym;
+       oldpd,
+       pd : tprocdef;
+       pinested,
+       pi : tcgprocinfo;
++      curpi : tprocinfo;
+       sym,
+       fpsym,
+       selfsym : tsym;
+@@ -1013,14 +1179,29 @@ implementation
+               if not assigned(pd) then
+                 internalerror(2022041802);
+             end;
++          { the function reference does not need the frame pointer that belongs
++            to the address of the routine }
++          foreachnodestatic(pm_preprocess,n,@remove_routine_use,owner);
++          { the code of a routine that is still being parsed cannot move }
++          curpi:=owner;
++          while assigned(curpi) do
++            begin
++              if curpi.procdef=pd then
++                begin
++                  MessagePos1(n.fileinfo,sym_e_symbol_no_capture,sym.realname);
++                  result:=nil;
++                  exit;
++                end;
++              curpi:=curpi.parent;
++            end;
+           { check whether all captured symbols can indeed be captured }
+           capturesyms:=pd.capturedsyms;
+           if assigned(capturesyms) then
+             for i:=0 to capturesyms.count-1 do
+               begin
+                 captured:=pcapturedsyminfo(capturesyms[i]);
+-                if not can_be_captured(captured^.sym,pd) then
+-                  MessagePos1(captured^.fileinfo,sym_e_symbol_no_capture,captured^.sym.realname);
++                if not can_be_captured(captured^.sym,captured^.def,pd) then
++                  report_no_capture(owner,captured);
+               end;
+           if not (df_generic in owner.procdef.defoptions) then
+             begin
+@@ -1032,8 +1213,8 @@ implementation
+                 begin
+                   { we need to capture this into the owner of the nested function
+                     instead }
+-                  owner:=pinested;
+-                  capturer:=get_or_create_capturer(pinested.procdef);
++                  owner:=pinested.parent;
++                  capturer:=get_or_create_capturer(owner.procdef);
+                   if not assigned(capturer) then
+                     internalerror(2022041804);
+                 end;
+@@ -1086,6 +1267,8 @@ implementation
+       { set procinfo and current_procinfo.procdef }
+       pi:=tcgprocinfo(cprocinfo.create(nil));
+       pi.procdef:=pd;
++      { the bounds of open arrays, which the copy lacks }
++      pd.parast.SymList.ForEachCall(@insert_hidden_para,pd);
+       if not assigned(pinested) then
+         begin
+           insert_funcret_para(pd);
+@@ -1138,7 +1321,12 @@ implementation
+         pd.parast.deletesym(fpsym);
+       pd.calcparas;
+       if assigned(pinested) then
+-        pinested.procdef.calcparas;
++        begin
++          pinested.procdef.calcparas;
++          { it reaches the capturer through the frame pointer, which a caller
++            must pass }
++          pinested.set_needs_parentfp(tprocdef(pinested.procdef.owner.defowner).parast.symtablelevel);
++        end;
+ 
+       insert_self_and_vmt_para(pd);
+ 
+@@ -1150,6 +1338,32 @@ implementation
+             function simply call that function-turned-method }
+           pi.code:=pinested.code;
+           pinested.code:=internalstatements(stmt);
++          if pinested.procdef.has_inlininginfo then
++            begin
++              pinested.procdef.inlininginfo^.code.free; // no nil needed
++              dispose(pinested.procdef.inlininginfo);
++              pinested.procdef.inlininginfo:=nil;
++              pinested.procdef.has_inlininginfo:=false;
++              exclude(pinested.procdef.procoptions,po_inline);
++            end;
++          { the capturer is one of the local symbols that moved }
++          pd.has_capturer:=pinested.procdef.has_capturer;
++          pinested.procdef.has_capturer:=false;
++          { calls that were parsed before have to change, wherever they are }
++          outermost:=owner;
++          while assigned(outermost.parent) and
++              ((po_anonymous in outermost.procdef.procoptions) or is_nested_pd(outermost.procdef)) do
++            outermost:=outermost.parent;
++          outermost.named_routine_converted:=true;
++          { what the parser found out about the code }
++          pi.flags:=pi.flags+pinested.flags;
++          if pinested.has_nestedprocs then
++            begin
++              if pio_nested_access in pinested.procdef.implprocoptions then
++                include(pd.implprocoptions,pio_nested_access);
++              pi.move_nestedprocs(pinested);
++              replace_parentfp(pi,pinested.procdef,pd);
++            end;
+         end
+       else
+         pi.code:=internalstatements(stmt);
+@@ -1318,7 +1532,6 @@ implementation
+       sym : tsym;
+       info : pcapturedsyminfo;
+       pi : tprocinfo;
+-      mapping : tsym_mapping;
+     begin
+       capturer:=nil;
+       result:=funcref_intf_for_proc(pd,fileinfo_to_suffix(pd.fileinfo));
+@@ -1334,8 +1547,8 @@ implementation
+               for i:=0 to pd.capturedsyms.count-1 do
+                 begin
+                   info:=pcapturedsyminfo(pd.capturedsyms[i]);
+-                  if not can_be_captured(info^.sym,pd) then
+-                    MessagePos1(info^.fileinfo,sym_e_symbol_no_capture,info^.sym.realname)
++                  if not can_be_captured(info^.sym,info^.def,pd) then
++                    report_no_capture(owner,info);
+                 end;
+             end;
+           exit;
+@@ -1401,8 +1614,8 @@ implementation
+               for i:=0 to pd.capturedsyms.count-1 do
+                 begin
+                   info:=pcapturedsyminfo(pd.capturedsyms[i]);
+-                  if not can_be_captured(info^.sym,pd) then
+-                    MessagePos1(info^.fileinfo,sym_e_symbol_no_capture,info^.sym.realname)
++                  if not can_be_captured(info^.sym,info^.def,pd) then
++                    report_no_capture(owner,info)
+                   else if info^.sym=selfsym then
+                     begin
+                       { we need to replace the captured "dummy" self parameter
+@@ -1426,16 +1639,9 @@ implementation
+                       if not assigned(pi) then
+                         internalerror(2022010906);
+ 
+-                      mapping.oldsym:=selfsym;
+-                      mapping.newsym:=outerself;
+-
+                       { replace all uses of the captured Self by the new Self
+-                        parameter }
+-                      foreachnodestatic(pm_preprocess,tcgprocinfo(pi).code,@replace_self_sym,@mapping);
+-
+-                      { update the captured symbol }
+-                      info^.sym:=outerself;
+-                      info^.def:=tabstractvarsym(outerself).vardef;
++                        parameter, and update the captured symbol }
++                      replace_self(pi,selfsym,outerself);
+                     end
+                   else if info^.sym.owner.defowner<>owner.procdef then
+                     owner.procdef.add_captured_sym(info^.sym,info^.def,info^.fileinfo);
+@@ -1522,6 +1728,10 @@ implementation
+       if not assigned(selffield) then
+         { we'll simply assume that we don't need the outer capturer }
+         exit;
++      if not is_class(selffield.vardef) or
++          not (oo_is_capturer in tobjectdef(selffield.vardef).objectoptions) then
++        { Self of a method, see attach_capturer_to_self }
++        exit;
+       alivefield:=tfieldvarsym(tobjectdef(capturer.vardef).symtable.find(outer_self_field_name+keepalive_suffix));
+       if not assigned(alivefield) then
+         internalerror(2022051701);
+@@ -1618,6 +1828,134 @@ implementation
+     pconvert_mapping=^tconvert_mapping;
+ 
+ 
++  { take the visible arguments out of a call, for a new call }
++  function extract_visible_paras(n:tcallnode):tcallparanode;
++    var
++      para : tcallparanode;
++      arg : tnode;
++    begin
++      result:=nil;
++      para:=tcallparanode(n.left);
++      while assigned(para) do
++        begin
++          if not (vo_is_hidden_para in para.parasym.varoptions) then
++            begin
++              { the type check does not accept a converted array constructor }
++              while (para.left.nodetype=typeconvn) and is_array_constructor(para.left.resultdef) do
++                begin
++                  arg:=ttypeconvnode(para.left).left;
++                  ttypeconvnode(para.left).left:=nil;
++                  para.left.free;
++                  para.left:=arg;
++                end;
++              result:=ccallparanode.create(para.left,result);
++              para.left:=nil;
++            end;
++          para:=tcallparanode(para.right);
++        end;
++      reverseparameters(result);
++    end;
++
++
++  { a call of a named routine that was parsed before the code and the parameters
++    of the routine moved to a method: it needs the new parameters }
++  function convert_earlier_call(var n:tnode;arg:pointer):foreachnoderesult;
++    var
++      para : tcallparanode;
++      paras : tparalist;
++      i : longint;
++    begin
++      result:=fen_true;
++      if (n.nodetype<>calln) or
++          not assigned(tcallnode(n).procdefinition) or
++          (tcallnode(n).procdefinition.typ<>procdef) or
++          not is_nested_pd(tcallnode(n).procdefinition) then
++        exit;
++      paras:=tcallnode(n).procdefinition.paras;
++      para:=tcallparanode(tcallnode(n).left);
++      { the arguments are in reverse order; the old parameters may not exist
++        anymore, so do not look at them }
++      i:=paras.count;
++      while assigned(para) do
++        begin
++          if not(cpf_varargs_para in para.callparaflags) then
++            begin
++              dec(i);
++              if i<0 then
++                internalerror(2026122702);
++              para.parasym:=tparavarsym(paras[i]);
++            end;
++          para:=tcallparanode(para.right);
++        end;
++      if i<>0 then
++        internalerror(2026122703);
++    end;
++
++
++  function correct_parentfp_para(var n:tnode;arg:pointer):foreachnoderesult;
++    var
++      changed : pboolean absolute arg;
++      para : tcallparanode;
++      parentpd : tprocdef;
++    begin
++      result:=fen_true;
++      if (n.nodetype<>calln) or
++          not assigned(tcallnode(n).procdefinition) or
++          (tcallnode(n).procdefinition.typ<>procdef) or
++          not is_nested_pd(tcallnode(n).procdefinition) then
++        exit;
++      para:=tcallparanode(tcallnode(n).left);
++      while assigned(para) do
++        begin
++          if assigned(para.parasym) and
++              (vo_is_parentfp in para.parasym.varoptions) and
++              (para.left.nodetype in [pointerconstn,niln]) and
++              para.parasym.is_used then
++            begin
++              parentpd:=tprocdef(tcallnode(n).procdefinition.owner.defowner);
++              para.left.free;
++              para.left:=cloadparentfpnode.create(parentpd,lpf_forpara);
++              typecheckpass(para.left);
++              if is_nested_pd(current_procinfo.procdef) then
++                current_procinfo.set_needs_parentfp(parentpd.parast.symtablelevel);
++              changed^:=true;
++            end;
++          para:=tcallparanode(para.right);
++        end;
++    end;
++
++
++  procedure correct_parentfp_paras(pi:tprocinfo);
++
++    procedure correct(pi:tprocinfo;var changed:boolean);
++      begin
++        current_procinfo:=pi;
++        if assigned(tcgprocinfo(pi).code) then
++          foreachnodestatic(pm_postprocess,tcgprocinfo(pi).code,@correct_parentfp_para,@changed);
++        if pi.procdef.has_inlininginfo then
++          foreachnodestatic(pm_postprocess,pi.procdef.inlininginfo^.code,@correct_parentfp_para,@changed);
++        pi:=pi.get_first_nestedproc;
++        while assigned(pi) do
++          begin
++            correct(pi,changed);
++            pi:=tprocinfo(pi.next);
++          end;
++      end;
++
++    var
++      changed : boolean;
++      old_current_procinfo : tprocinfo;
++    begin
++      old_current_procinfo:=current_procinfo;
++      { a routine that passes the frame pointer on needs it as well }
++      repeat
++        changed:=false;
++        correct(pi,changed);
++      until not changed;
++      current_procinfo:=old_current_procinfo;
++    end;
++
++
+   function convert_captured_sym(var n:tnode;arg:pointer):foreachnoderesult;
+     var
+       convertarg : pconvert_arg absolute arg;
+@@ -1626,9 +1964,7 @@ implementation
+       old_filepos : tfileposinfo;
+       loadprocvar : boolean;
+       accessflags : tnodeflags;
+-      paras: tnode;
+       cnf : tcallnodeflags;
+-      paraold,
+       paranew : tcallparanode;
+     begin
+       result:=fen_true;
+@@ -1642,6 +1978,14 @@ implementation
+               begin
+                 if tloadnode(n).symtableentry<>mapping^.oldsym then
+                   continue;
++                if mapping^.oldsym.typ=procsym then
++                  begin
++                    { the address of a routine whose code is in a method now;
++                      that method has no frame pointer to go with it }
++                    if tloadnode(n).procdef=tprocdef(mapping^.olddef) then
++                      MessagePos1(n.fileinfo,sym_e_symbol_no_capture,mapping^.oldsym.realname);
++                    continue;
++                  end;
+                 old_filepos:=current_filepos;
+                 current_filepos:=n.fileinfo;
+                 loadprocvar:=nf_load_procvar in n.flags;
+@@ -1651,7 +1995,11 @@ implementation
+                   optimizers (CSE, DFA, LMS, ...) rely on it }
+                 accessflags:=n.flags*[nf_write,nf_modify,nf_address_taken];
+                 n.free;
+-                n:=csubscriptnode.create(mapping^.newsym,mapping^.selfnode.getcopy);
++                if assigned(mapping^.newsym) then
++                  n:=csubscriptnode.create(mapping^.newsym,mapping^.selfnode.getcopy)
++                else
++                  { the capturer itself }
++                  n:=ctypeconvnode.create_internal(mapping^.selfnode.getcopy,tabstractvarsym(mapping^.oldsym).vardef);
+                 if loadprocvar then
+                   include(n.flags,nf_load_procvar);
+                 if (mapping^.oldsym.typ=paravarsym) and
+@@ -1674,19 +2022,8 @@ implementation
+                 old_filepos:=current_filepos;
+                 current_filepos:=n.fileinfo;
+                 loadprocvar:=nf_load_procvar in n.flags;
+-                paras:=tcallnode(n).left;
+-                paraold:=tcallparanode(paras);
+-                paranew:=nil;
+-                while assigned(paraold) do
+-                  begin
+-                    if not (vo_is_hidden_para in paraold.parasym.varoptions) then
+-                      begin
+-                        paranew:=ccallparanode.create(paraold.left,paranew);
+-                        paraold.left:=nil;
+-                      end;
+-                    paraold:=tcallparanode(paraold.right);
+-                  end;
+-                reverseparameters(paranew);
++                convert_earlier_call(n,nil);
++                paranew:=extract_visible_paras(tcallnode(n));
+                 if assigned(tcallnode(n).methodpointer) then
+                   internalerror(2023120802);
+                 cnf:=tcallnode(n).callnodeflags;
+@@ -1705,15 +2042,14 @@ implementation
+     end;
+ 
+ 
+-  procedure convert_captured_syms(pd:tprocdef;tree:tnode);
++  procedure convert_captured_syms(pd:tprocdef;tree:tnode;earlier_calls:boolean);
+ 
+-    function self_tree_for_sym(selfsym:tsym;fieldsym:tsym):tnode;
++    { capturer is the class of the capturer to load }
++    function self_tree_for_capturer(selfsym:tsym;fieldowner:tdef):tnode;
+       var
+-        fieldowner : tdef;
+         newsym : tsym;
+       begin
+         result:=cloadnode.create(selfsym,selfsym.owner);
+-        fieldowner:=tdef(fieldsym.owner.defowner);
+         newsym:=selfsym;
+         while (tabstractvarsym(newsym).vardef<>fieldowner) do
+           begin
+@@ -1724,8 +2060,48 @@ implementation
+           end;
+       end;
+ 
++    function self_tree_for_sym(selfsym:tsym;fieldsym:tsym):tnode;
++      begin
++        result:=self_tree_for_capturer(selfsym,tdef(fieldsym.owner.defowner));
++      end;
++
++    function capturer_class(capturersym:tsym):tdef;
++      begin
++        result:=tabstractvarsym(capturersym.owner.find(capturer_var_name)).vardef;
++      end;
++
++    { the innermost routine around pd that was converted to a method of a
++      capturer, if it is inside the routine that owns the symtable st: its Self
++      leads to the captured symbols, the frame pointers do not }
++    function get_converted_parent(st:tsymtable):tprocdef;
++      var
++        parentst : tsymtable;
++      begin
++        result:=nil;
++        parentst:=pd.owner;
++        while (parentst.symtabletype=localsymtable) and (parentst<>st) do
++          begin
++            result:=tprocdef(parentst.defowner);
++            if result.was_anonymous then
++              exit;
++            parentst:=result.owner;
++          end;
++        result:=nil;
++      end;
++
++    function get_self_sym(pd:tprocdef):tsym;
++      begin
++        result:=tsym(pd.parast.find('self'));
++        if not assigned(result) then
++          internalerror(2026122701);
++        { it is used from a nested routine }
++        tabstractvarsym(result).different_scope:=true;
++        tabstractvarsym(result).varregable:=vr_none;
++      end;
++
+     var
+       i: longint;
++      parentpd : tprocdef;
+       capturer : tobjectdef;
+       tocapture,
+       capturedsyms : tfplist;
+@@ -1756,11 +2132,11 @@ implementation
+           for i:=0 to pd.capturedsyms.count-1 do
+             begin
+               sym:=tsym(pcapturedsyminfo(pd.capturedsyms[i])^.sym);
+-              if not can_be_captured(sym,pd) and
++              if not can_be_captured(sym,pcapturedsyminfo(pd.capturedsyms[i])^.def,pd) and
+                   not (
+                     (sym.typ=procsym) and
+                     assigned(pd.copied_from) and
+-                    (pd.copied_from.procsym=sym)
++                    (pd.copied_from=pcapturedsyminfo(pd.capturedsyms[i])^.def)
+                   ) then
+                 continue;
+               {$ifdef DEBUG_CAPTURER}writeln('Replacing symbol ',sym.Name);{$endif}
+@@ -1773,12 +2149,17 @@ implementation
+                     internalerror(2023123001);
+                   mapping^.newsym:=pd.procsym;
+                 end
++              else if is_capturer_sym(sym) then
++                mapping^.newsym:=nil
+               else
+                 mapping^.newsym:=tabstractnormalvarsym(sym).capture_sym;
+               mapping^.olddef:=pcapturedsyminfo(pd.capturedsyms[i])^.def;
+-              if not assigned(mapping^.newsym) then
++              if assigned(mapping^.newsym) then
++                mapping^.selfnode:=self_tree_for_sym(selfsym,mapping^.newsym)
++              else if is_capturer_sym(sym) then
++                mapping^.selfnode:=self_tree_for_capturer(selfsym,capturer_class(sym))
++              else
+                 internalerror(2022010810);
+-              mapping^.selfnode:=self_tree_for_sym(selfsym,mapping^.newsym);
+               convertarg.mappings.add(mapping);
+               capturedsyms.add(sym);
+             end;
+@@ -1799,8 +2180,39 @@ implementation
+           for i:=0 to pd.capturedsyms.count-1 do
+             begin
+               sym:=tsym(pcapturedsyminfo(pd.capturedsyms[i])^.sym);
+-              if not can_be_captured(sym,pd) or
+-                  (sym.typ=procsym) or
++              if sym.typ=procsym then
++                begin
++                  { a call of a routine around this one, whose code is in a
++                    method now }
++                  parentpd:=get_converted_parent(sym.owner);
++                  if not assigned(parentpd) or
++                      not assigned(parentpd.copied_from) or
++                      (parentpd.copied_from<>pcapturedsyminfo(pd.capturedsyms[i])^.def) then
++                    continue;
++                  new(mapping);
++                  mapping^.oldsym:=sym;
++                  mapping^.newsym:=parentpd.procsym;
++                  mapping^.olddef:=pcapturedsyminfo(pd.capturedsyms[i])^.def;
++                  selfsym:=get_self_sym(parentpd);
++                  mapping^.selfnode:=cloadnode.create(selfsym,selfsym.owner);
++                  convertarg.mappings.add(mapping);
++                  continue;
++                end;
++              if is_capturer_sym(sym) then
++                begin
++                  parentpd:=get_converted_parent(sym.owner);
++                  if not assigned(parentpd) then
++                    { still reached through the frame pointer }
++                    continue;
++                  new(mapping);
++                  mapping^.oldsym:=sym;
++                  mapping^.newsym:=nil;
++                  mapping^.olddef:=pcapturedsyminfo(pd.capturedsyms[i])^.def;
++                  mapping^.selfnode:=self_tree_for_capturer(get_self_sym(parentpd),capturer_class(sym));
++                  convertarg.mappings.add(mapping);
++                  continue;
++                end;
++              if not can_be_captured(sym,pcapturedsyminfo(pd.capturedsyms[i])^.def,pd) or
+                   not assigned(tabstractnormalvarsym(sym).capture_sym) then
+                 continue;
+               {$ifdef DEBUG_CAPTURER}writeln('Replacing symbol ',sym.Name);{$endif}
+@@ -1821,6 +2233,9 @@ implementation
+                 selfsym:=tsym(capturer.typesym.owner.find(capturer_var_name+fini_capturer_suffix));
+               if not assigned(selfsym) then
+                 internalerror(2022012703);
++              parentpd:=get_converted_parent(capturer.typesym.owner);
++              if assigned(parentpd) then
++                selfsym:=get_self_sym(parentpd);
+               mapping^.selfnode:=self_tree_for_sym(selfsym,mapping^.newsym);
+               convertarg.mappings.add(mapping);
+               capturedsyms.add(sym);
+@@ -1884,7 +2299,17 @@ implementation
+       capturedsyms := nil;
+ 
+       if convertarg.mappings.count>0 then
+-        foreachnodestatic(pm_postprocess,tree,@convert_captured_sym,@convertarg);
++        begin
++          foreachnodestatic(pm_postprocess,tree,@convert_captured_sym,@convertarg);
++          if pd.has_inlininginfo then
++            foreachnodestatic(pm_postprocess,pd.inlininginfo^.code,@convert_captured_sym,@convertarg);
++        end;
++      if earlier_calls then
++        begin
++          foreachnodestatic(pm_postprocess,tree,@convert_earlier_call,nil);
++          if pd.has_inlininginfo then
++            foreachnodestatic(pm_postprocess,pd.inlininginfo^.code,@convert_earlier_call,nil);
++        end;
+ 
+       for i:=0 to convertarg.mappings.count-1 do
+         begin
+diff --git a/compiler/procinfo.pas b/compiler/procinfo.pas
+index ac864027..feec19af 100644
+--- a/compiler/procinfo.pas
++++ b/compiler/procinfo.pas
+@@ -133,6 +133,11 @@ unit procinfo;
+           { label for nested exits }
+           nestedexitlabel : tlabelsym;
+ 
++          { a named routine inside this outermost one was converted to a function
++            reference: its code and its parameters moved to a method of the
++            capturer, which calls that were parsed before that do not know yet }
++          named_routine_converted : boolean;
++
+           { The code for the routine itself, excluding entry and
+             exit code. This is a linked list of tai classes.
+           }
+@@ -197,12 +202,16 @@ unit procinfo;
+           function get_normal_proc: tprocinfo;
+           procedure addnestedproc(child: tprocinfo);
+           function find_nestedproc_by_pd(pd:tprocdef):tprocinfo;
++          { take over all nested procedures of another procedure }
++          procedure move_nestedprocs(from: tprocinfo);
+ 
+           procedure add_local_ref_sym(sym:tsym);
+           procedure export_local_ref_syms;
+           procedure add_local_ref_def(def:tdef);
+           procedure export_local_ref_defs;
+ 
++          { this routine uses sym of a routine around it, so the routines between
++            the two depend on sym as well }
+           procedure add_captured_sym(sym:tsym;def:tdef;const fileinfo:tfileposinfo);
+ 
+           function create_for_outlining(const basesymname: string; astruct: tabstractrecorddef; potype: tproctypeoption; resultdef: tdef; entrynodeinfo: tnode): tprocinfo;
+@@ -328,6 +337,20 @@ implementation
+         result:=nil;
+       end;
+ 
++    procedure tprocinfo.move_nestedprocs(from: tprocinfo);
++      var
++        child : tprocinfo;
++      begin
++        child:=from.get_first_nestedproc;
++        while assigned(child) do
++          begin
++            from.nestedprocs.remove(child);
++            child.parent:=self;
++            addnestedproc(child);
++            child:=from.get_first_nestedproc;
++          end;
++      end;
++
+     procedure tprocinfo.updatestackalignment(alignment: longint);
+       begin
+         fstackalignment:=max(fstackalignment,alignment);
+@@ -402,8 +425,21 @@ implementation
+       end;
+ 
+     procedure tprocinfo.add_captured_sym(sym:tsym;def:tdef;const fileinfo:tfileposinfo);
++      var
++        pi : tprocinfo;
+       begin
+-        procdef.add_captured_sym(sym,def,fileinfo);
++        pi:=self;
++        repeat
++          pi.procdef.add_captured_sym(sym,def,fileinfo);
++          { the Self parameter of an anonymous function stands for that of the
++            method around it }
++          if sym.owner.defowner=pi.procdef then
++            break;
++          pi:=pi.parent;
++        until not assigned(pi) or
++          (pi.procdef.parast.symtablelevel<=normal_function_level) or
++          ((sym.owner.defowner=pi.procdef) and
++           not ((sym.typ=paravarsym) and (vo_is_self in tparavarsym(sym).varoptions)));
+       end;
+ 
+     function tprocinfo.create_for_outlining(const basesymname: string; astruct: tabstractrecorddef; potype: tproctypeoption; resultdef: tdef; entrynodeinfo: tnode): tprocinfo;
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index 6333dbb4..5027cdba 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -1889,25 +1889,35 @@ implementation
+ 
+ 
+     procedure tcgprocinfo.convert_captured_syms;
++
++      procedure convert(pi: tcgprocinfo);
++        var
++          hpi : tcgprocinfo;
++        begin
++          { do the conversion only if there haven't been any errors so far }
++          if ErrorCount<>0 then
++            exit;
++          { process nested procedures }
++          hpi:=tcgprocinfo(pi.get_first_nestedproc);
++          while assigned(hpi) do
++            begin
++              convert(hpi);
++              hpi:=tcgprocinfo(hpi.next);
++            end;
++          { convert the captured symbols for this routine }
++          current_procinfo:=pi;
++          if assigned(pi.code) then
++            procdefutil.convert_captured_syms(pi.procdef,pi.code,named_routine_converted);
++        end;
++
+       var
+-        hpi : tcgprocinfo;
+         old_current_procinfo : tprocinfo;
+       begin
+-        { do the conversion only if there haven't been any errors so far }
+-        if ErrorCount<>0 then
+-          exit;
+         old_current_procinfo:=current_procinfo;
+-        current_procinfo:=self;
+-        { process nested procedures }
+-        hpi:=tcgprocinfo(get_first_nestedproc);
+-        while assigned(hpi) do
+-          begin
+-            hpi.convert_captured_syms;
+-            hpi:=tcgprocinfo(hpi.next);
+-          end;
+-        { convert the captured symbols for this routine }
+-        if assigned(code) then
+-          procdefutil.convert_captured_syms(procdef,code);
++        convert(self);
++        { now all calls have the parameters of the converted routines }
++        if named_routine_converted and (ErrorCount=0) then
++          correct_parentfp_paras(self);
+         current_procinfo:=old_current_procinfo;
+       end;
+ 
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 5c168ffb..5dd5ab33 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -7228,7 +7228,13 @@ implementation
+         for i:=0 to implprocdefinfo^.capturedsyms.count-1 do
+           begin
+             capturedsym:=pcapturedsyminfo(implprocdefinfo^.capturedsyms[i]);
+-            if (capturedsym^.sym=sym) and (capturedsym^.def=def) then
++            if (capturedsym^.sym=sym) and (capturedsym^.def=def) and
++               { each use of a routine counts, since the one of them that is
++                 converted is removed again }
++               ((sym.typ<>symconst.procsym) or
++                ((capturedsym^.fileinfo.line=filepos.line) and
++                 (capturedsym^.fileinfo.column=filepos.column) and
++                 (capturedsym^.fileinfo.fileindex=filepos.fileindex))) then
+               exit;
+           end;
+         new(capturedsym);
+diff --git a/tests/test/tanoninner1.pp b/tests/test/tanoninner1.pp
+new file mode 100644
+index 00000000..63d838d8
+--- /dev/null
++++ b/tests/test/tanoninner1.pp
+@@ -0,0 +1,34 @@
++{ %FAIL }
++{ a routine inside an anonymous function uses a var parameter, which a function
++  reference cannot capture }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++program tanoninner1;
++
++type
++  TProc = reference to procedure;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Test(var Number: LongInt);
++begin
++  Run(procedure
++    procedure Inner;
++    begin
++      Number := 7;
++    end;
++    begin
++      Inner;
++    end);
++end;
++
++var
++  Number: LongInt;
++
++begin
++  Test(Number);
++end.
+diff --git a/tests/test/tanoninner2.pp b/tests/test/tanoninner2.pp
+new file mode 100644
+index 00000000..2cd27fd4
+--- /dev/null
++++ b/tests/test/tanoninner2.pp
+@@ -0,0 +1,34 @@
++{ %FAIL }
++{ a named routine cannot become a function reference while it is being compiled }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++program tanoninner2;
++
++type
++  TProc = reference to procedure;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Test;
++var
++  Number: LongInt;
++
++  procedure Named;
++  begin
++    Inc(Number);
++    if Number < 3 then
++      Run(@Named);
++  end;
++
++begin
++  Number := 0;
++  Named;
++end;
++
++begin
++  Test;
++end.
+diff --git a/tests/test/tanoninner3.pp b/tests/test/tanoninner3.pp
+new file mode 100644
+index 00000000..48075ab0
+--- /dev/null
++++ b/tests/test/tanoninner3.pp
+@@ -0,0 +1,43 @@
++{ %FAIL }
++{ a pointer to a nested routine needs the frame of the routine around it, which a
++  function reference does not have }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++{$modeswitch nestedprocvars}
++program tanoninner3;
++
++type
++  TProc = reference to procedure;
++  TNested = procedure is nested;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure RunNested(P: TNested);
++begin
++  P();
++end;
++
++procedure Test;
++var
++  Number: LongInt;
++
++  procedure Beside;
++  begin
++    Inc(Number);
++  end;
++
++begin
++  Number := 0;
++  Run(procedure
++    begin
++      RunNested(@Beside);
++    end);
++end;
++
++begin
++  Test;
++end.
+diff --git a/tests/test/tanoninner4.pp b/tests/test/tanoninner4.pp
+new file mode 100644
+index 00000000..62479d31
+--- /dev/null
++++ b/tests/test/tanoninner4.pp
+@@ -0,0 +1,40 @@
++{ %FAIL }
++{ a named routine inside a function reference cannot call a routine beside the
++  function reference, whose frame does not exist there }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++program tanoninner4;
++
++type
++  TProc = reference to procedure;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Test;
++var
++  Number: LongInt;
++
++  procedure Beside;
++  begin
++    Inc(Number);
++  end;
++
++begin
++  Number := 0;
++  Run(procedure
++    procedure Inner;
++    begin
++      Beside;
++    end;
++    begin
++      Inner;
++    end);
++end;
++
++begin
++  Test;
++end.
+diff --git a/tests/test/tanoninner5.pp b/tests/test/tanoninner5.pp
+new file mode 100644
+index 00000000..044c91c3
+--- /dev/null
++++ b/tests/test/tanoninner5.pp
+@@ -0,0 +1,34 @@
++{ %FAIL }
++{ a function reference cannot jump into the routine around it, whose frame it does
++  not know }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++{$modeswitch nonlocalgoto}
++{$goto on}
++{$implicitexceptions off}
++program tanoninner5;
++
++type
++  TProc = reference to procedure;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Test;
++label
++  Done;
++begin
++  Run(procedure
++    begin
++      goto Done;
++    end);
++  WriteLn('not here');
++Done:
++end;
++
++begin
++  Test;
++end.
+diff --git a/tests/test/tanoninner6.pp b/tests/test/tanoninner6.pp
+new file mode 100644
+index 00000000..e1c432b8
+--- /dev/null
++++ b/tests/test/tanoninner6.pp
+@@ -0,0 +1,40 @@
++{ %FAIL }
++{ a named routine between the function and the routine with the label: the
++  function reference cannot jump over both }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++{$modeswitch nonlocalgoto}
++{$goto on}
++{$implicitexceptions off}
++program tanoninner6;
++
++type
++  TProc = reference to procedure;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Test;
++label
++  Done;
++
++  procedure Named;
++  begin
++    Run(procedure
++      begin
++        goto Done;
++      end);
++  end;
++
++begin
++  Named;
++  WriteLn('not here');
++Done:
++end;
++
++begin
++  Test;
++end.
+diff --git a/tests/test/tanoninner7.pp b/tests/test/tanoninner7.pp
+new file mode 100644
+index 00000000..08bf61fc
+--- /dev/null
++++ b/tests/test/tanoninner7.pp
+@@ -0,0 +1,44 @@
++{ %FAIL }
++{ a routine that is converted to a function reference inside the function cannot
++  be called by name there as well, also in the same argument list }
++{$mode objfpc}
++{$modeswitch anonymousfunctions}
++{$modeswitch functionreferences}
++{$modeswitch nestedprocvars}
++program tanoninner7;
++
++type
++  TProc = reference to procedure;
++  TCount = reference to function: LongInt;
++
++procedure Run(const P: TProc);
++begin
++  P();
++end;
++
++procedure Use(const P: TCount; N: LongInt);
++begin
++  WriteLn(P() + N);
++end;
++
++procedure Test;
++var
++  Number: LongInt;
++
++  function F: LongInt;
++  begin
++    Inc(Number);
++    Result := Number;
++  end;
++
++begin
++  Number := 0;
++  Run(procedure
++    begin
++      Use(@F, F());
++    end);
++end;
++
++begin
++  Test;
++end.
