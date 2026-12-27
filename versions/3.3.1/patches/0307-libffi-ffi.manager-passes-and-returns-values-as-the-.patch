@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 12:03:47 -0400
+Date: Sun, 27 Dec 2026 13:26:07 -0400
 Subject: [PATCH] libffi: ffi.manager passes and returns values as the compiler
  does
 
@@ -17,17 +17,18 @@ Free the types of a call and of a callback, which were never freed.
 On i386 a callback with the calling convention cdecl removes the address of its result from the stack, as a C function
 does. Leave the conventions register and pascal to other managers there: libffi puts them at wrong places on the stack.
 
-ffi: use the ABI O32 on 32-bit MIPS, where N32 was the default.
+ffi: use the ABI O32 on 32-bit MIPS, where N32 was the default. Give ffi_cif the fields that it has in libffi on MIPS,
+RISC-V and ARM64 Windows: libffi wrote behind the record.
 ---
- packages/libffi/src/ffi.manager.pp | 1520 +++++++++++++++++-----------
- packages/libffi/src/ffi.pp         |    8 +-
- 2 files changed, 951 insertions(+), 577 deletions(-)
+ packages/libffi/src/ffi.manager.pp | 1581 ++++++++++++++++++----------
+ packages/libffi/src/ffi.pp         |   18 +-
+ 2 files changed, 1021 insertions(+), 578 deletions(-)
 
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index a1f2e70b..5ba330c0 100644
+index a1f2e70b..22faeaf5 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
-@@ -30,462 +30,775 @@ implementation
+@@ -30,462 +30,835 @@ uses
    TypInfo, Rtti, ffi;
  {$ENDIF FPC_DOTTEDUNITS}
  
@@ -88,6 +89,7 @@ index a1f2e70b..5ba330c0 100644
 +  TLeaf = record
 +    Offset: SizeInt;
 +    FFIType: pffi_type;
++    TypeInfo: PTypeInfo;
    end;
  
 -var
@@ -193,6 +195,8 @@ index a1f2e70b..5ba330c0 100644
 +    Alignment: SizeInt;
 +    { it has short strings, large sets or objects, or more leaves than fit in Items }
 +    Opaque: Boolean;
++    { it has values that the type information does not describe, such as bit-packed records and arrays }
++    Unknown: Boolean;
 +    { a leaf is at an offset that its type does not have in C }
 +    Unaligned: Boolean;
 +    { leaves share memory, as in the variant part of a record }
@@ -229,6 +233,7 @@ index a1f2e70b..5ba330c0 100644
 +  TFFICopy = record
 +    Next: PFFICopy;
 +    Address: Pointer;
++    IsVariant: Boolean;
    end;
 -  while aSize >= SizeOf(Byte) do begin
 -    AddElement(@ffi_type_uint8);
@@ -576,8 +581,6 @@ index a1f2e70b..5ba330c0 100644
      tkClassRef,
 -    tkInterfaceRaw:
 -      size := SizeOf(Pointer);
--    tkVariant:
--      size := SizeOf(tvardata);
 +    tkPointer:
 +      Result := @ffi_type_pointer;
 +  end;
@@ -596,19 +599,18 @@ index a1f2e70b..5ba330c0 100644
 +end;
 +{$endif}
 +
-+procedure AlignLeaf(var aLeaves: TLeaves; aAlignment, aOffset: SizeInt);
++{ the alignment that a field of a record gives the record: field2recordalignment of the compiler's symtable.pas }
++function FieldAlignment(aOffset, aAlignment: SizeInt): SizeInt;
 +begin
-+  if aOffset mod aAlignment <> 0 then
-+    aLeaves.Unaligned := True;
-+  if aAlignment > aLeaves.Alignment then
-+    aLeaves.Alignment := aAlignment;
++  Result := aAlignment;
++  while aOffset mod Result <> 0 do
++    Result := Result div 2;
 +end;
 +
-+procedure AddLeaf(var aLeaves: TLeaves; aType: pffi_type; aOffset: SizeInt);
++procedure AddLeaf(var aLeaves: TLeaves; aType: pffi_type; aTypeInfo: PTypeInfo; aOffset: SizeInt);
 +var
 +  i: SizeInt;
 +begin
-+  AlignLeaf(aLeaves, aType^.alignment, aOffset);
 +  if aLeaves.Count > High(aLeaves.Items) then
 +    aLeaves.Opaque := True;
 +  if aLeaves.Opaque then
@@ -618,17 +620,20 @@ index a1f2e70b..5ba330c0 100644
 +        (aLeaves.Items[i].Offset < aOffset + SizeInt(aType^.size)) then
 +      aLeaves.Overlaps := True;
 +  aLeaves.Items[aLeaves.Count].FFIType := aType;
++  aLeaves.Items[aLeaves.Count].TypeInfo := aTypeInfo;
 +  aLeaves.Items[aLeaves.Count].Offset := aOffset;
 +  Inc(aLeaves.Count);
 +end;
 +
-+procedure AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt);
++{ returns the alignment of the type }
++function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt): SizeInt;
 +var
 +  td: PTypeData;
 +  field: PManagedField;
-+  i, elsize: SizeInt;
++  i, elsize, alignment: SizeInt;
 +  scalar: pffi_type;
 +begin
++  Result := 1;
 +  td := GetTypeData(aTypeInfo);
 +  case aTypeInfo^.Kind of
 +    tkRecord,
@@ -637,87 +642,131 @@ index a1f2e70b..5ba330c0 100644
 +        aLeaves.Opaque := True;
 +      field := PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
 +      for i := 0 to td^.TotalFieldCount - 1 do begin
-+        if Assigned(field^.TypeRef) then
-+          AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset)
-+        else
++        if Assigned(field^.TypeRef) then begin
++          alignment := FieldAlignment(field^.FldOffset, AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset));
++          if alignment > Result then
++            Result := alignment;
++        end else begin
 +          aLeaves.Opaque := True;
++          aLeaves.Unknown := True;
++        end;
 +        Inc(field);
 +      end;
 +    end;
-     tkArray:
--      size := td^.ArrayData.Size;
--    tkRecord:
--      size := td^.RecSize;
--    tkProcVar:
--      size := SizeOf(CodePointer);
--    tkObject: ;
--    tkHelper: ;
--    tkFile: ;
++    tkArray:
 +      if td^.ArrayData.ElCount > 0 then begin
 +        elsize := td^.ArrayData.Size div td^.ArrayData.ElCount;
 +        if elsize > 0 then
 +          for i := 0 to td^.ArrayData.ElCount - 1 do begin
-+            AddLeaves(aLeaves, td^.ArrayData.ElType, aOffset + i * elsize);
++            Result := AddLeaves(aLeaves, td^.ArrayData.ElType, aOffset + i * elsize);
 +            { all others are aligned like the first two }
 +            if aLeaves.Opaque and (i > 0) then
 +              Break;
 +          end;
 +      end;
 +    tkMethod: begin
-+      AddLeaf(aLeaves, @ffi_type_pointer, aOffset);
-+      AddLeaf(aLeaves, @ffi_type_pointer, aOffset + SizeOf(Pointer));
++      Result := SizeOf(Pointer);
++      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset);
++      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset + SizeOf(Pointer));
 +    end;
-+    tkVariant:
-+      AddLeaves(aLeaves, TypeInfo(tvardata), aOffset);
+     tkVariant:
+-      size := SizeOf(tvardata);
++      Result := AddLeaves(aLeaves, TypeInfo(tvardata), aOffset);
 +    tkSString: begin
 +      aLeaves.Opaque := True;
 +{$ifdef FPC_REQUIRES_PROPER_ALIGNMENT}
-+      AlignLeaf(aLeaves, 2, aOffset);
++      Result := 2;
 +{$endif}
++    end;
++    tkUnknown: begin
++      aLeaves.Opaque := True;
++      aLeaves.Unknown := True;
 +    end;
 +    else begin
 +      scalar := ScalarType(aTypeInfo);
-+      if Assigned(scalar) then
-+        AddLeaf(aLeaves, scalar, aOffset)
-+      else begin
++      if Assigned(scalar) then begin
++        Result := scalar^.alignment;
++        AddLeaf(aLeaves, scalar, aTypeInfo, aOffset);
++      end else begin
 +        { a set that is not small }
 +        aLeaves.Opaque := True;
 +        if td^.SetSize = 3 then
-+          AlignLeaf(aLeaves, 4, aOffset)
++          Result := 4
 +        else
-+          AlignLeaf(aLeaves, SizeOf(Pointer), aOffset);
++          Result := SizeOf(Pointer);
 +      end;
 +    end;
-   end;
++  end;
++  if aOffset mod Result <> 0 then
++    aLeaves.Unaligned := True;
 +end;
- 
--  if size > 0 then
--    Move(Source^, Dest^, size);
++
 +procedure GetLeaves(aTypeInfo: PTypeInfo; out aLeaves: TLeaves);
 +begin
 +  aLeaves.Count := 0;
-+  aLeaves.Alignment := 1;
 +  aLeaves.Opaque := False;
++  aLeaves.Unknown := False;
 +  aLeaves.Unaligned := False;
 +  aLeaves.Overlaps := False;
-+  AddLeaves(aLeaves, aTypeInfo, 0);
- end;
- 
--{ move this to type info? }
--function RetInParam(aCallConv: TCallConv; aTypeInfo: PTypeInfo): Boolean;
++  aLeaves.Alignment := AddLeaves(aLeaves, aTypeInfo, 0);
++end;
++
++function TypeKindName(aKind: TTypeKind): String;
++begin
++  Result := '';
++  WriteStr(Result, aKind);
++end;
++
 +{$if defined(CPUX86_64) and not defined(WIN64)}
++type
++  TEightbyteClass = (ebNone, ebSSE, ebInteger, ebX87, ebX87Up, ebMemory);
++
++{ the class of one eightbyte of a record or array: merge_classes of the compiler's cpupara.pas }
++function EightbyteClass(const aLeaves: TLeaves; aIndex: SizeInt): TEightbyteClass;
++var
++  i: SizeInt;
++  leafclass: TEightbyteClass;
++begin
++  Result := ebNone;
++  for i := 0 to aLeaves.Count - 1 do
++    with aLeaves.Items[i] do begin
++      if FFIType = @ffi_type_longdouble then begin
++        if Offset div 8 = aIndex then
++          leafclass := ebX87
++        else if Offset div 8 + 1 = aIndex then
++          leafclass := ebX87Up
++        else
++          Continue;
++      end else if Offset div 8 <> aIndex then
++        Continue
++      else if (FFIType = @ffi_type_float) or (FFIType = @ffi_type_double) then
++        leafclass := ebSSE
++      else
++        leafclass := ebInteger;
++      if (Result = ebNone) or (Result = leafclass) then
++        Result := leafclass
++      else if Result <> ebMemory then
++        if (Result = ebInteger) or (leafclass = ebInteger) then
++          Result := ebInteger
++        else
++          { an Extended and another floating-point number }
++          Result := ebMemory;
++    end;
++end;
++
 +{ whether the System V ABI gives a record or array the class MEMORY }
 +function InMemory(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
 +var
-+  i: SizeInt;
- begin
-+  if aLeaves.Opaque or aLeaves.Unaligned or (TypeSize(aTypeInfo) > 16) then
++  first, second: TEightbyteClass;
++begin
++  if aLeaves.Unaligned or (TypeSize(aTypeInfo) > 16) then
 +    Exit(True);
-   Result := False;
-+  { an Extended is alone in a register of the x87, or in memory }
-+  for i := 0 to aLeaves.Count - 1 do
-+    if (aLeaves.Items[i].FFIType = @ffi_type_longdouble) and (aLeaves.Count > 1) then
-+      Exit(True);
++  { without the types of all fields the class is not known }
++  if aLeaves.Unknown then
++    raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName(tkUnknown)]);
++  first := EightbyteClass(aLeaves, 0);
++  second := EightbyteClass(aLeaves, 1);
++  Result := aLeaves.Opaque or (first = ebMemory) or (second = ebMemory) or ((first = ebX87) <> (second = ebX87Up));
 +end;
 +{$endif}
 +
@@ -730,7 +779,8 @@ index a1f2e70b..5ba330c0 100644
 +  if aLeaves.Opaque or not (aLeaves.Count in [1..4]) then
 +    Exit(False);
 +  for i := 0 to aLeaves.Count - 1 do
-+    if (aLeaves.Items[i].FFIType <> aLeaves.Items[0].FFIType) or
++    { TDateTime and Double are not the same type }
++    if (aLeaves.Items[i].TypeInfo <> aLeaves.Items[0].TypeInfo) or
 +        ((aLeaves.Items[i].FFIType <> @ffi_type_float) and (aLeaves.Items[i].FFIType <> @ffi_type_double)) then
 +      Exit(False);
 +  Result := TypeSize(aTypeInfo) = aLeaves.Count * SizeInt(aLeaves.Items[0].FFIType^.size);
@@ -746,7 +796,7 @@ index a1f2e70b..5ba330c0 100644
 +  if aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> [] then
 +    Exit(True);
 +  isconst := pfConst in aFlags;
-   if not Assigned(aTypeInfo) then
++  if not Assigned(aTypeInfo) then
 +    Exit(isconst);
 +  Result := False;
 +  iscdecl := aCallConv in [ccCdecl, ccCppdecl];
@@ -774,7 +824,15 @@ index a1f2e70b..5ba330c0 100644
 +{$else}
 +      Result := True;
 +{$endif}
-+    tkArray:
+     tkArray:
+-      size := td^.ArrayData.Size;
+-    tkRecord:
+-      size := td^.RecSize;
+-    tkProcVar:
+-      size := SizeOf(CodePointer);
+-    tkObject: ;
+-    tkHelper: ;
+-    tkFile: ;
 +{$if defined(CPUAARCH64)}
 +      begin
 +        Result := isconst or iscdecl;
@@ -845,9 +903,11 @@ index a1f2e70b..5ba330c0 100644
 +      Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
 +{$endif}
 +    end;
-+  end;
+   end;
 +end;
-+
+ 
+-  if size > 0 then
+-    Move(Source^, Dest^, size);
 +{$ifdef CPUI386}
 +{ whether a C function returns a record, or a method pointer, in eax and edx }
 +function InRegisters(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
@@ -866,9 +926,11 @@ index a1f2e70b..5ba330c0 100644
 +{$else}
 +  Result := False;
 +{$endif}
-+end;
+ end;
 +{$endif}
-+
+ 
+-{ move this to type info? }
+-function RetInParam(aCallConv: TCallConv; aTypeInfo: PTypeInfo): Boolean;
 +{ ret_in_param, for results that the caller gives the address of as an argument }
 +function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
 +var
@@ -876,10 +938,11 @@ index a1f2e70b..5ba330c0 100644
 +{$if defined(CPUX86_64) or defined(CPUARM)}
 +  leaves: TLeaves;
 +{$endif}
-+begin
+ begin
 +  if IsManaged(aTypeInfo) then
 +    Exit(True);
-+  Result := False;
+   Result := False;
+-  if not Assigned(aTypeInfo) then
 +{$ifdef CPUI386}
 +  if InRegisters(aTypeInfo, aCallConv) then
      Exit;
@@ -903,14 +966,14 @@ index a1f2e70b..5ba330c0 100644
 +    tkSString,
 +    tkObject,
 +    tkArray:
-+      Result := True;
+       Result := True;
 +    tkSet:
 +      Result := not IsSmallSet(aTypeInfo);
 +    tkMethod:
 +{$if defined(CPUX86_64) and not defined(WIN64) or defined(CPURISCV64) or defined(CPULOONGARCH64)}
 +      Result := False;
 +{$else}
-       Result := True;
++      Result := True;
 +{$endif}
 +    tkRecord: begin
 +{$if defined(WIN64)}
@@ -964,20 +1027,9 @@ index a1f2e70b..5ba330c0 100644
 +  end;
 +
 +{$if defined(CPUX86_64) and not defined(WIN64)}
-+  { one eightbyte, in a general register if it has anything but floating-point numbers }
 +  procedure AddEightbyte;
-+  var
-+    leaf, sum: SizeInt;
 +  begin
-+    sum := 0;
-+    for leaf := 0 to leaves.Count - 1 do
-+      with leaves.Items[leaf] do
-+        if Offset div 8 = count then
-+          if (FFIType = @ffi_type_float) or (FFIType = @ffi_type_double) then
-+            sum := sum or 1
-+          else
-+            sum := sum or 2;
-+    if sum = 1 then
++    if EightbyteClass(leaves, count) = ebSSE then
 +      if size - count * 8 <= 4 then
 +        Add(@ffi_type_float)
 +      else
@@ -1009,12 +1061,9 @@ index a1f2e70b..5ba330c0 100644
 +  { with a size libffi does not lay out the elements itself }
 +  aggregate^.FFIType.size := size;
 +  aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
-+  if leaves.Unaligned then
-+    aggregate^.FFIType.alignment := 1
-+  else
-+    aggregate^.FFIType.alignment := leaves.Alignment;
++  aggregate^.FFIType.alignment := leaves.Alignment;
 +{$if defined(CPUX86_64) and not defined(WIN64)}
-+  if InMemory(aTypeInfo, leaves) or (leaves.Items[0].FFIType = @ffi_type_longdouble) then
++  if InMemory(aTypeInfo, leaves) or (EightbyteClass(leaves, 0) = ebX87) then
 +    { libffi puts it on the stack }
 +    Add(@ffi_type_longdouble)
 +  else
@@ -1073,6 +1122,7 @@ index a1f2e70b..5ba330c0 100644
 +  copy^.Next := aData.Copies;
 +  aData.Copies := copy;
 +  copy^.Address := Align(Pointer(copy + 1), 16);
++  copy^.IsVariant := aIsVariant;
 +  if aIsVariant then begin
 +    Initialize(PVariant(copy^.Address)^);
 +    PVariant(copy^.Address)^ := PVariant(aValue)^;
@@ -1081,6 +1131,19 @@ index a1f2e70b..5ba330c0 100644
 +  Result := @copy^.Address;
 +end;
 +{$endif}
++
++{ for a call that is not made: the routine would have cleared the Variants }
++procedure ClearCopies(var aData: TFFIData);
++var
++  copy: PFFICopy;
++begin
++  copy := aData.Copies;
++  while Assigned(copy) do begin
++    if copy^.IsVariant then
++      Finalize(PVariant(copy^.Address)^);
++    copy := copy^.Next;
++  end;
++end;
 +
 +procedure FreeData(var aData: TFFIData);
 +var
@@ -1091,23 +1154,17 @@ index a1f2e70b..5ba330c0 100644
 +    copy := aData.Copies;
 +    aData.Copies := copy^.Next;
 +    FreeMem(copy);
-+  end;
+   end;
 +  while Assigned(aData.Aggregates) do begin
 +    aggregate := aData.Aggregates;
 +    aData.Aggregates := aggregate^.Next;
 +    Dispose(aggregate);
 +  end;
 +end;
-+
+ 
+-procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; out aData: TFFIData);
 +{ the type of a value that is not passed by address, or Nil if it has no size }
 +function ValueType(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
-+
-+  function TypeKindName: String;
-+  begin
-+    Result := '';
-+    WriteStr(Result, aTypeInfo^.Kind);
-+  end;
-+
 +begin
 +  Result := ScalarType(aTypeInfo);
 +  if Assigned(Result) then
@@ -1123,7 +1180,7 @@ index a1f2e70b..5ba330c0 100644
 +      if TypeSize(aTypeInfo) > 0 then
 +        Result := NewAggregate(aData, aTypeInfo);
 +    else
-+      raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName]);
++      raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName(aTypeInfo^.Kind)]);
 +  end;
 +end;
 +
@@ -1174,25 +1231,29 @@ index a1f2e70b..5ba330c0 100644
 +    if (aData.ResultType^.size < SizeOf(ffi_arg)) and (aData.ResultType <> @ffi_type_float) then
 +      aData.ResultKind := rkOrdinal;
 +    Exit;
-   end;
++  end;
 +{$if defined(CPUX86_64) and not defined(WIN64)}
 +  { a record of an Extended, in a register of the x87 }
 +  if aData.ResultType^.elements^ = @ffi_type_longdouble then
 +    aData.ResultType := @ffi_type_longdouble;
 +{$elseif defined(CPUAARCH64)}
-+  { short strings and objects are in memory whatever their size: libffi gives the address of a result of more than 16
-+    bytes in x8, as the compiler does }
-+  if (aTypeInfo^.Kind in [tkSString, tkObject]) and (aData.ResultType^.size <= 16) then
-+    aData.ResultType^.size := 17;
++  { short strings and objects are in memory whatever their size, and so are the arrays of a C function: libffi gives the
++    address of a result of more than 16 bytes in x8, as the compiler does, unless it has only floating-point numbers }
++  if (aTypeInfo^.Kind in [tkSString, tkObject]) or
++      ((aTypeInfo^.Kind = tkArray) and (aCallConv in [ccCdecl, ccCppdecl])) then begin
++    aData.ResultType^.elements[0] := @ffi_type_uint8;
++    aData.ResultType^.elements[1] := Nil;
++    if aData.ResultType^.size <= 16 then
++      aData.ResultType^.size := 17;
++  end;
 +{$endif}
 +end;
- 
--procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; out aData: TFFIData);
++
 +procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; aIsCallback: Boolean; out aData: TFFIData);
  
    function CallConvName: String; inline;
    begin
-@@ -494,28 +807,61 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -494,28 +867,61 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
  
  var
    abi: ffi_abi;
@@ -1262,7 +1323,7 @@ index a1f2e70b..5ba330c0 100644
      ccStdCall:
        abi := FFI_STDCALL;
      ccCppdecl:
-@@ -535,109 +881,82 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -535,109 +941,83 @@ begin
        raise EInvocationError.CreateFmt(SErrCallConvNotSupported, [CallConvName]);
    end;
  
@@ -1436,13 +1497,14 @@ index a1f2e70b..5ba330c0 100644
 +        @aData.Types[Ord(aData.FirstIsReturn)]) <> FFI_OK then
 +      raise EInvocationError.Create(SErrInvokeFailed);
 +  except
++    ClearCopies(aData);
 +    FreeData(aData);
 +    raise;
 +  end;
  end;
  
  procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterArray; aCallConv: TCallConv;
-@@ -647,6 +966,12 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+@@ -647,6 +1027,12 @@ var
    i: SizeInt;
    arginfos: array of TFunctionCallParameterInfo;
    argvalues: array of Pointer;
@@ -1455,7 +1517,7 @@ index a1f2e70b..5ba330c0 100644
  begin
    if Assigned(aResultType) and not Assigned(aResultValue) then
      raise EInvocationError.Create(SErrInvokeResultTypeNoValue);
-@@ -657,33 +982,47 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+@@ -657,33 +1043,47 @@ begin
      arginfos[i] := aArgs[i].Info;
      argvalues[i] := aArgs[i].ValueRef;
    end;
@@ -1526,7 +1588,7 @@ index a1f2e70b..5ba330c0 100644
  end;
  
  type
-@@ -732,74 +1071,97 @@ class procedure TFFIFunctionCallback.ClosureFunc(aCIF: pffi_cif; aRet: Pointer;
+@@ -732,74 +1132,97 @@ end;
  procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
  var
    args: array of Pointer;
@@ -1681,7 +1743,7 @@ index a1f2e70b..5ba330c0 100644
  end;
  
  function TFFIFunctionCallback.GetCodeAddress: CodePointer;
-@@ -813,7 +1175,7 @@ constructor TFFIFunctionCallback.Create(aContext: Pointer; aCallConv: TCallConv;
+@@ -813,7 +1236,7 @@ var
  begin
    fContext := aContext;
  
@@ -1690,7 +1752,7 @@ index a1f2e70b..5ba330c0 100644
  
    fData := ffi_closure_alloc(SizeOf(ffi_closure), @fCode);
    if not Assigned(fData) or not Assigned(fCode) then
-@@ -828,6 +1190,8 @@ destructor TFFIFunctionCallback.Destroy;
+@@ -828,6 +1251,8 @@ destructor TFFIFunctionCallback.Destroy;
  begin
    if Assigned(fData) then
      ffi_closure_free(fData);
@@ -1699,7 +1761,7 @@ index a1f2e70b..5ba330c0 100644
  end;
  
  constructor TFFIFunctionCallbackProc.Create(aHandler: TFunctionCallProc; aContext: Pointer; aCallConv: TCallConv; constref aArgs: array of TFunctionCallParameterInfo; aResultType: PTypeInfo; aFlags: TFunctionCallFlags);
-@@ -874,7 +1238,13 @@ function FFICreateCallbackMethod(aHandler: TFunctionCallMethod; aCallConv: TCall
+@@ -874,7 +1299,13 @@ var
    OldManagers: TFunctionCallManagerArray;
  
  const
@@ -1714,10 +1776,10 @@ index a1f2e70b..5ba330c0 100644
  procedure InitFuncCallManager;
  begin
 diff --git a/packages/libffi/src/ffi.pp b/packages/libffi/src/ffi.pp
-index 7a8ee116..a9cc0d86 100644
+index 7a8ee116..c73d971d 100644
 --- a/packages/libffi/src/ffi.pp
 +++ b/packages/libffi/src/ffi.pp
-@@ -64,7 +64,7 @@ interface
+@@ -64,7 +64,7 @@ uses
  { ToDo: we need defines for the MIPS ABI }
  
  const
@@ -1726,7 +1788,7 @@ index 7a8ee116..a9cc0d86 100644
    FFI_SIZEOF_ARG = 8;
  {$else}
    FFI_SIZEOF_ARG = 4;
-@@ -179,7 +179,11 @@ interface
+@@ -179,7 +179,11 @@ const
    FFI_DEFAULT_ABI = FFI_VFP;
  {$elseif defined(CPUMIPS)}
    { ToDo: needs define for ABI }
@@ -1739,3 +1801,22 @@ index 7a8ee116..a9cc0d86 100644
  {$elseif defined(CPUX86_64)}
    {$ifdef WIN64}
    FFI_DEFAULT_ABI = FFI_WIN64;
+@@ -389,9 +393,17 @@ type
+     vfp_nargs: cushort;
+     vfp_args: array[0..15] of cchar;
+ {$elseif defined(CPUAARCH64)}
+-  {$ifdef DARWIN}
++  {$if defined(DARWIN)}
+     aarch64_nfixedargs: cuint;
++  {$elseif defined(WINDOWS)}
++    is_variadic: cuint;
+   {$endif}
++{$elseif defined(CPUMIPS)}
++    rstruct_flag: cuint;
++    mips_nfixedargs: cuint;
++{$elseif defined(CPURISCV)}
++    riscv_nfixedargs: cuint;
++    riscv_unused: cuint;
+ {$elseif defined(CPUSPARC64)}
+     nfixedargs: cuint;
+ {$elseif defined(CPUPOWERPC)}

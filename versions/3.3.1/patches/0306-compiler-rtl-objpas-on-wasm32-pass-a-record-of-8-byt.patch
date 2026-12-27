@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 11:48:31 -0400
+Date: Sun, 27 Dec 2026 13:26:07 -0400
 Subject: [PATCH] compiler, rtl-objpas: on wasm32 pass a record of 8 bytes that
  are no number by address
 
@@ -9,14 +9,14 @@ bytes for one value, defToWasmBasic did not. A function that takes or returns on
 its code, and the module did not load. Pass and return these records by address, also in Invoke of the Rtti unit.
 ---
  compiler/wasm32/cpupara.pas               |  5 ++++-
- packages/rtl-objpas/src/wasm32/invoke.inc | 10 +++++++++-
- 2 files changed, 13 insertions(+), 2 deletions(-)
+ packages/rtl-objpas/src/wasm32/invoke.inc | 22 +++++++++++++++++-----
+ 2 files changed, 21 insertions(+), 6 deletions(-)
 
 diff --git a/compiler/wasm32/cpupara.pas b/compiler/wasm32/cpupara.pas
 index 6bab142c..f63abc11 100644
 --- a/compiler/wasm32/cpupara.pas
 +++ b/compiler/wasm32/cpupara.pas
-@@ -327,6 +327,7 @@                 if (hp.vardef.typ=recorddef) and
+@@ -327,6 +327,7 @@ implementation
      function tcpuparamanager.is_singleton_scalar_record(def: trecorddef): boolean;
        var
          i,fields: Integer;
@@ -24,7 +24,7 @@ index 6bab142c..f63abc11 100644
        begin
          if not (def.size in [1,2,4,8]) then
            exit(false);
-@@ -350,7 +351,9 @@                 if (tstoreddef(tfieldvarsym(def.symtable.symlist[i]).vardef).typ
+@@ -350,7 +351,9 @@ implementation
                    exit(false);
                end;
            end;
@@ -36,18 +36,41 @@ index 6bab142c..f63abc11 100644
  
  
 diff --git a/packages/rtl-objpas/src/wasm32/invoke.inc b/packages/rtl-objpas/src/wasm32/invoke.inc
-index 05c6ac55..e74a25dd 100644
+index 05c6ac55..c9cbf441 100644
 --- a/packages/rtl-objpas/src/wasm32/invoke.inc
 +++ b/packages/rtl-objpas/src/wasm32/invoke.inc
-@@ -51,8 +51,16 @@ function IsSingleScalar(aType: PTypeInfo): Boolean;
+@@ -33,8 +33,8 @@ type
+ procedure WasmInvokeHelper(CodeAddress: CodePointer; Args: Pointer; Result: Pointer); external name 'fpc_wasm_invoke_helper';
+ 
+ { whether the compiler passes and returns a record like its only field: is_singleton_scalar_record in
+-  compiler/wasm32/cpupara.pas }
+-function IsSingleScalar(aType: PTypeInfo): Boolean;
++  compiler/wasm32/cpupara.pas; aSize is the size of the record or array around the type }
++function IsSingleScalar(aType: PTypeInfo; aSize: SizeInt = 0): Boolean;
+ var
+   td: PTypeData;
+ begin
+@@ -45,14 +45,26 @@ begin
+     tkRecord: begin
+       Result := (td^.RecSize in [1, 2, 4, 8]) and (td^.TotalFieldCount = 1);
+       if Result then
+-        Result := IsSingleScalar(PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)))^.TypeRef);
++        Result := IsSingleScalar(PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)))^.TypeRef,
++          td^.RecSize);
+     end;
+     tkArray:
        Result := (td^.ArrayData.Size in [1, 2, 4, 8]) and (td^.ArrayData.ElCount = 1) and
-         IsSingleScalar(td^.ArrayData.ElType);
+-        IsSingleScalar(td^.ArrayData.ElType);
++        IsSingleScalar(td^.ArrayData.ElType, td^.ArrayData.Size);
      { for the compiler an array of no elements }
 -    tkDynArray:
 +    tkDynArray,
 +    { 8 bytes that are no number are passed by address }
 +    tkMethod:
        Result := False;
++    { so is the pointer to a nested routine }
++    tkProcVar:
++      Result := aSize < 8;
 +    tkSString:
 +      Result := td^.MaxLength < 7;
 +    tkSet:
