@@ -17,7 +17,7 @@ Self. On m68k Linux libffi puts the address of a record in a1.
  3 files changed, 45 insertions(+), 8 deletions(-)
 
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index b5ba40f7..7b3f351c 100644
+index f08b0c1e..42d859c4 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
 @@ -35,6 +35,9 @@ uses
