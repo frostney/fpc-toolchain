@@ -18,7 +18,7 @@ program rttiprop;
 {$endif}
 
 uses
-  SysUtils, TypInfo, Rtti;
+  SysUtils, {$ifdef Extended_Rtti}Variants,{$endif} TypInfo, Rtti;
 
 type
 {$ifdef Extended_Rtti}
@@ -43,6 +43,8 @@ type
     function GetKeyed(const Key: T; Index: LongInt): T;
     procedure SetKeyedConst(const Key: T; Index: LongInt; const Value: T);
     procedure SetKeyed(const Key: T; Index: LongInt; Value: T);
+    function GetConstRef(constref Index: LongInt): T;
+    procedure SetConstRef(constref Index: LongInt; const Value: T);
   protected
     function GetVirtual(Index: LongInt): T; virtual;
     procedure SetVirtual(Index: LongInt; const Value: T); virtual;
@@ -56,6 +58,9 @@ type
     property Keyed[Key: T; Index: LongInt]: T read GetKeyed write SetKeyed;
     property KeyedConst[Key: T; Index: LongInt]: T read GetKeyed write SetKeyedConst;
     property Virtuals[Index: LongInt]: T read GetVirtual write SetVirtual;
+    property HalfRead[Index: LongInt]: T read GetVirtual write SetIndexed;
+    property HalfWritten[Index: LongInt]: T read GetIndexed write SetVirtual;
+    property ByAddress[constref Index: LongInt]: T read GetConstRef write SetConstRef;
     class procedure Test(const Name: string; const Value, Other: T);
   end;
 
@@ -67,6 +72,32 @@ type
   end;
 {$endif}
 
+  TName = string[10];
+  TColor = (Red, Green, Blue);
+  TIntPointer = ^LongInt;
+  TOwnInt = type NativeInt;
+  TOwnMoney = type Currency;
+  { what a callback writes to; the byte behind a name shows a write that is too long }
+  TOthers = record
+    A: Int64;
+    B: Double;
+    C: string;
+    D: Single;
+    E: UnicodeString;
+    F: Currency;
+    G: Byte;
+    Nil_, Any: Pointer;
+    Name: TName;
+    Behind: array[0..299] of Byte;
+    Long: ShortString;
+    Raw: RawByteString;
+    Color: TColor;
+    Truth: LongBool;
+    Address: TIntPointer;
+    Own: TOwnInt;
+    Money: TOwnMoney;
+  end;
+
 {$push}{$m+}
   TMoney = class
   private
@@ -77,6 +108,8 @@ type
     procedure SetIndexed(Index: LongInt; const Value: Currency);
   published
     property Field: Currency read FAmount write FAmount;
+    property OnlyRead: Currency read FAmount;
+    property OnlyWritten: Currency write FAmount;
     property Method: Currency read GetAmount write SetAmount;
     property Indexed: Currency index 3 read GetIndexed write SetIndexed;
   end;
@@ -87,37 +120,51 @@ type
       var Changed: LongInt; const Texts: array of string; out Results: array of LongInt): LongInt;
     procedure Doubles(const Numbers: array of Double);
     procedure Untyped(const Any; var Written; var Left);
+    procedure Other(var A: Int64; var B: Double; var C: string; var D: Single; var E: UnicodeString; var F: Currency;
+      var G: Byte; var Nil_, Any; var Name: TName; var Long: ShortString; var Raw: RawByteString; var Color: TColor;
+      var Truth: LongBool; var Address: TIntPointer; var Own: TOwnInt; var Money: TOwnMoney);
+    procedure Names(var Names: array of TName; const Texts: array of ShortString);
+    function Wide: UnicodeString;
   end;
 {$pop}
 
   TAll = function(var Any; const Numbers: array of LongInt; var Words: array of Word; Number: LongInt;
     var Changed: LongInt; const Texts: array of string; out Results: array of LongInt): LongInt;
   TOther = procedure(var A: Int64; var B: Double; var C: string; var D: Single; var E: UnicodeString; var F: Currency;
-    var G: Byte; var H);
+    var G: Byte; var Nil_, Any; var Name: TName; var Long: ShortString; var Raw: RawByteString; var Color: TColor;
+    var Truth: LongBool; var Address: TIntPointer; var Own: TOwnInt; var Money: TOwnMoney);
   TDoubleResult = function: Double;
   TWideResult = function: UnicodeString;
+{$ifdef Extended_Rtti}
+  TVariantResult = function: Variant;
+{$endif}
   TTooSmall = procedure(var A: string);
 
   TAnswer = class
     procedure CheckAll(const Args: TValueArray; First: LongInt; out aResult: TValue);
+    procedure SetOther(const Args: TValueArray; First: LongInt);
     procedure GoAll(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+{$ifdef Callbacks}
     procedure GoOther(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+{$endif}
     procedure GoMethod(aMethod: TRttiMethod; const aArgs: TValueArray; out aResult: TValue);
   end;
 
 const
-  { times 10000; the last digits get lost in a Double }
-  Amounts: array[0..4] of Int64 = (High(Int64), -High(Int64), 9007199254740993, High(Int64) - 2, 1234567890123456789);
+  { times 10000; the last digits get lost in a Double, and those of the last two when an Extended is divided by 10000 }
+  Amounts: array[0..6] of Int64 = (High(Int64), -High(Int64), 9007199254740993, High(Int64) - 2, 1234567890123456789,
+    9223372036854775795, 9223372036854775787);
 
-  { of 5 amounts, a virtual interface, 9 types of properties, and functions made at run time }
-  ExpectedChecks = 5 * 9 + 22 {$ifdef Extended_Rtti} + 9 * 27 {$endif} {$ifdef Callbacks} + 15 + 10 {$endif}
-    {$ifdef Exceptions} + 2 {$endif};
+  { of 7 amounts and two more properties, a virtual interface, 9 types of properties, and functions made at run time }
+  ExpectedChecks = 7 * 9 + 2 + 43 {$ifdef Extended_Rtti} + 9 * 39 {$endif}
+    {$ifdef Callbacks} + 15 + 20 {$ifdef Extended_Rtti} + 1 {$endif} {$endif} {$ifdef Exceptions} + 2 {$endif};
 
 var
   Answer: TAnswer;
   Context: TRttiContext;
   What: string;
   Checks, Failures: LongInt;
+  Pointed: LongInt;
 
 procedure Check(Right: Boolean; const Which: string);
 begin
@@ -189,6 +236,18 @@ procedure TProps.SetKeyed(const Key: T; Index: LongInt; Value: T);
 begin
   FKey := Key;
   FIndex := Index;
+  FValue := Value;
+end;
+
+function TProps.GetConstRef(constref Index: LongInt): T;
+begin
+  FIndex := -Index - 1000;
+  Result := FValue;
+end;
+
+procedure TProps.SetConstRef(constref Index: LongInt; const Value: T);
+begin
+  FIndex := Index + 1000;
   FValue := Value;
 end;
 
@@ -287,17 +346,28 @@ begin
     on E: TObject do
       Crashed(E);
   end;
+  for Which in specialize TArray<string>.Create('Virtuals', 'HalfRead', 'HalfWritten', 'ByAddress') do
   try
-    What := 'virtual methods of a property of a ' + Name;
-    with Context.GetType(TypeInfo(specialize TProps<T>)).GetIndexedProperty('Virtuals') do
+    What := 'property ' + Which + ' of a ' + Name;
+    { the base class: the methods are those of the instance's class }
+    with Context.GetType(TypeInfo(specialize TProps<T>)).GetIndexedProperty(Which) do
     begin
+      FillChar(Props.FValue, SizeOf(T), 0);
       SetValue(Props, [5], First);
       Check(Same(Props.FValue, Value), 'value written');
-      Check(Props.FIndex = 105, 'write method');
+      case Which of
+        'HalfRead': Check(Props.FIndex = 5, 'write method');
+        'ByAddress': Check(Props.FIndex = 1005, 'write method');
+        else Check(Props.FIndex = 105, 'write method');
+      end;
       Read := Other;
       GetValue(Props, [6]).ExtractRawData(@Read);
       Check(Same(Read, Value), 'value read');
-      Check(Props.FIndex = -106, 'read method');
+      case Which of
+        'HalfWritten': Check(Props.FIndex = -6, 'read method');
+        'ByAddress': Check(Props.FIndex = -1006, 'read method');
+        else Check(Props.FIndex = -106, 'read method');
+      end;
     end;
   except
     on E: TObject do
@@ -394,6 +464,21 @@ begin
     on E: TObject do
       Crashed(E);
   end;
+  What := 'a Currency property that can be read or written only';
+  try
+    Context.GetType(TMoney).GetProperty('OnlyRead').SetValue(Money, Amount(0));
+    Check(False, 'write access: no exception');
+  except
+    on E: TObject do
+      Check(E is EPropertyError, 'exception of the write access');
+  end;
+  try
+    Context.GetType(TMoney).GetProperty('OnlyWritten').GetValue(Money);
+    Check(False, 'read access: no exception');
+  except
+    on E: TObject do
+      Check(E is EPropertyError, 'exception of the read access');
+  end;
   Money.Free;
 end;
 
@@ -401,6 +486,86 @@ end;
 function AddressIn(const Value: TValue): Pointer;
 begin
   Result := PPointer(Value.GetReferenceToRawData)^;
+end;
+
+{ stores values of other types than the parameters have }
+procedure TAnswer.SetOther(const Args: TValueArray; First: LongInt);
+var
+  Empty: TObject;
+  Long: ShortString;
+  Name: TName;
+  Text: UTF8String;
+  Address: Pointer;
+  Amount: Currency;
+begin
+  Empty := nil;
+  Long := StringOfChar('x', 50);
+  Name := 'name';
+  { a literal would be converted to UTF-8 }
+  SetLength(Text, 2);
+  Text[1] := #$C3;
+  Text[2] := #$A9;
+  Address := @Pointed;
+  Amount := PCurrency(@Amounts[0])^;
+  Args[First] := LongInt(-7);
+  Args[First + 1] := Single(1.5);
+  Args[First + 2] := TValue.specialize From<UnicodeString>('wide');
+  Args[First + 3] := Double(2.5);
+  Args[First + 4] := string('narrow');
+  Args[First + 5] := Double(3.25);
+  Args[First + 6] := LongInt(200);
+  { of an untyped parameter: a nil and a value }
+  Args[First + 7] := TValue.specialize From<TObject>(Empty);
+  PPointer(Args[First + 8].GetReferenceToRawData)^ := @Checks;
+  Args[First + 9] := TValue.specialize From<ShortString>(Long);
+  Args[First + 10] := TValue.specialize From<TName>(Name);
+  Args[First + 11] := TValue.specialize From<UTF8String>(Text);
+  Args[First + 12] := LongInt(2);
+  Args[First + 13] := True;
+  TValue.Make(@Address, TypeInfo(Pointer), Args[First + 14]);
+  Args[First + 15] := TValue.specialize From<Int64>(-9);
+  Args[First + 16] := Amount;
+end;
+
+procedure TestOther(Call: TOther; const Virtual: IVirtual);
+var
+  V: TOthers;
+  I: LongInt;
+begin
+  V := Default(TOthers);
+  V.C := 'text ' + IntToStr(1);
+  V.E := UnicodeString(V.C);
+  V.Raw := V.C;
+  V.Nil_ := @V;
+  V.Any := @V;
+  FillChar(V.Behind, SizeOf(V.Behind), 9);
+  if Assigned(Call) then
+    Call(V.A, V.B, V.C, V.D, V.E, V.F, V.G, V.Nil_, V.Any, V.Name, V.Long, V.Raw, V.Color, V.Truth, V.Address, V.Own,
+      V.Money)
+  else
+    Virtual.Other(V.A, V.B, V.C, V.D, V.E, V.F, V.G, V.Nil_, V.Any, V.Name, V.Long, V.Raw, V.Color, V.Truth, V.Address,
+      V.Own, V.Money);
+  Check(V.A = -7, 'Int64');
+  Check(V.B = 1.5, 'Double');
+  Check(V.C = 'wide', 'string');
+  Check(V.D = 2.5, 'Single');
+  Check(V.E = 'narrow', 'UnicodeString');
+  Check(V.F = 3.25, 'Currency');
+  Check(V.G = 200, 'Byte');
+  Check(V.Nil_ = nil, 'nil in an untyped parameter');
+  Check(V.Any = @Checks, 'value in an untyped parameter');
+  Check(V.Name = 'xxxxxxxxxx', 'string[10]');
+  for I := 0 to High(V.Behind) do
+    if V.Behind[I] <> 9 then
+      V.Behind[0] := 0;
+  Check(V.Behind[0] = 9, 'bytes behind the string[10]');
+  Check(V.Long = 'name', 'ShortString');
+  Check((Length(V.Raw) = 2) and (V.Raw[1] = #$C3) and (V.Raw[2] = #$A9), 'RawByteString');
+  Check(V.Color = Blue, 'enumeration');
+  Check(V.Truth, 'LongBool');
+  Check(V.Address = @Pointed, 'typed pointer');
+  Check(V.Own = -9, 'distinct integer type');
+  Check(V.Money = PCurrency(@Amounts[0])^, 'distinct Currency type');
 end;
 
 procedure TAnswer.CheckAll(const Args: TValueArray; First: LongInt; out aResult: TValue);
@@ -442,6 +607,18 @@ begin
         Count := aArgs[1].GetArrayLength;
         Check((Count = 0) or ((Count = 2) and (aArgs[1].GetArrayElement(1).AsExtended = 1.5)), 'array of Double');
       end;
+    'Other':
+      SetOther(aArgs, 1);
+    'Names':
+      begin
+        Check((aArgs[1].GetArrayLength = 2) and (aArgs[1].GetArrayElement(1).AsString = 'second'),
+          'array of string[10]');
+        Check((aArgs[2].GetArrayLength = 2) and (aArgs[2].GetArrayElement(1).AsString = 'text 2'),
+          'array of ShortString');
+        aArgs[1].SetArrayElement(1, aArgs[2].GetArrayElement(0));
+      end;
+    'Wide':
+      aResult := string('text');
     else
       begin
         Check(PLongInt(AddressIn(aArgs[1]))^ = 5, 'const untyped parameter');
@@ -480,6 +657,8 @@ var
   Virtual: IVirtual;
   Any, Written: LongInt;
   Left: Int64;
+  Names: array[0..1] of TName;
+  Texts: array[0..1] of ShortString;
 begin
   try
     What := 'a virtual interface';
@@ -494,40 +673,39 @@ begin
     Check(Any = 5, 'const untyped parameter afterwards');
     Check(Written = 6, 'untyped parameter written to');
     Check(Left = -7, 'untyped parameter left alone');
+    Names[0] := 'first';
+    Names[1] := 'second';
+    Texts[0] := 'text 1';
+    Texts[1] := 'text 2';
+    Virtual.Names(Names, Texts);
+    Check((Names[0] = 'first') and (Names[1] = 'text 1'), 'array of string[10] afterwards');
+    What := 'values of other types, a virtual interface';
+    TestOther(nil, Virtual);
+    Check(Virtual.Wide = 'text', 'result of type UnicodeString');
     Virtual := nil;
-    Check(True, 'end');
   except
     on E: TObject do
       Crashed(E);
   end;
 end;
 
-{ stores values of other types than the parameters and the result have }
+{$ifdef Callbacks}
 procedure TAnswer.GoOther(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
 begin
   case Length(aArgs) of
     0:
-      if aInvokable.ReturnType.TypeKind = tkFloat then
-        aResult := LongInt(3)
-      else
-        aResult := string('text');
+      case aInvokable.ReturnType.TypeKind of
+        tkFloat: aResult := LongInt(3);
+        tkUString: aResult := string('text');
+        else aResult := True;
+      end;
     1:
       aArgs[0] := Boolean(True);
     else
-      begin
-        aArgs[0] := LongInt(-7);
-        aArgs[1] := Single(1.5);
-        aArgs[2] := TValue.specialize From<UnicodeString>('wide');
-        aArgs[3] := Double(2.5);
-        aArgs[4] := string('narrow');
-        aArgs[5] := Double(3.25);
-        aArgs[6] := LongInt(200);
-        PPointer(aArgs[7].GetReferenceToRawData)^ := @Checks;
-      end;
+      SetOther(aArgs, 0);
   end;
 end;
 
-{$ifdef Callbacks}
 function InvokableType(Info: PTypeInfo): TRttiInvokableType;
 begin
   Result := Context.GetType(Info) as TRttiInvokableType;
@@ -536,41 +714,26 @@ end;
 procedure TestOtherTypes;
 var
   Made: TMethodImplementation;
-  A: Int64 = -1;
-  B: Double = 9;
-  C: string;
 {$ifdef Exceptions}
-  Before: string;
+  C, Before: string;
 {$endif}
-  D: Single = 9;
-  E: UnicodeString;
-  F: Currency = 9;
-  G: Byte = 9;
-  H: array[0..1] of Pointer;
 begin
   try
-    What := 'values of other types';
-    C := 'text ' + IntToStr(1);
-    E := UnicodeString(C);
-    H[0] := nil;
-    H[1] := @A;
+    What := 'values of other types, a function made at run time';
     Made := InvokableType(TypeInfo(TOther)).CreateImplementation(@Answer.GoOther);
-    TOther(Made.CodeAddress)(A, B, C, D, E, F, G, H);
+    TestOther(TOther(Made.CodeAddress), nil);
     Made.Free;
-    Check(A = -7, 'Int64');
-    Check(B = 1.5, 'Double');
-    Check(C = 'wide', 'string');
-    Check(D = 2.5, 'Single');
-    Check(E = 'narrow', 'UnicodeString');
-    Check(F = 3.25, 'Currency');
-    Check(G = 200, 'Byte');
-    Check((H[0] = @Checks) and (H[1] = @A), 'untyped parameter');
     Made := InvokableType(TypeInfo(TDoubleResult)).CreateImplementation(@Answer.GoOther);
     Check(TDoubleResult(Made.CodeAddress)() = 3, 'result of type Double');
     Made.Free;
     Made := InvokableType(TypeInfo(TWideResult)).CreateImplementation(@Answer.GoOther);
     Check(TWideResult(Made.CodeAddress)() = 'text', 'result of type UnicodeString');
     Made.Free;
+{$ifdef Extended_Rtti}
+    Made := InvokableType(TypeInfo(TVariantResult)).CreateImplementation(@Answer.GoOther);
+    Check(TVariantResult(Made.CodeAddress)() = True, 'result of type Variant');
+    Made.Free;
+{$endif}
 {$ifdef Exceptions}
     What := 'a value that does not fit';
     C := 'text ' + IntToStr(1);

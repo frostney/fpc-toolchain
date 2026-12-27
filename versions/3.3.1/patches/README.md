@@ -1025,7 +1025,7 @@ A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 45 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 46 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
 
@@ -1050,10 +1050,11 @@ cannot make at run time.
 - An untyped parameter reaches a callback as the address of the variable. The callback writes through it, or stores
   what the variable gets in the `TValue` itself. When it did neither, the address was written into the variable.
 - A result or `var` parameter that a callback gives as a value of another type is converted. `aResult := 77` makes a
-  `TValue` of one byte, and a `LongInt` result kept three bytes of garbage. A value that cannot be converted and has
-  another size raises `EInvalidCast`.
+  `TValue` of one byte, and a `LongInt` result kept three bytes of garbage. Short strings are cut to the length of the
+  variable. A value that cannot be converted is copied when it has the same size, and raises `EInvalidCast` otherwise.
 
-The smoke row `<target>:rttiprop` (`SMOKE_RTTIPROP`) does all this on 64-bit Windows, i386 and wasm32.
+The smoke row `<target>:rttiprop` (`SMOKE_RTTIPROP`) does all this on 64-bit Windows, i386 and wasm32. On wasm32 the
+callbacks are those of `TVirtualInterface`.
 
 ## Records of one value on wasm32
 
@@ -1061,7 +1062,8 @@ wasm32 passes and returns a record with one scalar field as that value. 0300 (is
 agree which records those are. `defToWasmBasic`, which gives a function its type, looks through arrays of one element,
 and `contains_float_field`, which chooses between `f64` and `i64`, did not. A function with a record of an
 `array[0..0] of Double` made a module that does not load. A one-element array of a record with two fields counted as
-one value too, which is not what clang does; it is passed by address now. The smoke row `wasm32-wasip1:onefield`
+one value too, which is not what clang does; it is passed by address now. A function that never sets its result gives a
+zero back, and for a record of one float that zero had the wrong type. The smoke row `wasm32-wasip1:onefield`
 (`SMOKE_ONEFIELD`) passes and returns 22 types.
 
 ## Updating the series

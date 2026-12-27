@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 09:56:21 -0400
+Date: Sun, 27 Dec 2026 10:14:34 -0400
 Subject: [PATCH 300/302] compiler: on wasm32 a record of a one-element array
  of floats keeps one type
 
@@ -10,10 +10,13 @@ the function's type has an f64 or f32, and the module did not load.
 
 A one-element array of a record or of another array counts as a single value now only if its element does, as in clang.
 A record with an array of one record of two fields was passed as one i64.
+
+A function that never sets its result returns a zero. For a record of one float it had the wrong type.
 ---
  compiler/symdef.pas         | 15 +++++++++++----
  compiler/wasm32/cpupara.pas |  5 +++++
- 2 files changed, 16 insertions(+), 4 deletions(-)
+ compiler/wasm32/hlcgcpu.pas |  7 ++++---
+ 3 files changed, 20 insertions(+), 7 deletions(-)
 
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
 index 56699123..5c168ffb 100644
@@ -67,3 +70,25 @@ index cb32b451..6bab142c 100644
        end;
  
  
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index 227a6ae2..412626ad 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -1164,13 +1164,14 @@       else if (def.typ=recorddef) and (def.size in [4,8]) and (trecorddef(def).c
+         R_ADDRESSREGISTER:
+           a_load_const_cgpara(list,resdef,0,resloc);
+         R_FPUREGISTER:
+-          case tfloatdef(resdef).floattype of
+-            s32real:
++          { a float, or a record that is returned as its only field }
++          case resdef.size of
++            4:
+               begin
+                 list.concat(taicpu.op_single(a_f32_const, 0));
+                 incstack(list,1);
+               end;
+-            s64real:
++            8:
+               begin
+                 list.concat(taicpu.op_double(a_f64_const, 0));
+                 incstack(list,1);

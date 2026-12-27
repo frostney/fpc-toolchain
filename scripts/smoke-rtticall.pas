@@ -43,6 +43,7 @@ type
   TRecSingle = record A: Single; end;
   TRecDouble = record A: Double; end;
   TRecNested = record A: array[0..0] of TRecDouble; end;
+  TRecArrTwo = record A: array[0..0] of TRec8; end; { two values, so that wasm32 passes it by address }
   TRecTwo = record A, B: Single; end;
   TRecNone = record end;
   TEvent = procedure(Sender: TObject) of object;
@@ -497,6 +498,8 @@ begin
   specialize TSweep<TRec4>.Test('record of 4 bytes', TRec4((@Bytes[0])^), TRec4((@Bytes[64])^));
   specialize TSweep<TRec8>.Test('record of 8 bytes', TRec8((@Bytes[0])^), TRec8((@Bytes[64])^));
   specialize TSweep<TRec12>.Test('record of 12 bytes', TRec12((@Bytes[0])^), TRec12((@Bytes[64])^));
+  specialize TSweep<TRecArrTwo>.Test('record of an array of a record of 8 bytes', TRecArrTwo((@Bytes[0])^),
+    TRecArrTwo((@Bytes[64])^));
   specialize TSweep<TArr1>.Test('array of 1 byte', TArr1((@Bytes[0])^), TArr1((@Bytes[64])^));
   specialize TSweep<TArr2>.Test('array of 2 bytes', TArr2((@Bytes[0])^), TArr2((@Bytes[64])^));
   specialize TSweep<TArr3>.Test('array of 3 bytes', TArr3((@Bytes[0])^), TArr3((@Bytes[64])^));

@@ -34,6 +34,7 @@ type
   type
     TCall = function(X: LongInt; V: T; const W: T; Y: LongInt): T;
     class function Call(X: LongInt; V: T; const W: T; Y: LongInt): T; static;
+    class function Unset: T; static;
     class procedure Test(const Name: string); static;
   end;
 
@@ -47,6 +48,12 @@ begin
     Result := V
   else
     Result := W;
+end;
+
+{ never sets its result, for which the compiler gives a zero of the right type }
+class function TTest.Unset: T;
+begin
+  Product := 7;
 end;
 
 class procedure TTest.Test(const Name: string);
@@ -76,6 +83,12 @@ begin
   begin
     Inc(Failures);
     WriteLn(Name, ': wrong through a function pointer');
+  end;
+  Unset;
+  if Product <> 7 then
+  begin
+    Inc(Failures);
+    WriteLn(Name, ': a function without a result did not run');
   end;
 end;
 
