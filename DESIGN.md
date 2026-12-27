@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`) and of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302) and of specialized routines in except blocks (3.3.1's 0303) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302) and of specialized routines in except blocks (3.3.1's 0303) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -334,8 +334,9 @@ Notes:
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
-  `rttiprop` (patch 0017) and `exceptexpr` (patch 0018). A program that needs the C library, such as `atomic`, says so in its first line,
-  `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the host's own only.
+  `rttiprop` (patch 0017) and `exceptexpr` (patch 0018). A program that needs the C library, such as `atomic`, says so
+  in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the
+  host's own only.
   Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,

@@ -1078,9 +1078,10 @@ compiled again: a unit from before passes them in the other way. The smoke row `
 0303 (issue #164): the parser gives the `except` part of a `try` statement a block type of its own, `bt_except`. A
 routine specialized through its type, as in `TValue.specialize From<Byte>(1)`, and an anonymous function were allowed
 in `bt_body` only, so there they gave "Illegal expression". An anonymous function in an `on E: Exception do` part can
-use every variable of the routine except `E` itself, which is in a temporary of the routine: the compiler reports that
-it cannot be captured. The smoke row `<target>:exceptexpr` (`SMOKE_EXCEPTEXPR`) uses these expressions with and without
-`on`.
+use what it can use elsewhere in the routine, but not `E` itself, which is in a temporary of the routine: the compiler
+reports that it cannot be captured, also in a routine inside the anonymous function (`tests/test/texceptanon1.pp`). The
+smoke row `<target>:exceptexpr` (`SMOKE_EXCEPTEXPR`) uses these expressions with and without `on`, and a specialized
+routine in Delphi mode.
 
 ## Updating the series
 
