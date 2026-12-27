@@ -1,6 +1,6 @@
 unit RetAddr3;
 
 {$mode objfpc}{$h+}
-{$optimization LEVEL3}
+{$define O1}{$define O2}{$define O3}
 
 {$i checks.inc}

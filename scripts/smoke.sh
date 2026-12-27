@@ -657,7 +657,7 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# a shared library in a host that is not a Pascal program (patches 0204-0222, issues #117-#119 and #129):
+# a shared library in a host that is not a Pascal program (patches 0204-0222 and 0297, issues #117-#119, #129 and #155):
 # smoke-library/host.c, built with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, also
 # from threads of its own, and checks what its first lines list. The library is built with -O1, with -O2, with -O2 and
 # stack checking, with -O4 and line information and, on Linux, with -O4 and the GNU assembler. Runs on the hosts listed in SMOKE_LIBRARY, and fails

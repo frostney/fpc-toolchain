@@ -979,8 +979,8 @@ function return that address, and a caller built with Microsoft's compiler reads
 - `safecall` returns its error code in that register, so it stays as it is, and so do Pascal's own conventions
   (`register` and `pascal` on x86, `stdcall` on mips and sparc), which do not promise the address.
 - An assembler block in a routine needs nothing. A pure assembler routine gets the load where the address is on the
-  stack: on i386 when it has a stack frame and uses its result by name, and on sparc. On x86_64 and mips its
-  parameters stay in registers that it may have changed, so it has to return the address itself.
+  stack, on i386 and sparc, when it has a stack frame and uses its result by name. On x86_64 and mips its parameters
+  stay in registers that it may have changed, so it has to return the address itself.
 - aarch64 needs nothing: the address comes in `x8`, and the ABI does not ask for it back. The ABIs of arm, powerpc,
   riscv, loongarch64 and wasm32 do not ask for it either.
 - m68k, sparc64 and i8086 are as they were, and what their ABIs ask for has not been checked.

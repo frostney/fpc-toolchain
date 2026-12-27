@@ -1,4 +1,49 @@
 { checks.inc: the body of each unit in this directory, which differ in their optimization level only }
+{ The switches that -O1 to -O4 set on each processor. LEVEL1 to LEVEL4 as a directive sets only that name and none of
+  the level's optimizations, and a directive takes one name. }
+{$if FPC_FULLVERSION >= 30301}{$define TRUNK}{$endif}
+{$ifdef O1}
+  {$optimization LEVEL1}
+  {$optimization PEEPHOLE}
+{$endif}
+{$ifdef O2}
+  {$optimization REGVAR}
+  {$optimization CSE}
+  {$ifndef cpusparc}{$optimization STACKFRAME}{$endif}
+  {$ifndef cpumips}
+    {$optimization LEVEL2}
+    {$optimization REMOVEEMPTYPROCS}
+    {$optimization TAILREC}
+    {$ifdef TRUNK}
+      {$optimization UNUSEDPARA}
+      {$optimization CONSTS}
+    {$endif}
+  {$endif}
+{$endif}
+{$ifdef O3}
+  {$if not defined(cpumips) or not defined(TRUNK)}{$optimization LOOPUNROLL}{$endif}
+  {$ifndef cpumips}
+    {$optimization LEVEL3}
+    {$optimization CONSTPROP}
+    {$optimization DFA}
+    {$ifdef TRUNK}
+      {$optimization STRENGTH}
+      {$optimization USELOADMODIFYSTORE}
+      {$optimization FORLOOP}
+    {$endif}
+  {$endif}
+{$endif}
+{$ifdef O4}
+  {$optimization LEVEL4}
+  {$optimization ORDERFIELDS}
+  {$optimization DEADVALUES}
+  {$optimization FASTMATH}
+  {$ifdef cpui386}{$optimization USEEBP}{$endif}
+  {$ifdef cpux86_64}
+    {$optimization USERBP}
+    {$ifdef TRUNK}{$optimization SLP}{$endif}
+  {$endif}
+{$endif}
 {$macro on}
 {$if defined(cpui386) or defined(cpux86_64)}{$define X86}{$asmmode att}{$endif}
 {$optimization noautoinline}
