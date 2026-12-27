@@ -27,7 +27,7 @@ We carry our patches here only and keep them out of upstream submissions. A fix 
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
 3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
-after 3.3.1+22, and in 3.2.4 after 3.2.4-rc2, with the patches 0310 and 0022
+after 3.3.1+22, and in 3.2.4 after 3.2.4-rc2+4, with the patches 0310 and 0022
 ([records with variants](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit)).
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
 `scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered

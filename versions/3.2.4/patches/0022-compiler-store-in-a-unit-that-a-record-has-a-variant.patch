@@ -4,10 +4,8 @@ Date: Sun, 27 Dec 2026 14:54:15 -0400
 Subject: [PATCH] compiler: store in a unit that a record has a variant part
 
 The compiler did not store it, so for code that uses the record of another unit the fields lay one after the other.
-From -O3 the record promotion of optloop.pas then kept the fields of a local record in registers of their own in a loop,
-and a field that was read there did not have what was written to the field beside it. On some processors the record was
-passed in another register than the routine in the unit expected, as has_single_field does not count a record with
-variants. Store it with each record, a copied one included, and where the variant part starts; this changes the format
+On some processors the record was passed in another register than the routine in the unit expected, as has_single_field
+does not count a record with variants. Store it with each record, a copied one included, and where the variant part starts; this changes the format
 of the units.
 ---
  compiler/ppu.pas                   |  5 +++--
