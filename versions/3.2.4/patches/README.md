@@ -3,7 +3,8 @@
 Applied in name order on `release_3_2_4-branch` at `82947b0d` (rc2 plus 8 commits). 0001 and 0002 come unchanged
 from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146, 0144, 0165, 0201, 0223 and
 0227. So are 0009, which is the part of 0222 for macOS programs, and 0010 and 0011, the ports of 0228 and 0229.
-0012 is the same part of an upstream commit as 3.3.1's 0296, and 0013 and 0014 are the ports of 0297 and 0298.
+0012 is the same part of an upstream commit as 3.3.1's 0296, and 0013 is the port of
+0297. 0014 is an upstream fix that 3.3.1's base has, and 0015 is the port of 0298.
 
 | patch | upstream | why |
 |---|---|---|
