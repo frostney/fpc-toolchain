@@ -1,12 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 14:18:56 -0400
+Date: Sun, 27 Dec 2026 14:54:15 -0400
 Subject: [PATCH] compiler: store in a unit that a record has a variant part
 
-How some processors pass a record depends on whether it has variants: such a record does not count as its single field
-(has_single_field). The unit that declares the record knew that, but the compiler did not store it, so a unit or
-program that used the record passed it in another register than the routine expected, without a message. Store it with
-the record; this changes the format of the units.
+The compiler did not store it, so for code that uses the record of another unit the fields lay one after the other.
+From -O3 the record promotion of optloop.pas then kept the fields of a local record in registers of their own in a loop,
+and a field that was read there did not have what was written to the field beside it. On some processors the record was
+passed in another register than the routine in the unit expected, as has_single_field does not count a record with
+variants. Store it with each record, a copied one included; this changes the format of the units.
 ---
  compiler/ppu.pas                   | 2 +-
  compiler/symdef.pas                | 5 ++++-
@@ -27,17 +28,17 @@ index e004a86f..23f44feb 100644
  { unit flags }
    uf_big_endian          = $000004;
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
-index 493b724e..74cdcf23 100644
+index 493b724e..b488e060 100644
 --- a/compiler/symdef.pas
 +++ b/compiler/symdef.pas
-@@ -5532,6 +5532,7 @@ implementation
-              trecordsymtable(symtable).datasize:=ppufile.getasizeint;
-              trecordsymtable(symtable).paddingsize:=ppufile.getword;
-              ppufile.getset(tppuset1(trecordsymtable(symtable).managementoperators));
-+             isunion:=boolean(ppufile.getbyte);
-              { position of ppuload_platform call must correspond
-                to position of writeentry in ppuwrite method }
-              ppuload_platform(ppufile);
+@@ -5515,6 +5515,7 @@ implementation
+ 
+       begin
+          inherited ppuload(recorddef,ppufile);
++         isunion:=boolean(ppufile.getbyte);
+          if df_copied_def in defoptions then
+            begin
+              ppufile.getderef(cloneddefderef);
 @@ -5544,7 +5545,6 @@ implementation
               { requires usefieldalignment to be set }
               symtable.defowner:=self;
@@ -46,32 +47,25 @@ index 493b724e..74cdcf23 100644
        end;
  
  
-@@ -5628,6 +5628,7 @@ implementation
+@@ -5678,6 +5678,9 @@ implementation
+ 
+       begin
+          inherited ppuwrite(ppufile);
++         { has_single_field and the loop optimizer have to know that fields share
++           their memory }
++         ppufile.putbyte(byte(isunion));
           if df_copied_def in defoptions then
-            begin
-              cloneddef:=trecorddef(cloneddefderef.resolve);
-+             isunion:=cloneddef.isunion;
-              replace_copied_symtable(symtable,cloneddef.symtable,self);
-            end
+            ppufile.putderef(cloneddefderef)
           else
-@@ -5691,6 +5692,8 @@ implementation
-              ppufile.putasizeint(trecordsymtable(symtable).datasize);
-              ppufile.putword(trecordsymtable(symtable).paddingsize);
-              ppufile.putset(tppuset1(trecordsymtable(symtable).managementoperators));
-+             { how the record is passed depends on it }
-+             ppufile.putbyte(byte(isunion));
-              { the variantrecdesc is needed only for iso-like new statements new(prec,1,2,3 ...);
-                but because iso mode supports no units, there is no need to store the variantrecdesc
-                in the ppu
 diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
-index 2d3af222..bae687d6 100644
+index 2d3af222..1fd37382 100644
 --- a/compiler/utils/ppuutils/ppudump.pp
 +++ b/compiler/utils/ppuutils/ppudump.pp
-@@ -4667,6 +4667,7 @@ begin
-                  writeln([space,'         DataSize : ',objdef.Size]);
-                  writeln([space,'      PaddingSize : ',getword]);
-                  readmanagementoperatoroptions(space,'Management operators');
-+                 writeln([space,'          IsUnion : ',getbyte<>0]);
-                end;
-              {read the record definitions and symbols}
-              if not(df_copied_def in current_defoptions) then
+@@ -4649,6 +4649,7 @@ begin
+              readobjectdefoptions(objdef);
+              writeln([space,'    Extended RTTI : ']);
+              readextendedrtti;
++             writeln([space,'          IsUnion : ',getbyte<>0]);
+              if (df_copied_def in defoptions) then
+                begin
+                  Include(TPpuRecordDef(def).Options, ooCopied);
