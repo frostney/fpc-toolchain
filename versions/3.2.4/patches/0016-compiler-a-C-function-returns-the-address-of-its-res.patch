@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 06:20:36 -0400
+Date: Sun, 27 Dec 2026 09:00:49 -0400
 Subject: [PATCH] compiler: a C function returns the address of its result on
  m68k Linux
 
@@ -9,11 +9,33 @@ the address in a0, and LLVM does in d0. The parameter manager names a0 for these
 copies the address to d0 too, as for every pointer.
 
 A pure assembler routine whose address comes in a1 still has to return it itself.
+
+The code that restores the registers of a routine with more than 32 KB of variables on a 68000 or ColdFire used a0 for
+the address and lost a result there, of a function that returns a pointer too. It uses a1.
 ---
+ compiler/m68k/cgcpu.pas   |  7 ++++---
  compiler/m68k/cpupara.pas | 17 +++++++++++++++++
  compiler/m68k/hlcgcpu.pas | 14 +++++++++++++-
- 2 files changed, 30 insertions(+), 1 deletion(-)
+ 3 files changed, 34 insertions(+), 4 deletions(-)
 
+diff --git a/compiler/m68k/cgcpu.pas b/compiler/m68k/cgcpu.pas
+index c9bda79c..a5197c01 100644
+--- a/compiler/m68k/cgcpu.pas
++++ b/compiler/m68k/cgcpu.pas
+@@ -2161,9 +2161,10 @@      tcg64f68k = class(tcg64f32)
+         href:=current_procinfo.save_regs_ref;
+         if (href.offset<low(smallint)) and (current_settings.cputype in cpu_coldfire+[cpu_mc68000]) then
+           begin
+-            list.concat(taicpu.op_reg_reg(A_MOVE,S_L,href.base,NR_A0));
+-            list.concat(taicpu.op_const_reg(A_ADDA,S_L,href.offset,NR_A0));
+-            reference_reset_base(href,NR_A0,0,ctempposinvalid,sizeof(pint),[]);
++            { not a0: it can hold the result }
++            list.concat(taicpu.op_reg_reg(A_MOVE,S_L,href.base,NR_A1));
++            list.concat(taicpu.op_const_reg(A_ADDA,S_L,href.offset,NR_A1));
++            reference_reset_base(href,NR_A1,0,ctempposinvalid,sizeof(pint),[]);
+           end;
+ 
+         if size > 0 then
 diff --git a/compiler/m68k/cpupara.pas b/compiler/m68k/cpupara.pas
 index 71695ef1..6b0aadaf 100644
 --- a/compiler/m68k/cpupara.pas
