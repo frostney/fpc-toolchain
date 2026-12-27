@@ -158,7 +158,25 @@ end;
 type
   TMixed = record A: Double; B: Int64; end;
   TFiveNumbers = record A: array[0..4] of Int64; end;
+  TDoubleFirst = record A: Double; B: LongInt; C: Single; end;
+  TThreeNumbers = record A, B, C: LongInt; end;
+  TElevenBytes = packed record A: Int64; B: Word; C: Byte; end;
+  TWithVariant = record
+    A: Double;
+    case Boolean of
+      False: (B: Int64);
+      True: (C: Double);
+  end;
+{$if FPC_FULLVERSION >= 30300}
+  TWideAligned = record A, B: Int64; end align 16;
+  TAlignedCall = function(A: LongInt; B: TWideAligned; C: Int64): LongInt; cdecl;
+{$endif}
   TDoubleCall = function(A, B, C, D, E, F, G, H: Int64; I: Double; J: Int64; K: Double): LongInt; cdecl;
+  TFirstCall = function(A: LongInt; B: TDoubleFirst): LongInt; cdecl;
+  TVariantCall = function(A: LongInt; B: TWithVariant; C: LongInt): LongInt; cdecl;
+  TSplitCall = function(A, B, C, D, E: Int64; F: TThreeNumbers; G: Int64): LongInt; cdecl;
+  TElevenCall = function(A, B, C, D, E: Int64; F: TElevenBytes; G: Int64): LongInt; cdecl;
+  TDoubleResult = function(A: LongInt): Double; cdecl;
   TMixedCall = function(A: LongInt; B: TMixed; C: LongInt): LongInt; cdecl;
   TBytesCall = function(A: LongInt; B: TThreeBytes): LongInt; cdecl;
   TAddressCall = function(var R: TFiveNumbers; A: Int64): Pointer; cdecl;
@@ -174,6 +192,60 @@ function GetMixed(A: LongInt; B1: Double; B2: Int64; C: LongInt): LongInt; cdecl
 begin
   Result := Ord(A = 1) + 2 * Ord((B1 = 2) and (B2 = 3)) + 4 * Ord(C = 4);
 end;
+
+{ the LongInt is the upper half of an integer register, and the Single beside it has the register of its place }
+function GetFirst(A: LongInt; B: Double; C: Int64): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C shr 32 = 3);
+end;
+
+function GetFirstSingle(A: LongInt; B: Double; C: Single): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C = 4);
+end;
+
+function GiveFirst(A: LongInt): TDoubleFirst; cdecl;
+begin
+  Result.A := A;
+  Result.B := A + 1;
+  Result.C := A + 2;
+end;
+
+function PassFirst(A: LongInt; B: TDoubleFirst): TDoubleFirst; cdecl;
+begin
+  Result := B;
+  Result.B := Result.B + A;
+end;
+
+{ a Double in a variant part is in an integer register, one before it is not }
+function GetVariant(A: LongInt; B: Double; C: Int64; D: LongInt): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C = $4008000000000000) + 8 * Ord(D = 4);
+end;
+
+{ the end of the record is on the stack }
+function GetSplit(A, B, C, D, E, F1, F2, G: Int64): LongInt; cdecl;
+begin
+  Result := Ord(E = 5) + 2 * Ord(F1 = 6 * Int64(4294967296) + 7) + 4 * Ord(F2 shr 32 = 8) + 8 * Ord(G = 9);
+end;
+
+function GetEleven(A, B, C, D, E, F1, F2, G: Int64): LongInt; cdecl;
+begin
+  Result := Ord(E = 5) + 2 * Ord(F1 = 6) + 4 * Ord(F2 shr 40 = $010203) + 8 * Ord(G = 9);
+end;
+
+function Same(A: Int64): Int64; cdecl;
+begin
+  Result := A;
+end;
+
+{$if FPC_FULLVERSION >= 30300}
+{ a record aligned to 16 bytes starts at a place with an even number }
+function GetAligned(A: LongInt; Hole, B1, B2, C: Int64): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord((B1 = 2) and (B2 = 3)) + 4 * Ord(C = 4);
+end;
+{$endif}
 
 { a small record is at the start of its register }
 function GetBytes(A: LongInt; B: Int64): LongInt; cdecl;
@@ -212,15 +284,38 @@ procedure CheckProcessor;
 const
   Bytes: TThreeBytes = (A: 1; B: 2; C: 3);
   Mixed: TMixed = (A: 2; B: 3);
+  DoubleFirst: TDoubleFirst = (A: 2; B: 3; C: 4);
+  Three: TThreeNumbers = (A: 6; B: 7; C: 8);
+  Eleven: TElevenBytes = (A: 6; B: $0102; C: 3);
+{$if FPC_FULLVERSION >= 30300}
+  Aligned: TWideAligned = (A: 2; B: 3);
+{$endif}
 var
   Five: TFiveNumbers;
   Number: Double;
+  First: TDoubleFirst;
+  WithVariant: TWithVariant;
 begin
   Check('Doubles behind the sixth argument', TDoubleCall(@GetDoubles)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), 15);
   Check('a record with a Double', TMixedCall(@GetMixed)(1, Mixed, 4), 7);
   Check('a record of three bytes', TBytesCall(@GetBytes)(1, Bytes), 3);
   TAddressCall(@GiveFive)(Five, 7);
   Check('a large result', Ord((Five.A[0] = 7) and (Five.A[4] = 11)), 1);
+  Check('a record with three kinds of numbers', TFirstCall(@GetFirst)(1, DoubleFirst), 7);
+  Check('a Single in the second half of a place', TFirstCall(@GetFirstSingle)(1, DoubleFirst), 7);
+  Check('the first number of a result', Trunc(TDoubleResult(@GiveFirst)(5)), 5);
+  First := GiveFirst(5);
+  Check('a result with three kinds of numbers', Ord((First.A = 5) and (First.B = 6) and (First.C = 7)), 1);
+  First := PassFirst(1, DoubleFirst);
+  Check('the same record as argument and result', Ord((First.A = 2) and (First.B = 4) and (First.C = 4)), 1);
+  WithVariant.A := 2;
+  WithVariant.C := 3;
+  Check('a record with a variant part', TVariantCall(@GetVariant)(1, WithVariant, 4), 15);
+  Check('a record in a register and on the stack', TSplitCall(@GetSplit)(1, 2, 3, 4, 5, Three, Same(9)), 15);
+  Check('a record of eleven bytes', TElevenCall(@GetEleven)(1, 2, 3, 4, 5, Eleven, Same(9)), 15);
+{$if FPC_FULLVERSION >= 30300}
+  Check('a record aligned to 16 bytes', TAlignedCall(@GetAligned)(1, Aligned, 4), 7);
+{$endif}
   Number := 2;
   Check('a Double as a variable argument', PassVariable(1, Number), 3);
   Check('two Singles beside Doubles', KeepSingles(1, 2, 3, 4), 7);

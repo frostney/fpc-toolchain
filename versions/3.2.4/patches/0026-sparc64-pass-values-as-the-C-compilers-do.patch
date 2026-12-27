@@ -5,17 +5,19 @@ Subject: [PATCH] sparc64: pass values as the C compilers do
 
 The SPARC V9 ABI gives each argument one or more places of 8 bytes, and the place decides the register. The compiler
 counted integer and floating-point registers separately. So a Double after the sixth argument was on the stack instead
-of in %d12 to %d30, a record with floating-point fields was in integer registers, a record of an odd size was at the
-end of its place, the address of a result larger than 32 bytes was not the first argument, and a Double as a variable
-argument was in a floating-point register. Loads and stores of a parameter handle records of several parts and parts
-at the start of a register. The register allocator now knows that a Double register covers two Single registers.
+of in %d12 to %d30, a record with floating-point fields was in integer registers, a record of an odd size was at the end
+of its place, the address of a result larger than 32 bytes was not the first argument, and a Double as a variable
+argument was in a floating-point register. A record aligned to 16 bytes starts at a place with an even number. Loads and
+stores of a parameter handle records of several parts and parts at the start of a register. The register allocator now
+knows that a Double register covers two Single registers.
 ---
- compiler/cgobj.pas           |  21 ++-
- compiler/rgobj.pas           |   2 +-
- compiler/sparc64/cgcpu.pas   |  12 ++
- compiler/sparc64/cpupara.pas | 288 ++++++++++++++++++++++++++++-------
- compiler/sparcgen/rgcpu.pas  |  21 ++-
- 5 files changed, 284 insertions(+), 60 deletions(-)
+ compiler/cgobj.pas            |  21 ++-
+ compiler/rgobj.pas            |   2 +-
+ compiler/sparc64/cgcpu.pas    |  12 ++
+ compiler/sparc64/cpupara.pas  | 297 ++++++++++++++++++++++++++++------
+ compiler/sparcgen/cgsparc.pas |  10 +-
+ compiler/sparcgen/rgcpu.pas   |  21 ++-
+ 6 files changed, 302 insertions(+), 61 deletions(-)
 
 diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
 index 27fa59b5..d6dfb11d 100644
@@ -117,7 +119,7 @@ index 6c7d9831..c7f2f8d2 100644
        var
          instr : taicpu;
 diff --git a/compiler/sparc64/cpupara.pas b/compiler/sparc64/cpupara.pas
-index 551b6dc7..95ee1964 100644
+index 551b6dc7..7c58925c 100644
 --- a/compiler/sparc64/cpupara.pas
 +++ b/compiler/sparc64/cpupara.pas
 @@ -41,7 +41,8 @@       tcpuparamanager=class(TSparcParaManager)
@@ -138,7 +140,7 @@ index 551b6dc7..95ee1964 100644
        cgobj;
  
      { true if a parameter is too large to copy and only the address is pushed }
-@@ -127,31 +129,211 @@ implementation
+@@ -127,31 +129,220 @@ implementation
        end;
  
  
@@ -173,7 +175,7 @@ index 551b6dc7..95ee1964 100644
 +
 +      { Only floating-point numbers that are fields of the record, or of a record
 +        in it, are passed in floating-point registers. The elements of an array
-+        and the fields of a union or a packed record are not. }
++        and the fields of a variant part or a packed record are not. }
 +      procedure find_floats(recdef : trecorddef; offset : asizeint);
 +        var
 +          i : longint;
@@ -183,7 +185,7 @@ index 551b6dc7..95ee1964 100644
          begin
 -          if curintreg>high(tparasupregs) then
 +          st:=trecordsymtable(recdef.symtable);
-+          if recdef.isunion or st.is_packed or (st.usefieldalignment=1) then
++          if st.is_packed or (st.usefieldalignment=1) then
 +            exit;
 +          for i:=0 to st.symlist.count-1 do
              begin
@@ -193,6 +195,9 @@ index 551b6dc7..95ee1964 100644
 -              inc(cur_stack_offset,align(tcgsize2size[currsize],sizeof(pint)));
 +              if (tsym(st.symlist[i]).typ<>fieldvarsym) or
 +                 (sp_static in tsym(st.symlist[i]).symoptions) then
++                continue;
++              if recdef.isunion and
++                 (tfieldvarsym(st.symlist[i]).fieldoffset>=recdef.variantoffset) then
 +                continue;
 +              fielddef:=tfieldvarsym(st.symlist[i]).vardef;
 +              fieldpos:=offset+tfieldvarsym(st.symlist[i]).fieldoffset;
@@ -315,6 +320,10 @@ index 551b6dc7..95ee1964 100644
 +        if (def.typ=recorddef) and
 +           not isvararg then
 +          find_floats(trecorddef(def),0);
++        { a record aligned to 16 bytes starts at an even slot }
++        if (def.alignment>=16) and
++           odd(curslot) then
++          nextslot(curslot,cur_stack_offset);
 +        half:=0;
 +        while half*4<def.size do
 +          begin
@@ -322,8 +331,10 @@ index 551b6dc7..95ee1964 100644
 +              begin
 +                if half=0 then
 +                  add_stack(loc.size,def,0)
-+                else if def.size-half*4<=8 then
-+                  add_stack(OS_64,u64inttype,0)
++                else if (def.size-half*4) in [1,2,4,8] then
++                  { the size of the rest: with a larger one, a register that
++                    holds it for a while would have it at the other end }
++                  add_stack(int_cgsize(def.size-half*4),cgsize_orddef(int_cgsize(def.size-half*4)),0)
 +                else
 +                  add_stack(OS_NO,def,0);
 +                while half*4<def.size do
@@ -363,7 +374,7 @@ index 551b6dc7..95ee1964 100644
        begin
          if side=callerside then
            hparasupregs:=@paraoutsupregs
-@@ -199,73 +381,72 @@ implementation
+@@ -199,73 +390,72 @@ implementation
          else
            paralen:=tcgsize2size[paracgsize];
          loc.intsize:=paralen;
@@ -467,7 +478,7 @@ index 551b6dc7..95ee1964 100644
                end
              else
                begin
-@@ -281,11 +462,14 @@ implementation
+@@ -281,11 +471,14 @@ implementation
                    left aligned in a register are at their start }
                  if (target_info.endian=endian_big) and
                     (paralen<tcgsize2size[OS_INT]) and
@@ -483,7 +494,7 @@ index 551b6dc7..95ee1964 100644
  
                  { a stack location covers always the remainder of a parameter }
                  exit;
-@@ -300,9 +484,11 @@ implementation
+@@ -300,9 +493,11 @@ implementation
        var
          i : integer;
        begin
@@ -496,7 +507,7 @@ index 551b6dc7..95ee1964 100644
        end;
  
  
-@@ -310,8 +496,7 @@ implementation
+@@ -310,8 +505,7 @@ implementation
        var
          paraloc : pcgparalocation;
          retcgsize  : tcgsize;
@@ -506,7 +517,7 @@ index 551b6dc7..95ee1964 100644
          cur_stack_offset : aword;
        begin
          if set_common_funcretloc_info(p,forcetempdef,retcgsize,result) then
-@@ -322,12 +507,11 @@ implementation
+@@ -322,12 +516,11 @@ implementation
  
          if is_record(result.def) or is_object(result.def) then
            begin
@@ -521,6 +532,27 @@ index 551b6dc7..95ee1964 100644
  
              { sparc64 calling conventions are difficult, so better check if everything is ok }
              if result.location^.loc=LOC_INVALID then
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index 926b2496..e7e27aa4 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -335,7 +335,15 @@ implementation
+             paramanager.allocparaloc(list,hloc);
+             case hloc^.loc of
+               LOC_REGISTER,LOC_CREGISTER :
+-                a_load_ref_reg(list,hloc^.size,hloc^.size,href,hloc^.register);
++                begin
++                  a_load_ref_reg(list,hloc^.size,hloc^.size,href,hloc^.register);
++                  { a part of a record in the upper half of the register, see the
++                    SPARC64 ABI; what has the size of the register is there
++                    already }
++                  if (hloc^.shiftval<0) and
++                     (tcgsize2size[hloc^.size]<sizeof(aint)) then
++                    a_op_const_reg(list,OP_SHL,OS_INT,-hloc^.shiftval,hloc^.register);
++                end;
+               LOC_REFERENCE :
+                 begin
+                   reference_reset_base(href2,hloc^.reference.index,hloc^.reference.offset,ctempposinvalid,paraloc.alignment,[]);
 diff --git a/compiler/sparcgen/rgcpu.pas b/compiler/sparcgen/rgcpu.pas
 index 258b5302..e8bc073e 100644
 --- a/compiler/sparcgen/rgcpu.pas

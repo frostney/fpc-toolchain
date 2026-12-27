@@ -1133,10 +1133,11 @@ procedure variable or a method pointer, too, which cannot be done once it captur
   (`tests/test/tanoninner2.pp`). The compiler did not come to an end;
 - a call of a routine beside the anonymous function from a named routine inside it, and a pointer to such a routine
   (`tests/test/tanoninner4.pp` and `tanoninner3.pp`). The anonymous function itself could not make the call before
-  either. When the routine beside it used no variables of the outer routine, this worked; move it out of the outer
-  routine. When it did, the program used a wrong address;
+  either. The same holds for a routine that the anonymous function itself converts to a function reference, such as in
+  `Use(@F, F())` (`tests/test/tanoninner7.pp`). When the routine beside it used no variables of the outer routine, this
+  worked; move it out of the outer routine. When it did, the program used a wrong address;
 - a `goto` out of the anonymous function in every case, where some jumped to a wrong place, also with the mode switch
-  `nonlocalgoto` (`tests/test/tanoninner5.pp`).
+  `nonlocalgoto` and out of two routines (`tests/test/tanoninner5.pp` and `tanoninner6.pp`).
 
 The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this at `-O2` with local variables, parameters and `Self`,
 one and two levels deep, in a routine and in the main program, with routines called by name before and after, inline
@@ -1187,18 +1188,21 @@ bytes. The compiler did this differently:
 
 - at a record of one `Double` or `Single` it stopped with internal error 2002090904 (RISC-V) or 2022111939 (LoongArch)
   when all eight floating-point registers were used;
-- on RISC-V every record of two values went to integer registers, and so did a record of an array of one number;
+- on RISC-V every record of two values went to integer registers;
 - on LoongArch a record of two values had a register for each when both were direct fields, but not when they were in a
   nested record or an array. An address counted as an integer, which it is not for the ABI. With too few registers, one
   half went to a register and the other to the stack;
 - on both, a plain number went to the stack when an integer register was free.
 
 On RISC-V, a `Single` that has padding behind it is now loaded so that the upper half of its register is set, as the ABI
-says. On 32-bit RISC-V, a record of one `Double` goes to integer registers when no floating-point register is free. That
-was not tested, since there is no 32-bit RISC-V build here.
+says. On 32-bit RISC-V, a `Single` and a record of one `Double` go to integer registers when no floating-point register
+is free, with the ABIs ILP32F and ILP32D. That was not tested: Linux programs for it use the ABI ILP32 here, which has
+no floating-point registers for arguments.
 
 `ffi.manager` describes a record of one number to `libffi` as the number, because `libffi` 3.4.6 uses a floating-point
-register for such a record even when none is left, and a packed record of two values as these values.
+register for such a record even when none is left, and a record of two values as these values. The type information does
+not name a variant part, so the unit passes a record with one as a record without. On LoongArch, `libffi` writes 8 bytes
+for each integer of a structure, so the unit takes such a result in a buffer of its own.
 
 Both sides of a call have to agree: compile units again that pass such values. The Pascal convention changes with
 `cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls
@@ -1216,8 +1220,8 @@ after the other. Two things went wrong without a message:
 - on PowerPC64, RISC-V and LoongArch such a record can count as a record of one or two numbers, which has registers of
   its own. The program then passed it in another register than the routine in the unit expected.
 
-The record now has one more byte in the unit, and `CurrentPPULongVersion` is 37. Units from before are compiled again
-where their source is found, and are refused otherwise.
+The unit now has this for each record, and where the variant part starts, and `CurrentPPULongVersion` is 37. Units from
+before are compiled again where their source is found, and are refused otherwise.
 
 The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
 results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
@@ -1262,9 +1266,9 @@ smoke row `<target>:rttialign` (`SMOKE_RTTIALIGN`) reads both kinds of type info
 
 0313 (issue #175): `_dynamic_start` in `rtl/linux/sparc64/si_prc.inc` is where a program starts that uses a shared
 library but not the C library. It was empty, so the processor ran on into the code behind it and the program hung. It
-stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. No
-smoke row covers this: a build has no dynamic linker for its cross targets. It was run by hand with a program that uses
-`libffi`.
+stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. A
+build has no dynamic linker for its cross targets, so the smoke row `<target>:dynstart` (`SMOKE_DYNSTART`) reads the code
+of the routine and looks for that store. A program that uses `libffi` was run by hand.
 
 ## Elements of arrays in small records
 
@@ -1279,8 +1283,15 @@ value written to the element went to that copy and was lost, without a message:
 - an `array[0..0] of LongInt` on MIPS, m68k and PowerPC stopped the compiler with internal error 200310095, since the
   code took the upper register of a pair that is not there.
 
-Such a record stays in memory now, as in 3.2.4. An array that is a variable of its own can still be in a register. The
-smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types, alone and in records.
+Such a record stays in memory now, as in 3.2.4. An array that is a variable of its own can still be in a register,
+unless it is bitpacked.
+
+From `-O3`, `_optimize_record_writes` in `compiler/optloop.pas` keeps the fields of a local record in registers of their
+own during a `while` or `repeat` loop. It did so with a small array of `Byte`, `Word` or `LongInt` as well, and what the
+loop wrote to an element was lost. It leaves out fields with arrays now.
+
+The smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types at `-O3`, alone, in records
+and in loops.
 
 ## The C ABI of SPARC64
 
@@ -1290,23 +1301,25 @@ or two for a `Single` each. The compiler counted both kinds of registers separat
 
 - a `Double` or `Single` after the sixth argument was on the stack, not in `%d12` to `%d30`;
 - a record with floating-point fields was in integer registers. Now each such field is in the floating-point register of
-  its place. The ABI does not do this for fields in arrays, variants and packed records;
+  its place. The ABI does not do this for fields in arrays, in a variant part and in packed records;
 - a record whose size is no multiple of 8 was at the end of its place, not at the start;
 - the address of a result larger than 32 bytes was at a fixed place on the stack, not the first argument;
-- a `Double` as a variable argument was in a floating-point register, not in an integer register.
+- a `Double` as a variable argument was in a floating-point register, not in an integer register;
+- a record aligned to 16 bytes could start at any place. It starts at one with an even number now.
 
 A `Single` can now be in the second half of the register of a `Double`. `trgcpu.add_edge` in
 `compiler/sparcgen/rgcpu.pas` tells the register allocator that the two exclude each other. The Pascal convention
 changes with `cdecl`, since the compiler uses one set of rules for both. Compile units again that pass such values.
 
 A generated test with 786 calls between Pascal and gcc in both directions did not get to its end before. It has no wrong
-value now, at `-O-` to `-O3`. The smoke row `cargs` has these cases.
+value now, at `-O-` to `-O3`. The smoke row `cargs` has one case or more for each point of the list.
 
 ## Floating-point fields of packed records on SPARC64 and MIPS
 
 0316 (issue #178): a field of a packed record can be at any address, and these processors stop the program at a
 floating-point load or store that is not aligned. `a_loadfpu_ref_reg` and `a_loadfpu_reg_ref` go through an aligned copy
-in that case, as the loads and stores of integers do. The smoke row `cargs` writes and reads such a record.
+in that case, as the loads and stores of integers do. The change is in code that 32-bit SPARC uses as well, for
+addresses that are no multiple of 4; no row checks that processor. The smoke row `cargs` writes and reads such a record.
 
 ## Updating the series
 

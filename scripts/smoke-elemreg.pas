@@ -1,7 +1,8 @@
-{ %OPT=-O2 }
+{ %OPT=-O3 }
 { smoke-elemreg.pas: the smoke row <target>:elemreg (SMOKE_ELEMREG in toolchain.conf). Writes to and reads from arrays
   that fit into a register, alone and as fields of records. From -O2 the compiler keeps such a record in a register. It
-  then wrote an element of one register's size to a copy in memory, so the record kept its old value.
+  then wrote an element of one register's size to a copy in memory, so the record kept its old value. From -O3 it
+  keeps the fields of a record in registers inside a loop, and did the same with small arrays of any integer type.
   Prints "elemreg ok". }
 {$mode objfpc}{$h+}
 program smokeelemreg;
@@ -117,7 +118,88 @@ begin
   Take(What, Give(X), X, Y);
 end;
 
+type
+  TBytes = record N: Int64; A: array[0..7] of Byte; end;
+  TNumbers = record N: LongInt; A: array[0..1] of LongInt; end;
+  TWords = record N: LongInt; A: array[0..3] of Word; end;
+  TBytesInside = record N: LongInt; R: record A: array[0..3] of Byte; end; end;
+  TWide = 0..$1FFFFFFFFFFFFFFF;
+
+procedure CheckLoop(const What: string; Got, Wanted: LongInt);
 begin
+  if Got = Wanted then
+    Exit;
+  Inc(Failures);
+  WriteLn('wrong: ', What, ' in a loop: ', Got, ' instead of ', Wanted);
+end;
+
+{ the loops change an element and another field of the same record }
+procedure Loops(Count, Index: LongInt);
+var
+  Bytes: TBytes;
+  Numbers: TNumbers;
+  Words: TWords;
+  Inside: TBytesInside;
+  Total: LongInt;
+begin
+  Bytes.N := 0;
+  Bytes.A[0] := 0;
+  Bytes.A[Index] := 0;
+  Bytes.A[7] := 5;
+  while Bytes.N < Count do begin
+    Bytes.A[0] := Bytes.A[0] + 1;
+    Bytes.A[Index] := Bytes.A[Index] + 2;
+    Bytes.N := Bytes.N + 1;
+  end;
+  CheckLoop('a byte', Bytes.A[0], Count);
+  CheckLoop('a byte at a variable index', Bytes.A[Index], 2 * Count);
+  CheckLoop('another byte', Bytes.A[7], 5);
+  Numbers.N := 0;
+  Numbers.A[1] := 0;
+  while Numbers.N < Count do begin
+    Numbers.A[1] := Numbers.A[1] + 3;
+    Numbers.N := Numbers.N + 1;
+  end;
+  CheckLoop('a LongInt', Numbers.A[1], 3 * Count);
+  Words.N := 0;
+  Words.A[2] := 0;
+  repeat
+    Inc(Words.A[2]);
+    Inc(Words.N);
+  until Words.N >= Count;
+  CheckLoop('a Word', Words.A[2], Count);
+  Inside.N := 0;
+  Inside.R.A[1] := 0;
+  while Inside.N < Count do begin
+    Inside.R.A[1] := Inside.R.A[1] + 1;
+    Inside.N := Inside.N + 1;
+  end;
+  CheckLoop('a byte in an inner record', Inside.R.A[1], Count);
+  Total := 0;
+  Bytes.N := 0;
+  Bytes.A[0] := 9;
+  while Bytes.N < Count do begin
+    Total := Total + Bytes.A[0];
+    Bytes.N := Bytes.N + 1;
+  end;
+  CheckLoop('a read byte', Total, 9 * Count);
+end;
+
+{ the element has the size of a register, but not all of its bits belong to the array }
+procedure PackedBits(X: Int64);
+var
+  Wide: bitpacked array[0..0] of TWide;
+begin
+  Wide[0] := X;
+  if Wide[0] = X then
+    Exit;
+  Inc(Failures);
+  WriteLn('wrong: bitpacked array');
+end;
+
+begin
+  Loops(10, 2);
+  PackedBits($123456789ABCDEF);
   specialize TArrays<Byte>.Test('Byte', 200, 7);
   specialize TArrays<Word>.Test('Word', 60000, 7);
   specialize TArrays<LongInt>.Test('LongInt', -70000, 7);
