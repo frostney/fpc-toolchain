@@ -1,6 +1,7 @@
 { smoke-exceptexpr.pas: the smoke row <target>:exceptexpr (SMOKE_EXCEPTEXPR in toolchain.conf). In the except part of a
-  try statement the compiler refused a specialized routine and an anonymous function (issue #164). Uses each of them
-  there, with and without "on", and a specialized routine in Delphi mode. Prints "exceptexpr ok". }
+  try statement the compiler refused a routine specialized through its type, any specialized routine in 3.2.4, and an
+  anonymous function (issue #164). Uses each of them there, with and without "on", and a specialized routine in Delphi
+  mode. Prints "exceptexpr ok". }
 {$mode objfpc}{$h+}
 {$if FPC_FULLVERSION >= 30301} { 3.2.4 has no anonymous functions }
   {$define Anonymous}
