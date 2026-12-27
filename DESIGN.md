@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302) and of specialized routines in except blocks (3.3.1's 0303) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302), of specialized routines in except blocks (3.3.1's 0303), of `Extended` arguments on the stack on x86_64 Linux and macOS (3.3.1's base has it), of records of a one-element array of floats on AArch64 (3.3.1's 0305), of the calls that `ffi.manager` makes (3.3.1's 0307), of records with variants from another unit (3.3.1's 0310) and of values that C functions take on the stack on other processors (3.3.1's 0311) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -26,7 +26,9 @@ We carry our patches here only and keep them out of upstream submissions. A fix 
 `versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
-3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)).
+3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
+after 3.3.1+22, and in 3.2.4 after 3.2.4-rc2, with the patches 0310 and 0022
+([records with variants](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit)).
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
 `scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
 notes. If the tag changes, rename the note and update its links to point to the new tag.
@@ -266,7 +268,7 @@ Notes:
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
   (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
-  Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux),
+  Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux, at `-O2`),
   `variantrec` (thirteen targets of Linux, macOS, Windows and WASI, at `-O3`), `cargs` (32-bit and big-endian 64-bit
   PowerPC, MIPS, SPARC64 and m68k Linux), and `fficall`, `fficdecl` and `ffiprop`
   (x86_64 and aarch64 macOS, whose SDK has `libffi`).
