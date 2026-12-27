@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 10:46:51 -0400
+Date: Sun, 27 Dec 2026 11:09:47 -0400
 Subject: [PATCH] rtl-objpas: the Rtti unit uses properties and callbacks as
  compiled code does
 
@@ -26,11 +26,11 @@ Callbacks, and the thunks that the compiler makes for TVirtualInterface on wasm3
  compiler/ncgrtti.pas                    |  64 +++-
  compiler/symconst.pas                   |   5 +
  compiler/symcreat.pas                   |  18 +-
- packages/libffi/src/ffi.manager.pp      |  72 ++--
+ packages/libffi/src/ffi.manager.pp      |  74 ++--
  packages/rtl-objpas/src/i386/invoke.inc |   3 +-
  packages/rtl-objpas/src/inc/rtti.pp     | 470 ++++++++++++++++++++++--
  rtl/objpas/typinfo.pp                   |   9 +-
- 7 files changed, 546 insertions(+), 95 deletions(-)
+ 7 files changed, 548 insertions(+), 95 deletions(-)
 
 diff --git a/compiler/ncgrtti.pas b/compiler/ncgrtti.pas
 index df878db1..67bdcf18 100644
@@ -245,7 +245,7 @@ index 39a096c3..d2684ab4 100644
      if HaveResult then
        str:=str+'  Result:=res;'#10;
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index b3c7cb71..22d96392 100644
+index b3c7cb71..a1f2e70b 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
 @@ -49,8 +49,8 @@ procedure FreeFFIType(t: pffi_type);
@@ -291,7 +291,7 @@ index b3c7cb71..22d96392 100644
        Result := @ffi_type_pointer
      else
        case aTypeInfo^.Kind of
-@@ -317,27 +317,26 @@ function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type
+@@ -317,27 +317,28 @@ function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags): pffi_type
      Result := @ffi_type_pointer;
  end;
  
@@ -319,7 +319,9 @@ index b3c7cb71..22d96392 100644
 +  cpupara.pas. What both pass by address, such as a large record on AArch64, is up to libffi. }
 +function ConstRecordIsIndirect(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
 +begin
-+{$if defined(CPUX86_64)}
++{$if defined(WIN64)}
++  Result := True;
++{$elseif defined(CPUX86_64)}
 +  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 16);
 +{$elseif defined(CPUI386)}
 +  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 4);
@@ -338,7 +340,7 @@ index b3c7cb71..22d96392 100644
  const
    ResultTypeNeedsIndirection = [
     tkAString,
-@@ -357,7 +356,8 @@ function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aIsResult: Boo
+@@ -357,7 +358,8 @@ function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aIsResult: Boo
    if (Kind = tkSString) or
        (aIsResult and (Kind in ResultTypeNeedsIndirection)) or
        (aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> []) or
@@ -348,7 +350,7 @@ index b3c7cb71..22d96392 100644
        ((Kind = tkUnknown) and (pfConst in aFlags))
        // This is true for all CPUs except sparc64/xtensa and i386/X86_64 on windows.
        // The latter 2 are handled by the i386-specific invoke, so need not concern us here.
-@@ -558,8 +558,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -558,8 +560,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
    { the order is Self/Vmt (if any), Result param (if any), other params }
  
    if not (fcfStatic in aFlags) and retparam then begin
@@ -359,7 +361,7 @@ index b3c7cb71..22d96392 100644
      if usevalues then
        if aData.Indirect[0] then
          aData.Values[0] := @aArgValues[0]
-@@ -572,10 +572,10 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -572,10 +574,10 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
      argstart := 0;
  
    for i := argstart to High(aArgInfos) do begin
@@ -372,7 +374,7 @@ index b3c7cb71..22d96392 100644
      if usevalues then
        if aData.Indirect[i + argoffset] then
          aData.Values[i + argoffset] := @aArgValues[i]
-@@ -584,8 +584,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -584,8 +586,8 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
    end;
  
    if retparam then begin
@@ -383,7 +385,7 @@ index b3c7cb71..22d96392 100644
      if usevalues then
        if aData.Indirect[aData.ResultIndex] then
          aData.Values[aData.ResultIndex] := @aResultValue
-@@ -621,7 +621,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -621,7 +623,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
        aData.ResultTypeData := Nil;
  {$endif}
      if not Assigned(aData.ResultValue) then begin
@@ -392,7 +394,7 @@ index b3c7cb71..22d96392 100644
        if Assigned(aResultType) then
          aData.ResultValue := aResultValue
        else
-@@ -673,7 +673,7 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+@@ -673,7 +675,7 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
      case ffidata.ResultTypeData^.FloatType of
  {$ifndef FPC_CURRENCY_IS_INT64}
        ftCurr:
@@ -401,7 +403,7 @@ index b3c7cb71..22d96392 100644
  {$endif}
  {$ifndef FPC_COMP_IS_INT64}
        ftComp:
-@@ -793,7 +793,7 @@ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
+@@ -793,7 +795,7 @@ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
  {$endif}
  {$ifndef FPC_CURR_IS_INT64}
        ftCurr:

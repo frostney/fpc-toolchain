@@ -1025,7 +1025,7 @@ A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 46 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 48 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
 
@@ -1044,7 +1044,7 @@ cannot make at run time.
   a write method can take the value itself as `constref`, which the type information cannot say: `SetValue` passes it as
   a `const` one.
 - `ffi.manager` of the `libffi` package, which the unit uses on 64-bit Linux and macOS, passes a `const` record by
-  address where the compiler of the processor does. It did so for each record with a string or the like that is larger
+  address where the compiler does so for the target. It did so for each record with a string or the like that is larger
   than a pointer, and for no other. No smoke row covers it, as it needs libffi.
 - An indexed property calls the virtual methods of the instance's class. It finds its write method also when the read
   access is of another kind.
