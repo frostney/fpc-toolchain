@@ -26,8 +26,8 @@ floating-point register even when none is left, and the two values of a packed r
  compiler/riscv/pararv.pas          |  41 ++++++++--
  compiler/symdef.pas                |   7 +-
  compiler/symtable.pas              | 123 ++++++++++++++++++++---------
- packages/libffi/src/ffi.manager.pp |  23 ++++++
- 9 files changed, 294 insertions(+), 253 deletions(-)
+ packages/libffi/src/ffi.manager.pp |  37 +++++++++
+ 9 files changed, 308 insertions(+), 253 deletions(-)
 
 diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
 index 94d01bce..56a29470 100644
@@ -614,7 +614,7 @@ index 48136d8e..6ba780df 100644
  
          para.alignment := std_param_align;
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
-index 5c168ffb..493b724e 100644
+index 5dd5ab33..637fa0fe 100644
 --- a/compiler/symdef.pas
 +++ b/compiler/symdef.pas
 @@ -5192,11 +5192,12 @@ implementation
@@ -784,7 +784,7 @@ index d6d7f45e..43b8312a 100644
                      if result then
                        begin
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index 3edccb5c..b5ba40f7 100644
+index 3edccb5c..f08b0c1e 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
 @@ -65,6 +65,10 @@ type
@@ -818,10 +818,10 @@ index 3edccb5c..b5ba40f7 100644
      Add(@ffi_type_uint8);
  {$else}
 +{$if defined(CPURISCV64) or defined(CPULOONGARCH64)}
-+  if leaves.Unaligned and (leaves.Count = 2) and not (leaves.Opaque or leaves.Overlaps) and
++  if (leaves.Count = 2) and not (leaves.Opaque or leaves.Overlaps) and
 +      (leaves.Items[1].Offset in [1, 2, 4, 8]) then begin
-+    { these ABIs pass two values in two registers also if the record is packed. libffi takes the offset of the second
-+      one from its alignment. }
++    { these ABIs pass two values in two registers, also if the record is packed or has a gap between them. libffi takes
++      the offset of the second one from its alignment. }
 +    aggregate^.PackedType := leaves.Items[1].FFIType^;
 +    aggregate^.PackedType.alignment := leaves.Items[1].Offset;
 +    Add(leaves.Items[0].FFIType);
@@ -831,3 +831,38 @@ index 3edccb5c..b5ba40f7 100644
    if leaves.Opaque or leaves.Unaligned or leaves.Overlaps then
      AddBytes(size)
    else
+@@ -1047,6 +1070,9 @@ var
+ {$ifdef EXTENDED_RESULTS}
+   float: Extended;
+ {$endif}
++{$ifdef CPULOONGARCH64}
++  structure: array[0..1] of Int64;
++{$endif}
+ begin
+   if Assigned(aResultType) and not Assigned(aResultValue) then
+     raise EInvocationError.Create(SErrInvokeResultTypeNoValue);
+@@ -1062,6 +1088,12 @@ begin
+     ordinal := 0;
+     case ffidata.ResultKind of
+       rkValue:
++{$ifdef CPULOONGARCH64}
++        { libffi writes 8 bytes for each integer in a structure, however small it is }
++        if (ffidata.ResultType^._type = _FFI_TYPE_STRUCT) and (ffidata.ResultType^.size <= SizeOf(structure)) then
++          buffer := @structure
++        else
++{$endif}
+         buffer := ffidata.ResultValue;
+       rkOrdinal:
+         buffer := @ordinal;
+@@ -1077,6 +1109,11 @@ begin
+     end;
+     ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), buffer, @ffidata.Values[0]);
+     case ffidata.ResultKind of
++{$ifdef CPULOONGARCH64}
++      rkValue:
++        if buffer = @structure then
++          Move(structure, ffidata.ResultValue^, ffidata.ResultType^.size);
++{$endif}
+       rkOrdinal:
+         case ffidata.ResultType^.size of
+           1:

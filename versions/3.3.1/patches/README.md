@@ -1133,10 +1133,11 @@ procedure variable or a method pointer, too, which cannot be done once it captur
   (`tests/test/tanoninner2.pp`). The compiler did not come to an end;
 - a call of a routine beside the anonymous function from a named routine inside it, and a pointer to such a routine
   (`tests/test/tanoninner4.pp` and `tanoninner3.pp`). The anonymous function itself could not make the call before
-  either. When the routine beside it used no variables of the outer routine, this worked; move it out of the outer
-  routine. When it did, the program used a wrong address;
+  either. The same holds for a routine that the anonymous function itself converts to a function reference, such as in
+  `Use(@F, F())` (`tests/test/tanoninner7.pp`). When the routine beside it used no variables of the outer routine, this
+  worked; move it out of the outer routine. When it did, the program used a wrong address;
 - a `goto` out of the anonymous function in every case, where some jumped to a wrong place, also with the mode switch
-  `nonlocalgoto` (`tests/test/tanoninner5.pp`).
+  `nonlocalgoto` and out of two routines (`tests/test/tanoninner5.pp` and `tanoninner6.pp`).
 
 The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this at `-O2` with local variables, parameters and `Self`,
 one and two levels deep, in a routine and in the main program, with routines called by name before and after, inline
@@ -1187,18 +1188,21 @@ bytes. The compiler did this differently:
 
 - at a record of one `Double` or `Single` it stopped with internal error 2002090904 (RISC-V) or 2022111939 (LoongArch)
   when all eight floating-point registers were used;
-- on RISC-V every record of two values went to integer registers, and so did a record of an array of one number;
+- on RISC-V every record of two values went to integer registers;
 - on LoongArch a record of two values had a register for each when both were direct fields, but not when they were in a
   nested record or an array. An address counted as an integer, which it is not for the ABI. With too few registers, one
   half went to a register and the other to the stack;
 - on both, a plain number went to the stack when an integer register was free.
 
 On RISC-V, a `Single` that has padding behind it is now loaded so that the upper half of its register is set, as the ABI
-says. On 32-bit RISC-V, a record of one `Double` goes to integer registers when no floating-point register is free. That
-was not tested, since there is no 32-bit RISC-V build here.
+says. On 32-bit RISC-V, a `Single` and a record of one `Double` go to integer registers when no floating-point register
+is free, with the ABIs ILP32F and ILP32D. That was not tested: Linux programs for it use the ABI ILP32 here, which has
+no floating-point registers for arguments.
 
 `ffi.manager` describes a record of one number to `libffi` as the number, because `libffi` 3.4.6 uses a floating-point
-register for such a record even when none is left, and a packed record of two values as these values.
+register for such a record even when none is left, and a record of two values as these values. The type information does
+not name a variant part, so the unit passes a record with one as a record without. On LoongArch, `libffi` writes 8 bytes
+for each integer of a structure, so the unit takes such a result in a buffer of its own.
 
 Both sides of a call have to agree: compile units again that pass such values. The Pascal convention changes with
 `cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls
@@ -1216,8 +1220,8 @@ after the other. Two things went wrong without a message:
 - on PowerPC64, RISC-V and LoongArch such a record can count as a record of one or two numbers, which has registers of
   its own. The program then passed it in another register than the routine in the unit expected.
 
-The record now has one more byte in the unit, and `CurrentPPULongVersion` is 37. Units from before are compiled again
-where their source is found, and are refused otherwise.
+The unit now has this for each record, and where the variant part starts, and `CurrentPPULongVersion` is 37. Units from
+before are compiled again where their source is found, and are refused otherwise.
 
 The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
 results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
@@ -1262,9 +1266,9 @@ smoke row `<target>:rttialign` (`SMOKE_RTTIALIGN`) reads both kinds of type info
 
 0313 (issue #175): `_dynamic_start` in `rtl/linux/sparc64/si_prc.inc` is where a program starts that uses a shared
 library but not the C library. It was empty, so the processor ran on into the code behind it and the program hung. It
-stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. No
-smoke row covers this: a build has no dynamic linker for its cross targets. It was run by hand with a program that uses
-`libffi`.
+stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. A
+build has no dynamic linker for its cross targets, so the smoke row `<target>:dynstart` (`SMOKE_DYNSTART`) reads the code
+of the routine and looks for that store. A program that uses `libffi` was run by hand.
 
 ## Updating the series
 
