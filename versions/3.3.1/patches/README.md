@@ -1258,6 +1258,14 @@ result depended on the length of the names:
 of `Self` now, as the compiler does, and on m68k Linux it returns small records of `cdecl` functions as 0311 does. The
 smoke row `<target>:rttialign` (`SMOKE_RTTIALIGN`) reads both kinds of type information for names of several lengths.
 
+## SPARC64 programs with a shared library
+
+0313 (issue #175): `_dynamic_start` in `rtl/linux/sparc64/si_prc.inc` is where a program starts that uses a shared
+library but not the C library. It was empty, so the processor ran on into the code behind it and the program hung. It
+stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. No
+smoke row covers this: a build has no dynamic linker for its cross targets. It was run by hand with a program that uses
+`libffi`.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
