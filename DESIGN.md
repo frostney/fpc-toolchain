@@ -268,7 +268,8 @@ Notes:
   (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
   Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux),
   `variantrec` (thirteen targets of Linux, macOS, Windows and WASI, at `-O3`), `cargs` (32-bit and big-endian 64-bit
-  PowerPC, MIPS, SPARC64 and m68k Linux), and `fficall`, `fficdecl` and `ffiprop`
+  PowerPC, MIPS, SPARC64 and m68k Linux), `rttialign` (32-bit ARM and MIPS Linux), and `fficall`, `fficdecl` and
+  `ffiprop`
   (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
@@ -319,7 +320,8 @@ Notes:
   #170). `fpargs` passes floating-point numbers and records of them in the registers of the C ABI (patch 0309, issue
   #171). `variantrec` uses records with variants whose type is from a unit, in loops and as parameters (patch 0310,
   issue #173). `cargs` passes numbers and records on the stack and returns small ones, as the C ABIs say (patch 0311,
-  issue #174).
+  issue #174). `rttialign` reads the managed fields of records and the parameter types of method types (patch 0312,
+  issue #172).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -346,7 +348,7 @@ Notes:
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
   `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patch 0020), `variantrec`
-  (patch 0022), `cargs` (patch 0023), and `fficall`, `fficdecl` and
+  (patch 0022), `cargs` (patch 0023), `rttialign` (patch 0024), and `fficall`, `fficdecl` and
   `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.

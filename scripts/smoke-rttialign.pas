@@ -1,0 +1,82 @@
+{ smoke-rttialign.pas: the smoke row <target>:rttialign (SMOKE_RTTIALIGN in toolchain.conf). On 32-bit ARM and MIPS the
+  compiler aligns some type information to 8 bytes and some to 4. TTypeData.RecInitData and the parameter types of a
+  method type were read with the other alignment (issue #172), so the Rtti unit took a record with a string for one
+  without. Prints "rttialign ok". }
+{$mode objfpc}{$h+}
+program rttialign;
+
+uses
+  TypInfo, Rtti;
+
+type
+  { type names of several lengths, so that the data behind them starts at each place }
+  TA = record S: string; end;
+  TAb = record S: string; end;
+  TAbc = record S: string; end;
+  TAbcd = record S: string; end;
+  TAbcde = record S: string; N: Int64; end;
+  TAbcdef = record N: Int64; S: string; end;
+  TAbcdefg = record A: array of LongInt; end;
+  TPlain = record N: LongInt; end;
+  TMa = procedure(A: LongInt; const B: string; C: Double) of object;
+  TMab = function(A: Int64; const B: string): TA of object;
+  TMabc = procedure(A: string) of object;
+  TMabcd = procedure(A: Double; B, C: Byte) of object;
+
+var
+  Failures: LongInt;
+
+procedure Fail(const What: string);
+begin
+  Inc(Failures);
+  WriteLn('wrong: ', What);
+end;
+
+procedure CheckRecord(Info: PTypeInfo; Managed: LongInt);
+var
+  Init: PRecInitData;
+begin
+  Init := GetTypeData(Info)^.RecInitData;
+  if Init^.ManagedFieldCount <> Managed then
+    Fail(Info^.Name + ' has managed fields');
+  if Init^.Size <> GetTypeData(Info)^.RecSize then
+    Fail(Info^.Name + ' has another size');
+  if IsManaged(Info) <> (Managed > 0) then
+    Fail('IsManaged of ' + Info^.Name);
+end;
+
+procedure CheckMethod(Info: PTypeInfo; const Types: array of PTypeInfo);
+var
+  Context: TRttiContext;
+  Parameters: specialize TArray<TRttiParameter>;
+  I: LongInt;
+begin
+  Context := TRttiContext.Create;
+  Parameters := (Context.GetType(Info) as TRttiInvokableType).GetParameters;
+  if Length(Parameters) <> Length(Types) then
+    Fail(Info^.Name + ' has another number of parameters')
+  else
+    for I := 0 to High(Types) do
+      if Parameters[I].ParamType.Handle <> Types[I] then
+        Fail(Info^.Name + ' has another parameter type');
+  Context.Free;
+end;
+
+begin
+  CheckRecord(TypeInfo(TA), 1);
+  CheckRecord(TypeInfo(TAb), 1);
+  CheckRecord(TypeInfo(TAbc), 1);
+  CheckRecord(TypeInfo(TAbcd), 1);
+  CheckRecord(TypeInfo(TAbcde), 1);
+  CheckRecord(TypeInfo(TAbcdef), 1);
+  CheckRecord(TypeInfo(TAbcdefg), 1);
+  CheckRecord(TypeInfo(TPlain), 0);
+  CheckMethod(TypeInfo(TMa), [TypeInfo(LongInt), TypeInfo(string), TypeInfo(Double)]);
+  CheckMethod(TypeInfo(TMab), [TypeInfo(Int64), TypeInfo(string)]);
+  CheckMethod(TypeInfo(TMabc), [TypeInfo(string)]);
+  CheckMethod(TypeInfo(TMabcd), [TypeInfo(Double), TypeInfo(Byte), TypeInfo(Byte)]);
+  if Failures = 0 then
+    WriteLn('rttialign ok')
+  else
+    Halt(1);
+end.

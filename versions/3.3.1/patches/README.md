@@ -1243,6 +1243,21 @@ small records, had 214 wrong on PowerPC64 and 76 on MIPS, and crashed on PowerPC
 `-O-` to `-O3`. The smoke row `<target>:cargs` (`SMOKE_CARGS`) needs no C compiler: it calls functions through types that
 have the same places in another form.
 
+## Type information on 32-bit ARM and MIPS
+
+0312 (issue #172): on these processors the compiler aligns the data that follows a type's name to 8 bytes, as it can
+hold an `Int64` or a `Double`, and lists of addresses to 4. The units read two of them with the other alignment, so the
+result depended on the length of the names:
+
+- `TTypeData.RecInitData` of the `TypInfo` unit, which has the managed fields of a record. `IsManaged` was `False` for
+  some records with a string or a dynamic array;
+- the parameter types of a method type in the `Rtti` unit. `GetParameters`, `Invoke` and `CreateImplementation` used
+  whatever was behind them.
+
+`ffi.manager` had the first fault, too, for the fields of a record. On MIPS it passes the address of a result in front
+of `Self` now, as the compiler does, and on m68k Linux it returns small records of `cdecl` functions as 0311 does. The
+smoke row `<target>:rttialign` (`SMOKE_RTTIALIGN`) reads both kinds of type information for names of several lengths.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
