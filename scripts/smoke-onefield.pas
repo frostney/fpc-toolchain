@@ -1,9 +1,11 @@
 { %OPT=-O2 }
 { smoke-onefield.pas: the smoke row <target>:onefield (SMOKE_ONEFIELD in toolchain.conf). wasm32 passes and returns a
   record with one value as that value. With a one-element array of floating-point numbers in the record the compiler
-  gave its caller and the function different types, and the module did not load (patch 0300, issue #161). On AArch64
-  the assembler refused what the compiler wrote for such a record at -O2 (patch 0305, issue #168). Passes and returns
-  such records, and others that stay in memory, directly and through a function pointer. Prints "onefield ok". }
+  gave its caller and the function different types, and the module did not load (patch 0300, issue #161). The same
+  happened with a record of one short string, set, object or method pointer of 8 bytes (patch 0306, issue #169). On
+  AArch64 the assembler refused what the compiler wrote for a record of a one-element array at -O2 (patch 0305, issue
+  #168). Passes and returns such records, and others that stay in memory, directly and through a function pointer.
+  Prints "onefield ok". }
 {$mode objfpc}{$h+}
 program onefield;
 

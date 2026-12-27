@@ -5,7 +5,12 @@
   values were wrong or the program crashed (issue #156). Passes two values of each type, one of them const, and
   returns one, through Invoke and CreateImplementation, with functions and methods. Also checks that callbacks and
   calls keep the reference counts of strings right, and 3.3.1's indexed properties. Prints "rtticall ok". }
-{$mode objfpc}{$h+}
+{$mode objfpc}{$h+}{$macro on}{$modeswitch nestedprocvars}
+{$ifdef C_CONVENTION}
+  {$define Convention := cdecl}
+{$else}
+  {$define Convention := register}
+{$endif}
 program rtticall;
 
 {$ifndef CPUWASM32}
@@ -57,7 +62,12 @@ type
   TRecLoose = packed record A: Byte; B: LongInt; end;
   TRecLoose16 = packed record A: Byte; B: Int64; C: array[0..6] of Byte; end;
   TArrDouble = array[0..1] of Double;
+  TRecDates = record A: TDateTime; B: Double; end; { AArch64 does not treat it like a record of two Doubles }
+  TRecDatesThree = record A: TDateTime; B, C: Double; end;
+  TRecExtendedCase = record case Boolean of False: (A: Extended); True: (B: array[0..9] of Byte); end;
+  TRecExtendedLoose = packed record A: Extended; B: LongInt; end;
   TShort = string[3];
+  TRecNestedVar = record A: procedure is nested; end;
   TRecNone = record end;
   TEvent = procedure(Sender: TObject) of object;
   TBig = record A, B, C: Int64; end;
@@ -102,23 +112,27 @@ type
 
   generic TSweep<T> = class
   type
-    TCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+    TCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
     TPlain = function(X: PtrInt; V, W: T; Y: PtrInt): T;
-    TMethodCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T of object;
+    TMethodCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T of object; Convention;
     TLast = function(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
-      M: Byte; Other: T): T;
-    class function Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; static;
+      M: Byte; Other: T): T; Convention;
+    class function Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention; static;
     class function Plain(X: PtrInt; V, W: T; Y: PtrInt): T; static;
-    function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+    function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
     class function Last(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
-      M: Byte; Other: T): T; static;
+      M: Byte; Other: T): T; Convention; static;
     class procedure Test(const Name: string; const V, W: T); static;
   end;
 
 const
   ChecksPerType = 9 + 5 {$ifdef Callbacks} + 8 + 10 {$endif};
+{$if defined(FFI_MANAGER) and defined(CPUX86_64) and not defined(WIN64)}
+  {$define Refuses}
+{$endif}
   { of the small result, the empty record between others, the references of the strings, and the replaced strings }
-  OtherChecks = 2 + 2 + 2 + 3 {$ifdef Callbacks} + 4 + 2 + 3 {$endif} {$if FPC_FULLVERSION >= 30301} + 4 {$endif};
+  OtherChecks = 2 + 2 + 2 + 3 {$ifdef Callbacks} + 4 + 2 + 3 {$endif} {$if FPC_FULLVERSION >= 30301} + 4 {$endif}
+    {$ifdef Refuses} + 1 {$endif};
 
 var
   Answer: TAnswer;
@@ -141,6 +155,9 @@ function Same(const One, Other; Info: PTypeInfo; Size: SizeInt): Boolean;
 begin
   if Info^.Kind = tkSString then
     Size := Byte(One) + 1;
+  { the bytes behind the numbers are not passed in every register }
+  if Info = TypeInfo(TRecMixed) then
+    Size := 12;
 {$ifdef FPC_HAS_TYPE_EXTENDED}
   { the bytes behind its 10 are lost in a register of the x87 }
   if Info = TypeInfo(TRecExtended) then
@@ -193,7 +210,7 @@ begin
   Result := Rtti.Invoke(Code, List, ccReg, Returned, True, False);
 end;
 
-class function TSweep.Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+class function TSweep.Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
 begin
   Check((X = 11) and (Y = 22), 'numbers');
   Check(Same(V, Want[0]^, TypeInfo(T), SizeOf(T)) and Same(W, Want[1]^, TypeInfo(T), SizeOf(T)), 'argument');
@@ -205,13 +222,13 @@ begin
   Result := Call(X, V, W, Y);
 end;
 
-function TSweep.Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+function TSweep.Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
 begin
   Result := Call(X, V, W, Y);
 end;
 
 class function TSweep.Last(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
-  M: Byte; Other: T): T;
+  M: Byte; Other: T): T; Convention;
 begin
   Check((A = 0.5) and (B = 1.5) and (C = 2.5) and (D = 3.5) and (E = 4.5) and (F = 5.5) and (G = 6.5) and (L = 55) and
     (Z = 7) and (M = 8), 'numbers');
@@ -407,6 +424,35 @@ begin
   Check(Room[0] = 1, 'byte behind the result');
 end;
 
+{$ifdef Refuses}
+type
+  TRecBits = record A: LongInt; B: bitpacked array[0..31] of Boolean; end;
+
+function Bits(V: TRecBits): LongInt;
+begin
+  Result := V.A;
+end;
+
+{ the type information does not say which registers a bit-packed array needs }
+procedure TestRefused;
+var
+  Value: TRecBits;
+  Item: TValue;
+  Refused: Boolean;
+begin
+  What := 'a record of a bit-packed array';
+  TValue.Make(@Value, TypeInfo(TRecBits), Item);
+  Refused := False;
+  try
+    InvokePlain(@Bits, [Item], TypeInfo(LongInt));
+  except
+    on EInvocationError do
+      Refused := True;
+  end;
+  Check(Refused, 'call');
+end;
+{$endif}
+
 function Between(A: Double; Nothing: TRecNone; B: Double): Double;
 begin
   Check((A = 1.5) and (B = 2.5), 'numbers');
@@ -563,6 +609,7 @@ var
   Doubles: array[0..5] of Double;
   Mixed, OtherMixed: TRecMixed;
   Extend, OtherExtend: TRecExtended;
+  Loose, OtherLoose: TRecExtendedLoose;
   Text, OtherText: string;
   Wide, OtherWide: UnicodeString;
   Short, OtherShort: ShortString;
@@ -619,6 +666,10 @@ begin
   Extend.A := 1.5;
   OtherExtend := Extend;
   OtherExtend.A := 2.5;
+  Loose.A := 1.5;
+  Loose.B := 3;
+  OtherLoose.A := 2.5;
+  OtherLoose.B := 5;
   specialize TSweep<TRecDouble>.Test('record of a Double', TRecDouble((@Doubles[0])^), TRecDouble((@Doubles[1])^));
   specialize TSweep<TRecNested>.Test('nested record of a Double', TRecNested((@Doubles[0])^), TRecNested((@Doubles[1])^));
   specialize TSweep<TRecSingle>.Test('record of a Single', TRecSingle((@Doubles[0])^), TRecSingle((@Doubles[1])^));
@@ -630,10 +681,19 @@ begin
   specialize TSweep<TRecMixed>.Test('record of a Double and a number', Mixed, OtherMixed);
   specialize TSweep<TRecCase>.Test('record of a Double or a number', TRecCase((@Doubles[0])^), TRecCase((@Doubles[1])^));
   specialize TSweep<TRecExtended>.Test('record of an Extended', Extend, OtherExtend);
+  specialize TSweep<TRecDates>.Test('record of a date and a Double', TRecDates((@Doubles[0])^),
+    TRecDates((@Doubles[2])^));
+  specialize TSweep<TRecDatesThree>.Test('record of a date and two Doubles', TRecDatesThree((@Doubles[0])^),
+    TRecDatesThree((@Doubles[2])^));
+  specialize TSweep<TRecExtendedCase>.Test('record of an Extended or its bytes', TRecExtendedCase((@Bytes[0])^),
+    TRecExtendedCase((@Bytes[64])^));
+  specialize TSweep<TRecExtendedLoose>.Test('packed record of an Extended and a number', Loose, OtherLoose);
   specialize TSweep<TRecLoose>.Test('packed record of 5 bytes', TRecLoose((@Bytes[0])^), TRecLoose((@Bytes[64])^));
   specialize TSweep<TRecLoose16>.Test('packed record of 16 bytes', TRecLoose16((@Bytes[0])^), TRecLoose16((@Bytes[64])^));
-  specialize TSweep<TRecShort>.Test('record of a short string', TRecShort((@Bytes[7])^), TRecShort((@Bytes[7])^));
+  specialize TSweep<TRecShort>.Test('record of a short string', TRecShort((@Bytes[6])^), TRecShort((@Bytes[5])^));
   specialize TSweep<TRecSet>.Test('record of a set of 8 bytes', TRecSet((@Bytes[0])^), TRecSet((@Bytes[64])^));
+  specialize TSweep<TRecNestedVar>.Test('record of a pointer to a nested routine', TRecNestedVar((@Bytes[0])^),
+    TRecNestedVar((@Bytes[64])^));
   specialize TSweep<TShort>.Test('short string of 4 bytes', 'abc', 'xyz');
   specialize TSweep<TRecNone>.Test('empty record', TRecNone((@Doubles[0])^), TRecNone((@Doubles[1])^));
   specialize TSweep<Char>.Test('Char', 'a', 'b');
@@ -680,6 +740,9 @@ begin
   TestCreateCallbackProc;
 {$endif}
   TestSmallResult;
+{$ifdef Refuses}
+  TestRefused;
+{$endif}
   TestBetween;
   TestReplaced;
 {$if FPC_FULLVERSION >= 30301}
@@ -693,5 +756,5 @@ begin
     WriteLn('rtticall: ', Failures, ' wrong, ', Checks, ' checks of ', Types, ' types');
     Halt(1);
   end;
-  WriteLn({$ifdef FFI_MANAGER}'fficall ok'{$else}'rtticall ok'{$endif});
+  WriteLn({$if defined(C_CONVENTION)}'fficdecl ok'{$elseif defined(FFI_MANAGER)}'fficall ok'{$else}'rtticall ok'{$endif});
 end.

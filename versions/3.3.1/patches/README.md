@@ -1076,7 +1076,7 @@ compiled again: a unit from before passes them in the other way. The smoke row `
 0306 (issue #169): a record of 8 bytes whose only field is a short string, a set, an object or a method pointer counted
 as one value too, although a function's type has no such value. The function had an `i32` in its type and an `i64` in
 its code, and the module did not load. Such a record is passed by address now, also by `Invoke`. A record of 1, 2 or 4
-such bytes is still passed as a value.
+such bytes is still passed as a value. As with 0300, code for wasm32 with such records has to be compiled again.
 
 ## Expressions in an except block
 
@@ -1127,12 +1127,18 @@ functions needs the same change there.
 fields. On AArch64 the caller gives a routine the address of a copy of a large record, Variant or open array, which
 `libffi` does not make; the unit makes it. The types of a call and of a callback are freed now. On i386 the unit serves
 the conventions `cdecl` and `stdcall` only. `register` stays with the `Rtti` unit, and `pascal` with no manager, since
-`libffi` puts the arguments of both at wrong places on the stack. `ffi.pp` uses the ABI O32 on 32-bit
-MIPS, as the compiler does, where N32 was the default.
+`libffi` puts the arguments of both at wrong places on the stack. A value of up to 16 bytes with a `bitpacked` field
+raises `EInvocationError` on x86_64 Linux and macOS: the type information does not say where its fields are.
 
-The smoke rows `<target>:fficall` and `<target>:ffiprop` (`SMOKE_FFICALL`, `SMOKE_FFIPROP`) run the programs of
-`rtticall` and `rttiprop` with `ffi.manager` on macOS, whose SDK has `libffi`. The two programs also ran
-without a wrong value with `libffi` 3.4.6 on x86_64, i386 and AArch64 Linux and on 64-bit Windows. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC and SPARC64.
+`ffi.pp` uses the ABI O32 on 32-bit MIPS, as the compiler does, where N32 was the default. Its record `ffi_cif` has the
+fields that `libffi` adds on MIPS, RISC-V and AArch64 Windows; without them `ffi_prep_cif` wrote behind the record.
+
+The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`SMOKE_FFICALL`, `SMOKE_FFICDECL`,
+`SMOKE_FFIPROP`) run the programs of `rtticall` and `rttiprop` with `ffi.manager` on macOS, whose SDK has `libffi`;
+`fficdecl` is `fficall` with the convention `cdecl`, which returns static arrays another way on AArch64. A build has no
+`libffi` for its other targets. By hand, the three programs ran without a wrong value with `libffi` 3.4.6 on x86_64,
+i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit makes the
+calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC and SPARC64.
 
 ## Updating the series
 

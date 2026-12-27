@@ -265,8 +265,8 @@ Notes:
   aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), `keepxmm` (x86_64 Windows, at
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
-  (wasm32-wasip1, and aarch64 Linux, macOS and Windows at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
-  Linux and macOS), and `fficall` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
+  (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
+  Linux and macOS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -311,7 +311,7 @@ Notes:
   0300, 0305 and 0306, issues #161, #168 and #169). `exceptexpr` uses specialized routines and anonymous functions in
   `except` blocks (patch 0303, issue #164). `withanon` uses the members of a `with` statement in anonymous functions
   (patch 0304, issue #166). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
-  which makes the calls with `libffi` (patch 0307, issue #165).
+  which makes the calls with `libffi`, and `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -337,9 +337,10 @@ Notes:
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
-  `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patch 0020), and `fficall` and `ffiprop` (patches 0019
-  and 0021, issues #167 and #165). A program that needs the C library, such as `atomic`, says so in its first line,
-  `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the host's own only.
+  `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patch 0020), and `fficall`,
+  `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
+  `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
+  is built for the host's own only.
   Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
