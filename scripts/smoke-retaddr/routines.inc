@@ -195,6 +195,7 @@ var
   var
     Returned: Pointer;
   begin
+    Buffer.A := 0;
     Returned := {$if declared(CallRoutine)}CallRoutine(F, Address, Pointer(Input)){$else}TCall(F)(Address, Input){$endif};
     if (Returned = Address) and ((Address <> @Buffer) or (Buffer.A = Expected)) then
       Exit;
@@ -216,7 +217,7 @@ begin
 {$ifdef X86}
   One('AsmBlock', @AsmBlock, @Buffer, Input);
 {$endif}
-  One('Untouched', @Untouched, @Buffer, Input);
+  One('Untouched', @Untouched, @Buffer, 0);
 {$ifdef cpui386}
   One('AsmRoutine', @AsmRoutine, @Buffer, Input);
 {$endif}
