@@ -1,6 +1,7 @@
 { smoke-withanon.pas: the smoke row <target>:withanon (SMOKE_WITHANON in toolchain.conf). An anonymous function inside a
   with statement used a wrong address for the members of the statement's variable (issue #166). Reads, writes and calls
-  them through every kind of variable. Prints "withanon ok". }
+  them through local and global variables, parameters and Self, also in a routine inside the anonymous function, and
+  uses members that need no instance. Prints "withanon ok". }
 {$mode objfpc}{$h+}
 {$modeswitch advancedrecords}{$modeswitch anonymousfunctions}{$modeswitch functionreferences}
 {$modeswitch nestedprocvars}
@@ -9,6 +10,7 @@ program withanon;
 type
   TProc = reference to procedure;
   TNestedProc = procedure is nested;
+  TPlainProc = procedure;
 
   TPoint = record
     X: LongInt;
@@ -26,8 +28,12 @@ type
   public
     X: LongInt;
     Name: string;
+    class var Total: LongInt;
+    const Limit: LongInt = 7;
     procedure Grow;
     procedure Rename;
+    class function Twice(A: LongInt): LongInt; static;
+    class property All: LongInt read Total write Total;
     property Size: LongInt read GetSize write X;
   end;
 
@@ -59,6 +65,16 @@ begin
   Proc();
 end;
 
+procedure RunPlain(Proc: TPlainProc);
+begin
+  Proc();
+end;
+
+function MakeShape: TShape;
+begin
+  Result := TShape.Create;
+end;
+
 procedure TPoint.Move;
 begin
   Inc(X);
@@ -72,6 +88,11 @@ end;
 procedure TShape.Grow;
 begin
   Inc(X, 10);
+end;
+
+class function TShape.Twice(A: LongInt): LongInt;
+begin
+  Result := A * 2;
 end;
 
 procedure TShape.Rename;
@@ -101,6 +122,7 @@ procedure Test(Parameter: TShape);
 var
   Shape: TShape;
   Point: TPoint;
+  Points: array[0..2] of TPoint;
   Number: LongInt;
 begin
   Shape := TShape.Create;
@@ -167,6 +189,46 @@ begin
             end);
         end);
   Check((Point.X = 3) and (Shape.X = 21), 'two statements and two functions');
+  with Shape do
+    RunNested(procedure
+      procedure Inner;
+      begin
+        X := X + 1;
+      end;
+      begin
+        Inner;
+      end);
+  Check(Shape.X = 22, 'a routine in the function');
+  Shape.X := 21;
+  Points[1].X := 1;
+  with Points[1] do
+    Run(procedure
+      begin
+        Move;
+      end);
+  Check(Points[1].X = 2, 'element of an array');
+  { a member that needs no instance, where the instance itself cannot be captured }
+  TShape.Total := 0;
+  with MakeShape do
+  begin
+    Run(procedure
+      begin
+        Inc(Total);
+        All := All + Twice(Limit);
+      end);
+    Free;
+  end;
+  with TShape do
+    Run(procedure
+      begin
+        Inc(Total);
+      end);
+  with Shape do
+    RunPlain(procedure
+      begin
+        Inc(Total);
+      end);
+  Check(TShape.Total = 17, 'class variables');
   Number := 0;
   Run(procedure
     var
