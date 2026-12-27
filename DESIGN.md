@@ -321,7 +321,7 @@ Notes:
   #171). `variantrec` uses records with variants whose type is from a unit, in loops and as parameters (patch 0310,
   issue #173). `cargs` passes numbers and records on the stack and returns small ones, as the C ABIs say (patch 0311,
   issue #174). `rttialign` reads the managed fields of records and the parameter types of method types (patch 0312,
-  issue #172).
+  issue #172). `elemreg` writes to the elements of small arrays, alone and in records (patch 0314, issue #176).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;

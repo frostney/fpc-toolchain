@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 15:46:48 -0400
+Subject: [PATCH] compiler: keep a record in memory when an element of an array
+ in it is used
+
+An element with a constant index and the size of an integer register can stay in the register that holds its array. The
+check did not ask whether the array is a field of a record. Such a field is a part of the record's register, which
+tcgvecnode copies to memory, so a value written to the element was lost. The same happened to elements that do not
+belong into an integer register, such as Double. Keep these variables in memory, also when the record is an element of
+an array itself. An array of one element has one register: do not take the upper one of a pair on big-endian
+processors, which gave internal error 200310095.
+---
+ compiler/htypechk.pas |  7 ++++++-
+ compiler/ncgmem.pas   |  5 ++++-
+ compiler/nmem.pas     | 23 +++++++++++++++++++++--
+ 3 files changed, 31 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
+index bdb5cc4b..3618a643 100644
+--- a/compiler/htypechk.pas
++++ b/compiler/htypechk.pas
+@@ -1066,7 +1066,12 @@ implementation
+                     not is_special_array(tvecnode(p).left.resultdef)) or
+                    ((tvecnode(p).left.resultdef.typ=stringdef) and
+                     (tstringdef(tvecnode(p).left.resultdef).stringtype in [st_shortstring,st_longstring])) then
+-                  p:=tvecnode(p).left
++                  begin
++                    { the record is a part of the array, unlike the instance of a class }
++                    if p.resultdef.typ=recorddef then
++                      records_only:=false;
++                    p:=tvecnode(p).left;
++                  end
+                 else
+                   break;
+               end;
+diff --git a/compiler/ncgmem.pas b/compiler/ncgmem.pas
+index 240df051..83aa49a0 100644
+--- a/compiler/ncgmem.pas
++++ b/compiler/ncgmem.pas
+@@ -1073,7 +1073,10 @@ implementation
+ {$if defined(cpu64bitalu)}
+                       hreg:=left.location.register;
+ {$else defined(cpu64bitalu)}
+-                      if target_info.endian=endian_little then
++                      { an array of one element has only one register }
++                      if not(left.location.size in [OS_64,OS_S64]) then
++                        hreg:=left.location.register
++                      else if target_info.endian=endian_little then
+                         begin
+                           if location.reference.offset>3 then
+                             hreg:=left.location.register64.reghi
+diff --git a/compiler/nmem.pas b/compiler/nmem.pas
+index e36a6695..c8295fae 100644
+--- a/compiler/nmem.pas
++++ b/compiler/nmem.pas
+@@ -1128,6 +1128,26 @@ implementation
+          newordtyp: tordtype;
+          valid : boolean;
+          minvalue, maxvalue: Tconstexprint;
++
++      { An element with the size of an integer register can be used in the register that holds its array, when the index
++        is constant, and the array is a variable of its own. A field of a record in a register is a part of that register
++        (LOC_SUBSETREG), and an array there is copied to memory first: a value written to the copy would be lost. The
++        same holds for elements that do not belong into an integer register. }
++      function element_can_stay_in_register : boolean;
++        var
++          hp : tnode;
++        begin
++          result:=false;
++          if not is_constnode(right) or
++             (tarraydef(left.resultdef).elementdef.size<>alusinttype.size) or
++             not tstoreddef(tarraydef(left.resultdef).elementdef).is_intregable then
++            exit;
++          hp:=left;
++          while hp.nodetype in [vecn,typeconvn] do
++            hp:=tunarynode(hp).left;
++          result:=hp.nodetype in [loadn,temprefn];
++        end;
++
+       begin
+          result:=nil;
+          typecheckpass(left);
+@@ -1298,8 +1318,7 @@ implementation
+            can't be a regvar either }
+          if ((left.resultdef.typ=arraydef) and
+              not is_special_array(left.resultdef) and
+-             { arrays with elements equal to the alu size and with a constant index can be kept in register }
+-             not(is_constnode(right) and (tarraydef(left.resultdef).elementdef.size=alusinttype.size))) or
++             not element_can_stay_in_register) or
+             ((left.resultdef.typ=stringdef) and
+              (tstringdef(left.resultdef).stringtype in [st_shortstring,st_longstring])) then
+            make_not_regable(left,[ra_addr_regable]);

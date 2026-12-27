@@ -1266,6 +1266,22 @@ stores the exit routine that the dynamic linker passes in `%g1` and goes to the 
 smoke row covers this: a build has no dynamic linker for its cross targets. It was run by hand with a program that uses
 `libffi`.
 
+## Elements of arrays in small records
+
+0314 (issue #176): from `-O2` the compiler keeps a small local variable in a register. An element of an array can be used
+there when its index is constant and it has the size of the register, so `tvecnode.pass_typecheck` in `compiler/nmem.pas`
+let such an array stay in a register. The check did not ask whether the array is a field of a record. That field is only
+a part of the record's register, and `compiler/ncgmem.pas` copies it to memory first. A value written to the element went
+to that copy and was lost, without a message:
+
+- in a record with an array of one integer, pointer or class reference of the register's size, also nested or beside
+  other fields. `Double` was affected on 64-bit processors and `Single` on 32-bit ones;
+- an `array[0..0] of LongInt` on MIPS, m68k and PowerPC stopped the compiler with internal error 200310095, since the
+  code took the upper register of a pair that is not there.
+
+Such a record stays in memory now, as in 3.2.4. An array that is a variable of its own can still be in a register. The
+smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types, alone and in records.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
