@@ -3,7 +3,8 @@
   and decided on its own which parameters are passed by address and which results are returned in memory. For
   records, static arrays, objects, sets, variants, characters and 64-bit Booleans it differed from the compiler:
   values were wrong or the program crashed (issue #156). Passes two values of each type, one of them const, and
-  returns one, through Invoke and CreateImplementation, with functions and methods. Prints "rtticall ok". }
+  returns one, through Invoke and CreateImplementation, with functions and methods. Also checks that callbacks and
+  calls keep the reference counts of strings right, and 3.3.1's indexed properties. Prints "rtticall ok". }
 {$mode objfpc}{$h+}
 program rtticall;
 
@@ -34,6 +35,7 @@ type
   TObj12 = object A, B, C: LongInt; end;
   TObjText = object A: string; end;
   TRecText = record A: string; end;
+  TArrText = array[0..0] of string;
   TRecSingle = record A: Single; end;
   TRecDouble = record A: Double; end;
   TRecNested = record A: array[0..0] of TRecDouble; end;
@@ -44,9 +46,40 @@ type
   TBigCall = function(X, Y: PtrInt): TBig;
   TBigMethod = function(X, Y: PtrInt): TBig of object;
 
+  { an empty record between two parameters that i386 passes on the stack }
+  TBetween = function(A: Double; Nothing: TRecNone; B: Double): Double;
+
+  TReplace = function(var V: string): string;
+{$push}{$m+}
+  IReplace = interface
+    ['{5D3C1B46-6E0C-4B7E-9A39-0B6C1C9B7A11}']
+    function Replace(var V: string): string;
+  end;
+{$pop}
+
   TAnswer = class
     procedure Go(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+    procedure GoBetween(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+    procedure GoReplace(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+    procedure GoMethod(aMethod: TRttiMethod; const aArgs: TValueArray; out aResult: TValue);
   end;
+
+{$if FPC_FULLVERSION >= 30301} { 3.2.4 knows no indexed properties }
+  {$rtti explicit properties([vcPublic])}
+  TItems = class
+  private
+    FIndex: LongInt;
+    FText: string;
+    FValue: Variant;
+    function GetText(Index: LongInt): string;
+    procedure SetText(Index: LongInt; const Item: string);
+    function GetValue(Index: LongInt): Variant;
+    procedure SetValue(Index: LongInt; const Item: Variant);
+  public
+    property Texts[Index: LongInt]: string read GetText write SetText;
+    property Values[Index: LongInt]: Variant read GetValue write SetValue;
+  end;
+{$endif}
 
   generic TSweep<T> = class
   type
@@ -58,6 +91,11 @@ type
     function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
     class procedure Test(const Name: string; const V, W: T); static;
   end;
+
+const
+  { of CreateCallbackProc, the small result, the empty record between others, the references of the strings, and the
+    replaced strings }
+  OtherChecks = 4 + 2 + 4 + 2 + 6 {$if FPC_FULLVERSION >= 30301} + 4 {$endif};
 
 var
   Answer: TAnswer;
@@ -276,6 +314,153 @@ begin
   Check(Room[0] = 1, 'byte behind the result');
 end;
 
+function Between(A: Double; Nothing: TRecNone; B: Double): Double;
+begin
+  Check((A = 1.5) and (B = 2.5), 'numbers');
+  Result := A - B;
+end;
+
+procedure TAnswer.GoBetween(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+begin
+  Check((aArgs[0].AsExtended = 1.5) and (aArgs[2].AsExtended = 2.5), 'numbers');
+  aResult := TValue.specialize From<Double>(-1);
+end;
+
+procedure TestBetween;
+var
+  Made: TMethodImplementation;
+  Called: TRttiInvokableType;
+  AsBetween: TBetween;
+  Nothing: TRecNone;
+  Target, A, B, N: TValue;
+begin
+  Called := Context.GetType(TypeInfo(TBetween)) as TRttiInvokableType;
+  TValue.Make(@Nothing, TypeInfo(TRecNone), N);
+  A := TValue.specialize From<Double>(1.5);
+  B := TValue.specialize From<Double>(2.5);
+  try
+    What := 'an empty record between others, a function made at run time';
+    Made := Called.CreateImplementation(@Answer.GoBetween);
+    Check(TBetween(Made.CodeAddress)(1.5, Nothing, 2.5) = -1, 'result');
+    Made.Free;
+    What := 'an empty record between others, Invoke of a function';
+    AsBetween := @Between;
+    TValue.Make(@AsBetween, TypeInfo(TBetween), Target);
+    Check(Called.Invoke(Target, [A, N, B]).AsExtended = -1, 'result');
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+end;
+
+procedure TAnswer.GoReplace(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+begin
+  aResult := TValue.specialize From<string>(aArgs[0].AsString + ' result');
+end;
+
+procedure TAnswer.GoMethod(aMethod: TRttiMethod; const aArgs: TValueArray; out aResult: TValue);
+begin
+  aResult := TValue.specialize From<string>(aArgs[1].AsString + ' result');
+end;
+
+{ the variables that a callback writes to lose the strings they had }
+procedure TestReplaced;
+var
+  Made: TMethodImplementation;
+  Virtual: IReplace;
+  Old, OldResult, V, R: string;
+  Count, CountResult: SizeInt;
+begin
+  Old := 'argument ' + IntToStr(1);
+  OldResult := 'result ' + IntToStr(1);
+  Count := StringRefCount(Old);
+  CountResult := StringRefCount(OldResult);
+  try
+    What := 'a replaced string, a function made at run time';
+    Made := (Context.GetType(TypeInfo(TReplace)) as TRttiInvokableType).CreateImplementation(@Answer.GoReplace);
+    V := Old;
+    R := OldResult;
+    R := TReplace(Made.CodeAddress)(V);
+    Check(R = Old + ' result', 'result');
+    V := '';
+    Check(StringRefCount(OldResult) = CountResult, 'number of references of the old result');
+    Check(StringRefCount(Old) = Count, 'number of references of the argument');
+    Made.Free;
+    What := 'a replaced string, a virtual interface';
+    Virtual := TVirtualInterface.Create(TypeInfo(IReplace), @Answer.GoMethod) as IReplace;
+    V := Old;
+    R := OldResult;
+    R := Virtual.Replace(V);
+    Check(R = Old + ' result', 'result');
+    V := '';
+    Check(StringRefCount(OldResult) = CountResult, 'number of references of the old result');
+    Check(StringRefCount(Old) = Count, 'number of references of the argument');
+    Virtual := nil;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+end;
+
+{$if FPC_FULLVERSION >= 30301}
+function TItems.GetText(Index: LongInt): string;
+begin
+  FIndex := Index;
+  Result := FText;
+end;
+
+procedure TItems.SetText(Index: LongInt; const Item: string);
+begin
+  FIndex := Index;
+  FText := Item;
+end;
+
+function TItems.GetValue(Index: LongInt): Variant;
+begin
+  FIndex := Index;
+  Result := FValue;
+end;
+
+procedure TItems.SetValue(Index: LongInt; const Item: Variant);
+begin
+  FIndex := Index;
+  FValue := Item;
+end;
+
+{ an indexed property's write method is a procedure: the type of the property is no result }
+procedure TestIndexedProperties;
+var
+  Items: TItems;
+  Item: TValue;
+  Number: Variant;
+begin
+  Items := TItems.Create;
+  try
+    What := 'an indexed property of a string';
+    with Context.GetType(TItems).GetIndexedProperty('Texts') do
+    begin
+      SetValue(Items, [31], 'text');
+      Check((Items.FIndex = 31) and (Items.FText = 'text'), 'arguments of its write method');
+      Check((GetValue(Items, [32]).AsString = 'text') and (Items.FIndex = 32), 'value or argument of its read method');
+    end;
+    What := 'an indexed property of a Variant';
+    Number := 5;
+    TValue.Make(@Number, TypeInfo(Variant), Item);
+    with Context.GetType(TItems).GetIndexedProperty('Values') do
+    begin
+      SetValue(Items, [33], Item);
+      Check((Items.FIndex = 33) and (Items.FValue = 5), 'arguments of its write method');
+      Item := GetValue(Items, [34]);
+      Check((PVariant(Item.GetReferenceToRawData)^ = 5) and (Items.FIndex = 34), 'value or argument of its read method');
+    end;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  Items.Free;
+end;
+{$endif}
+
 var
   Bytes: array[0..127] of Byte;
   Doubles: array[0..1] of Double;
@@ -287,6 +472,7 @@ var
   Value, OtherValue: Variant;
 {$endif}
   I: LongInt;
+  References: SizeInt;
 
 begin
   Answer := TAnswer.Create;
@@ -333,12 +519,19 @@ begin
   specialize TSweep<QWordBool>.Test('QWordBool', False, True);
   Text := 'first ' + IntToStr(1);
   OtherText := 'second ' + IntToStr(2);
+  References := StringRefCount(OtherText);
   specialize TSweep<string>.Test('AnsiString', Text, OtherText);
   Wide := UnicodeString(Text);
   OtherWide := UnicodeString(OtherText);
   specialize TSweep<UnicodeString>.Test('UnicodeString', Wide, OtherWide);
+  What := 'AnsiString';
+  Check(StringRefCount(OtherText) = References, 'number of references afterwards');
+  References := StringRefCount(OtherText);
   specialize TSweep<TRecText>.Test('record of a string', TRecText((@Text)^), TRecText((@OtherText)^));
   specialize TSweep<TObjText>.Test('object of a string', TObjText((@Text)^), TObjText((@OtherText)^));
+  specialize TSweep<TArrText>.Test('array of a string', TArrText((@Text)^), TArrText((@OtherText)^));
+  What := 'record, object and array of a string';
+  Check(StringRefCount(OtherText) = References, 'number of references afterwards');
   specialize TSweep<TBytes>.Test('dynamic array', TBytes.Create(1, 2), TBytes.Create(3, 4));
   Short := Text;
   OtherShort := OtherText;
@@ -355,8 +548,15 @@ begin
 {$endif}
   TestCreateCallbackProc;
   TestSmallResult;
-  { 17 checks of each type, 4 of CreateCallbackProc and 2 of the small result; an exception skips some }
-  if (Failures <> 0) or (Checks <> Types * 17 + 6) then
+  TestBetween;
+  TestReplaced;
+{$if FPC_FULLVERSION >= 30301}
+  TestIndexedProperties;
+{$endif}
+  Context.Free;
+  Answer.Free;
+  { 17 checks of each type; an exception skips some }
+  if (Failures <> 0) or (Checks <> Types * 17 + OtherChecks) then
   begin
     WriteLn('rtticall: ', Failures, ' wrong, ', Checks, ' checks of ', Types, ' types');
     Halt(1);

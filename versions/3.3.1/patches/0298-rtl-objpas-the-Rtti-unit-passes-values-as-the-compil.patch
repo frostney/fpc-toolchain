@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 08:20:43 -0400
+Date: Sun, 27 Dec 2026 08:46:02 -0400
 Subject: [PATCH] rtl-objpas: the Rtti unit passes values as the compiler does
 
 Invoke and the callbacks of the Rtti unit on 64-bit Windows and on i386 decide on their own which parameters are
@@ -21,11 +21,18 @@ compiler now:
 
 Invoke writes no more than the size of a record that a register returns. A TValue made without a buffer has storage
 for a set of more than 8 bytes and for an empty record, so Invoke can return one.
+
+The variables that a callback writes to, the result and var and out parameters, lose the reference to the value that
+they had, as in compiled code. That value was never freed. This is for every processor, also for the thunks of
+TVirtualInterface on wasm32.
+
+SetValue of an indexed property calls its write method as the procedure it is. With the type of the property as the
+result type, a hidden parameter came before the index on 64-bit Windows when such a result is returned in memory.
 ---
  packages/rtl-objpas/src/i386/invoke.inc   | 110 +++++++++++++---------
- packages/rtl-objpas/src/inc/rtti.pp       |  11 ++-
+ packages/rtl-objpas/src/inc/rtti.pp       |  35 +++++--
  packages/rtl-objpas/src/x86_64/invoke.inc |  93 +++++++++---------
- 3 files changed, 119 insertions(+), 95 deletions(-)
+ 3 files changed, 136 insertions(+), 102 deletions(-)
 
 diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
 index b2d6528e..9641220e 100644
@@ -286,10 +293,10 @@ index b2d6528e..9641220e 100644
            tkFloat: begin
              fArgInfos[argidx].ArgType := TArgType.Stack;
 diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
-index fe3f118a..47fdc00f 100644
+index fe3f118a..e1ebbd06 100644
 --- a/packages/rtl-objpas/src/inc/rtti.pp
 +++ b/packages/rtl-objpas/src/inc/rtti.pp
-@@ -2721,7 +2721,10 @@ constructor TValueDataIntImpl.CreateCopy(ACopyFromBuffer: Pointer; ALen: SizeInt
+@@ -2721,10 +2721,13 @@ constructor TValueDataIntImpl.CreateCopy(ACopyFromBuffer: Pointer; ALen: SizeInt
          system.move(ACopyFromBuffer^,FBuffer^,FDataSize)
        else
          FillChar(FBuffer^, FDataSize, 0);
@@ -299,8 +306,13 @@ index fe3f118a..47fdc00f 100644
 +    { an empty value needs an address as well, a result for example }
 +    FBuffer := AllocMem(1);
    FIsCopy := True;
-   FUseAddRef := AAddRef;
-   if AAddRef and (ALen > 0) then begin
+-  FUseAddRef := AAddRef;
+-  if AAddRef and (ALen > 0) then begin
++  FUseAddRef := AAddRef and (ALen > 0);
++  if FUseAddRef then begin
+     if Assigned(ACopyFromBuffer) then
+       IntAddRef(FBuffer, FTypeInfo)
+     else
 @@ -4121,6 +4124,12 @@ class procedure TValue.Make(ABuffer: pointer; ATypeInfo: PTypeInfo; out result:
      tkRecord   : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.RecSize, ATypeInfo, IsManaged(ATypeInfo));
      tkVariant  : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, SizeOf(Variant), ATypeInfo, True);
@@ -314,6 +326,60 @@ index fe3f118a..47fdc00f 100644
    else
      // Silence compiler warning
    end;
+@@ -5953,6 +5962,15 @@ procedure TMethodImplementation.InitArgs;
+   SetLength(fRefArgs, refargs);
+ end;
+ 
++{ writes a value to a variable of the caller of a callback: like compiled code, it takes the reference away from the
++  value that the variable had }
++procedure ReplaceValue(aVariable: Pointer; aTypeInfo: PTypeInfo; constref aValue: TValue);
++begin
++  if IsManaged(aTypeInfo) then
++    IntFinalize(aVariable, aTypeInfo);
++  aValue.ExtractRawData(aVariable);
++end;
++
+ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
+ var
+   i, argidx, validx: SizeInt;
+@@ -5989,11 +6007,11 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+ 
+   { copy back var/out parameters }
+   for i := 0 to High(fRefArgs) do begin
+-    args[fRefArgs[i]].ExtractRawData(aArgs[fRefArgs[i]]);
++    ReplaceValue(aArgs[fRefArgs[i]], args[fRefArgs[i]].TypeInfo, args[fRefArgs[i]]);
+   end;
+ 
+   if Assigned(fResult) then
+-    res.ExtractRawData(aResult);
++    ReplaceValue(aResult, fResult, res);
+ end;
+ 
+ constructor TMethodImplementation.Create(aCC: TCallConv; aArgs: specialize TArray<TFunctionCallParameterInfo>; aResult: PTypeInfo; aFlags: TFunctionCallFlags; aUserData: Pointer; aCallback: TMethodImplementationCallback);
+@@ -6390,7 +6408,8 @@ procedure TRttiIndexedProperty.SetValue(aInstance: Pointer;
+     Inc(J);
+   end;
+   argList[J] := aValue.Cast(FPropInfo^.PropType);
+-  {$IFDEF FPC_DOTTEDUNITS}System.{$ENDIF}Rtti.Invoke(WriteProc, argList, ccReg, FPropInfo^.PropType, FPropInfo^.IsStatic, False);
++  { a procedure: with a result type a hidden parameter would come before the index }
++  {$IFDEF FPC_DOTTEDUNITS}System.{$ENDIF}Rtti.Invoke(WriteProc, argList, ccReg, Nil, FPropInfo^.IsStatic, False);
+ end;
+ 
+ function TRttiIndexedProperty.ToString: string;
+@@ -8687,11 +8706,11 @@ constructor TVirtualInterface.Create(aPIID: PTypeInfo);
+     begin
+     ParamInfo:=ParamInfos[aData[i].idx];
+     if (ParamInfo.Flags * [pfVar, pfOut] <> []) then
+-       ParamValues[I].ExtractRawData(aData[i].addr);
++       ReplaceValue(aData[i].addr, ParamValues[I].TypeInfo, ParamValues[I]);
+     end;
+   // Copy back result
+   if Assigned(aData[0].addr) then
+-    ReturnVal.ExtractRawData(aData[0].addr);
++    ReplaceValue(aData[0].addr, PTypeInfo(aData[0].info), ReturnVal);
+ end;
+ 
+ Procedure TVirtualInterface.HandleThunkQueryInterface(iid : tguid;out Result : longint;out aIntf);
 diff --git a/packages/rtl-objpas/src/x86_64/invoke.inc b/packages/rtl-objpas/src/x86_64/invoke.inc
 index 8a3a5fbe..70654da2 100644
 --- a/packages/rtl-objpas/src/x86_64/invoke.inc

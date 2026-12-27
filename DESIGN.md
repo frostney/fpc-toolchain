@@ -302,7 +302,8 @@ Notes:
   `xmm6` to `xmm15` (patch 0296, issue #153). `retaddr` checks that functions with a C calling convention return the
   address of a result that is in memory, without optimization and at `-O1` to `-O4` (patches 0297 and 0299,
   issues #155 and #157). `rtticall` calls compiled routines with the `Rtti` unit and makes routines with it that
-  compiled code calls, for values of 44 types, 43 in 3.2.4 (patch 0298, issue #156).
+  compiled code calls, for values of 45 types, 44 in 3.2.4, and counts the references of strings (patch 0298,
+  issue #156).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
