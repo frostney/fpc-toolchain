@@ -20,15 +20,15 @@ does. Leave the conventions register and pascal to other managers there: libffi 
 ffi: use the ABI O32 on 32-bit MIPS, where N32 was the default. Give ffi_cif the fields that it has in libffi on MIPS,
 RISC-V and ARM64 Windows: libffi wrote behind the record.
 ---
- packages/libffi/src/ffi.manager.pp | 1581 ++++++++++++++++++----------
+ packages/libffi/src/ffi.manager.pp | 1595 ++++++++++++++++++----------
  packages/libffi/src/ffi.pp         |   18 +-
- 2 files changed, 1021 insertions(+), 578 deletions(-)
+ 2 files changed, 1035 insertions(+), 578 deletions(-)
 
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index a1f2e70b..22faeaf5 100644
+index a1f2e70b..3edccb5c 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
-@@ -30,462 +30,835 @@ uses
+@@ -30,462 +30,849 @@ uses
    TypInfo, Rtti, ffi;
  {$ENDIF FPC_DOTTEDUNITS}
  
@@ -214,16 +214,16 @@ index a1f2e70b..22faeaf5 100644
 -  while aSize >= SizeOf(QWord) do begin
 -    AddElement(@ffi_type_uint64);
 -    Dec(aSize, SizeOf(QWord));
--  end;
--  while aSize >= SizeOf(LongWord) do begin
--    AddElement(@ffi_type_uint32);
--    Dec(aSize, SizeOf(LongWord));
 +  PFFIAggregate = ^TFFIAggregate;
 +  TFFIAggregate = record
 +    FFIType: ffi_type;
 +    Next: PFFIAggregate;
 +    Elements: array[0..MaxLeaves] of pffi_type;
    end;
+-  while aSize >= SizeOf(LongWord) do begin
+-    AddElement(@ffi_type_uint32);
+-    Dec(aSize, SizeOf(LongWord));
+-  end;
 -  while aSize >= SizeOf(Word) do begin
 -    AddElement(@ffi_type_uint16);
 -    Dec(aSize, SizeOf(Word));
@@ -457,9 +457,7 @@ index a1f2e70b..22faeaf5 100644
 -   tkInterface,
 -   tkDynArray
 -  ];
-+{ the type of a number, address or small set, or Nil }
-+function ScalarType(aTypeInfo: PTypeInfo): pffi_type;
- var
+-var
 -  Kind: TTypeKind;
 -begin
 -  Result := False;
@@ -483,7 +481,9 @@ index a1f2e70b..22faeaf5 100644
 -end;
 -
 -procedure FFIValueToValue(Source, Dest: Pointer; TypeInfo: PTypeInfo);
--var
++{ the type of a number, address or small set, or Nil }
++function ScalarType(aTypeInfo: PTypeInfo): pffi_type;
+ var
 -  size: SizeInt;
    td: PTypeData;
  begin
@@ -669,8 +669,7 @@ index a1f2e70b..22faeaf5 100644
 +      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset);
 +      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset + SizeOf(Pointer));
 +    end;
-     tkVariant:
--      size := SizeOf(tvardata);
++    tkVariant:
 +      Result := AddLeaves(aLeaves, TypeInfo(tvardata), aOffset);
 +    tkSString: begin
 +      aLeaves.Opaque := True;
@@ -804,7 +803,8 @@ index a1f2e70b..22faeaf5 100644
 +  case aTypeInfo^.Kind of
 +    tkSString:
 +      Result := True;
-+    tkVariant:
+     tkVariant:
+-      size := SizeOf(tvardata);
 +{$if defined(CPUI386)}
 +      Result := (aCallConv = ccReg) {$ifdef WIN32}or (isconst and (aCallConv = ccStdCall)){$endif};
 +{$elseif defined(CPUSPARC64)}
@@ -1142,9 +1142,10 @@ index a1f2e70b..22faeaf5 100644
 +    if copy^.IsVariant then
 +      Finalize(PVariant(copy^.Address)^);
 +    copy := copy^.Next;
-+  end;
+   end;
 +end;
-+
+ 
+-procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; out aData: TFFIData);
 +procedure FreeData(var aData: TFFIData);
 +var
 +  aggregate: PFFIAggregate;
@@ -1154,15 +1155,14 @@ index a1f2e70b..22faeaf5 100644
 +    copy := aData.Copies;
 +    aData.Copies := copy^.Next;
 +    FreeMem(copy);
-   end;
++  end;
 +  while Assigned(aData.Aggregates) do begin
 +    aggregate := aData.Aggregates;
 +    aData.Aggregates := aggregate^.Next;
 +    Dispose(aggregate);
 +  end;
 +end;
- 
--procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; out aData: TFFIData);
++
 +{ the type of a value that is not passed by address, or Nil if it has no size }
 +function ValueType(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
 +begin
@@ -1185,6 +1185,10 @@ index a1f2e70b..22faeaf5 100644
 +end;
 +
 +procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallConv);
++{$if defined(CPUI386) and not defined(WIN32)}
++var
++  leaves: TLeaves;
++{$endif}
 +begin
 +  aData.ResultType := @ffi_type_void;
 +  aData.ResultKind := rkNone;
@@ -1196,6 +1200,16 @@ index a1f2e70b..22faeaf5 100644
 +  end;
 +{$ifdef CPUI386}
 +  if InRegisters(aTypeInfo, aCallConv) then begin
++{$ifndef WIN32}
++    { these systems return a record of one floating-point number like the number }
++    GetLeaves(aTypeInfo, leaves);
++    if (leaves.Count = 1) and not leaves.Opaque and
++        ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) then begin
++      aData.ResultType := leaves.Items[0].FFIType;
++      aData.ResultKind := rkValue;
++      Exit;
++    end;
++{$endif}
 +    aData.ResultSize := TypeSize(aTypeInfo);
 +    aData.ResultType := @ffi_type_uint64;
 +    aData.ResultKind := rkRegisters;
@@ -1253,7 +1267,7 @@ index a1f2e70b..22faeaf5 100644
  
    function CallConvName: String; inline;
    begin
-@@ -494,28 +867,61 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -494,28 +881,61 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
  
  var
    abi: ffi_abi;
@@ -1323,7 +1337,7 @@ index a1f2e70b..22faeaf5 100644
      ccStdCall:
        abi := FFI_STDCALL;
      ccCppdecl:
-@@ -535,109 +941,83 @@ begin
+@@ -535,109 +955,83 @@ begin
        raise EInvocationError.CreateFmt(SErrCallConvNotSupported, [CallConvName]);
    end;
  
@@ -1504,7 +1518,7 @@ index a1f2e70b..22faeaf5 100644
  end;
  
  procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterArray; aCallConv: TCallConv;
-@@ -647,6 +1027,12 @@ var
+@@ -647,6 +1041,12 @@ var
    i: SizeInt;
    arginfos: array of TFunctionCallParameterInfo;
    argvalues: array of Pointer;
@@ -1517,7 +1531,7 @@ index a1f2e70b..22faeaf5 100644
  begin
    if Assigned(aResultType) and not Assigned(aResultValue) then
      raise EInvocationError.Create(SErrInvokeResultTypeNoValue);
-@@ -657,33 +1043,47 @@ begin
+@@ -657,33 +1057,47 @@ begin
      arginfos[i] := aArgs[i].Info;
      argvalues[i] := aArgs[i].ValueRef;
    end;
@@ -1588,7 +1602,7 @@ index a1f2e70b..22faeaf5 100644
  end;
  
  type
-@@ -732,74 +1132,97 @@ end;
+@@ -732,74 +1146,97 @@ end;
  procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
  var
    args: array of Pointer;
@@ -1601,11 +1615,11 @@ index a1f2e70b..22faeaf5 100644
 -{$endif}
 -{$ifndef FPC_CURR_IS_INT64}
 -  rescurr: Currency;
--{$endif}
 +  number: Int64;
 +{$ifdef EXTENDED_RESULTS}
 +  comp: System.Comp;
  {$endif}
+-{$endif}
 -begin
 -  arglen := Length(fFFIData.Types);
 -  if fFFIData.ResultIndex >= 0 then
@@ -1743,7 +1757,7 @@ index a1f2e70b..22faeaf5 100644
  end;
  
  function TFFIFunctionCallback.GetCodeAddress: CodePointer;
-@@ -813,7 +1236,7 @@ var
+@@ -813,7 +1250,7 @@ var
  begin
    fContext := aContext;
  
@@ -1752,7 +1766,7 @@ index a1f2e70b..22faeaf5 100644
  
    fData := ffi_closure_alloc(SizeOf(ffi_closure), @fCode);
    if not Assigned(fData) or not Assigned(fCode) then
-@@ -828,6 +1251,8 @@ destructor TFFIFunctionCallback.Destroy;
+@@ -828,6 +1265,8 @@ destructor TFFIFunctionCallback.Destroy;
  begin
    if Assigned(fData) then
      ffi_closure_free(fData);
@@ -1761,7 +1775,7 @@ index a1f2e70b..22faeaf5 100644
  end;
  
  constructor TFFIFunctionCallbackProc.Create(aHandler: TFunctionCallProc; aContext: Pointer; aCallConv: TCallConv; constref aArgs: array of TFunctionCallParameterInfo; aResultType: PTypeInfo; aFlags: TFunctionCallFlags);
-@@ -874,7 +1299,13 @@ var
+@@ -874,7 +1313,13 @@ var
    OldManagers: TFunctionCallManagerArray;
  
  const

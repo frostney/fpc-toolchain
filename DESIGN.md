@@ -304,7 +304,7 @@ Notes:
   `xmm6` to `xmm15` (patch 0296, issue #153). `retaddr` checks that functions with a C calling convention return the
   address of a result that is in memory, without optimization and at `-O1` to `-O4` (patches 0297 and 0299,
   issues #155 and #157). `rtticall` calls compiled routines with the `Rtti` unit and makes routines with it that
-  compiled code calls, for values of 59 types, 58 in 3.2.4, and counts the references of strings (patches
+  compiled code calls, for values of 64 types, 63 in 3.2.4, and counts the references of strings (patches
   0298 and 0301, issues #156 and #162). `rttiprop` reads and writes properties with it, `Currency` values with all
   their digits among them, and gives its callbacks open arrays, untyped parameters and values of other types (patch
   0302, issue #163). `onefield` passes records of one value, such as a one-element array of `Double` (patches
