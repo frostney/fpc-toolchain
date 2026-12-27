@@ -1,3 +1,4 @@
+{ %OPT=-O2 }
 { smoke-fpargs.pas: the smoke row <target>:fpargs (SMOKE_FPARGS in toolchain.conf). The ABIs of 64-bit RISC-V and
   LoongArch pass a floating-point number in an integer register when all eight floating-point registers for arguments
   are used, and a record of two values, one of them a floating-point number, as these two values. The compiler did
@@ -19,6 +20,8 @@ type
   TPointerDouble = record A: Pointer; B: Double; end;
   TPacked = packed record A: Byte; B: Double; end;
   TOneOf = record A: array[0..0] of Double; end;
+  TOneOfNumber = record A: array[0..0] of Double; B: Int64; end;
+  TNumberOneOf = record A: Int64; B: array[0..0] of Single; end;
   TEmpty = record end;
   TWithEmpty = record A: TEmpty; B: Double; end;
 
@@ -30,6 +33,7 @@ type
   TStacked = function(A, B, C, D, E, F, G, H: Double; I, J, K, L, M, N, O, P: Int64; Q: TOne; R: Double): Int64; cdecl;
   TThreeCall = function(A: TThree; B: Double): Int64; cdecl;
   TMixed = function(A: TPointerDouble; B: TPacked; C: TOneOf; D: TWithEmpty): Int64; cdecl;
+  TOneOfs = function(A: TOneOfNumber; B: TNumberOneOf; C: Double): Int64; cdecl;
   TSingleResult = function(A: Double): Single; cdecl;
   TNumberResult = function(A: Double): Int64; cdecl;
   TDoubleResult = function(A: Double): Double; cdecl;
@@ -97,6 +101,24 @@ begin
   Result := Ord((A = 1) and (B = Bits(2))) + 2 * Ord((Byte(C) = 3) and (D = 4)) + 4 * Ord(E = 5) + 8 * Ord(F = 6);
 end;
 
+{ an array of one number counts as the number }
+function OneOfs(A: Double; B, C: Int64; D: Single; E: Double): Int64; cdecl;
+begin
+  Result := Ord(A = 5) + 2 * Ord(B = 6) + 4 * Ord(C = 7) + 8 * Ord(D = 8) + 16 * Ord(E = 9);
+end;
+
+function GiveOneOfNumber(A: Double): TOneOfNumber; cdecl;
+begin
+  Result.A[0] := A + 1;
+  Result.B := 8;
+end;
+
+function GiveNumberOneOf(A: Double): TNumberOneOf; cdecl;
+begin
+  Result.A := 9;
+  Result.B[0] := A + 2;
+end;
+
 function Give(A: Double): TSingleDouble; cdecl;
 begin
   Result.A := A + 1;
@@ -136,6 +158,8 @@ var
   PointerDouble: TPointerDouble = (A: Pointer(1); B: 2);
   PackedRecord: TPacked = (A: 3; B: 4);
   OneOf: TOneOf = (A: (5));
+  OneOfNumber: TOneOfNumber = (A: (5); B: 6);
+  NumberOneOf: TNumberOneOf = (A: 7; B: (8));
   WithEmpty: TWithEmpty;
 begin
   Check('the ninth number', TNineDoubles(@Late)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 7);
@@ -148,6 +172,11 @@ begin
   WithEmpty.B := 6;
   Check('a pointer, a packed record and records of one number',
     TMixed(@Mixed)(PointerDouble, PackedRecord, OneOf, WithEmpty), 15);
+  Check('records with an array of one number', TOneOfs(@OneOfs)(OneOfNumber, NumberOneOf, 9), 31);
+  Check('the array of a result', Trunc(TDoubleResult(@GiveOneOfNumber)(5)), 6);
+  Check('the integer beside it', TNumberResult(@GiveOneOfNumber)(5), 8);
+  Check('the array behind an integer', Trunc(TSingleResult(@GiveNumberOneOf)(5)), 7);
+  Check('the integer before it', TNumberResult(@GiveNumberOneOf)(5), 9);
   Check('a result with padding', Trunc(TSingleResult(@Give)(5)), 6);
   Check('the integer of a result', TNumberResult(@GiveNumber)(5), 7);
   Check('the number of a result', Trunc(TSingleResult(@GiveNumber)(5)), 6);
