@@ -985,12 +985,48 @@ function return that address, and a caller built with Microsoft's compiler reads
   riscv, loongarch64 and wasm32 do not ask for it either.
 - m68k, sparc64 and i8086 are as they were, and what their ABIs ask for has not been checked.
 
-On 64-bit Windows the callbacks of the `Rtti` unit return the address too, when the result is listed as a parameter
-(`pfResult`), as `TVirtualInterface` and `CreateImplementation` do.
+On 64-bit Windows the callbacks of the `Rtti` unit return the address too.
 
 The smoke row `<target>:retaddr` (`SMOKE_RETADDR`) calls 13 to 15 routines of each convention
 (`scripts/smoke-retaddr/`), compiled without optimization and with `-O1` to `-O4`, and compares the address. The C
 program of the row `<host>:library` does so with a function of a shared library.
+
+## The Rtti unit's calls and callbacks
+
+`Invoke`, `CreateImplementation`, `TVirtualInterface` and `CreateCallbackProc` decide in `invoke.inc` which parameters
+are passed by address and which results are returned in memory. 0298 (issue #156) makes them agree with the compiler
+on 64-bit Windows and on i386 for these types:
+
+| type | before | now |
+|---|---|---|
+| static arrays of 1, 2, 4 or 8 bytes, sets of 8 bytes (64-bit Windows) | a value in a register | by address, result in memory |
+| static arrays of 1, 2 or 4 bytes as result (Win32) | in a register | in memory |
+| `const` records of 1, 2, 4 or 8 bytes (64-bit Windows callbacks) | a value in a register | by address |
+| records with a reference counted field and the size of a register, as result (64-bit Windows and Win32) | in a register | in memory |
+| records and static arrays (i386 callbacks) | up to 4 bytes by address, larger ones as a value | the other way round |
+| empty records (i386) | take a stack slot | are not passed |
+| `object` types | a pointer | by address, result in memory |
+| `Variant` | an error (i386), result in a register (64-bit Windows) | by address, result in memory |
+| `Char` and `WideChar` | an error | as an ordinal |
+| `Boolean64` and `QWordBool` (i386) | one stack slot, result of 32 bits | two stack slots, result of 64 bits |
+| sets of more than 8 bytes and empty records, as result of `Invoke` | no memory for it | memory for it |
+
+The unit also lost count of the references of strings, interfaces and dynamic arrays:
+
+- The variables that a callback writes to, its result and its `var` and `out` parameters, never released the value that
+  they had before. They do now, on every processor and in the thunks of `TVirtualInterface` on wasm32 too.
+- `SetValue` of an indexed property called its write method like a function. When the property's type is returned in
+  memory, a hidden parameter came before the index on 64-bit Windows, and the program crashed.
+
+A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes its place among the parameters now:
+on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
+record that is smaller than the register it is returned in. A callback with an open array parameter still raises an
+error: the callback has one argument more than the type has visible parameters, the array's length, which
+`HandleCallback` does not expect.
+
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 45 types through `Invoke` and
+`CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
+afterwards and uses indexed properties and a `TVirtualInterface`.
 
 ## Updating the series
 
