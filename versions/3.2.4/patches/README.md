@@ -6,7 +6,8 @@ from `fixes_3_2`; 0003 to 0008 are ours, the 3.2.4 ports of 3.3.1's patches 0146
 0012 is the same part of an upstream commit as 3.3.1's 0296, and 0013 is the port of
 0297. 0014 is an upstream fix that 3.3.1's base has, 0015 and 0016 are the ports of 0298 and 0299, and 0017 is
 the part of 0302 that 3.2.4 needs: its unit has no indexed properties and does not write record properties. 0018 is
-the part of 0303 that it needs, as it has no anonymous functions.
+the part of 0303 that it needs, as it has no anonymous functions. 0019 is from 3.3.1's base, and 0020 and 0021 are the
+ports of 0305 and 0307.
 
 | patch | upstream | why |
 |---|---|---|
@@ -28,6 +29,9 @@ the part of 0303 that it needs, as it has no anonymous functions.
 | 0016 | none | The defect of 0013 on m68k Linux ([#157](https://github.com/frostney/fpc-toolchain/issues/157)): the address is in `a0`, where gcc returns it, and in `d0`, where LLVM does. On a 68000 or ColdFire, a routine with more than 32 KB of variables no longer loses the result in `a0` when it restores its registers. |
 | 0017 | none | The `Rtti` unit's callbacks failed with an open array parameter, and wrote the address of an untyped `var` parameter into the variable. A result or `var` parameter given as a value of another type was copied with the wrong size. `Currency` values lost digits, through `Invoke` on i386 and `ffi.manager`, and in properties on 64-bit Windows. On 64-bit Windows a callback made at run time cannot raise an exception for its caller, as it has no unwind information, so the `EInvalidCast` for a value that does not fit ends the program there ([#163](https://github.com/frostney/fpc-toolchain/issues/163)). |
 | 0018 | none | `specialize` was unknown in the `except` part of a `try` statement, and in `{$mode delphi}` a specialized routine gave "Illegal expression" there ([#164](https://github.com/frostney/fpc-toolchain/issues/164)). Outside Delphi mode `specialize` is a reserved word there now, as it is everywhere else. |
+| 0019 | in 3.3.1's base | On x86_64 Linux and macOS an `Extended` argument on the stack, or a record of one, was not at an address that is a multiple of 16, so a C routine read something else ([#167](https://github.com/frostney/fpc-toolchain/issues/167)). |
+| 0020 | none | On AArch64, from `-O2`, a routine that takes or returns a record of a one-element array of `Double` or `Single` did not assemble ([#168](https://github.com/frostney/fpc-toolchain/issues/168)). |
+| 0021 | none | `ffi.manager`, which makes the `Rtti` unit's calls and callbacks with `libffi`, passed arrays, objects, sets, short strings, Variants and many records differently from the compiler. On x86_64 Linux and macOS no call worked at all, because `ffi.pp` had another number for the calling convention than `libffi`, and on macOS it did not link the library. The address of a callback was that of its data, not of its code ([#165](https://github.com/frostney/fpc-toolchain/issues/165)). |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

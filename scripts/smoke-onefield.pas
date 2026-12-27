@@ -1,8 +1,9 @@
+{ %OPT=-O2 }
 { smoke-onefield.pas: the smoke row <target>:onefield (SMOKE_ONEFIELD in toolchain.conf). wasm32 passes and returns a
   record with one value as that value. With a one-element array of floating-point numbers in the record the compiler
-  gave its caller and the function different types, and the module did not load (patch 0300, issue #161). Passes and
-  returns such records, and others that stay in memory, directly and through a function pointer. Prints
-  "onefield ok". }
+  gave its caller and the function different types, and the module did not load (patch 0300, issue #161). On AArch64
+  the assembler refused what the compiler wrote for such a record at -O2 (patch 0305, issue #168). Passes and returns
+  such records, and others that stay in memory, directly and through a function pointer. Prints "onefield ok". }
 {$mode objfpc}{$h+}
 program onefield;
 
@@ -29,6 +30,19 @@ type
   TArrText = record A: array[0..0] of string; end;
   TDynamic = record A: array of Double; end;
   TPlainArr = array[0..0] of Double;
+  { 8 bytes that are no number, and the same with 4 bytes }
+  TShort7 = record A: string[7]; end;
+  TShort3 = record A: string[3]; end;
+  TArrShort7 = record A: array[0..0] of string[7]; end;
+{$push}{$packset 1}
+  TSet8 = record A: set of 0..63; end;
+  TSet4 = record A: set of 0..31; end;
+{$pop}
+  TObject8 = object A, B: LongInt; end;
+  TObject4 = object A: LongInt; end;
+  TRecObject8 = record A: TObject8; end;
+  TRecObject4 = record A: TObject4; end;
+  TMethodPointer = record A: procedure of object; end;
 
   generic TTest<T> = class
   type
@@ -115,6 +129,14 @@ begin
   specialize TTest<TArrText>.Test('array of a string');
   specialize TTest<TDynamic>.Test('dynamic array');
   specialize TTest<TPlainArr>.Test('array that is no record');
+  specialize TTest<TShort7>.Test('short string of 8 bytes');
+  specialize TTest<TShort3>.Test('short string of 4 bytes');
+  specialize TTest<TArrShort7>.Test('array of a short string of 8 bytes');
+  specialize TTest<TSet8>.Test('set of 8 bytes');
+  specialize TTest<TSet4>.Test('set of 4 bytes');
+  specialize TTest<TRecObject8>.Test('object of 8 bytes');
+  specialize TTest<TRecObject4>.Test('object of 4 bytes');
+  specialize TTest<TMethodPointer>.Test('method pointer');
   if Failures <> 0 then
     Halt(1);
   WriteLn('onefield ok, ', Tests, ' types');

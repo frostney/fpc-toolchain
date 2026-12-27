@@ -10,8 +10,8 @@ program rttiprop;
   {$define Extended_Rtti} { 3.2.4 has it only for published properties, and sets no records }
   {$rtti explicit methods([vcPrivate,vcPublic,vcPublished]) properties([vcPublic,vcPublished])}
 {$endif}
-{$if not defined(CPUX86_64) or defined(WIN64)}
-  {$define Can_Invoke} { x86_64 Linux and macOS have no Invoke of their own }
+{$if not defined(CPUX86_64) or defined(WIN64) or defined(FFI_MANAGER)}
+  {$define Can_Invoke} { on x86_64 Linux and macOS the Rtti unit has no Invoke of its own }
 {$endif}
 {$ifndef CPUWASM32}
   {$define Callbacks} { wasm32 cannot make a routine at run time, but has the thunks of TVirtualInterface }
@@ -21,7 +21,7 @@ program rttiprop;
 {$endif}
 
 uses
-  SysUtils, {$ifdef Extended_Rtti}Variants,{$endif} TypInfo, Rtti;
+  SysUtils, {$ifdef Extended_Rtti}Variants,{$endif} TypInfo, Rtti {$ifdef FFI_MANAGER}, ffi.manager{$endif};
 
 type
 {$ifdef Extended_Rtti}
@@ -966,5 +966,5 @@ begin
     WriteLn('rttiprop: ', Failures, ' wrong, ', Checks, ' checks instead of ', ExpectedChecks);
     Halt(1);
   end;
-  WriteLn('rttiprop ok');
+  WriteLn({$ifdef FFI_MANAGER}'ffiprop ok'{$else}'rttiprop ok'{$endif});
 end.

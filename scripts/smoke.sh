@@ -97,13 +97,15 @@ check_row() {
   cp "$f" "$d/$n.pas"
   local compile_opts=("${opts[@]}")
   if [ -d "$here/smoke-$n" ]; then compile_opts+=("-Fu$here/smoke-$n"); fi
+  # a check can include another one
+  compile_opts+=("-Fi$here")
   # $xo is a list of options: split it on purpose
   # shellcheck disable=SC2086
   if (cd "$d" && limit 300 $fpc "${compile_opts[@]}" $xo -Cn "$n.pas" > "$n.log" 2>&1); then nc=ok; else nc=FAIL$?; fi
   nl=-
   if [ "$nc" = ok ]; then
     # shellcheck disable=SC2086
-    if (cd "$d" && limit 300 $fpc "${opts[@]}" $xo "$n.pas" > "$n.log" 2>&1); then nl=ok; else nl=FAIL$?; fi
+    if (cd "$d" && limit 300 $fpc "${opts[@]}" "-Fi$here" $xo "$n.pas" > "$n.log" 2>&1); then nl=ok; else nl=FAIL$?; fi
   fi
   if [ "$nc" = FAIL124 ] || [ "$nl" = FAIL124 ]; then
     nd="the compiler did not finish in 300 s"

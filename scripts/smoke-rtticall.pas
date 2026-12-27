@@ -13,7 +13,7 @@ program rtticall;
 {$endif}
 
 uses
-  SysUtils, {$if FPC_FULLVERSION >= 30301}Variants,{$endif} TypInfo, Rtti;
+  SysUtils, {$if FPC_FULLVERSION >= 30301}Variants,{$endif} TypInfo, Rtti {$ifdef FFI_MANAGER}, ffi.manager{$endif};
 
 type
   TRec1 = record A: Byte; end;
@@ -47,6 +47,17 @@ type
   TRecNested = record A: array[0..0] of TRecDouble; end;
   TRecArrTwo = record A: array[0..0] of TRec8; end; { two values, so that wasm32 passes it by address }
   TRecTwo = record A, B: Single; end;
+  TRecThree = record A, B, C: Single; end;
+  TRecFourDoubles = record A, B, C, D: Double; end;
+  TRecMixed = record A: Double; B: LongInt; end;
+  TRecCase = record case Boolean of False: (A: Double); True: (B: Int64); end;
+  TRecExtended = record A: Extended; end;
+  TRecShort = record A: string[7]; end;
+  TRecSet = record A: TSet8; end;
+  TRecLoose = packed record A: Byte; B: LongInt; end;
+  TRecLoose16 = packed record A: Byte; B: Int64; C: array[0..6] of Byte; end;
+  TArrDouble = array[0..1] of Double;
+  TShort = string[3];
   TRecNone = record end;
   TEvent = procedure(Sender: TObject) of object;
   TBig = record A, B, C: Int64; end;
@@ -66,6 +77,7 @@ type
 
   TAnswer = class
     procedure Go(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+    procedure GoLast(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
     procedure GoBetween(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
     procedure GoReplace(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
     procedure GoMethod(aMethod: TRttiMethod; const aArgs: TValueArray; out aResult: TValue);
@@ -93,14 +105,18 @@ type
     TCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
     TPlain = function(X: PtrInt; V, W: T; Y: PtrInt): T;
     TMethodCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T of object;
+    TLast = function(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
+      M: Byte; Other: T): T;
     class function Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; static;
     class function Plain(X: PtrInt; V, W: T; Y: PtrInt): T; static;
     function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T;
+    class function Last(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
+      M: Byte; Other: T): T; static;
     class procedure Test(const Name: string; const V, W: T); static;
   end;
 
 const
-  ChecksPerType = 9 {$ifdef Callbacks} + 8 {$endif};
+  ChecksPerType = 9 + 5 {$ifdef Callbacks} + 8 + 10 {$endif};
   { of the small result, the empty record between others, the references of the strings, and the replaced strings }
   OtherChecks = 2 + 2 + 2 + 3 {$ifdef Callbacks} + 4 + 2 + 3 {$endif} {$if FPC_FULLVERSION >= 30301} + 4 {$endif};
 
@@ -125,6 +141,11 @@ function Same(const One, Other; Info: PTypeInfo; Size: SizeInt): Boolean;
 begin
   if Info^.Kind = tkSString then
     Size := Byte(One) + 1;
+{$ifdef FPC_HAS_TYPE_EXTENDED}
+  { the bytes behind its 10 are lost in a register of the x87 }
+  if Info = TypeInfo(TRecExtended) then
+    Size := 10;
+{$endif}
   Result := CompareByte(One, Other, Size) = 0;
 end;
 
@@ -144,6 +165,20 @@ begin
     Check(Same(Want[I]^, aArgs[First + 1 + I].GetReferenceToRawData^, aArgs[First + 1 + I].TypeInfo,
       aArgs[First + 1 + I].DataSize), 'argument');
   TValue.Make(aArgs[First + 2].GetReferenceToRawData, aArgs[First + 2].TypeInfo, aResult);
+end;
+
+{ the callback for the function with more arguments than there are registers }
+procedure TAnswer.GoLast(aInvokable: TRttiInvokableType; const aArgs: TValueArray; out aResult: TValue);
+var
+  I: LongInt;
+begin
+  for I := 0 to 6 do
+    Check(aArgs[2 + I].AsExtended = I + 0.5, 'numbers');
+  Check((aArgs[13].AsOrdinal = 55) and (aArgs[14].AsOrdinal = 7) and (aArgs[17].AsOrdinal = 8), 'numbers');
+  Check(Same(Want[0]^, aArgs[15].GetReferenceToRawData^, aArgs[15].TypeInfo, aArgs[15].DataSize) and
+    Same(Want[1]^, aArgs[16].GetReferenceToRawData^, aArgs[16].TypeInfo, aArgs[16].DataSize) and
+    Same(Want[0]^, aArgs[18].GetReferenceToRawData^, aArgs[18].TypeInfo, aArgs[18].DataSize), 'argument');
+  TValue.Make(aArgs[16].GetReferenceToRawData, aArgs[16].TypeInfo, aResult);
 end;
 
 function InvokePlain(Code: CodePointer; const Values: array of TValue; Returned: PTypeInfo): TValue;
@@ -175,6 +210,15 @@ begin
   Result := Call(X, V, W, Y);
 end;
 
+class function TSweep.Last(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
+  M: Byte; Other: T): T;
+begin
+  Check((A = 0.5) and (B = 1.5) and (C = 2.5) and (D = 3.5) and (E = 4.5) and (F = 5.5) and (G = 6.5) and (L = 55) and
+    (Z = 7) and (M = 8), 'numbers');
+  Check(Same(Other, Want[0]^, TypeInfo(T), SizeOf(T)), 'argument');
+  Result := Call(X, V, W, Y);
+end;
+
 class procedure TSweep.Test(const Name: string; const V, W: T);
 var
   Made: TMethodImplementation;
@@ -183,8 +227,11 @@ var
   AsCall: TCall;
   AsPlain: TPlain;
   AsMethod: TMethodCall;
+  AsLast: TLast;
   Got: T;
   Target, Returned, X, Y, A, B: TValue;
+  Long: TValueArray;
+  I: LongInt;
 begin
   Inc(Types);
   Want[0] := @V;
@@ -208,6 +255,18 @@ begin
     Code.Code := Made.CodeAddress;
     Code.Data := Answer;
     Got := TMethodCall(Code)(11, V, W, 22);
+    Check(Same(W, Got, TypeInfo(T), SizeOf(T)), 'result');
+    Made.Free;
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+{$endif}
+{$ifdef Callbacks}
+  What := Name + ', a function with many parameters made at run time';
+  try
+    Made := (Context.GetType(TypeInfo(TLast)) as TRttiInvokableType).CreateImplementation(@Answer.GoLast);
+    Got := TLast(Made.CodeAddress)(11, 22, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 51, 52, 53, 54, 55, 7, V, W, 8, V);
     Check(Same(W, Got, TypeInfo(T), SizeOf(T)), 'result');
     Made.Free;
   except
@@ -244,6 +303,29 @@ begin
   try
     AsPlain := @Plain;
     Returned := InvokePlain(CodePointer(AsPlain), [X, A, B, Y], TypeInfo(T));
+    Check(Same(W, Returned.GetReferenceToRawData^, TypeInfo(T), SizeOf(T)), 'result');
+  except
+    on E: TObject do
+      Crashed(E);
+  end;
+  What := Name + ', Invoke of a function with many parameters';
+  try
+    AsLast := @Last;
+    TValue.Make(@AsLast, TypeInfo(TLast), Target);
+    Long := nil;
+    SetLength(Long, 19);
+    Long[0] := X;
+    Long[1] := Y;
+    for I := 0 to 6 do
+      Long[2 + I] := TValue.specialize From<Double>(I + 0.5);
+    for I := 0 to 4 do
+      Long[9 + I] := TValue.specialize From<PtrInt>(51 + I);
+    Long[14] := TValue.specialize From<Byte>(7);
+    Long[15] := A;
+    Long[16] := B;
+    Long[17] := TValue.specialize From<Byte>(8);
+    Long[18] := A;
+    Returned := (Context.GetType(TypeInfo(TLast)) as TRttiInvokableType).Invoke(Target, Long);
     Check(Same(W, Returned.GetReferenceToRawData^, TypeInfo(T), SizeOf(T)), 'result');
   except
     on E: TObject do
@@ -478,7 +560,9 @@ end;
 
 var
   Bytes: array[0..127] of Byte;
-  Doubles: array[0..1] of Double;
+  Doubles: array[0..5] of Double;
+  Mixed, OtherMixed: TRecMixed;
+  Extend, OtherExtend: TRecExtended;
   Text, OtherText: string;
   Wide, OtherWide: UnicodeString;
   Short, OtherShort: ShortString;
@@ -524,10 +608,33 @@ begin
   specialize TSweep<Currency>.Test('Currency', 1.5, 2.5);
   Doubles[0] := 1.5;
   Doubles[1] := 2.5;
+  for I := 2 to High(Doubles) do
+    Doubles[I] := I + 0.25;
+  FillChar(Mixed, SizeOf(Mixed), 0);
+  Mixed.A := 1.5;
+  Mixed.B := 3;
+  OtherMixed := Mixed;
+  OtherMixed.B := 5;
+  FillChar(Extend, SizeOf(Extend), 0);
+  Extend.A := 1.5;
+  OtherExtend := Extend;
+  OtherExtend.A := 2.5;
   specialize TSweep<TRecDouble>.Test('record of a Double', TRecDouble((@Doubles[0])^), TRecDouble((@Doubles[1])^));
   specialize TSweep<TRecNested>.Test('nested record of a Double', TRecNested((@Doubles[0])^), TRecNested((@Doubles[1])^));
   specialize TSweep<TRecSingle>.Test('record of a Single', TRecSingle((@Doubles[0])^), TRecSingle((@Doubles[1])^));
   specialize TSweep<TRecTwo>.Test('record of two Singles', TRecTwo((@Doubles[0])^), TRecTwo((@Doubles[1])^));
+  specialize TSweep<TRecThree>.Test('record of three Singles', TRecThree((@Doubles[0])^), TRecThree((@Doubles[2])^));
+  specialize TSweep<TRecFourDoubles>.Test('record of four Doubles', TRecFourDoubles((@Doubles[0])^),
+    TRecFourDoubles((@Doubles[2])^));
+  specialize TSweep<TArrDouble>.Test('array of two Doubles', TArrDouble((@Doubles[0])^), TArrDouble((@Doubles[2])^));
+  specialize TSweep<TRecMixed>.Test('record of a Double and a number', Mixed, OtherMixed);
+  specialize TSweep<TRecCase>.Test('record of a Double or a number', TRecCase((@Doubles[0])^), TRecCase((@Doubles[1])^));
+  specialize TSweep<TRecExtended>.Test('record of an Extended', Extend, OtherExtend);
+  specialize TSweep<TRecLoose>.Test('packed record of 5 bytes', TRecLoose((@Bytes[0])^), TRecLoose((@Bytes[64])^));
+  specialize TSweep<TRecLoose16>.Test('packed record of 16 bytes', TRecLoose16((@Bytes[0])^), TRecLoose16((@Bytes[64])^));
+  specialize TSweep<TRecShort>.Test('record of a short string', TRecShort((@Bytes[7])^), TRecShort((@Bytes[7])^));
+  specialize TSweep<TRecSet>.Test('record of a set of 8 bytes', TRecSet((@Bytes[0])^), TRecSet((@Bytes[64])^));
+  specialize TSweep<TShort>.Test('short string of 4 bytes', 'abc', 'xyz');
   specialize TSweep<TRecNone>.Test('empty record', TRecNone((@Doubles[0])^), TRecNone((@Doubles[1])^));
   specialize TSweep<Char>.Test('Char', 'a', 'b');
   specialize TSweep<WideChar>.Test('WideChar', 'a', #$1234);
@@ -586,5 +693,5 @@ begin
     WriteLn('rtticall: ', Failures, ' wrong, ', Checks, ' checks of ', Types, ' types');
     Halt(1);
   end;
-  WriteLn('rtticall ok');
+  WriteLn({$ifdef FFI_MANAGER}'fficall ok'{$else}'rtticall ok'{$endif});
 end.

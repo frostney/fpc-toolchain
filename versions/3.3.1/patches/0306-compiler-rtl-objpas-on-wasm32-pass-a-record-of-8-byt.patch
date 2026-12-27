@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:48:31 -0400
+Subject: [PATCH] compiler, rtl-objpas: on wasm32 pass a record of 8 bytes that
+ are no number by address
+
+is_singleton_scalar_record took a record whose only field is a short string, a set, an object or a method pointer of 8
+bytes for one value, defToWasmBasic did not. A function that takes or returns one had an i32 in its type and an i64 in
+its code, and the module did not load. Pass and return these records by address, also in Invoke of the Rtti unit.
+---
+ compiler/wasm32/cpupara.pas               |  5 ++++-
+ packages/rtl-objpas/src/wasm32/invoke.inc | 10 +++++++++-
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/wasm32/cpupara.pas b/compiler/wasm32/cpupara.pas
+index 6bab142c..f63abc11 100644
+--- a/compiler/wasm32/cpupara.pas
++++ b/compiler/wasm32/cpupara.pas
+@@ -327,6 +327,7 @@                 if (hp.vardef.typ=recorddef) and
+     function tcpuparamanager.is_singleton_scalar_record(def: trecorddef): boolean;
+       var
+         i,fields: Integer;
++        wbt: TWasmBasicType;
+       begin
+         if not (def.size in [1,2,4,8]) then
+           exit(false);
+@@ -350,7 +351,9 @@                 if (tstoreddef(tfieldvarsym(def.symtable.symlist[i]).vardef).typ
+                   exit(false);
+               end;
+           end;
+-        result:=(fields=1);
++        { 8 bytes that are no number, such as a short string, a set or a method
++          pointer, do not fit in one value }
++        result:=(fields=1) and ((def.size<8) or defToWasmBasic(def,wbt));
+       end;
+ 
+ 
+diff --git a/packages/rtl-objpas/src/wasm32/invoke.inc b/packages/rtl-objpas/src/wasm32/invoke.inc
+index 05c6ac55..e74a25dd 100644
+--- a/packages/rtl-objpas/src/wasm32/invoke.inc
++++ b/packages/rtl-objpas/src/wasm32/invoke.inc
+@@ -51,8 +51,16 @@ function IsSingleScalar(aType: PTypeInfo): Boolean;
+       Result := (td^.ArrayData.Size in [1, 2, 4, 8]) and (td^.ArrayData.ElCount = 1) and
+         IsSingleScalar(td^.ArrayData.ElType);
+     { for the compiler an array of no elements }
+-    tkDynArray:
++    tkDynArray,
++    { 8 bytes that are no number are passed by address }
++    tkMethod:
+       Result := False;
++    tkSString:
++      Result := td^.MaxLength < 7;
++    tkSet:
++      Result := td^.SetSize < 8;
++    tkObject:
++      Result := td^.RecSize < 8;
+     else
+       Result := True;
+   end;
