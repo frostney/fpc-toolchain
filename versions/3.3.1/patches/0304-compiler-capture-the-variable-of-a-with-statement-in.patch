@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 11:55:42 -0400
+Date: Sun, 27 Dec 2026 12:12:54 -0400
 Subject: [PATCH] compiler: capture the variable of a with statement in
  anonymous functions
 
@@ -14,14 +14,14 @@ captured. When the expression is more than a variable, its value is in a temp of
 captured: report that, as for other symbols. A member that needs no instance, such as a class variable or a static
 method, captures nothing.
 ---
- compiler/nutils.pas      | 88 +++++++++++++++++++++++++++++++++++++++-
+ compiler/nutils.pas      | 91 +++++++++++++++++++++++++++++++++++++++-
  compiler/pexpr.pas       | 12 +++---
  tests/test/twithanon1.pp | 24 +++++++++++
- 3 files changed, 117 insertions(+), 7 deletions(-)
+ 3 files changed, 120 insertions(+), 7 deletions(-)
  create mode 100644 tests/test/twithanon1.pp
 
 diff --git a/compiler/nutils.pas b/compiler/nutils.pas
-index d3fc4501..ba41267f 100644
+index d3fc4501..afaa5086 100644
 --- a/compiler/nutils.pas
 +++ b/compiler/nutils.pas
 @@ -116,6 +116,9 @@ interface
@@ -34,7 +34,7 @@ index d3fc4501..ba41267f 100644
      procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
      function node_to_propaccesslist(p1:tnode):tpropaccesslist;
  
-@@ -1148,6 +1151,89 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+@@ -1148,6 +1151,92 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
        end;
  
  
@@ -47,6 +47,8 @@ index d3fc4501..ba41267f 100644
 +              { again, now in the anonymous function: this is what records the symbol as captured and reaches it through the
 +                outer routine's frame }
 +              n.resultdef:=nil;
++              { an error is about the use of the member }
++              n.fileinfo:=current_tokenpos;
 +              typecheckpass(n);
 +              result:=fen_norecurse_true;
 +            end;
@@ -81,10 +83,11 @@ index d3fc4501..ba41267f 100644
 +            end;
 +          procsym:
 +            begin
-+              { with "overload" the call can go to a routine of a parent }
++              { with "overload" the call can go to a routine of a parent; the
++                static method of an object that is no class method has a Self }
 +              result:=false;
 +              for i:=0 to tprocsym(sym).procdeflist.count-1 do
-+                if not (po_staticmethod in tprocdef(tprocsym(sym).procdeflist[i]).procoptions) or
++                if not tprocdef(tprocsym(sym).procdeflist[i]).no_self_node or
 +                   (po_overload in tprocdef(tprocsym(sym).procdeflist[i]).procoptions) then
 +                  exit(true);
 +            end;
@@ -124,7 +127,7 @@ index d3fc4501..ba41267f 100644
      procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
        var
          plist : ppropaccesslistitem;
-@@ -1170,7 +1256,7 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+@@ -1170,7 +1259,7 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
                        begin
                          case st.symtabletype of
                            withsymtable :

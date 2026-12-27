@@ -37,6 +37,15 @@ type
     property Size: LongInt read GetSize write X;
   end;
 
+  { an object of the old style with a virtual method: its static method, which is no class method, has a Self }
+  PCounted = ^TCounted;
+  TCounted = object
+    X: LongInt;
+    constructor Init;
+    procedure Grow; virtual;
+    procedure Report; static;
+  end;
+
   generic THolder<T> = class
     class function First(A: T): LongInt; static;
   end;
@@ -90,6 +99,25 @@ begin
   Inc(X, 10);
 end;
 
+var
+  Reports: LongInt;
+
+constructor TCounted.Init;
+begin
+  X := 1;
+end;
+
+procedure TCounted.Grow;
+begin
+  Inc(X);
+end;
+
+procedure TCounted.Report;
+begin
+  if TypeOf(Self) = TypeOf(TCounted) then
+    Inc(Reports);
+end;
+
 class function TShape.Twice(A: LongInt): LongInt;
 begin
   Result := A * 2;
@@ -123,6 +151,8 @@ var
   Shape: TShape;
   Point: TPoint;
   Points: array[0..2] of TPoint;
+  Counted: TCounted;
+  Any: TObject;
   Number: LongInt;
 begin
   Shape := TShape.Create;
@@ -207,6 +237,24 @@ begin
         Move;
       end);
   Check(Points[1].X = 2, 'element of an array');
+  Counted.Init;
+  Reports := 0;
+  with Counted do
+    Run(procedure
+      begin
+        Grow;
+        Inc(X);
+        Report;
+      end);
+  Check((Counted.X = 3) and (Reports = 1), 'object');
+  Any := Shape;
+  with TShape(Any) do
+    Run(procedure
+      begin
+        Grow;
+      end);
+  Check(Shape.X = 31, 'typecast');
+  Shape.X := 21;
   { a member that needs no instance, where the instance itself cannot be captured }
   TShape.Total := 0;
   with MakeShape do
