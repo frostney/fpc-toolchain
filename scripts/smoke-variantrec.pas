@@ -8,7 +8,7 @@
 program smokevariantrec;
 
 uses
-  variantrec;
+  variantrecunit;
 
 var
   Failures: LongInt;
