@@ -2,8 +2,10 @@
   compiler aligns some type information to 8 bytes and some to 4. TTypeData.RecInitData and the parameter types of a
   method type were read with the other alignment (issue #172), so the Rtti unit took a record with a string for one
   without. The maximum length of a short string and the properties of a class have the same fault in 3.2.4, and the
-  kind of a Currency type in 3.3.1, on every processor that needs aligned data. Prints "rttialign ok". }
+  kind of a Currency type and the methods of a record without field information in 3.3.1, on every processor that
+  needs aligned data. Prints "rttialign ok". }
 {$mode objfpc}{$h+}
+{$modeswitch advancedrecords}
 program rttialign;
 
 uses
@@ -41,6 +43,19 @@ type
     property Second: string read FSecond;
   end;
   {$M-}
+{$if FPC_FULLVERSION >= 30300}
+{$push}
+{$RTTI EXPLICIT METHODS([vcPublic]) PROPERTIES([vcPublic]) FIELDS([])}
+  TNoFields = record
+  private
+    FNumber: LongInt;
+  public
+    procedure First;
+    procedure Second;
+    property Number: LongInt read FNumber;
+  end;
+{$pop}
+{$endif}
 
 var
   Failures: LongInt;
@@ -93,6 +108,29 @@ begin
     Fail(Info^.Name + ' is another floating-point type');
 end;
 
+{$if FPC_FULLVERSION >= 30300}
+procedure TNoFields.First;
+begin
+end;
+
+procedure TNoFields.Second;
+begin
+end;
+
+procedure CheckNoFields;
+var
+  Data: PRecordData;
+begin
+  Data := PRecordData(GetTypeData(TypeInfo(TNoFields)));
+  if Data^.ExtendedFieldCount <> 0 then
+    Fail('TNoFields has fields')
+  else if (Data^.MethodTable^.Count <> 2) or (Data^.MethodTable^.Method[1]^.Name <> 'Second') then
+    Fail('TNoFields has other methods')
+  else if (Data^.ExRTTITable^.PropCount <> 1) or (Data^.ExRTTITable^.Prop[0]^.Info^.Name <> 'Number') then
+    Fail('TNoFields has other properties');
+end;
+{$endif}
+
 procedure CheckProperties;
 var
   Context: TRttiContext;
@@ -131,6 +169,9 @@ begin
   CheckCurrency(TypeInfo(TCab));
   CheckCurrency(TypeInfo(TCabc));
   CheckProperties;
+{$if FPC_FULLVERSION >= 30300}
+  CheckNoFields;
+{$endif}
   if Failures = 0 then
     WriteLn('rttialign ok')
   else

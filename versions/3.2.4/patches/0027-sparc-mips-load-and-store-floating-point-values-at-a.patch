@@ -58,10 +58,10 @@ index 3190f6e5..1dd4ce5f 100644
    make_simple_ref(list,href);
    case tosize of
 diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
-index 926b2496..c43f158b 100644
+index e7e27aa4..f89e2312 100644
 --- a/compiler/sparcgen/cgsparc.pas
 +++ b/compiler/sparcgen/cgsparc.pas
-@@ -598,12 +598,28 @@ implementation
+@@ -606,12 +606,28 @@ implementation
        end;
  
  
@@ -90,7 +90,7 @@ index 926b2496..c43f158b 100644
         begin
           tmpreg:=NR_NO;
           if (fromsize<>tosize) then
-@@ -611,7 +627,15 @@ implementation
+@@ -619,7 +635,15 @@ implementation
               tmpreg:=reg;
               reg:=getfpuregister(list,fromsize);
             end;
@@ -107,7 +107,7 @@ index 926b2496..c43f158b 100644
           if (fromsize<>tosize) then
             a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
         end;
-@@ -623,6 +647,7 @@ implementation
+@@ -631,6 +655,7 @@ implementation
             (A_STF,A_STDF);
         var
           tmpreg: tregister;
@@ -115,7 +115,7 @@ index 926b2496..c43f158b 100644
         begin
           if (fromsize<>tosize) then
             begin
-@@ -630,7 +655,15 @@ implementation
+@@ -638,7 +663,15 @@ implementation
               a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
               reg:=tmpreg;
             end;

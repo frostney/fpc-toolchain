@@ -4,13 +4,16 @@ Date: Sun, 27 Dec 2026 16:53:19 -0400
 Subject: [PATCH] rtl, libffi: read the leftover values of type information at
  their aligned places
 
-The kind of a distinct Currency type follows the rules of a record of its own. On MIPS, ffi.manager passes a dynamic
-array by address and a floating-point field after an empty record in integer registers. On ARM and MIPS it passes a
-packed record to a cdecl routine at the alignment of its packing.
+The kind of a distinct Currency type follows the rules of a record of its own. The methods of a record without field
+information start at the next multiple of a pointer, and the number of its fields has 2 bytes, not 4. On MIPS,
+ffi.manager passes a dynamic array by address and a floating-point field after an empty record in integer registers.
+On ARM and MIPS it passes a packed record to a cdecl routine at the alignment of its packing. On SPARC64 it passes an
+empty record by address, and floating-point numbers in an array in integer registers.
 ---
- compiler/ncgrtti.pas               |  6 ++++++
- packages/libffi/src/ffi.manager.pp | 31 ++++++++++++++++++++++++++++++
- 2 files changed, 37 insertions(+)
+ compiler/ncgrtti.pas               |  6 ++++
+ packages/libffi/src/ffi.manager.pp | 49 +++++++++++++++++++++++++++++-
+ rtl/objpas/typinfo.pp              |  4 +--
+ 3 files changed, 56 insertions(+), 3 deletions(-)
 
 diff --git a/compiler/ncgrtti.pas b/compiler/ncgrtti.pas
 index 67bdcf18..7e23b201 100644
@@ -32,7 +35,7 @@ index 67bdcf18..7e23b201 100644
              else
                dointeger(tkInteger);
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index 7b3f351c..27cb1566 100644
+index 42d859c4..aab0f9a7 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
 @@ -122,6 +122,9 @@ type
@@ -45,7 +48,42 @@ index 7b3f351c..27cb1566 100644
      { put this at the end just in case we messed up the size }
      CIF: ffi_cif;
    end;
-@@ -501,6 +504,10 @@ begin
+@@ -296,6 +299,9 @@ var
+   td: PTypeData;
+   field: PManagedField;
+   i, elsize, alignment: SizeInt;
++{$ifdef CPUSPARC64}
++  first: SizeInt;
++{$endif}
+   scalar: pffi_type;
+ begin
+   Result := 1;
+@@ -320,6 +326,9 @@ begin
+     end;
+     tkArray:
+       if td^.ArrayData.ElCount > 0 then begin
++{$ifdef CPUSPARC64}
++        first := aLeaves.Count;
++{$endif}
+         elsize := td^.ArrayData.Size div td^.ArrayData.ElCount;
+         if elsize > 0 then
+           for i := 0 to td^.ArrayData.ElCount - 1 do begin
+@@ -328,6 +337,14 @@ begin
+             if aLeaves.Opaque and (i > 0) then
+               Break;
+           end;
++{$ifdef CPUSPARC64}
++        { the compiler, like C, passes a floating-point number in an array in an integer register }
++        for i := first to aLeaves.Count - 1 do
++          if aLeaves.Items[i].FFIType = @ffi_type_float then
++            aLeaves.Items[i].FFIType := @ffi_type_uint32
++          else if aLeaves.Items[i].FFIType = @ffi_type_double then
++            aLeaves.Items[i].FFIType := @ffi_type_uint64;
++{$endif}
+       end;
+     tkMethod: begin
+       Result := SizeOf(Pointer);
+@@ -501,6 +518,10 @@ begin
        Result := iscdecl or (size > 4);
  {$else}
        Result := True;
@@ -56,7 +94,19 @@ index 7b3f351c..27cb1566 100644
  {$endif}
      tkSet:
  {$if defined(CPUAARCH64)}
-@@ -706,6 +713,12 @@ begin
+@@ -549,8 +570,10 @@ begin
+       Result := isconst or (size > 2 * SizeOf(Pointer));
+ {$elseif defined(CPUXTENSA)}
+       Result := isconst;
+-{$elseif defined(CPULOONGARCH64) or defined(CPUSPARC64)}
++{$elseif defined(CPULOONGARCH64)}
+       Result := size > 16;
++{$elseif defined(CPUSPARC64)}
++      Result := (size = 0) or (size > 16);
+ {$elseif defined(CPUSPARC)}
+       Result := True;
+ {$elseif defined(CPUAARCH64)}
+@@ -706,6 +729,12 @@ begin
    aggregate^.FFIType.size := size;
    aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
    aggregate^.FFIType.alignment := leaves.Alignment;
@@ -69,7 +119,7 @@ index 7b3f351c..27cb1566 100644
  {$if defined(CPUX86_64) and not defined(WIN64)}
    if InMemory(aTypeInfo, leaves) or (EightbyteClass(leaves, 0) = ebX87) then
      { libffi puts it on the stack }
-@@ -943,6 +956,9 @@ var
+@@ -943,6 +972,9 @@ var
    abi: ffi_abi;
    i, count: SizeInt;
    argtype: pffi_type;
@@ -79,7 +129,7 @@ index 7b3f351c..27cb1566 100644
  
    procedure Add(aType: pffi_type; aValue: Pointer);
    begin
-@@ -979,6 +995,9 @@ begin
+@@ -979,6 +1011,9 @@ begin
    aData.ResultArgument := -1;
    aData.ResultValue := aResultValue;
    aData.ResultSize := 0;
@@ -89,7 +139,7 @@ index 7b3f351c..27cb1566 100644
    aData.FirstIsReturn := False;
  
    if not (fcfStatic in aFlags) and (Length(aArgInfos) = 0) then
-@@ -1030,6 +1049,9 @@ begin
+@@ -1030,6 +1065,9 @@ begin
      SetLength(aData.Types, Length(aArgInfos) + 1);
      SetLength(aData.Values, Length(aArgInfos) + 1);
      count := 0;
@@ -99,7 +149,7 @@ index 7b3f351c..27cb1566 100644
  
      { the order is Self/Vmt (if any), Result param (if any), other params }
      if ResultIsFirst or (fcfStatic in aFlags) then
-@@ -1046,6 +1068,15 @@ begin
+@@ -1046,6 +1084,15 @@ begin
            argtype := ValueType(aData, aArgInfos[i].ParamType)
          else
            argtype := Nil;
@@ -115,3 +165,25 @@ index 7b3f351c..27cb1566 100644
          if Assigned(argtype) then begin
            aData.Arguments[i].Index := count;
  {$ifdef CALLER_COPIES}
+diff --git a/rtl/objpas/typinfo.pp b/rtl/objpas/typinfo.pp
+index d7405146..0cf6a3af 100644
+--- a/rtl/objpas/typinfo.pp
++++ b/rtl/objpas/typinfo.pp
+@@ -4346,7 +4346,7 @@ end;
+ 
+ function TRecordData.GetExtendedFieldCount: Longint;
+ begin
+-  Result:= PLongint(PByte(@TotalFieldCount)+SizeOf(Longint)+(TotalFieldCount*SizeOf(TManagedField)))^
++  Result:=GetExtendedFields^.FieldCount;
+ end;
+ 
+ function TRecordData.GetExtendedFields: PExtendedFieldTable;
+@@ -4356,7 +4356,7 @@ end;
+ 
+ function TRecordData.GetMethodTable: PRecordMethodTable;
+ begin
+-    Result:=PRecordMethodTable(GetExtendedFields^.Tail);
++    Result:=PRecordMethodTable(aligntoptr(GetExtendedFields^.Tail));
+ end;
+ 
+ { TVmtExtendedFieldTable }

@@ -9,12 +9,16 @@ check did not ask whether the array is a field of a record. Such a field is a pa
 tcgvecnode copies to memory, so a value written to the element was lost. The same happened to elements that do not
 belong into an integer register, such as Double. Keep these variables in memory, also when the record is an element of
 an array itself. An array of one element has one register: do not take the upper one of a pair on big-endian
-processors, which gave internal error 200310095.
+processors, which gave internal error 200310095. An element of a bitpacked array is not such a register either.
+
+From -O3 the record promotion of optloop.pas put a field that is an array of small integers into a register as well
+when the record is used in a loop, and a write to an element was lost there. Leave out fields with arrays.
 ---
  compiler/htypechk.pas |  7 ++++++-
  compiler/ncgmem.pas   |  5 ++++-
- compiler/nmem.pas     | 23 +++++++++++++++++++++--
- 3 files changed, 31 insertions(+), 4 deletions(-)
+ compiler/nmem.pas     | 24 ++++++++++++++++++++++--
+ compiler/optloop.pas  | 23 ++++++++++++++++++++++-
+ 4 files changed, 54 insertions(+), 5 deletions(-)
 
 diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
 index bdb5cc4b..3618a643 100644
@@ -51,10 +55,10 @@ index 240df051..83aa49a0 100644
                            if location.reference.offset>3 then
                              hreg:=left.location.register64.reghi
 diff --git a/compiler/nmem.pas b/compiler/nmem.pas
-index e36a6695..c8295fae 100644
+index e36a6695..e3408310 100644
 --- a/compiler/nmem.pas
 +++ b/compiler/nmem.pas
-@@ -1128,6 +1128,26 @@ implementation
+@@ -1128,6 +1128,27 @@ implementation
           newordtyp: tordtype;
           valid : boolean;
           minvalue, maxvalue: Tconstexprint;
@@ -69,6 +73,7 @@ index e36a6695..c8295fae 100644
 +        begin
 +          result:=false;
 +          if not is_constnode(right) or
++             is_packed_array(left.resultdef) or
 +             (tarraydef(left.resultdef).elementdef.size<>alusinttype.size) or
 +             not tstoreddef(tarraydef(left.resultdef).elementdef).is_intregable then
 +            exit;
@@ -81,7 +86,7 @@ index e36a6695..c8295fae 100644
        begin
           result:=nil;
           typecheckpass(left);
-@@ -1298,8 +1318,7 @@ implementation
+@@ -1298,8 +1319,7 @@ implementation
             can't be a regvar either }
           if ((left.resultdef.typ=arraydef) and
               not is_special_array(left.resultdef) and
@@ -91,3 +96,51 @@ index e36a6695..c8295fae 100644
              ((left.resultdef.typ=stringdef) and
               (tstringdef(left.resultdef).stringtype in [st_shortstring,st_longstring])) then
             make_not_regable(left,[ra_addr_regable]);
+diff --git a/compiler/optloop.pas b/compiler/optloop.pas
+index 92418159..f159b930 100644
+--- a/compiler/optloop.pas
++++ b/compiler/optloop.pas
+@@ -55,7 +55,7 @@ unit optloop;
+       cpuinfo,
+ {$endif i386}
+       verbose,
+-      symbase,symconst,symdef,symsym,symtype,
++      symbase,symconst,symdef,symsym,symtype,symutil,
+       defutil,
+       nutils,
+       nadd,nbas,nflw,ncon,ninl,ncal,nld,nmem,ncnv,
+@@ -898,6 +898,26 @@ unit optloop;
+         Depth: Integer;
+       end;
+ 
++    { An element of an array in a register is written to a copy in memory. The
++      vector node knows that when its array is not in a register from the start,
++      but it is not checked again when the field becomes a register temp. }
++    function field_has_array(def: tdef): boolean;
++      var
++        i: longint;
++        symlist: TFPHashObjectList;
++      begin
++        result:=(def.typ=arraydef) and not is_vector(def);
++        if def.typ=recorddef then
++          begin
++            symlist:=trecorddef(def).symtable.symlist;
++            for i:=0 to symlist.count-1 do
++              if is_normal_fieldvarsym(tsym(symlist[i])) and
++                 field_has_array(tfieldvarsym(symlist[i]).vardef) then
++                exit(true);
++          end;
++      end;
++
++
+     function recordloopfindrefs(var n: tnode; arg: pointer): foreachnoderesult; forward;
+ 
+     { Needed as we can't reference recordloopfindrefs directly within itself }
+@@ -918,6 +938,7 @@ unit optloop;
+               not is_string(TSubscriptNode(n).vs.vardef) and
+               not is_object(TSubscriptNode(n).vs.vardef) and
+               not is_managed_type(TSubscriptNode(n).vs.vardef) and
++              not field_has_array(TSubscriptNode(n).vs.vardef) and
+               (
+                 (
+                   tstoreddef(TSubscriptNode(n).vs.vardef).is_intregable and
