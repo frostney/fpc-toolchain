@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brendan Dougherty <brandougherty1@gmail.com>
+Date: Sun, 27 Dec 2026 08:18:59 -0400
+Subject: [PATCH] compiler: on 64-bit Windows a record of one Single or Double
+ is passed as an integer
+
+Backported from Free Pascal 1923c8a6117876ed9646ed0ea8a7f8f2f49123bf. The test is ours.
+
+Microsoft's calling convention passes a structure of 4 or 8 bytes as an integer of the same size, whatever it holds.
+A record whose only field is a Single or a Double went in an xmm register, so a C function got a wrong value, and the
+compiler stopped with internal error 2009112505 when a routine passed its const parameter of such a type with a
+Single on to another const parameter. Only vectorcall treats such a record as the field.
+---
+ compiler/x86_64/cpupara.pas |  4 +--
+ tests/test/tmsrecord1.pp    | 71 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tmsrecord1.pp
+
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index 71031fd4..2a97c7cb 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -1642,9 +1642,9 @@                 paraloc^.def:=classes[i].def;
+           begin
+             hp:=tparavarsym(paras[i]);
+             paradef:=hp.vardef;
+-            { on win64, if a record has only one field and that field is a
++            { on vectorcall, if a record has only one field and that field is a
+               single or double, it has to be handled like a single/double }
+-            if use_ms_abi and
++            if (p.proccalloption=pocall_vectorcall) and
+                ((paradef.typ=recorddef) {or
+                is_object(paradef)}) and
+                tabstractrecordsymtable(tabstractrecorddef(paradef).symtable).has_single_field(fdef) and
+diff --git a/tests/test/tmsrecord1.pp b/tests/test/tmsrecord1.pp
+new file mode 100644
+index 00000000..18947a71
+--- /dev/null
++++ b/tests/test/tmsrecord1.pp
+@@ -0,0 +1,71 @@
++{ %CPU=x86_64 }
++{ Microsoft's calling convention passes a record of 4 or 8 bytes as an integer, also when its only field is a Single or
++  a Double }
++{$mode objfpc}
++
++type
++  TOneDouble = record
++    D: Double;
++  end;
++  TOneSingle = record
++    S: Single;
++  end;
++  TDoubleFunc = function(A: Int64; const X: TOneDouble; Y: TOneDouble): Double; ms_abi_default;
++  TDoubleAsInteger = function(A: Int64; X: Pointer; Y: Int64): Double; ms_abi_default;
++  TSingleFunc = function(A: Int64; Y: TOneSingle): Double; ms_abi_default;
++  TSingleAsInteger = function(A: Int64; Y: LongWord): Double; ms_abi_default;
++  TIntegerFunc = function(A: Int64; Y: Int64): Int64; ms_abi_default;
++  TIntegerAsDouble = function(A: Int64; Y: TOneDouble): Int64; ms_abi_default;
++
++function WithDouble(A: Int64; const X: TOneDouble; Y: TOneDouble): Double; ms_abi_default;
++begin
++  Result := A + X.D * 2 + Y.D * 3;
++end;
++
++function WithSingle(A: Int64; Y: TOneSingle): Double; ms_abi_default;
++begin
++  Result := A + Y.S * 2;
++end;
++
++function WithInteger(A: Int64; Y: Int64): Int64; ms_abi_default;
++begin
++  Result := A + Y;
++end;
++
++function PassOnSingle(const X: TOneSingle): Double; ms_abi_default;
++begin
++  Result := X.S;
++end;
++
++function PassSingle(const X: TOneSingle): Double; ms_abi_default;
++begin
++  Result := PassOnSingle(X);
++end;
++
++var
++  D: TOneDouble;
++  S: TOneSingle;
++  AsDouble: TDoubleAsInteger;
++  AsSingle: TSingleAsInteger;
++  AsInteger: TIntegerAsDouble;
++
++begin
++  D.D := 1.5;
++  S.S := 2.5;
++  AsDouble := TDoubleAsInteger(@WithDouble);
++  AsSingle := TSingleAsInteger(@WithSingle);
++  AsInteger := TIntegerAsDouble(@WithInteger);
++  if WithDouble(1, D, D) <> 8.5 then
++    Halt(1);
++  if WithSingle(1, S) <> 6 then
++    Halt(2);
++  if PassSingle(S) <> 2.5 then
++    Halt(3);
++  if AsSingle(1, LongWord(S)) <> 6 then
++    Halt(4);
++  if AsInteger(1, D) <> Int64(D) + 1 then
++    Halt(5);
++  { a const record of 8 bytes is passed as its address or its value: only the third argument is of interest }
++  if AsDouble(1, @D, Int64(D)) <> 8.5 then
++    Halt(6);
++end.

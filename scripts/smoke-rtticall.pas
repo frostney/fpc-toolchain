@@ -1,9 +1,9 @@
 { smoke-rtticall.pas: the smoke row <target>:rtticall (SMOKE_RTTICALL in toolchain.conf). The Rtti unit calls
   compiled routines (Invoke) and makes routines that compiled code calls (CreateImplementation, CreateCallbackProc),
   and decided on its own which parameters are passed by address and which results are returned in memory. For
-  records, static arrays, objects, sets and variants it differed from the compiler: values were wrong or the program
-  crashed (issue #156). Passes two values of each type, one of them const, and returns one, with functions and
-  methods, both ways. Prints "rtticall ok". }
+  records, static arrays, objects, sets, variants, characters and 64-bit Booleans it differed from the compiler:
+  values were wrong or the program crashed (issue #156). Passes two values of each type, one of them const, and
+  returns one, through Invoke and CreateImplementation, with functions and methods. Prints "rtticall ok". }
 {$mode objfpc}{$h+}
 program rtticall;
 
@@ -32,6 +32,13 @@ type
 {$pop}
   TObj4 = object A: LongInt; end;
   TObj12 = object A, B, C: LongInt; end;
+  TObjText = object A: string; end;
+  TRecText = record A: string; end;
+  TRecSingle = record A: Single; end;
+  TRecDouble = record A: Double; end;
+  TRecNested = record A: array[0..0] of TRecDouble; end;
+  TRecTwo = record A, B: Single; end;
+  TRecNone = record end;
   TEvent = procedure(Sender: TObject) of object;
   TBig = record A, B, C: Int64; end;
   TBigCall = function(X, Y: PtrInt): TBig;
@@ -57,7 +64,7 @@ var
   Context: TRttiContext;
   What: string;
   Want: array[0..1] of Pointer;
-  First, Checks, Failures: LongInt;
+  First, Types, Checks, Failures: LongInt;
 
 procedure Check(Right: Boolean; const Which: string);
 begin
@@ -134,6 +141,7 @@ var
   Got: T;
   Target, Returned, X, Y, A, B: TValue;
 begin
+  Inc(Types);
   Want[0] := @V;
   Want[1] := @W;
   First := 0;
@@ -200,7 +208,7 @@ end;
 { the functions beneath: the result is given as a type, not as a parameter }
 procedure AnswerBig(const Args: specialize TArray<Pointer>; Return: Pointer; Ignored: Pointer);
 begin
-  Check((PPtrInt(Args[High(Args) - 1])^ = 11) and (PPtrInt(Args[High(Args)])^ = 22), 'numbers');
+  Check((Length(Args) = First + 2) and (PPtrInt(Args[First])^ = 11) and (PPtrInt(Args[First + 1])^ = 22), 'numbers');
   TBig(Return^).C := 77;
 end;
 
@@ -217,6 +225,7 @@ begin
     Parameters[I] := Default(TFunctionCallParameterInfo);
     Parameters[I].ParamType := TypeInfo(PtrInt);
   end;
+  First := 0;
   What := 'CreateCallbackProc, a function';
   try
     Made := CreateCallbackProc(@AnswerBig, ccReg, [Parameters[0], Parameters[1]], TypeInfo(TBig), [fcfStatic], nil);
@@ -228,6 +237,7 @@ begin
     on E: TObject do
       Crashed(E);
   end;
+  First := 1;
   What := 'CreateCallbackProc, a method';
   try
     Made := CreateCallbackProc(@AnswerBig, ccReg, Parameters, TypeInfo(TBig), [], nil);
@@ -243,8 +253,32 @@ begin
   end;
 end;
 
+function OneByte: TRec1;
+begin
+  Result.A := 1;
+end;
+
+{ a result smaller than a register leaves the bytes behind it alone }
+procedure TestSmallResult;
+var
+  Manager: TFunctionCallManager;
+  Room: array[0..7] of Byte;
+  I: LongInt;
+begin
+  What := 'a call through the manager';
+  FillChar(Room, SizeOf(Room), 9);
+  GetFunctionCallManager(ccReg, Manager);
+  Manager.Invoke(@OneByte, nil, ccReg, TypeInfo(TRec1), @Room, [fcfStatic]);
+  Check(Room[0] = 1, 'result');
+  for I := 1 to High(Room) do
+    if Room[I] <> 9 then
+      Room[0] := 9;
+  Check(Room[0] = 1, 'byte behind the result');
+end;
+
 var
   Bytes: array[0..127] of Byte;
+  Doubles: array[0..1] of Double;
   Text, OtherText: string;
   Wide, OtherWide: UnicodeString;
   Short, OtherShort: ShortString;
@@ -282,13 +316,30 @@ begin
   specialize TSweep<Int64>.Test('Int64', 3, -5);
   specialize TSweep<Single>.Test('Single', 1.5, 2.5);
   specialize TSweep<Double>.Test('Double', 1.5, 2.5);
+  specialize TSweep<Extended>.Test('Extended', 1.5, 2.5);
   specialize TSweep<Currency>.Test('Currency', 1.5, 2.5);
+  Doubles[0] := 1.5;
+  Doubles[1] := 2.5;
+  specialize TSweep<TRecDouble>.Test('record of a Double', TRecDouble((@Doubles[0])^), TRecDouble((@Doubles[1])^));
+  specialize TSweep<TRecNested>.Test('nested record of a Double', TRecNested((@Doubles[0])^), TRecNested((@Doubles[1])^));
+  specialize TSweep<TRecSingle>.Test('record of a Single', TRecSingle((@Doubles[0])^), TRecSingle((@Doubles[1])^));
+  specialize TSweep<TRecTwo>.Test('record of two Singles', TRecTwo((@Doubles[0])^), TRecTwo((@Doubles[1])^));
+  specialize TSweep<TRecNone>.Test('empty record', TRecNone((@Doubles[0])^), TRecNone((@Doubles[1])^));
+  specialize TSweep<Char>.Test('Char', 'a', 'b');
+  specialize TSweep<WideChar>.Test('WideChar', 'a', #$1234);
+  specialize TSweep<Boolean>.Test('Boolean', False, True);
+  specialize TSweep<LongBool>.Test('LongBool', False, True);
+  specialize TSweep<Boolean64>.Test('Boolean64', False, True);
+  specialize TSweep<QWordBool>.Test('QWordBool', False, True);
   Text := 'first ' + IntToStr(1);
   OtherText := 'second ' + IntToStr(2);
   specialize TSweep<string>.Test('AnsiString', Text, OtherText);
   Wide := UnicodeString(Text);
   OtherWide := UnicodeString(OtherText);
   specialize TSweep<UnicodeString>.Test('UnicodeString', Wide, OtherWide);
+  specialize TSweep<TRecText>.Test('record of a string', TRecText((@Text)^), TRecText((@OtherText)^));
+  specialize TSweep<TObjText>.Test('object of a string', TObjText((@Text)^), TObjText((@OtherText)^));
+  specialize TSweep<TBytes>.Test('dynamic array', TBytes.Create(1, 2), TBytes.Create(3, 4));
   Short := Text;
   OtherShort := OtherText;
   specialize TSweep<ShortString>.Test('ShortString', Short, OtherShort);
@@ -303,9 +354,11 @@ begin
   specialize TSweep<Variant>.Test('Variant', Value, OtherValue);
 {$endif}
   TestCreateCallbackProc;
-  if (Failures <> 0) or (Checks < 400) then
+  TestSmallResult;
+  { 17 checks of each type, 4 of CreateCallbackProc and 2 of the small result; an exception skips some }
+  if (Failures <> 0) or (Checks <> Types * 17 + 6) then
   begin
-    WriteLn('rtti: ', Failures, ' wrong of ', Checks);
+    WriteLn('rtticall: ', Failures, ' wrong, ', Checks, ' checks of ', Types, ' types');
     Halt(1);
   end;
   WriteLn('rtticall ok');
