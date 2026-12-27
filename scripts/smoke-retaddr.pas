@@ -1,9 +1,10 @@
 { smoke-retaddr.pas: the smoke row <target>:retaddr (SMOKE_RETADDR in toolchain.conf). A C function whose result does
   not fit into registers gets the address of the memory for it from its caller, and returns that address: in rax on
-  x86_64, in eax on i386, in $2 on MIPS and in %o0 on 32-bit SPARC. Routines with a C calling convention left another
-  value there, and a caller built with Microsoft's compiler, which reads the result through that register, crashed
-  (issue #155). Calls routines of each convention that write their result in different ways, compiled without
-  optimization and with -O1 to -O4 (smoke-retaddr/), and compares the returned address. Prints "retaddr ok". }
+  x86_64, in eax on i386, in $2 on MIPS, in %o0 on 32-bit SPARC and in a0 and d0 on m68k. Routines with a C calling
+  convention left another value there, and a caller built with Microsoft's compiler, which reads the result through
+  that register, crashed (issues #155 and #157). Calls routines of each convention that write
+  their result in different ways, compiled without optimization and with -O1 to -O4 (smoke-retaddr/), and compares the
+  returned address. Prints "retaddr ok". }
 {$mode objfpc}
 {$if defined(windows) and defined(cpux86_64)}{$define CALLBACK}{$endif}
 program retaddr;

@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 06:20:35 -0400
+Subject: [PATCH] compiler: a C function returns the address of its result on
+ m68k Linux
+
+A cdecl or cppdecl function whose result is in memory left another value than its address in a0 and d0. gcc returns
+the address in a0, and LLVM does in d0. The parameter manager names a0 for these routines now, and the code generator
+copies the address to d0 too, as for every pointer.
+
+A pure assembler routine whose address comes in a1 still has to return it itself.
+---
+ compiler/m68k/cpupara.pas | 17 +++++++++++++++++
+ compiler/m68k/hlcgcpu.pas | 14 +++++++++++++-
+ 2 files changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/m68k/cpupara.pas b/compiler/m68k/cpupara.pas
+index d75686a4..83dc9873 100644
+--- a/compiler/m68k/cpupara.pas
++++ b/compiler/m68k/cpupara.pas
+@@ -40,6 +40,7 @@
+        }
+        tcpuparamanager = class(tparamanager)
+           function ret_in_param(def:tdef;pd:tabstractprocdef):boolean;override;
++          function get_result_address_reg(pd:tabstractprocdef):tregister;override;
+           function param_use_paraloc(const cgpara:tcgpara):boolean;override;
+           function create_paraloc_info(p : tabstractprocdef; side: tcallercallee):longint;override;
+           function push_addr_param(varspez:tvarspez;def : tdef;calloption : tproccalloption) : boolean;override;
+@@ -206,6 +207,22 @@        tcpuparamanager = class(tparamanager)
+       end;
+ 
+ 
++    { On Linux a function returns the address of its result as it returns every
++      pointer, in a0 and d0 (see thlcgcpu.gen_load_result_address), when the
++      caller passes that address. Pascal's own convention does not promise it. }
++    function tcpuparamanager.get_result_address_reg(pd:tabstractprocdef):tregister;
++      begin
++        if (target_info.system=system_m68k_linux) and
++           (pd.proccalloption in [pocall_cdecl,pocall_cppdecl]) and
++           (pd.proctypeoption<>potype_constructor) and
++           not is_void(pd.returndef) and
++           ret_in_param(pd.returndef,pd) then
++          result:=NR_RETURN_ADDRESS_REG
++        else
++          result:=NR_NO;
++      end;
++
++
+     function tcpuparamanager.get_funcretloc(p : tabstractprocdef; side: tcallercallee; forcetempdef: tdef): tcgpara;
+       var
+         paraloc    : pcgparalocation;
+diff --git a/compiler/m68k/hlcgcpu.pas b/compiler/m68k/hlcgcpu.pas
+index 11ed1fb6..6ad5c243 100644
+--- a/compiler/m68k/hlcgcpu.pas
++++ b/compiler/m68k/hlcgcpu.pas
+@@ -33,7 +33,7 @@ interface
+     globtype,
+     aasmbase, aasmdata,
+     cgbase, cgutils,
+-    symconst,symtype,symdef,
++    symconst,symtype,symdef,symsym,
+     hlcg2ll;
+ 
+   type
+@@ -45,6 +45,7 @@     thlcgcpu = class(thlcg2ll)
+       procedure g_intf_wrapper(list: TAsmList; procdef: tprocdef; const labelname: string; ioffset: longint);override;
+ 
+       procedure gen_load_loc_function_result(list: TAsmList; vardef: tdef; const l: tlocation);override;
++      procedure gen_load_result_address(list: TAsmList; ressym: tabstractnormalvarsym; reg: tregister);override;
+     end;
+ 
+ implementation
+@@ -262,6 +263,17 @@ implementation
+     end;
+ 
+ 
++  procedure thlcgcpu.gen_load_result_address(list: TAsmList; ressym: tabstractnormalvarsym; reg: tregister);
++    begin
++      inherited;
++      { a pointer is in d0 as well, see gen_load_loc_function_result. An
++        assembler routine whose address came in a register has loaded nothing }
++      if not(po_assembler in current_procinfo.procdef.procoptions) or
++         (ressym.localloc.loc in [LOC_REFERENCE,LOC_CREFERENCE]) then
++        cg.a_load_reg_reg(list,OS_ADDR,OS_ADDR,reg,NR_FUNCTION_RESULT_REG);
++    end;
++
++
+   procedure create_hlcodegen_cpu(hlcgobjhelpers: thlcgobjhelpersclass);
+     begin
+       hlcg:=thlcgcpu.create(hlcgobjhelpers);

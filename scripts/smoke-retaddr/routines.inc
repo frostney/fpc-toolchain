@@ -206,6 +206,9 @@ var
 begin
   Failed := 0;
   Strings := '';
+{$ifdef cpum68k}
+  IsRecord := True;
+{$endif}
   One('Assigned', @Assigned, @Buffer, Input);
   One('FromCall', @FromCall, @Buffer, Input);
   One('EarlyExit', @EarlyExit, @Buffer, Input);
@@ -222,6 +225,9 @@ begin
   One('AsmRoutine', @AsmRoutine, @Buffer, Input);
 {$endif}
   One('OddSize', @OddSize, @Filler, 0);
+{$ifdef cpum68k}
+  IsRecord := False;
+{$endif}
   One('ShortText', @ShortText, @Filler, 0);
   One('BigSet', @BigSet, @Filler, 0);
   One('Text', @Text, @Strings, 0);

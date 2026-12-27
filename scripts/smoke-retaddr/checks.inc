@@ -16,7 +16,7 @@
     {$optimization TAILREC}
     {$ifdef TRUNK}
       {$optimization UNUSEDPARA}
-      {$optimization CONSTS}
+      {$ifndef cpum68k}{$optimization CONSTS}{$endif}
     {$endif}
   {$endif}
 {$endif}
@@ -120,6 +120,36 @@ asm
   mov %o0, %i0
   ret
   restore
+end;
+{$endif}
+
+{$ifdef cpum68k}
+var
+  { a record's address comes in a1, that of another result on the stack in front of the parameters }
+  IsRecord: Boolean = True;
+
+{ calls F with First as the address of its result and returns a0, or nil when d0 differs }
+function CallAt(F: CodePointer; First, FirstPushed, NextPushed: Pointer): Pointer; assembler;
+asm
+  move.l NextPushed, -(sp)
+  move.l FirstPushed, -(sp)
+  move.l First, a1
+  move.l F, a0
+  jsr (a0)
+  addq.l #8, sp
+  cmp.l a0, d0
+  beq @Same
+  suba.l a0, a0
+@Same:
+  move.l a0, d0
+end;
+
+function CallRoutine(F: CodePointer; First, Second: Pointer): Pointer;
+begin
+  if IsRecord then
+    Result := CallAt(F, First, Second, nil)
+  else
+    Result := CallAt(F, nil, First, Second);
 end;
 {$endif}
 
