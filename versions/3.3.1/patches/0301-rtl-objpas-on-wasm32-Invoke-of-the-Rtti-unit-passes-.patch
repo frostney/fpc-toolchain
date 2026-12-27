@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 09:56:22 -0400
+Subject: [PATCH 301/302] rtl-objpas: on wasm32 Invoke of the Rtti unit passes
+ values as the compiler does
+
+Invoke follows push_addr_param and ret_in_param of the compiler now:
+
+- Only a record with one scalar field is passed and returned as a value. Other records, static arrays, objects and
+  variants are passed by address and returned in memory.
+- So are sets that are not 1, 2 or 4 bytes long.
+- The address of a result in memory comes after Self. It came first.
+- Characters are passed as ordinals. They raised an error.
+
+Invoke writes no more than the size of a record or set that is returned as a value.
+---
+ packages/rtl-objpas/src/wasm32/invoke.inc | 168 ++++++++++++----------
+ 1 file changed, 89 insertions(+), 79 deletions(-)
+
+diff --git a/packages/rtl-objpas/src/wasm32/invoke.inc b/packages/rtl-objpas/src/wasm32/invoke.inc
+index 60b5aa11..ceb7ef88 100644
+--- a/packages/rtl-objpas/src/wasm32/invoke.inc
++++ b/packages/rtl-objpas/src/wasm32/invoke.inc
+@@ -32,9 +32,31 @@
+ 
+ procedure WasmInvokeHelper(CodeAddress: CodePointer; Args: Pointer; Result: Pointer); external name 'fpc_wasm_invoke_helper';
+ 
+-function ReturnResultInParam(aType: PTypeInfo): Boolean;
++{ whether the compiler passes and returns a record like its only field: is_singleton_scalar_record in
++  compiler/wasm32/cpupara.pas }
++function IsSingleScalar(aType: PTypeInfo): Boolean;
+ var
+   td: PTypeData;
++begin
++  if not Assigned(aType) then
++    Exit(True);
++  td := GetTypeData(aType);
++  case aType^.Kind of
++    tkRecord: begin
++      Result := (td^.RecSize in [1, 2, 4, 8]) and (td^.TotalFieldCount = 1);
++      if Result then
++        Result := IsSingleScalar(PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)))^.TypeRef);
++    end;
++    tkArray:
++      Result := (td^.ArrayData.Size in [1, 2, 4, 8]) and (td^.ArrayData.ElCount = 1) and
++        IsSingleScalar(td^.ArrayData.ElType);
++    else
++      Result := True;
++  end;
++end;
++
++{ follows ret_in_param in compiler/wasm32/cpupara.pas }
++function ReturnResultInParam(aType: PTypeInfo): Boolean;
+ begin
+   Result := False;
+   if Assigned(aType) then begin
+@@ -45,26 +67,15 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+       tkUString,
+       tkWString,
+       tkInterface,
+-      tkDynArray:
++      tkDynArray,
++      tkArray,
++      tkObject,
++      tkVariant:
+         Result := True;
+-      tkArray: begin
+-        td := GetTypeData(aType);
+-        Result := not (td^.ArrayData.Size in [1, 2, 4, 8]);
+-      end;
+-      tkRecord: begin
+-        td := GetTypeData(aType);
+-        Result := not (td^.RecSize in [1, 2, 4, 8]);
+-      end;
+-      tkSet: begin
+-        td := GetTypeData(aType);
+-        case td^.OrdType of
+-          otUByte:
+-            Result := not (td^.SetSize in [1, 2, 4, 8]);
+-          otUWord,
+-          otULong:
+-            Result := False;
+-        end;
+-      end;
++      tkRecord:
++        Result := IsManaged(aType) or not IsSingleScalar(aType);
++      tkSet:
++        Result := not (GetTypeData(aType)^.SetSize in [1, 2, 4]);
+     end;
+   end;
+ end;
+@@ -135,31 +146,29 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+     begin
+       td := GetTypeData(param.Info.ParamType);
+       case param.Info.ParamType^.Kind of
++        { follows push_addr_param in compiler/wasm32/cpupara.pas }
+         tkSString,
+-        tkMethod:
++        tkMethod,
++        tkArray,
++        tkObject,
++        tkVariant:
+           AddParam_i32(PtrUInt(param.ValueRef), pass);
+-        tkArray:
+-          if td^.ArrayData.Size in [1, 2, 4, 8] then
+-          begin
+-            if td^.ArrayData.Size = 8 then
+-              AddParam_i64(PUInt64(param.ValueRef)^, pass)
+-            else
+-              AddParam_i32(PUInt32(param.ValueRef)^, pass);
+-          end
+-          else
+-            AddParam_i32(PtrUInt(param.ValueRef), pass);
+         tkRecord:
+-          if (td^.RecSize in [1, 2, 4, 8]) and not (pfConst in param.Info.ParamFlags) then
++          if not (pfConst in param.Info.ParamFlags) and IsSingleScalar(param.Info.ParamType) then
+           begin
+-            if td^.RecSize = 8 then
+-              AddParam_i64(PUInt64(param.ValueRef)^, pass)
+-            else
+-              AddParam_i32(PUInt32(param.ValueRef)^, pass);
++            case td^.RecSize of
++              1:
++                AddParam_i32(PUInt8(param.ValueRef)^, pass);
++              2:
++                AddParam_i32(PUInt16(param.ValueRef)^, pass);
++              4:
++                AddParam_i32(PUInt32(param.ValueRef)^, pass);
++              8:
++                AddParam_i64(PUInt64(param.ValueRef)^, pass);
++            end;
+           end
+           else
+             AddParam_i32(PtrUInt(param.ValueRef), pass);
+-        { ToDo: handle object like record? }
+-        tkObject,
+         tkWString,
+         tkUString,
+         tkAString,
+@@ -175,33 +184,18 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+         tkQWord:
+           AddParam_i64(PUInt64(param.ValueRef)^, pass);
+         tkSet:
+-          begin
+-            case td^.OrdType of
+-              otUByte:
+-                begin
+-                  case td^.SetSize of
+-                    0, 1:
+-                      AddParam_i32(PByte(param.ValueRef)^, pass);
+-                    2:
+-                      AddParam_i32(PWord(param.ValueRef)^, pass);
+-                    3:
+-                      AddParam_i32(PtrUInt(param.ValueRef), pass);
+-                    4:
+-                      AddParam_i32(PLongWord(param.ValueRef)^, pass);
+-                    5..7:
+-                      AddParam_i32(PtrUInt(param.ValueRef), pass);
+-                    8:
+-                      AddParam_i64(PQWord(param.ValueRef)^, pass);
+-                    else
+-                      AddParam_i32(PtrUInt(param.ValueRef), pass);
+-                  end;
+-                end;
+-              otUWord:
+-                AddParam_i32(PWord(param.ValueRef)^, pass);
+-              otULong:
+-                AddParam_i32(PLongWord(param.ValueRef)^, pass);
+-            end;
++          case td^.SetSize of
++            1:
++              AddParam_i32(PUInt8(param.ValueRef)^, pass);
++            2:
++              AddParam_i32(PUInt16(param.ValueRef)^, pass);
++            4:
++              AddParam_i32(PUInt32(param.ValueRef)^, pass);
++            else
++              AddParam_i32(PtrUInt(param.ValueRef), pass);
+           end;
++        tkChar,
++        tkWChar,
+         tkEnumeration,
+         tkInteger:
+           begin
+@@ -262,32 +256,41 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+     end;
+   end;
+ 
++  procedure AddParams(pass: Integer);
++  var
++    i, resultpos: Integer;
++  begin
++    resultpos := -1;
++    if ReturnResultInParam(aResultType) then
++      { the address of the result comes after Self }
++      if fcfStatic in aFlags then
++        resultpos := Low(aArgs)
++      else
++        resultpos := Low(aArgs) + 1;
++    for i := Low(aArgs) to High(aArgs) do
++    begin
++      if i = resultpos then
++        AddParam_i32(PtrUInt(aResultValue), pass);
++      AddParam(i, aArgs[i], pass);
++    end;
++    if resultpos > High(aArgs) then
++      AddParam_i32(PtrUInt(aResultValue), pass);
++  end;
++
+ var
+-  i: Integer;
+-  retinparam: Boolean;
+   td: PTypeData;
+   ResultBuf: array [0..15] of Byte;
+ begin
+   if Assigned(aResultType) and not Assigned(aResultValue) then
+     raise EInvocationError.Create(SErrInvokeResultTypeNoValue);
+ 
+-  retinparam := ReturnResultInParam(aResultType);
+-
+-  { pass 1 }
+-  if Assigned(aResultType) and retinparam then
+-    AddParam_i32(PtrUInt(aResultValue), 1);
+-  for i := Low(aArgs) to High(aArgs) do
+-    AddParam(i, aArgs[i], 1);
++  AddParams(1);
+ 
+   if ParamSize > 0 then
+   begin
+     GetMem(ParamBuf, ParamSize);
+     CurrParamPtr := ParamBuf;
+-    { pass 2 }
+-    if Assigned(aResultType) and retinparam then
+-      AddParam_i32(PtrUInt(aResultValue), 2);
+-    for i := Low(aArgs) to High(aArgs) do
+-      AddParam(i, aArgs[i], 2);
++    AddParams(2);
+   end;
+ 
+   WasmInvokeHelper(aCodeAddress, ParamBuf, @ResultBuf);
+@@ -295,7 +298,7 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+   if ParamSize > 0 then
+     FreeMem(ParamBuf, ParamSize);
+ 
+-  if Assigned(aResultType) and not retinparam then
++  if Assigned(aResultType) and not ReturnResultInParam(aResultType) then
+   begin
+     case aResultType^.Kind of
+       tkFloat:
+@@ -315,6 +318,13 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+         end;
+       tkQWord, tkInt64:
+         PUInt64(aResultValue)^ := PUInt64(@ResultBuf)^;
++      tkRecord:
++        { the caller's record can be smaller than the stored value }
++        Move(ResultBuf, aResultValue^, GetTypeData(aResultType)^.RecSize);
++      tkSet:
++        Move(ResultBuf, aResultValue^, GetTypeData(aResultType)^.SetSize);
++      tkChar,
++      tkWChar,
+       tkEnumeration,
+       tkInteger,
+       tkBool:

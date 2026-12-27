@@ -8,6 +8,10 @@
 {$mode objfpc}{$h+}
 program rtticall;
 
+{$ifndef CPUWASM32}
+  {$define Callbacks} { wasm32 cannot make a routine at run time, but has the thunks of TVirtualInterface }
+{$endif}
+
 uses
   SysUtils, {$if FPC_FULLVERSION >= 30301}Variants,{$endif} TypInfo, Rtti;
 
@@ -93,9 +97,9 @@ type
   end;
 
 const
-  { of CreateCallbackProc, the small result, the empty record between others, the references of the strings, and the
-    replaced strings }
-  OtherChecks = 4 + 2 + 4 + 2 + 6 {$if FPC_FULLVERSION >= 30301} + 4 {$endif};
+  ChecksPerType = 9 {$ifdef Callbacks} + 8 {$endif};
+  { of the small result, the empty record between others, the references of the strings, and the replaced strings }
+  OtherChecks = 2 + 2 + 2 + 3 {$ifdef Callbacks} + 4 + 2 + 3 {$endif} {$if FPC_FULLVERSION >= 30301} + 4 {$endif};
 
 var
   Answer: TAnswer;
@@ -182,6 +186,7 @@ begin
   Inc(Types);
   Want[0] := @V;
   Want[1] := @W;
+{$ifdef Callbacks}
   First := 0;
   What := Name + ', a function made at run time';
   try
@@ -206,6 +211,7 @@ begin
     on E: TObject do
       Crashed(E);
   end;
+{$endif}
   X := TValue.specialize From<PtrInt>(11);
   Y := TValue.specialize From<PtrInt>(22);
   TValue.Make(@V, TypeInfo(T), A);
@@ -243,6 +249,7 @@ begin
   Owner.Free;
 end;
 
+{$ifdef Callbacks}
 { the functions beneath: the result is given as a type, not as a parameter }
 procedure AnswerBig(const Args: specialize TArray<Pointer>; Return: Pointer; Ignored: Pointer);
 begin
@@ -290,6 +297,7 @@ begin
       Crashed(E);
   end;
 end;
+{$endif}
 
 function OneByte: TRec1;
 begin
@@ -339,10 +347,12 @@ begin
   A := TValue.specialize From<Double>(1.5);
   B := TValue.specialize From<Double>(2.5);
   try
+{$ifdef Callbacks}
     What := 'an empty record between others, a function made at run time';
     Made := Called.CreateImplementation(@Answer.GoBetween);
     Check(TBetween(Made.CodeAddress)(1.5, Nothing, 2.5) = -1, 'result');
     Made.Free;
+{$endif}
     What := 'an empty record between others, Invoke of a function';
     AsBetween := @Between;
     TValue.Make(@AsBetween, TypeInfo(TBetween), Target);
@@ -376,6 +386,7 @@ begin
   Count := StringRefCount(Old);
   CountResult := StringRefCount(OldResult);
   try
+{$ifdef Callbacks}
     What := 'a replaced string, a function made at run time';
     Made := (Context.GetType(TypeInfo(TReplace)) as TRttiInvokableType).CreateImplementation(@Answer.GoReplace);
     V := Old;
@@ -386,6 +397,7 @@ begin
     Check(StringRefCount(OldResult) = CountResult, 'number of references of the old result');
     Check(StringRefCount(Old) = Count, 'number of references of the argument');
     Made.Free;
+{$endif}
     What := 'a replaced string, a virtual interface';
     Virtual := TVirtualInterface.Create(TypeInfo(IReplace), @Answer.GoMethod) as IReplace;
     V := Old;
@@ -546,7 +558,9 @@ begin
   OtherValue := 7;
   specialize TSweep<Variant>.Test('Variant', Value, OtherValue);
 {$endif}
+{$ifdef Callbacks}
   TestCreateCallbackProc;
+{$endif}
   TestSmallResult;
   TestBetween;
   TestReplaced;
@@ -555,8 +569,8 @@ begin
 {$endif}
   Context.Free;
   Answer.Free;
-  { 17 checks of each type; an exception skips some }
-  if (Failures <> 0) or (Checks <> Types * 17 + OtherChecks) then
+  { an exception skips some checks }
+  if (Failures <> 0) or (Checks <> Types * ChecksPerType + OtherChecks) then
   begin
     WriteLn('rtticall: ', Failures, ' wrong, ', Checks, ' checks of ', Types, ' types');
     Halt(1);
