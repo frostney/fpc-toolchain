@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 08:20:43 -0400
+Date: Sun, 27 Dec 2026 08:46:04 -0400
 Subject: [PATCH] rtl-objpas: the Rtti unit passes values as the compiler does
 
 Invoke and the callbacks of the Rtti unit on 64-bit Windows and on i386 decide on their own which parameters are
@@ -22,13 +22,19 @@ compiler now:
 Invoke writes no more than the size of a record that a register returns. A TValue made without a buffer has storage
 for a set of more than 8 bytes and for an empty record, so Invoke can return one.
 
-A callback does not count the hidden result parameter among the arguments, and on 64-bit Windows it returns its
-address (3.3.1's patches have this part since before).
+The variables that a callback writes to, the result and var and out parameters, lose the reference to the value that
+they had, as in compiled code. That value was never freed. This is for every processor.
+
+A TValue of a record, object or static array with reference counted fields counts its references, as in 3.3.1's base.
+A callback that returned one left its caller with a string that was already freed, and Invoke did not free its result.
+
+A callback does not count the hidden result parameter among the arguments, as in 3.3.1's base, and on 64-bit Windows
+it returns its address, as in 3.3.1's patch 0297.
 ---
  packages/rtl-objpas/src/i386/invoke.inc   | 108 ++++++++++++---------
- packages/rtl-objpas/src/inc/rtti.pp       |  26 ++++--
+ packages/rtl-objpas/src/inc/rtti.pp       |  47 +++++++---
  packages/rtl-objpas/src/x86_64/invoke.inc | 109 +++++++++++-----------
- 3 files changed, 141 insertions(+), 102 deletions(-)
+ 3 files changed, 156 insertions(+), 108 deletions(-)
 
 diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
 index 80a81935..baeb32e0 100644
@@ -286,10 +292,10 @@ index 80a81935..baeb32e0 100644
            tkFloat: begin
              fArgInfos[argidx].ArgType := TArgType.Stack;
 diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
-index 905003ef..09cf4e43 100644
+index 905003ef..3fe48460 100644
 --- a/packages/rtl-objpas/src/inc/rtti.pp
 +++ b/packages/rtl-objpas/src/inc/rtti.pp
-@@ -1360,7 +1360,10 @@ constructor TValueDataIntImpl.CreateCopy(ACopyFromBuffer: Pointer; ALen: SizeInt
+@@ -1360,10 +1360,13 @@ constructor TValueDataIntImpl.CreateCopy(ACopyFromBuffer: Pointer; ALen: SizeInt
          system.move(ACopyFromBuffer^,FBuffer^,FDataSize)
        else
          FillChar(FBuffer^, FDataSize, 0);
@@ -299,11 +305,22 @@ index 905003ef..09cf4e43 100644
 +    { an empty value needs an address as well, a result for example }
 +    FBuffer := AllocMem(1);
    FIsCopy := True;
-   FUseAddRef := AAddRef;
-   if AAddRef and (ALen > 0) then begin
-@@ -1577,6 +1580,12 @@ class procedure TValue.Make(ABuffer: pointer; ATypeInfo: PTypeInfo; out result:
+-  FUseAddRef := AAddRef;
+-  if AAddRef and (ALen > 0) then begin
++  FUseAddRef := AAddRef and (ALen > 0);
++  if FUseAddRef then begin
+     if Assigned(ACopyFromBuffer) then
+       IntAddRef(FBuffer, FTypeInfo)
+     else
+@@ -1573,10 +1576,16 @@ class procedure TValue.Make(ABuffer: pointer; ATypeInfo: PTypeInfo; out result:
+     tkUString,
+     tkAString  : result.FData.FValueData := TValueDataIntImpl.CreateRef(ABuffer, ATypeInfo, True);
+     tkDynArray : result.FData.FValueData := TValueDataIntImpl.CreateRef(ABuffer, ATypeInfo, True);
+-    tkArray    : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.ArrayData.Size, ATypeInfo, False);
++    tkArray    : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.ArrayData.Size, ATypeInfo, IsManaged(ATypeInfo));
      tkObject,
-     tkRecord   : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.RecSize, ATypeInfo, False);
+-    tkRecord   : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.RecSize, ATypeInfo, False);
++    tkRecord   : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.RecSize, ATypeInfo, IsManaged(ATypeInfo));
      tkInterface: result.FData.FValueData := TValueDataIntImpl.CreateRef(ABuffer, ATypeInfo, True);
 +    tkSet      : begin
 +                   { the only sets with a TValueData: without a buffer it is made here }
@@ -314,8 +331,19 @@ index 905003ef..09cf4e43 100644
    end;
    if not Assigned(ABuffer) then
      Exit;
-@@ -2996,28 +3005,33 @@ procedure TMethodImplementation.InitArgs;
+@@ -2994,30 +3003,44 @@ procedure TMethodImplementation.InitArgs;
+   SetLength(fRefArgs, refargs);
+ end;
  
++{ writes a value to a variable of the caller of a callback: like compiled code, it takes the reference away from the
++  value that the variable had }
++procedure ReplaceValue(aVariable: Pointer; aTypeInfo: PTypeInfo; constref aValue: TValue);
++begin
++  if IsManaged(aTypeInfo) then
++    IntFinalize(aVariable, aTypeInfo);
++  aValue.ExtractRawData(aVariable);
++end;
++
  procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
  var
 -  i, argidx: SizeInt;
@@ -353,6 +381,20 @@ index 905003ef..09cf4e43 100644
    end;
  
    if Assigned(fCallbackMethod) then
+@@ -3027,11 +3050,11 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+ 
+   { copy back var/out parameters }
+   for i := 0 to High(fRefArgs) do begin
+-    args[fRefArgs[i]].ExtractRawData(aArgs[fRefArgs[i]]);
++    ReplaceValue(aArgs[fRefArgs[i]], args[fRefArgs[i]].TypeInfo, args[fRefArgs[i]]);
+   end;
+ 
+   if Assigned(fResult) then
+-    res.ExtractRawData(aResult);
++    ReplaceValue(aResult, fResult, res);
+ end;
+ 
+ constructor TMethodImplementation.Create(aCC: TCallConv; aArgs: specialize TArray<TFunctionCallParameterInfo>; aResult: PTypeInfo; aFlags: TFunctionCallFlags; aUserData: Pointer; aCallback: TMethodImplementationCallbackMethod);
 diff --git a/packages/rtl-objpas/src/x86_64/invoke.inc b/packages/rtl-objpas/src/x86_64/invoke.inc
 index 04b2a89f..39ed4ab8 100644
 --- a/packages/rtl-objpas/src/x86_64/invoke.inc

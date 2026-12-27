@@ -1011,14 +1011,22 @@ on 64-bit Windows and on i386 for these types:
 | `Boolean64` and `QWordBool` (i386) | one stack slot, result of 32 bits | two stack slots, result of 64 bits |
 | sets of more than 8 bytes and empty records, as result of `Invoke` | no memory for it | memory for it |
 
+The unit also lost count of the references of strings, interfaces and dynamic arrays:
+
+- The variables that a callback writes to, its result and its `var` and `out` parameters, never released the value that
+  they had before. They do now, on every processor and in the thunks of `TVirtualInterface` on wasm32 too.
+- `SetValue` of an indexed property called its write method like a function. When the property's type is returned in
+  memory, a hidden parameter came before the index on 64-bit Windows, and the program crashed.
+
 A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes its place among the parameters now:
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in. A callback with an open array parameter still raises an
 error: the callback has one argument more than the type has visible parameters, the array's length, which
 `HandleCallback` does not expect.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 44 types through `Invoke` and
-`CreateImplementation`, and a record and numbers through `CreateCallbackProc`.
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 45 types through `Invoke` and
+`CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
+afterwards and uses indexed properties and a `TVirtualInterface`.
 
 ## Updating the series
 
