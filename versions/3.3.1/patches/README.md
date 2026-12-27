@@ -1108,6 +1108,22 @@ other accessor needs the instance, and `SizeOf` and the like of a field. Put the
 
 The smoke row `<target>:withanon` (`SMOKE_WITHANON`) uses fields, properties and methods this way.
 
+## Named routines inside an anonymous function
+
+0308 (issue #170): the compiler makes an anonymous function that is converted to a function reference a method of the
+object that holds the captured variables, but it captured only what the anonymous function uses itself. A named routine
+inside it still went through the frame pointers to the outer routine, which the method does not have, so it read and
+wrote memory at a wrong address. The variables that it uses are captured now, and it loads them from the `Self` of the
+method. What the anonymous function itself cannot capture, such as a `var` parameter, gives the same error in a named
+routine inside it (`tests/test/tanoninner1.pp`); it compiled before.
+
+A named routine that is converted to a function reference has a copy that is such a method. The routines inside it move
+to the copy too, and the call by its name goes through the copy. From `-O2` that call did not give the routine its
+frame pointer.
+
+The smoke row `<target>:inneranon` (`SMOKE_INNERANON`) does this with local variables, parameters and `Self`, one and
+two levels deep, and after the outer routine has returned.
+
 ## Records of a one-element array on AArch64
 
 0305 (issue #168): from `-O2` the compiler can keep the value of such a record in a floating-point register although it
