@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:55:41 -0400
+Subject: [PATCH] compiler: accept routine specializations and anonymous
+ functions in except blocks
+
+The parser gives the except part of a try statement a block type of its own, bt_except. A specialized routine that is
+called through its type, and an anonymous function, were allowed in bt_body only and gave "Illegal expression".
+
+An anonymous function in an "on" part goes into the symtable of the routine, not into that of the exception variable.
+The variable itself is in a temp of the routine, so using it there, or in a routine inside the anonymous function,
+gives "Symbol can not be captured".
+---
+ compiler/nld.pas           | 22 ++++++++++++++++++++++
+ compiler/pdecsub.pas       |  6 +++---
+ compiler/pexpr.pas         |  4 ++--
+ tests/test/texceptanon1.pp | 33 +++++++++++++++++++++++++++++++++
+ 4 files changed, 60 insertions(+), 5 deletions(-)
+ create mode 100644 tests/test/texceptanon1.pp
+
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 1f32aa91..905e1e32 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -361,6 +361,23 @@ implementation
+       end;
+ 
+ 
++    { whether an anonymous function is between the current routine and the
++      routine def around it }
++    function in_anonymous_function_of(def:tdef):boolean;
++      var
++        pi : tprocinfo;
++      begin
++        result:=false;
++        pi:=current_procinfo;
++        while assigned(pi) and (pi.procdef<>def) do
++          begin
++            if po_anonymous in pi.procdef.procoptions then
++              exit(true);
++            pi:=pi.parent;
++          end;
++      end;
++
++
+     function tloadnode.pass_typecheck:tnode;
+       var
+         highsym : tabstractvarsym;
+@@ -401,6 +418,11 @@ implementation
+              begin
+                tabstractvarsym(symtableentry).IncRefCountBy(1);
+                resultdef:=tabstractvarsym(symtableentry).vardef;
++               { the exception variable of an "on" part lives in a temp of its
++                 routine }
++               if (symtable.symtabletype=exceptsymtable) and
++                  in_anonymous_function_of(tdef(symtable.defowner)) then
++                 CGMessage1(sym_e_symbol_no_capture,symtableentry.realname);
+                { Nested variable? The we need to load the framepointer of
+                  the parent procedure }
+                if assigned(current_procinfo) and
+diff --git a/compiler/pdecsub.pas b/compiler/pdecsub.pas
+index 13660446..f9ad3e13 100644
+--- a/compiler/pdecsub.pas
++++ b/compiler/pdecsub.pas
+@@ -864,10 +864,10 @@         if obj.typ=recorddef then
+         hadspecialize:=false;
+         addgendummy:=false;
+ 
+-        { ensure that we don't insert into a withsymtable (can happen with
+-          anonymous functions) }
++        { ensure that we don't insert into a withsymtable or the symtable of an
++          "on" part (can happen with anonymous functions) }
+         checkstack:=symtablestack.stack;
+-        while checkstack^.symtable.symtabletype in [withsymtable] do
++        while checkstack^.symtable.symtabletype in [withsymtable,exceptsymtable] do
+           checkstack:=checkstack^.next;
+         insertst:=checkstack^.symtable;
+ 
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 9392378d..daf13e7a 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1830,7 +1830,7 @@                                (tloadnode(p1).left.resultdef.typ=classrefdef)
+                   end;
+                 procdef:
+                   begin
+-                    if block_type<>bt_body then
++                    if not (block_type in [bt_body,bt_except]) then
+                       begin
+                         message(parser_e_illegal_expression);
+                         spezcontext.free;
+@@ -4633,7 +4633,7 @@                          (current_structdef.typ=recorddef) then
+              _PROCEDURE,
+              _FUNCTION:
+                begin
+-                 if (block_type=bt_body) and
++                 if (block_type in [bt_body,bt_except]) and
+                      (m_anonymous_functions in current_settings.modeswitches) then
+                    begin
+                      filepos:=current_filepos;
+diff --git a/tests/test/texceptanon1.pp b/tests/test/texceptanon1.pp
+new file mode 100644
+index 00000000..c16c091f
+--- /dev/null
++++ b/tests/test/texceptanon1.pp
+@@ -0,0 +1,33 @@
++{ %FAIL }
++{ the exception variable is in a temp of the routine, so an anonymous function cannot capture it, not even in a routine
++  inside it }
++program texceptanon1;
++
++{$mode objfpc}{$modeswitch anonymousfunctions}{$modeswitch nestedprocvars}
++
++uses
++  SysUtils;
++
++type
++  TNestedProc = procedure is nested;
++
++procedure Run(Proc: TNestedProc);
++begin
++  Proc();
++end;
++
++begin
++  try
++    raise Exception.Create('error');
++  except
++    on E: Exception do
++      Run(procedure
++        procedure Inner;
++        begin
++          WriteLn(E.Message);
++        end;
++        begin
++          Inner;
++        end);
++  end;
++end.
