@@ -1171,6 +1171,21 @@ The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`
 i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit makes the
 calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC and SPARC64.
 
+## Records with floating-point values on RISC-V and LoongArch
+
+0309 (issue #171): the C ABIs of 64-bit RISC-V and LoongArch pass a record of one floating-point number like the number,
+and a record of two values, one or both of them floating-point numbers, in a register for each value. When too few
+registers are free, the record goes to integer registers and the stack as its bytes. The compiler stopped with internal
+error 2002090904 or 2022111939 at a record of one `Double` or `Single` when all eight floating-point registers were
+used. It missed two values in a nested record or an array, and split a record of two values between a register and the
+stack. On RISC-V it put a plain number on the stack when an integer register was free, and it did not set the upper half
+of the register of a `Single` that has padding behind it. `ffi.manager` describes a record of one number to `libffi` as
+the number, because `libffi` 3.4.6 uses a floating-point register for such a record even when none is left.
+
+Both sides of a call have to agree: compile units again that pass such values. The Pascal convention changes with
+`cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls
+functions through types that have the same registers in another form, so it checks the ABI without a C compiler.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

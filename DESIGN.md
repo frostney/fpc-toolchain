@@ -266,8 +266,8 @@ Notes:
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
   (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
-  Linux and macOS), `inneranon` (the same, at `-O2`), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64
-  macOS, whose SDK has `libffi`).
+  Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux), and
+  `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -314,7 +314,8 @@ Notes:
   (patch 0304, issue #166). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
   which makes the calls with `libffi`, and `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165).
   `inneranon` uses the variables of a routine in named routines inside its anonymous functions (patch 0308, issue
-  #170).
+  #170). `fpargs` passes floating-point numbers and records of them in the registers of the C ABI (patch 0309, issue
+  #171).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
