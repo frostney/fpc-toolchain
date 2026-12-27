@@ -1204,6 +1204,24 @@ Both sides of a call have to agree: compile units again that pass such values. T
 `cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls
 functions through types that have the same registers in another form, so it checks the ABI without a C compiler.
 
+## Records with variants from another unit
+
+0310 (issue #173): `trecorddef.isunion` says that a record has a variant part, so that some of its fields share their
+memory. The parser sets it, but a unit did not store it: for a unit or program that uses the type, the fields lay one
+after the other. Two things went wrong without a message:
+
+- from `-O3`, on every processor, the compiler keeps the fields of a local record in registers of their own during a
+  `while` or `repeat` loop (`_optimize_record_writes` in `compiler/optloop.pas`). It leaves out records with variants,
+  but not one whose type is from another unit. Such a loop wrote one field and read the old value of the other one;
+- on PowerPC64, RISC-V and LoongArch such a record can count as a record of one or two numbers, which has registers of
+  its own. The program then passed it in another register than the routine in the unit expected.
+
+The record now has one more byte in the unit, and `CurrentPPULongVersion` is 37. Units from before are compiled again
+where their source is found, and are refused otherwise.
+
+The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
+results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

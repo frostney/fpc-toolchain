@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 14:18:57 -0400
+Subject: [PATCH] compiler: store in a unit that a record has a variant part
+
+How some processors pass a record depends on whether it has variants: such a record does not count as its single field
+(has_single_field). The unit that declares the record knew that, but the compiler did not store it, so a unit or
+program that used the record passed it in another register than the routine expected, without a message. Store it with
+the record; this changes the format of the units.
+---
+ compiler/ppu.pas                   | 5 +++--
+ compiler/symdef.pas                | 5 ++++-
+ compiler/utils/ppuutils/ppudump.pp | 1 +
+ 3 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index 4846a7de..1b5b09b6 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -46,8 +46,9 @@ interface
+   { only update this version if something change in the tppuheader:
+      * the unit flags listed below
+      * the format of the header itslf
+-    This number cannot become bigger than 255 (it's stored in a byte) }
+-  CurrentPPUVersion = 207;
++    This number cannot become bigger than 255 (it's stored in a byte).
++    FPC 3.3.1 has 208, with another header. }
++  CurrentPPUVersion = 217;
+ 
+ { unit flags }
+   uf_init                = $000001; { unit has initialization section }
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 6aefcfb0..75f48ef5 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -4611,6 +4611,7 @@                 if (tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).typ=rec
+              trecordsymtable(symtable).datasize:=ppufile.getasizeint;
+              trecordsymtable(symtable).paddingsize:=ppufile.getword;
+              ppufile.getsmallset(trecordsymtable(symtable).managementoperators);
++             isunion:=boolean(ppufile.getbyte);
+              { position of ppuload_platform call must correspond
+                to position of writeentry in ppuwrite method }
+              ppuload_platform(ppufile);
+@@ -4623,7 +4624,6 @@                 if (tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).typ=rec
+              { requires usefieldalignment to be set }
+              symtable.defowner:=self;
+            end;
+-         isunion:=false;
+       end;
+ 
+ 
+@@ -4707,6 +4707,7 @@                 if (tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).typ=rec
+          if df_copied_def in defoptions then
+            begin
+              cloneddef:=trecorddef(cloneddefderef.resolve);
++             isunion:=cloneddef.isunion;
+              symtable:=cloneddef.symtable.getcopy;
+            end
+          else
+@@ -4769,6 +4770,8 @@                 if (tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).typ=rec
+              ppufile.putasizeint(trecordsymtable(symtable).datasize);
+              ppufile.putword(trecordsymtable(symtable).paddingsize);
+              ppufile.putsmallset(trecordsymtable(symtable).managementoperators);
++             { how the record is passed depends on it }
++             ppufile.putbyte(byte(isunion));
+              { the variantrecdesc is needed only for iso-like new statements new(prec,1,2,3 ...);
+                but because iso mode supports no units, there is no need to store the variantrecdesc
+                in the ppu
+diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
+index 17245259..b4f1297d 100644
+--- a/compiler/utils/ppuutils/ppudump.pp
++++ b/compiler/utils/ppuutils/ppudump.pp
+@@ -4251,6 +4251,7 @@ procedure readdefinitions(const s:string; ParentDef: TPpuContainerDef);
+                  writeln([space,'         DataSize : ',objdef.Size]);
+                  writeln([space,'      PaddingSize : ',getword]);
+                  readmanagementoperatoroptions(space,'Management operators');
++                 writeln([space,'          IsUnion : ',getbyte<>0]);
+                end;
+              {read the record definitions and symbols}
+              if not(df_copied_def in current_defoptions) then
