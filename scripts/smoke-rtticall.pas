@@ -40,6 +40,8 @@ type
   TObjText = object A: string; end;
   TRecText = record A: string; end;
   TArrText = array[0..0] of string;
+  TRecBytes = record A: TBytes; end;
+  TRecArrBytes = record A: array[0..0] of TBytes; end;
   TRecSingle = record A: Single; end;
   TRecDouble = record A: Double; end;
   TRecNested = record A: array[0..0] of TRecDouble; end;
@@ -481,6 +483,7 @@ var
   Wide, OtherWide: UnicodeString;
   Short, OtherShort: ShortString;
   Event, OtherEvent: TMethod;
+  Bunch, OtherBunch: TBytes;
 {$if FPC_FULLVERSION >= 30301}
   Value, OtherValue: Variant;
 {$endif}
@@ -548,6 +551,11 @@ begin
   What := 'record, object and array of a string';
   Check(StringRefCount(OtherText) = References, 'number of references afterwards');
   specialize TSweep<TBytes>.Test('dynamic array', TBytes.Create(1, 2), TBytes.Create(3, 4));
+  Bunch := TBytes.Create(1, 2);
+  OtherBunch := TBytes.Create(3, 4);
+  specialize TSweep<TRecBytes>.Test('record of a dynamic array', TRecBytes((@Bunch)^), TRecBytes((@OtherBunch)^));
+  specialize TSweep<TRecArrBytes>.Test('record of an array of a dynamic array', TRecArrBytes((@Bunch)^),
+    TRecArrBytes((@OtherBunch)^));
   Short := Text;
   OtherShort := OtherText;
   specialize TSweep<ShortString>.Test('ShortString', Short, OtherShort);
