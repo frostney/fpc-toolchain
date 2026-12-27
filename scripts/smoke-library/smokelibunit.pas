@@ -4,6 +4,11 @@ unit smokelibunit;
 {$mode objfpc}{$H+}
 interface
 
+type
+  TSmokeRecord = record
+    A, B, C: Int64;
+  end;
+
 { Uses exceptions, reference counted strings, a thread variable, the heap of the calling thread and a thread of the
   library's own. Returns Count }
 function SmokeWork(Count: LongInt): LongInt; cdecl;
@@ -15,6 +20,8 @@ procedure SmokeWatchFinalization(Counter: PLongInt); cdecl;
 function SmokeRaise: LongInt; cdecl;
 { Converts text for the first time, without an allocation before it }
 function SmokeConvert: LongInt; cdecl;
+{ Returns a record that does not fit into registers: on x86 with its address, which the caller gave }
+function SmokeRecord(Value: Int64): TSmokeRecord; cdecl;
 { Writes a line to the standard error file }
 function SmokeWriteError: LongInt; cdecl;
 
@@ -136,6 +143,16 @@ begin
   Converted[2] := #0;
   Result := Ord((Utf8ToUnicode(Converted, 16, Text, 3) = 4) and (Converted[2] = 'c') and
     (UnicodeString(PAnsiChar(@Text)) = 'abc'));
+end;
+
+function SmokeRecord(Value: Int64): TSmokeRecord; cdecl;
+var
+  Text: AnsiString;
+begin
+  Text := IntToStr(Value);
+  Result.A := Value;
+  Result.B := Value + 1;
+  Result.C := Length(Text);
 end;
 
 function SmokeWriteError: LongInt; cdecl;

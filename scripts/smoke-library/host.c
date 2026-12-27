@@ -8,6 +8,8 @@
    - works in threads that this program starts, whatever they call first, also when several call at once, and gives
      back what it kept for a thread that ended or detached
    - keeps many thread variables apart and, on x86_64 Linux, does not call the C library for them in a loop
+   - returns a record that does not fit into registers and, on x86, its address, which a caller built with Microsoft's
+     compiler reads it through
    - reports a stack overflow, with stack checking (-Ct), on the main thread and on threads that this program starts
      with stacks of different sizes, and nothing else as one, also on a stack that is not the thread's
    and prints "library ok". */
@@ -213,12 +215,15 @@ static void expect_level(long before, long allowed, const char *what) {
 
 /* ---- the library ---- */
 
+typedef struct { int64_t a, b, c; } record;
+
 typedef struct {
   void *handle;
   int (*work)(int count);
   void (*watch_finalization)(int *counter);
   int (*raise)(void);
   int (*convert)(void);
+  record (*make_record)(int64_t value);
   int (*write_error)(void);
   void (*share)(int count);
   int (*shared_count)(void);
@@ -259,6 +264,7 @@ static library load(void) {
   *(void **)&l.watch_finalization = symbol(l.handle, "SmokeWatchFinalization");
   *(void **)&l.raise = symbol(l.handle, "SmokeRaise");
   *(void **)&l.convert = symbol(l.handle, "SmokeConvert");
+  *(void **)&l.make_record = symbol(l.handle, "SmokeRecord");
   *(void **)&l.write_error = symbol(l.handle, "SmokeWriteError");
   *(void **)&l.share = symbol(l.handle, "SmokeShare");
   *(void **)&l.shared_count = symbol(l.handle, "SmokeSharedCount");
@@ -291,6 +297,27 @@ static void unload(library *l) {
   if (dlclose(l->handle) != 0) fail("%s", dlerror());
 #endif
   if (finalized != 1) fail("the finalization ran %d times", finalized);
+}
+
+/* ---- a record that does not fit into registers ---- */
+
+static void check_record(void) {
+  library l = load();
+  record r = l.make_record(12345);
+  if (r.a != 12345 || r.b != 12346 || r.c != 5) fail("SmokeRecord gave %d, %d, %d", (int)r.a, (int)r.b, (int)r.c);
+  /* i386 Linux is not among the hosts: there the routine would take the address off the stack */
+#if defined(__x86_64__) || (defined(_WIN32) && defined(__i386__))
+  {
+    record *(*make_record_at)(record *address, int64_t value);
+    record *returned;
+    memset(&r, 0, sizeof r);
+    *(void **)&make_record_at = *(void **)&l.make_record;
+    returned = make_record_at(&r, 67);
+    if (returned != &r) fail("SmokeRecord returned the address %p for %p", (void *)returned, (void *)&r);
+    if (r.a != 67 || r.c != 2) fail("SmokeRecord wrote %d, %d", (int)r.a, (int)r.c);
+  }
+#endif
+  unload(&l);
 }
 
 /* ---- floating-point settings, finalization, keys ---- */
@@ -726,6 +753,7 @@ int main(int argc, char **argv) {
   run_thread(own_settings, NULL);
   check_keys();
   check_first_calls();
+  check_record();
   check_standard_error();
   check_crowd();
   check_passing_on();

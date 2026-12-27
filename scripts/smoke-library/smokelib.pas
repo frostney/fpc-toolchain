@@ -12,6 +12,7 @@ exports
   SmokeWatchFinalization,
   SmokeRaise,
   SmokeConvert,
+  SmokeRecord,
   SmokeWriteError,
   SmokeShare,
   SmokeSharedCount,
