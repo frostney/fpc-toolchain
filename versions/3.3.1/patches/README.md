@@ -1082,6 +1082,17 @@ use every variable of the routine except `E` itself, which is in a temporary of 
 it cannot be captured. The smoke row `<target>:exceptexpr` (`SMOKE_EXCEPTEXPR`) uses these expressions with and without
 `on`.
 
+## Anonymous functions in a with statement
+
+0304 (issue #166): the parser keeps the expression of a `with` statement as one node and copies it for each use of a
+member. In an anonymous function inside the statement, the copy still loaded a local variable of the outer routine, so
+the program used a wrong address (often runtime error 216) or the compiler stopped with internal error 200108231 or
+2021121201. The copy's types are now checked again there, which captures the variable. This holds for a `with` on a
+variable, a parameter that can be captured, or `Self`. For any other expression, such as `with List.First do`, the
+value or its address is in a temporary of the outer routine: the compiler reports that `with` cannot be captured, and
+the expression has to go into a variable first. The smoke row `<target>:withanon` (`SMOKE_WITHANON`) uses fields,
+properties and methods this way.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

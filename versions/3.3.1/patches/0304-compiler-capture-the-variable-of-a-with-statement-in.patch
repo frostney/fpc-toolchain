@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:07:18 -0400
+Subject: [PATCH] compiler: capture the variable of a with statement in
+ anonymous functions
+
+A with statement parses its expression once, in the routine that contains it, and every use of a member gets a copy of
+that node. In an anonymous function inside the statement, the copy loaded the outer routine's variable as if it were a
+local variable of the anonymous function: the program used a wrong address, or the compiler stopped with internal error
+200108231.
+
+Check the types of the copied load again there, as for a variable that the anonymous function names itself, so that it
+is captured. When the expression is more than a variable, its value is in a temp of the outer routine, which cannot be
+captured: report that, as for other symbols.
+---
+ compiler/nutils.pas | 48 ++++++++++++++++++++++++++++++++++++++++++++-
+ compiler/pexpr.pas  |  4 ++--
+ 2 files changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index d3fc4501..d0e0821e 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -116,6 +116,9 @@ interface
+       containing no code }
+     function has_no_code(n : tnode) : boolean;
+ 
++    { the expression of a with statement, for a use of one of its members in the current routine, which can be an anonymous
++      function inside the statement }
++    function load_with_node(st:twithsymtable):tnode;
+     procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
+     function node_to_propaccesslist(p1:tnode):tpropaccesslist;
+ 
+@@ -1148,6 +1151,49 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+       end;
+ 
+ 
++    function load_with_node_of_outer_routine(var n:tnode;arg:pointer):foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          loadn:
++            begin
++              { again, now in the anonymous function: this is what records the symbol as captured and reaches it through the
++                outer routine's frame }
++              n.resultdef:=nil;
++              typecheckpass(n);
++              result:=fen_norecurse_true;
++            end;
++          temprefn:
++            { a temp of the outer routine, there is no symbol to capture }
++            CGMessage1(sym_e_symbol_no_capture,'with');
++          else
++            ;
++        end;
++      end;
++
++
++    function load_with_node(st:twithsymtable):tnode;
++      var
++        item : psymtablestackitem;
++      begin
++        result:=tnode(st.withrefnode).getcopy;
++        if not assigned(current_procinfo) or
++           not (po_anonymous in current_procinfo.procdef.procoptions) then
++          exit;
++        { is the anonymous function inside the with statement? }
++        item:=symtablestack.stack;
++        while assigned(item) and (item^.symtable<>tsymtable(st)) do
++          begin
++            if item^.symtable=current_procinfo.procdef.parast then
++              begin
++                foreachnodestatic(result,@load_with_node_of_outer_routine,nil);
++                exit;
++              end;
++            item:=item^.next;
++          end;
++      end;
++
++
+     procedure propaccesslist_to_node(var p1:tnode;st:TSymtable;pl:tpropaccesslist);
+       var
+         plist : ppropaccesslistitem;
+@@ -1170,7 +1216,7 @@         if is_typecasted_classref or (self_resultdef.typ=classrefdef) then
+                       begin
+                         case st.symtabletype of
+                           withsymtable :
+-                            p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++                            p1:=load_with_node(twithsymtable(st));
+                           ObjectSymtable :
+                             p1:=load_self_node;
+                           else
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index daf13e7a..63c701b7 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -1136,7 +1136,7 @@                    (p1.resultdef.typ=classrefdef))) then
+              withsymtable :
+                begin
+                  if (st.defowner.typ=objectdef) then
+-                   p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++                   p1:=load_with_node(twithsymtable(st));
+                end;
+              ObjectSymtable,
+              recordsymtable:
+@@ -3174,7 +3174,7 @@                                (tloadnode(p1).left.resultdef.typ=classrefdef)
+                internalerror(2007012002);
+ 
+               hdef:=tnode(twithsymtable(st).withrefnode).resultdef;
+-              p1:=tnode(twithsymtable(st).withrefnode).getcopy;
++              p1:=load_with_node(twithsymtable(st));
+ 
+               if not(hdef.typ in [objectdef,classrefdef]) then
+                 exit;
