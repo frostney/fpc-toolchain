@@ -256,7 +256,7 @@ Notes:
   stored to a stack slot needing an address register (patch 0162, issue #62); `consttemp` (x86_64, i386 and
   aarch64 Linux and aarch64 and x86_64 macOS, at `-O2`), loops that synchronise no register temps reading a
   threadvar and, with NOREGVAR, a global array through the address CONSTS keeps in a temp (patches 0163-0164, issue
-  #57). The last sixteen checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
+  #57). The last checks are `errnostr` (aarch64 and x86_64 macOS), `attr` (all six hosts, i386 Linux and
   Win32), `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32,
   at `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
   `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
