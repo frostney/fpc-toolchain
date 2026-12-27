@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C3=ABl=20Van=20Canneyt?= <michael@freepascal.org>
+Date: Sun, 27 Dec 2026 00:44:06 +0000
+Subject: [PATCH] compiler: on 64-bit Windows a routine keeps the upper half of
+ its caller's xmm6 to xmm15
+
+Backported from Free Pascal c842e6b6b5de2bc1cdc655dfc980741830869144, only its change to these lines: the rest of it
+is about assembler routines. The test is ours.
+
+The saved vector registers start at the next multiple of 16 after the integer registers. The offset is negative
+from the frame pointer, so "mod" gave a negative remainder and the code added 24 bytes where 8 were due and 16
+are reserved. The last register then shared its upper half with a local variable. "and" gives the right
+distance for both signs.
+---
+ compiler/cgobj.pas        |   8 +-
+ compiler/x86_64/cgcpu.pas |   4 +-
+ tests/test/twin64xmm1.pp  | 233 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 239 insertions(+), 6 deletions(-)
+ create mode 100644 tests/test/twin64xmm1.pp
+
+diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
+index 32b14ed8..94d01bce 100644
+--- a/compiler/cgobj.pas
++++ b/compiler/cgobj.pas
+@@ -2811,8 +2811,8 @@ implementation
+ 
+             if uses_registers(R_MMREGISTER) then
+               begin
+-                if (href.offset mod tcgsize2size[OS_VECTOR])<>0 then
+-                  inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset mod tcgsize2size[OS_VECTOR]));
++                if (href.offset and (tcgsize2size[OS_VECTOR]-1))<>0 then
++                  inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset and (tcgsize2size[OS_VECTOR]-1)));
+ 
+                 for r:=low(regs_to_save_mm) to high(regs_to_save_mm) do
+                   begin
+@@ -2876,8 +2876,8 @@ implementation
+ 
+         if uses_registers(R_MMREGISTER) then
+           begin
+-            if (href.offset mod tcgsize2size[OS_VECTOR])<>0 then
+-              inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset mod tcgsize2size[OS_VECTOR]));
++            if (href.offset and (tcgsize2size[OS_VECTOR]-1))<>0 then
++              inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset and (tcgsize2size[OS_VECTOR]-1)));
+ 
+             for r:=low(regs_to_save_mm) to high(regs_to_save_mm) do
+               begin
+diff --git a/compiler/x86_64/cgcpu.pas b/compiler/x86_64/cgcpu.pas
+index 76dcbd68..86684c50 100644
+--- a/compiler/x86_64/cgcpu.pas
++++ b/compiler/x86_64/cgcpu.pas
+@@ -325,8 +325,8 @@       tcgx86_64 = class(tcgx86)
+           end;
+         if uses_registers(R_MMREGISTER) then
+           begin
+-            if (href.offset mod tcgsize2size[OS_VECTOR])<>0 then
+-              inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset mod tcgsize2size[OS_VECTOR]));
++            if (href.offset and (tcgsize2size[OS_VECTOR]-1))<>0 then
++              inc(href.offset,tcgsize2size[OS_VECTOR]-(href.offset and (tcgsize2size[OS_VECTOR]-1)));
+ 
+             for r:=low(regs_to_save_mm) to high(regs_to_save_mm) do
+               begin
+diff --git a/tests/test/twin64xmm1.pp b/tests/test/twin64xmm1.pp
+new file mode 100644
+index 00000000..23e0da5c
+--- /dev/null
++++ b/tests/test/twin64xmm1.pp
+@@ -0,0 +1,233 @@
++{ %target=win64 }
++{ %cpu=x86_64 }
++{ %opt=-O2 }
++
++{ A routine with a frame pointer keeps all 128 bits of the caller's xmm6 to
++  xmm15: the last register that it saved shared its upper half with a local
++  variable. }
++
++{$mode objfpc}
++{$asmmode att}
++{$optimization noautoinline}
++
++uses
++  SysUtils;
++
++type
++  TWork = procedure(Count: LongInt);
++
++var
++  Before, After: array[0..19] of QWord;
++  Sum: Int64;
++  Total: Double;
++
++function Step(Value: Int64): Int64;
++begin
++  Result := Value + 1;
++end;
++
++function Scale(Value: Double): Double;
++begin
++  Result := Value * 1.5;
++end;
++
++{ the strings are cleared at the start and released at the end, so each of these
++  has locals beside the saved registers and a frame pointer; two or three
++  strings, because their size decides whether the registers shared a place }
++
++procedure Work1(Count: LongInt);
++var
++  S, T: AnsiString;
++  D, E: Double;
++  I: LongInt;
++begin
++  D := 1.0;
++  E := 2.0;
++  for I := 1 to Count do
++  begin
++    S := IntToStr(I);
++    T := S + 'x';
++    D := D + Scale(E);
++    E := E + Scale(D);
++  end;
++  Total := D + E;
++  Sum := Length(T);
++end;
++
++procedure Work2(Count: LongInt);
++var
++  S, T: AnsiString;
++  D, E: Double;
++  I: LongInt;
++  A: Int64;
++begin
++  D := 1.0;
++  E := 2.0;
++  A := 1;
++  for I := 1 to Count do
++  begin
++    S := IntToStr(A);
++    T := S + 'x';
++    D := D + Scale(E);
++    E := E + Scale(D);
++    A := A + Step(A);
++  end;
++  Total := D + E;
++  Sum := A + Length(T);
++end;
++
++procedure Work3(Count: LongInt);
++var
++  S, T: AnsiString;
++  D, E: Double;
++  I: LongInt;
++  A, B: Int64;
++begin
++  D := 1.0;
++  E := 2.0;
++  A := 1;
++  B := 2;
++  for I := 1 to Count do
++  begin
++    S := IntToStr(A);
++    T := S + 'x';
++    D := D + Scale(E);
++    E := E + Scale(D);
++    A := A + Step(B);
++    B := B + Step(A);
++  end;
++  Total := D + E;
++  Sum := A + B + Length(T);
++end;
++
++procedure Work4(Count: LongInt);
++var
++  S, T, U: AnsiString;
++  D, E: Double;
++  I: LongInt;
++  A, B, C: Int64;
++begin
++  D := 1.0;
++  E := 2.0;
++  A := 1;
++  B := 2;
++  C := 3;
++  for I := 1 to Count do
++  begin
++    S := IntToStr(A);
++    T := S + 'x';
++    U := T + 'y';
++    D := D + Scale(E);
++    E := E + Scale(D);
++    A := A + Step(B);
++    B := B + Step(C);
++    C := C + Step(A);
++  end;
++  Total := D + E;
++  Sum := A + B + C + Length(U);
++end;
++
++procedure Work5(Count: LongInt);
++var
++  S, T, U: AnsiString;
++  D: Double;
++  I: LongInt;
++  A, B, C, F: Int64;
++begin
++  D := 1.0;
++  A := 1;
++  B := 2;
++  C := 3;
++  F := 4;
++  for I := 1 to Count do
++  begin
++    S := IntToStr(A);
++    T := S + 'x';
++    U := T + 'y';
++    D := D + Scale(D);
++    A := A + Step(B);
++    B := B + Step(C);
++    C := C + Step(F);
++    F := F + Step(A);
++  end;
++  Total := D;
++  Sum := A + B + C + F + Length(U);
++end;
++
++{ calls Work as a caller that keeps values in all of xmm6 to xmm15 }
++procedure CallWith(Work: TWork; Count: LongInt); assembler; nostackframe;
++asm
++  subq $200,%rsp
++  movups %xmm6,32(%rsp)
++  movups %xmm7,48(%rsp)
++  movups %xmm8,64(%rsp)
++  movups %xmm9,80(%rsp)
++  movups %xmm10,96(%rsp)
++  movups %xmm11,112(%rsp)
++  movups %xmm12,128(%rsp)
++  movups %xmm13,144(%rsp)
++  movups %xmm14,160(%rsp)
++  movups %xmm15,176(%rsp)
++  leaq Before(%rip),%rax
++  movups (%rax),%xmm6
++  movups 16(%rax),%xmm7
++  movups 32(%rax),%xmm8
++  movups 48(%rax),%xmm9
++  movups 64(%rax),%xmm10
++  movups 80(%rax),%xmm11
++  movups 96(%rax),%xmm12
++  movups 112(%rax),%xmm13
++  movups 128(%rax),%xmm14
++  movups 144(%rax),%xmm15
++  movq %rcx,%rax
++  movl %edx,%ecx
++  call *%rax
++  leaq After(%rip),%rax
++  movups %xmm6,(%rax)
++  movups %xmm7,16(%rax)
++  movups %xmm8,32(%rax)
++  movups %xmm9,48(%rax)
++  movups %xmm10,64(%rax)
++  movups %xmm11,80(%rax)
++  movups %xmm12,96(%rax)
++  movups %xmm13,112(%rax)
++  movups %xmm14,128(%rax)
++  movups %xmm15,144(%rax)
++  movups 32(%rsp),%xmm6
++  movups 48(%rsp),%xmm7
++  movups 64(%rsp),%xmm8
++  movups 80(%rsp),%xmm9
++  movups 96(%rsp),%xmm10
++  movups 112(%rsp),%xmm11
++  movups 128(%rsp),%xmm12
++  movups 144(%rsp),%xmm13
++  movups 160(%rsp),%xmm14
++  movups 176(%rsp),%xmm15
++  addq $200,%rsp
++end;
++
++const
++  WORKS: array[1..5] of TWork = (@Work1, @Work2, @Work3, @Work4, @Work5);
++  HALVES: array[0..1] of string = ('lower', 'upper');
++var
++  I, J: LongInt;
++  Failed: Boolean;
++begin
++  for J := 0 to High(Before) do
++    Before[J] := QWord($1111111111111111) * QWord(J mod 15 + 1);
++  Failed := False;
++  for I := Low(WORKS) to High(WORKS) do
++  begin
++    CallWith(WORKS[I], 3);
++    for J := 0 to High(Before) do
++      if After[J] <> Before[J] then
++      begin
++        WriteLn('Work', I, ' changed the ', HALVES[J mod 2], ' half of xmm',
++          6 + J div 2, ' to ', HexStr(After[J], 16));
++        Failed := True;
++      end;
++  end;
++  if Failed then
++    Halt(1);
++  WriteLn('ok');
++end.

@@ -953,6 +953,16 @@ ended the program without the message for an unhandled exception. Both changes s
 the two processors). The smoke row `<target>:noreturn` (`SMOKE_NORETURN`) lets exceptions leave such routines and a
 unit's finalization on all six hosts and Win32.
 
+## Registers of a Windows caller
+
+The Windows calling convention for x86_64 says that a routine keeps all 128 bits of `xmm6` to `xmm15`. 0296 (issue
+#153) is the part of upstream's c842e6b6b5 that makes this true. A routine with a frame pointer that saves such
+registers puts them behind the integer registers at the next multiple of 16. That distance was computed with `mod`,
+which keeps the sign of the negative offset, so it could be 24 where 8 were due and 16 are reserved. The last register
+then shared its upper half with a local variable. Pascal code keeps only a `Double` or a `Single` in these registers
+and does not notice, but a C program that calls a library does. The smoke row `x86_64-win64:keepxmm` (`SMOKE_KEEPXMM`)
+calls five routines with a value in every one of these registers.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
