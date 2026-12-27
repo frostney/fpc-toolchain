@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 10:46:51 -0400
+Subject: [PATCH] rtl-objpas: the Rtti unit's callbacks get open arrays and
+ leave untyped parameters alone
+
+- An open array has its length and the type of its elements, short strings among them. It raised an error or crashed.
+- An untyped parameter that the callback leaves alone keeps its value. It was replaced by its own address.
+- A value of another type than the parameter or the result is converted. One that cannot be and has another size raises
+  EInvalidCast. It was copied with its own size. A nil for an untyped parameter is still written.
+
+GetValue, SetValue and, on i386, Invoke keep all digits of a Currency. They went through a Double or were divided by
+10000 as an Extended. ffi.manager did the latter as well.
+
+This is the part of 3.3.1's fix for what 3.2.4 has: it knows no indexed properties and writes no record properties.
+---
+ packages/libffi/src/ffi.manager.pp      |   4 +-
+ packages/rtl-objpas/src/i386/invoke.inc |   3 +-
+ packages/rtl-objpas/src/inc/rtti.pp     | 343 +++++++++++++++++++++++-
+ 3 files changed, 334 insertions(+), 16 deletions(-)
+
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 502587c0..73b28c57 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -605,7 +605,7 @@ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterAr
+     case ffidata.ResultTypeData^.FloatType of
+ {$ifndef FPC_CURRENCY_IS_INT64}
+       ftCurr:
+-        PCurrency(aResultValue)^ := Currency(ffidata.ResultExtended / 10000);
++        PInt64(aResultValue)^ := Round(ffidata.ResultExtended);
+ {$endif}
+ {$ifndef FPC_COMP_IS_INT64}
+       ftComp:
+@@ -725,7 +725,7 @@ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
+ {$endif}
+ {$ifndef FPC_CURR_IS_INT64}
+       ftCurr:
+-        PExtended(aRet) ^ := rescurr * 10000;
++        PExtended(aRet)^ := PInt64(@rescurr)^;
+ {$endif}
+     end;
+   end;
+diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
+index baeb32e0..b63ae780 100644
+--- a/packages/rtl-objpas/src/i386/invoke.inc
++++ b/packages/rtl-objpas/src/i386/invoke.inc
+@@ -444,7 +444,8 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+         ftExtended:
+           PExtended(aResultValue)^ := floatres;
+         ftCurr:
+-          PCurrency(aResultValue)^ := floatres / 10000;
++          { the register holds the value times 10000 }
++          PInt64(aResultValue)^ := Round(floatres);
+         ftComp:
+           PComp(aResultValue)^ := Comp(floatres);
+       end;
+diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
+index 3fe48460..86b88188 100644
+--- a/packages/rtl-objpas/src/inc/rtti.pp
++++ b/packages/rtl-objpas/src/inc/rtti.pp
+@@ -361,8 +361,11 @@   TMethodImplementation = class
+     fCallbackProc: TMethodImplementationCallbackProc;
+     fCallbackMethod: TMethodImplementationCallbackMethod;
+     fArgs: specialize TArray<TFunctionCallParameterInfo>;
+-    fArgLen: SizeInt;
+-    fRefArgs: specialize TArray<SizeInt>;
++    { number of values for the callback, and of pointers from the low level callback: an open array has two }
++    fArgLen, fPointerLen: SizeInt;
++    { var and out parameters to copy back: number of the value, and of the pointer }
++    fRefArgs, fRefPointers: specialize TArray<SizeInt>;
++    fRefTypes: specialize TArray<PTypeInfo>;
+     fFlags: TFunctionCallFlags;
+     fResult: PTypeInfo;
+     fCC: TCallConv;
+@@ -1706,6 +1709,9 @@ class procedure TValue.MakeOpenArray(AArray: Pointer; ALength: SizeInt; ATypeInf
+   Result.FData.FArrLength := ALength;
+   Make(Nil, Result.TypeData^.ArrayData.ElType, el);
+   Result.FData.FElSize := el.DataSize;
++  { DataSize does not tell the maximum length of a short string }
++  if el.Kind = tkSString then
++    Result.FData.FElSize := el.TypeData^.MaxLength + 1;
+ end;
+ 
+ {$ifndef NoGenericMethods}
+@@ -2095,6 +2101,7 @@ function TValue.GetArrayElement(AIndex: SizeInt): TValue;
+ procedure TValue.SetArrayElement(AIndex: SizeInt; constref AValue: TValue);
+ var
+   data: Pointer;
++  short: ShortString;
+   eltype: PTypeInfo;
+   elsize: SizeInt;
+   td, tdv: PTypeData;
+@@ -2127,7 +2134,13 @@ procedure TValue.SetArrayElement(AIndex: SizeInt; constref AValue: TValue);
+     raise EInvalidCast.Create(SErrInvalidTypecast);
+   if Assigned(AValue.FData.FValueData) and (eltype^.Kind <> tkSString) then
+     IntCopy(AValue.FData.FValueData.GetReferenceToRawData, data, eltype)
+-  else
++  else if eltype^.Kind = tkSString then begin
++    { DataSize does not tell the maximum length }
++    short := PShortString(AValue.GetReferenceToRawData)^;
++    if Length(short) > GetTypeData(eltype)^.MaxLength then
++      SetLength(short, GetTypeData(eltype)^.MaxLength);
++    Move(short, data^, Length(short) + 1);
++  end else
+     Move(AValue.GetReferenceToRawData^, data^, AValue.DataSize);
+ end;
+ 
+@@ -2981,9 +2994,14 @@ procedure TMethodImplementation.InitArgs;
+   i := 0;
+   refargs := 0;
+   SetLength(fRefArgs, Length(fArgs));
++  SetLength(fRefPointers, Length(fArgs));
++  SetLength(fRefTypes, Length(fArgs));
+   while i < Length(fArgs) do begin
+-    if (fArgs[i].ParamFlags * [pfVar, pfOut] <> []) and not (pfHidden in fArgs[i].ParamFlags) then begin
++    { an open array refers to the caller's elements }
++    if (fArgs[i].ParamFlags * [pfVar, pfOut] <> []) and (fArgs[i].ParamFlags * [pfHidden, pfArray] = []) then begin
+       fRefArgs[refargs] := fArgLen;
++      fRefPointers[refargs] := fPointerLen;
++      fRefTypes[refargs] := fArgs[i].ParamType;
+       Inc(refargs);
+     end;
+ 
+@@ -2992,24 +3010,263 @@ procedure TMethodImplementation.InitArgs;
+       if (i = Length(fArgs)) or not (pfHigh in fArgs[i].ParamFlags) then
+         raise EInsufficientRtti.Create(SErrMethodImplCreateFailed);
+       Inc(fArgLen);
+-    end else if not (pfHidden in fArgs[i].ParamFlags) or (pfSelf in fArgs[i].ParamFlags) then
+-      Inc(fArgLen)
+-    else if (pfResult in fArgs[i].ParamFlags) then
++      Inc(fPointerLen, 2);
++    end else if not (pfHidden in fArgs[i].ParamFlags) or (pfSelf in fArgs[i].ParamFlags) then begin
++      Inc(fArgLen);
++      Inc(fPointerLen);
++    end else if (pfResult in fArgs[i].ParamFlags) then
+       fResult := fArgs[i].ParamType;
+ 
+     Inc(i);
+   end;
+ 
+   SetLength(fRefArgs, refargs);
++  SetLength(fRefPointers, refargs);
++  SetLength(fRefTypes, refargs);
++end;
++
++const
++  OrdinalKinds = [tkInteger, tkInt64, tkQWord, tkEnumeration, tkBool, tkChar, tkWChar, tkUChar];
++  TextKinds = [tkSString, tkAString, tkUString, tkWString, tkChar, tkWChar, tkUChar];
++
++{ number of bytes of a variable; DataSize of a TValue does not tell the maximum length of a short string }
++function StorageSize(aTypeInfo: PTypeInfo): SizeInt;
++var
++  value: TValue;
++begin
++  if aTypeInfo^.Kind = tkSString then
++    Exit(GetTypeData(aTypeInfo)^.MaxLength + 1);
++  TValue.Make(Nil, aTypeInfo, value);
++  Result := value.DataSize;
++end;
++
++function ConvertText(aTypeInfo: PTypeInfo; constref aValue: TValue; out aResult: TValue): Boolean;
++var
++  data: Pointer;
++  short: ShortString;
++  ansi: RawByteString;
++  unicode: UnicodeString;
++  wide: WideString;
++  codepage: TSystemCodePage;
++begin
++  data := aValue.GetReferenceToRawData;
++  unicode := '';
++  case aValue.Kind of
++    tkSString: unicode := UnicodeString(PShortString(data)^);
++    tkAString: unicode := UnicodeString(PRawByteString(data)^);
++    tkUString: unicode := PUnicodeString(data)^;
++    tkWString: unicode := PWideString(data)^;
++    tkChar: unicode := UnicodeString(AnsiString(PAnsiChar(data)^));
++    else unicode := PWideChar(data)^;
++  end;
++  { False: the value is copied as it is }
++  Result := (aTypeInfo^.Kind <> aValue.Kind) or (aTypeInfo^.Kind in [tkSString, tkAString]);
++  if Result then
++    case aTypeInfo^.Kind of
++      tkSString: begin
++        if aValue.Kind = tkSString then
++          short := PShortString(data)^
++        else if aValue.Kind = tkAString then
++          short := PRawByteString(data)^
++        else
++          short := AnsiString(unicode);
++        if Length(short) > GetTypeData(aTypeInfo)^.MaxLength then
++          SetLength(short, GetTypeData(aTypeInfo)^.MaxLength);
++        TValue.Make(@short, aTypeInfo, aResult);
++      end;
++      tkAString: begin
++        codepage := GetTypeData(aTypeInfo)^.CodePage;
++        if aValue.Kind = tkAString then begin
++          { like compiled code, a RawByteString is neither converted nor converted to }
++          if (codepage = CP_NONE) or (GetTypeData(aValue.TypeInfo)^.CodePage = CP_NONE) then
++            Exit(False);
++          ansi := PRawByteString(data)^;
++          SetCodePage(ansi, codepage, True);
++        end else begin
++          if (codepage = CP_NONE) or (codepage = CP_ACP) then
++            codepage := DefaultSystemCodePage;
++          ansi := '';
++          if unicode <> '' then
++            widestringmanager.Unicode2AnsiMoveProc(PUnicodeChar(unicode), ansi, codepage, Length(unicode));
++        end;
++        TValue.Make(@ansi, aTypeInfo, aResult);
++      end;
++      tkUString:
++        TValue.Make(@unicode, aTypeInfo, aResult);
++      else begin
++        wide := unicode;
++        TValue.Make(@wide, aTypeInfo, aResult);
++      end;
++    end;
++end;
++
++function ConvertNumber(aTypeInfo: PTypeInfo; constref aValue: TValue; out aResult: TValue): Boolean;
++var
++  s: Single;
++  d: Double;
++  e: Extended;
++  c: Comp;
++  m: Currency;
++begin
++  if (aValue.Kind = tkFloat) and (aValue.TypeData^.FloatType = GetTypeData(aTypeInfo)^.FloatType) then
++    Exit(False);
++  if aValue.Kind = tkQWord then
++    e := aValue.AsUInt64
++  else if aValue.Kind in OrdinalKinds then
++    e := aValue.AsOrdinal
++  else
++    e := aValue.AsExtended;
++  case GetTypeData(aTypeInfo)^.FloatType of
++    ftSingle: begin
++      s := e;
++      TValue.Make(@s, aTypeInfo, aResult);
++    end;
++    ftDouble: begin
++      d := e;
++      TValue.Make(@d, aTypeInfo, aResult);
++    end;
++    ftExtended:
++      TValue.Make(@e, aTypeInfo, aResult);
++    ftComp: begin
++      { not through an Extended, which can be a Double }
++      if aValue.Kind in OrdinalKinds then
++        c := aValue.AsOrdinal
++      else
++        c := Round(e);
++      TValue.Make(@c, aTypeInfo, aResult);
++    end;
++    ftCurr: begin
++      if aValue.Kind in OrdinalKinds then
++        m := aValue.AsOrdinal
++      else
++        m := e;
++      TValue.Make(@m, aTypeInfo, aResult);
++    end;
++  end;
++  Result := True;
++end;
++
++{ like an assignment of compiled code: True of another boolean type has another number, and characters go through the
++  string manager }
++function ConvertOrdinal(aTypeInfo: PTypeInfo; constref aValue: TValue): TValue;
++var
++  c: AnsiChar;
++  w: WideChar;
++begin
++  if aTypeInfo^.Kind = tkBool then begin
++    if aValue.AsOrdinal = 0 then
++      Result := TValue.FromOrdinal(aTypeInfo, 0)
++    else if GetTypeData(aTypeInfo)^.OrdType in [otSByte, otSWord, otSLong, otSQWord] then
++      { ByteBool and the like }
++      Result := TValue.FromOrdinal(aTypeInfo, -1)
++    else
++      Result := TValue.FromOrdinal(aTypeInfo, 1);
++  end else if (aTypeInfo^.Kind = tkChar) and (aValue.Kind in [tkWChar, tkUChar]) then begin
++    c := PWideChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@c, aTypeInfo, Result);
++  end else if (aTypeInfo^.Kind in [tkWChar, tkUChar]) and (aValue.Kind = tkChar) then begin
++    w := PAnsiChar(aValue.GetReferenceToRawData)^;
++    TValue.Make(@w, aTypeInfo, Result);
++  end else
++    Result := TValue.FromOrdinal(aTypeInfo, aValue.AsOrdinal);
++end;
++
++{ converts a value that a callback gives with another type than the variable has, such as a Byte for a LongInt; False:
++  it can only be copied as it is }
++function ConvertValue(aTypeInfo: PTypeInfo; constref aValue: TValue; out aResult: TValue): Boolean;
++begin
++  Result := True;
++  if (aTypeInfo^.Kind in OrdinalKinds) and (aValue.Kind in OrdinalKinds) then
++    aResult := ConvertOrdinal(aTypeInfo, aValue)
++  else if (aTypeInfo^.Kind = tkFloat) and (aValue.Kind in [tkInteger, tkInt64, tkQWord, tkFloat]) then
++    Result := ConvertNumber(aTypeInfo, aValue, aResult)
++  else if (aTypeInfo^.Kind in TextKinds - OrdinalKinds) and (aValue.Kind in TextKinds) then
++    Result := ConvertText(aTypeInfo, aValue, aResult)
++  else
++    Result := False;
+ end;
+ 
+ { writes a value to a variable of the caller of a callback: like compiled code, it takes the reference away from the
+   value that the variable had }
+ procedure ReplaceValue(aVariable: Pointer; aTypeInfo: PTypeInfo; constref aValue: TValue);
++var
++  value: TValue;
+ begin
++  if not Assigned(aValue.TypeInfo) or (aValue.TypeInfo = aTypeInfo) or not ConvertValue(aTypeInfo, aValue, value) then
++    value := aValue;
++  if Assigned(value.TypeInfo) and (value.TypeInfo <> aTypeInfo) and
++      (StorageSize(value.TypeInfo) <> StorageSize(aTypeInfo)) then
++    raise EInvalidCast.Create(SErrInvalidTypecast);
+   if IsManaged(aTypeInfo) then
+     IntFinalize(aVariable, aTypeInfo);
+-  aValue.ExtractRawData(aVariable);
++  value.ExtractRawData(aVariable);
++end;
++
++{ An untyped parameter reaches a callback as a value that holds the address of the variable. A callback writes through
++  that address, or stores what the variable gets in the value: without the check for the latter, the address itself
++  would be written to the variable. }
++procedure ReplaceUntypedValue(aVariable: Pointer; constref aValue: TValue);
++begin
++  { not IsEmpty: a nil of any type is a value for the variable }
++  if not Assigned(aValue.TypeInfo) then
++    Exit;
++  if (aValue.TypeInfo <> TypeInfo(Pointer)) or (PPointer(aValue.GetReferenceToRawData)^ <> aVariable) then
++    aValue.ExtractRawData(aVariable);
++end;
++
++type
++  { type information of an open array, made at run time, as that of a parameter names the type of its elements }
++  POpenArrayType = ^TOpenArrayType;
++  TOpenArrayType = record
++    Next: POpenArrayType;
++    ElementType: PTypeInfo;
++    { the name and the type data follow }
++    case Boolean of
++      False: (Info: TTypeInfo);
++      True: (Space: array[0..SizeOf(TTypeInfo) + SizeOf(TTypeData) + 15] of Byte);
++  end;
++
++var
++  OpenArrayTypes: POpenArrayType;
++
++function OpenArrayTypeInfo(aElementType: PTypeInfo): PTypeInfo;
++var
++  first, made: POpenArrayType;
++  data: PTypeData;
++begin
++  if not Assigned(aElementType) then
++    Exit(Nil);
++  made := OpenArrayTypes;
++  while Assigned(made) do begin
++    if made^.ElementType = aElementType then
++      Exit(@made^.Info);
++    made := made^.Next;
++  end;
++  made := AllocMem(SizeOf(TOpenArrayType));
++  made^.ElementType := aElementType;
++  made^.Info.Kind := tkArray;
++  made^.Info.Name := aElementType^.Name;
++  { size and number of elements stay 0: TValue counts the elements of an open array itself }
++  data := GetTypeData(@made^.Info);
++  data^.ArrayData.ElTypeRef := @made^.ElementType;
++  data^.ArrayData.DimCount := 1;
++  { another thread can add the same type at the same time, which does no harm }
++  repeat
++    first := OpenArrayTypes;
++    made^.Next := first;
++  until InterlockedCompareExchange(Pointer(OpenArrayTypes), Pointer(made), Pointer(first)) = Pointer(first);
++  Result := @made^.Info;
++end;
++
++procedure FreeOpenArrayTypes;
++var
++  made: POpenArrayType;
++begin
++  while Assigned(OpenArrayTypes) do begin
++    made := OpenArrayTypes;
++    OpenArrayTypes := made^.Next;
++    FreeMem(made);
++  end;
+ end;
+ 
+ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
+@@ -3018,7 +3275,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+   args: TValueArray;
+   res: TValue;
+ begin
+-  Assert(fArgLen = Length(aArgs), 'Length of arguments does not match');
++  Assert(fPointerLen = Length(aArgs), 'Length of arguments does not match');
+   SetLength(args, fArgLen);
+   argidx := 0;
+   validx := 0;
+@@ -3028,7 +3285,7 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+       Inc(validx);
+       Inc(i);
+       Assert((i < Length(fArgs)) and (pfHigh in fArgs[i].ParamFlags), 'Expected high parameter after open array parameter');
+-      TValue.MakeOpenArray(aArgs[validx - 1], SizeInt(aArgs[validx]), fArgs[i].ParamType, args[argidx]);
++      TValue.MakeOpenArray(aArgs[validx - 1], PSizeInt(aArgs[validx])^ + 1, OpenArrayTypeInfo(fArgs[i - 1].ParamType), args[argidx]);
+       Inc(argidx);
+       Inc(validx);
+     end else if not (pfHidden in fArgs[i].ParamFlags) or (pfSelf in fArgs[i].ParamFlags) then begin
+@@ -3050,7 +3307,10 @@ procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Po
+ 
+   { copy back var/out parameters }
+   for i := 0 to High(fRefArgs) do begin
+-    ReplaceValue(aArgs[fRefArgs[i]], args[fRefArgs[i]].TypeInfo, args[fRefArgs[i]]);
++    if Assigned(fRefTypes[i]) then
++      ReplaceValue(aArgs[fRefPointers[i]], fRefTypes[i], args[fRefArgs[i]])
++    else
++      ReplaceUntypedValue(aArgs[fRefPointers[i]], args[fRefArgs[i]]);
+   end;
+ 
+   if Assigned(fResult) then
+@@ -3818,6 +4078,56 @@ constructor TRttiProperty.Create(AParent: TRttiType; APropInfo: PPropInfo);
+   FPropInfo := APropInfo;
+ end;
+ 
++{ GetFloatProp and SetFloatProp of TypInfo go through an Extended, which does not hold each Currency }
++function GetCurrencyProp(aInstance: TObject; aPropInfo: PPropInfo): Currency;
++type
++  TGetter = function: Currency of object;
++  TIndexedGetter = function(aIndex: LongInt): Currency of object;
++var
++  getter: TMethod;
++begin
++  if aPropInfo^.PropProcs and 3 = ptField then
++    Exit(PCurrency(Pointer(aInstance) + PtrUInt(aPropInfo^.GetProc))^);
++  if aPropInfo^.PropProcs and 3 = ptStatic then
++    getter.Code := aPropInfo^.GetProc
++  else if aPropInfo^.PropProcs and 3 <> ptVirtual then
++    { it cannot be read: raises the error }
++    Exit(GetFloatProp(aInstance, aPropInfo))
++  else
++    getter.Code := PCodePointer(Pointer(aInstance.ClassType) + PtrUInt(aPropInfo^.GetProc))^;
++  getter.Data := aInstance;
++  if (aPropInfo^.PropProcs shr 6) and 1 = 0 then
++    Result := TGetter(getter)()
++  else
++    Result := TIndexedGetter(getter)(aPropInfo^.Index);
++end;
++
++procedure SetCurrencyProp(aInstance: TObject; aPropInfo: PPropInfo; aValue: Currency);
++type
++  TSetter = procedure(aValue: Currency) of object;
++  TIndexedSetter = procedure(aIndex: LongInt; aValue: Currency) of object;
++var
++  setter: TMethod;
++begin
++  if (aPropInfo^.PropProcs shr 2) and 3 = ptField then begin
++    PCurrency(Pointer(aInstance) + PtrUInt(aPropInfo^.SetProc))^ := aValue;
++    Exit;
++  end;
++  if (aPropInfo^.PropProcs shr 2) and 3 = ptStatic then
++    setter.Code := aPropInfo^.SetProc
++  else if (aPropInfo^.PropProcs shr 2) and 3 <> ptVirtual then begin
++    { it cannot be written: raises the error }
++    SetFloatProp(aInstance, aPropInfo, aValue);
++    Exit;
++  end else
++    setter.Code := PCodePointer(Pointer(aInstance.ClassType) + PtrUInt(aPropInfo^.SetProc))^;
++  setter.Data := aInstance;
++  if (aPropInfo^.PropProcs shr 6) and 1 = 0 then
++    TSetter(setter)(aValue)
++  else
++    TIndexedSetter(setter)(aPropInfo^.Index, aValue);
++end;
++
+ function TRttiProperty.GetValue(Instance: pointer): TValue;
+ 
+   procedure ValueFromBool(value: Int64);
+@@ -3977,7 +4287,7 @@ function TRttiProperty.GetValue(Instance: pointer): TValue;
+       case GetTypeData(FPropInfo^.PropType)^.FloatType of
+         ftCurr   :
+           begin
+-            Values.Cur := Currency(GetFloatProp(TObject(Instance), FPropInfo));
++            Values.Cur := GetCurrencyProp(TObject(Instance), FPropInfo);
+             TValue.Make(@Values.Cur, FPropInfo^.PropType, Result);
+           end;
+         ftSingle :
+@@ -4031,7 +4341,11 @@ procedure TRttiProperty.SetValue(Instance: pointer; const AValue: TValue);
+     tkInterface:
+       SetInterfaceProp(TObject(Instance), FPropInfo, AValue.AsInterface);
+     tkFloat:
+-      SetFloatProp(TObject(Instance), FPropInfo, AValue.AsExtended);
++      if (GetTypeData(FPropInfo^.PropType)^.FloatType = ftCurr) and (AValue.Kind = tkFloat) and
++          (AValue.TypeData^.FloatType = ftCurr) then
++        SetCurrencyProp(TObject(Instance), FPropInfo, AValue.AsCurrency)
++      else
++        SetFloatProp(TObject(Instance), FPropInfo, AValue.AsExtended);
+     tkDynArray:
+       SetDynArrayProp(TObject(Instance), FPropInfo, PPointer(AValue.GetReferenceToRawData)^);
+   else
+@@ -4379,5 +4693,8 @@ initialization
+ {$ifdef SYSTEM_HAS_INVOKE}
+   InitSystemFunctionCallManager;
+ {$endif}
++
++finalization
++  FreeOpenArrayTypes;
+ end.
+ 

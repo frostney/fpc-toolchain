@@ -1023,13 +1023,55 @@ The unit also lost count of the references of strings, interfaces and dynamic ar
 
 A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes its place among the parameters now:
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
-record that is smaller than the register it is returned in. A callback with an open array parameter still raises an
-error: the callback has one argument more than the type has visible parameters, the array's length, which
-`HandleCallback` does not expect.
+record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 45 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 48 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
+
+0301 (issue #162) does the same for `Invoke` on wasm32. Only a record with one scalar field is a value there. Other
+records, static arrays and sets of 8 bytes are passed by address; those of 1, 2, 4 or 8 bytes were passed as values.
+Objects were passed by their first four bytes, and variants and characters raised an error. The address of a result in
+memory comes after `Self`, not first. The row `rtticall` runs on `wasm32-wasip1` without the callbacks, which wasm32
+cannot make at run time.
+
+0302 (issue #163) mends what the unit did wrong for other reasons, on every processor:
+
+- `SetValue` passes the value of a property by address if its write method takes it as `const` and the compiler does
+  so. The type information says it: bit 7 of `PropProcs` (`PropProcsSetterConst` of `TypInfo`) for the value, and
+  `pfReadConst`, `pfWriteConst` and `pfWriteRef` for an index parameter. A 64-bit Windows program crashed there with a
+  record of 1, 2, 4 or 8 bytes. A unit compiled before has the bit clear and works as it did. With `{$VARPROPSETTER ON}`
+  a write method can take the value itself as `constref`, which the type information cannot say: `SetValue` passes it as
+  a `const` one.
+- `ffi.manager` of the `libffi` package, which the unit uses on 64-bit Linux and macOS, passes a `const` record by
+  address where the compiler does so for the target. It did so for each record with a string or the like that is larger
+  than a pointer, and for no other. No smoke row covers it, as it needs libffi.
+- An indexed property calls the virtual methods of the instance's class. It finds its write method also when the read
+  access is of another kind.
+- A `Currency` keeps all its digits. Properties went through an `Extended`, which is a `Double` on 64-bit Windows, and
+  `Invoke` on i386 and in `ffi.manager` divided the result by 10000 and rounded it.
+- A callback gets an open array with its length and the type of its elements. Its elements are the caller's, so
+  `SetArrayElement` changes a `var` array.
+- An untyped parameter reaches a callback as the address of the variable. The callback writes through it, or stores
+  what the variable gets in the `TValue` itself. When it did neither, the address was written into the variable.
+- A result or `var` parameter that a callback gives as a value of another type is converted. `aResult := 77` makes a
+  `TValue` of one byte, and a `LongInt` result kept three bytes of garbage. Short strings are cut to the length of the
+  variable, and `True` gets the number that the variable's type has for it. A value that cannot be converted is copied
+  when it has the same size, and raises `EInvalidCast` otherwise.
+
+The smoke row `<target>:rttiprop` (`SMOKE_RTTIPROP`) does all this on 64-bit Windows, i386 and wasm32. On wasm32 the
+callbacks are those of `TVirtualInterface`.
+
+## Records of one value on wasm32
+
+wasm32 passes and returns a record with one scalar field as that value. 0300 (issue #161) makes the compiler's parts
+agree which records those are. `defToWasmBasic`, which gives a function its type, looks through arrays of one element,
+and `contains_float_field`, which chooses between `f64` and `i64`, did not. A function with a record of an
+`array[0..0] of Double` made a module that does not load. A one-element array of a record with two fields counted as
+one value too, which is not what clang does; it is passed by address now. A function that never sets its result gives a
+zero back, and for a record of one float that zero had the wrong type. Code for wasm32 with such records has to be
+compiled again: a unit from before passes them in the other way. The smoke row `wasm32-wasip1:onefield`
+(`SMOKE_ONEFIELD`) passes and returns 22 types.
 
 ## Updating the series
 

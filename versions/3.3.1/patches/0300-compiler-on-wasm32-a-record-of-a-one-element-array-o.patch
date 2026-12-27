@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 10:14:34 -0400
+Subject: [PATCH 300/302] compiler: on wasm32 a record of a one-element array
+ of floats keeps one type
+
+A record with one scalar field is passed and returned as that value, also when the field is an array of one element.
+The function's type looked through the array, but contains_float_field did not. The code then used an i64 or i32 where
+the function's type has an f64 or f32, and the module did not load.
+
+A one-element array of a record or of another array counts as a single value now only if its element does, as in clang.
+A record with an array of one record of two fields was passed as one i64.
+
+A function that never sets its result returns a zero. For a record of one float it had the wrong type.
+---
+ compiler/symdef.pas         | 15 +++++++++++----
+ compiler/wasm32/cpupara.pas |  5 +++++
+ compiler/wasm32/hlcgcpu.pas |  7 ++++---
+ 3 files changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 56699123..5c168ffb 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -5181,6 +5181,7 @@ implementation
+     function tabstractrecorddef.contains_float_field: boolean;
+       var
+         i : longint;
++        def : tdef;
+       begin
+         result:=true;
+         for i:=0 to symtable.symlist.count-1 do
+@@ -5188,13 +5189,19 @@ implementation
+             if (tsym(symtable.symlist[i]).typ<>fieldvarsym) or
+                (sp_static in tsym(symtable.symlist[i]).symoptions) then
+               continue;
+-            if assigned(tfieldvarsym(symtable.symlist[i]).vardef) then
++            def:=tfieldvarsym(symtable.symlist[i]).vardef;
++            if assigned(def) then
+               begin
+-                if tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).is_fpuregable then
++{$ifdef wasm32}
++                { an array of one element is passed and returned like the element, see defToWasmBasic }
++                while (def.typ=arraydef) and (tarraydef(def).elecount=1) do
++                  def:=tarraydef(def).elementdef;
++{$endif wasm32}
++                if tstoreddef(def).is_fpuregable then
+                   exit;
+                 { search recursively }
+-                if (tstoreddef(tfieldvarsym(symtable.symlist[i]).vardef).typ=recorddef) and
+-                  (tabstractrecorddef(tfieldvarsym(symtable.symlist[i]).vardef).contains_float_field) then
++                if (def.typ=recorddef) and
++                  (tabstractrecorddef(def).contains_float_field) then
+                   exit;
+               end;
+           end;
+diff --git a/compiler/wasm32/cpupara.pas b/compiler/wasm32/cpupara.pas
+index cb32b451..6bab142c 100644
+--- a/compiler/wasm32/cpupara.pas
++++ b/compiler/wasm32/cpupara.pas
+@@ -357,6 +357,11 @@                 if (tstoreddef(tfieldvarsym(def.symtable.symlist[i]).vardef).typ
+     function tcpuparamanager.is_singleton_scalar_array(def:tarraydef):boolean;
+       begin
+         result:=(def.size in [1,2,4,8]) and (def.elecount=1);
++        { search recursively }
++        if result and (def.elementdef.typ=recorddef) then
++          result:=is_singleton_scalar_record(trecorddef(def.elementdef))
++        else if result and (def.elementdef.typ=arraydef) then
++          result:=is_singleton_scalar_array(tarraydef(def.elementdef));
+       end;
+ 
+ 
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index 227a6ae2..412626ad 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -1164,13 +1164,14 @@       else if (def.typ=recorddef) and (def.size in [4,8]) and (trecorddef(def).c
+         R_ADDRESSREGISTER:
+           a_load_const_cgpara(list,resdef,0,resloc);
+         R_FPUREGISTER:
+-          case tfloatdef(resdef).floattype of
+-            s32real:
++          { a float, or a record that is returned as its only field }
++          case resdef.size of
++            4:
+               begin
+                 list.concat(taicpu.op_single(a_f32_const, 0));
+                 incstack(list,1);
+               end;
+-            s64real:
++            8:
+               begin
+                 list.concat(taicpu.op_double(a_f64_const, 0));
+                 incstack(list,1);
