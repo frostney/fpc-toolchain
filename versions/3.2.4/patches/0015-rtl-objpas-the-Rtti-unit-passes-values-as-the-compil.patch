@@ -1,44 +1,51 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Sun, 27 Dec 2026 04:51:26 -0400
+Date: Sun, 27 Dec 2026 08:20:43 -0400
 Subject: [PATCH] rtl-objpas: the Rtti unit passes values as the compiler does
 
 Invoke and the callbacks of the Rtti unit on 64-bit Windows and on i386 decide on their own which parameters are
 passed by address and which results are returned in memory. They follow push_addr_param and ret_in_param of the
 compiler now:
 
-- Static arrays and objects are always passed by address and returned in memory, sets of 8 bytes on 64-bit Windows
-  and variants on i386 too, and records in a callback on 64-bit Windows when the parameter is const.
+- Objects are always passed by address and returned in memory, and so are static arrays, except that i386 passes one
+  of up to 4 bytes by value. So are sets of 8 bytes on 64-bit Windows and variants on i386, and records in a callback
+  on 64-bit Windows when the parameter is const.
+- A record with a reference counted field is returned in memory whatever its size.
 - On i386 a callback finds records and arrays of up to 4 bytes on the stack and the address of larger ones. The test
-  was the wrong way round.
+  was the wrong way round. Nothing is passed for an empty record.
+- On i386 a 64-bit Boolean takes two stack slots and is returned in two registers.
+- Characters are passed as ordinals. They raised an error.
 - The address of a result that is given to CreateCallbackProc or CreateCallbackMethod as a type is a parameter like
   the others: the first one or the one after Self on 64-bit Windows, the last one on i386. It was read without its
   address and, on 64-bit Windows, moved the parameters behind it.
 
-A TValue made without a buffer has storage for a set of more than 8 bytes, so Invoke can return one.
+Invoke writes no more than the size of a record that a register returns. A TValue made without a buffer has storage
+for a set of more than 8 bytes and for an empty record, so Invoke can return one.
 
 A callback does not count the hidden result parameter among the arguments, and on 64-bit Windows it returns its
 address (3.3.1's patches have this part since before).
 ---
- packages/rtl-objpas/src/i386/invoke.inc   | 69 ++++++++----------
- packages/rtl-objpas/src/inc/rtti.pp       | 21 ++++--
- packages/rtl-objpas/src/x86_64/invoke.inc | 89 +++++++++++------------
- 3 files changed, 92 insertions(+), 87 deletions(-)
+ packages/rtl-objpas/src/i386/invoke.inc   | 108 ++++++++++++---------
+ packages/rtl-objpas/src/inc/rtti.pp       |  26 ++++--
+ packages/rtl-objpas/src/x86_64/invoke.inc | 109 +++++++++++-----------
+ 3 files changed, 141 insertions(+), 102 deletions(-)
 
 diff --git a/packages/rtl-objpas/src/i386/invoke.inc b/packages/rtl-objpas/src/i386/invoke.inc
-index 80a81935..6a9cbada 100644
+index 80a81935..baeb32e0 100644
 --- a/packages/rtl-objpas/src/i386/invoke.inc
 +++ b/packages/rtl-objpas/src/i386/invoke.inc
-@@ -21,7 +21,7 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+@@ -21,8 +21,8 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
  var
    td: PTypeData;
  begin
 -  { Only on Win32 structured types of sizes 1, 2 and 4 are returned directly
-+  { Only on Win32 records of sizes 1, 2 and 4 are returned directly
-     instead of a result parameter }
+-    instead of a result parameter }
++  { Only on Win32 records of sizes 1, 2 and 4 without a reference counted
++    field are returned directly instead of a result parameter }
    Result := False;
    if Assigned(aType) then begin
-@@ -32,16 +32,11 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+     case aType^.Kind of
+@@ -32,20 +32,15 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
        tkUString,
        tkWString,
        tkInterface,
@@ -59,6 +66,11 @@ index 80a81935..6a9cbada 100644
        tkRecord: begin
  {$ifdef win32}
          td := GetTypeData(aType);
+-        Result := not (td^.RecSize in [1, 2, 4]);
++        Result := IsManaged(aType) or not (td^.RecSize in [1, 2, 4]);
+ {$else}
+         Result := True;
+ {$endif}
 @@ -213,7 +208,9 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
        td := GetTypeData(aArgs[i].Info.ParamType);
        case aArgs[i].Info.ParamType^.Kind of
@@ -78,7 +90,16 @@ index 80a81935..6a9cbada 100644
          tkWString,
          tkUString,
          tkAString,
-@@ -316,7 +312,9 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+@@ -263,6 +259,8 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+           end;
+         end;
+         tkEnumeration,
++        tkChar,
++        tkWChar,
+         tkInteger: begin
+           case td^.OrdType of
+             otSByte: AddRegArg(PShortInt(aArgs[i].ValueRef)^);
+@@ -316,19 +314,24 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
          td := GetTypeData(aArgs[stackargs[i]].Info.ParamType);
          case aArgs[stackargs[i]].Info.ParamType^.Kind of
            tkSString,
@@ -88,8 +109,18 @@ index 80a81935..6a9cbada 100644
 +          tkObject:
              AddStackArg(PtrUInt(aArgs[stackargs[i]].ValueRef));
            tkArray:
-             if td^.ArrayData.Size <= 4 then
-@@ -328,7 +326,6 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+-            if td^.ArrayData.Size <= 4 then
++            if td^.ArrayData.Size = 0 then
++              { an empty one is not passed }
++            else if td^.ArrayData.Size <= 4 then
+               AddStackArg(PPtrUInt(aArgs[stackargs[i]].ValueRef)^)
+             else
+               AddStackArg(PtrUInt(aArgs[stackargs[i]].ValueRef));
+           tkRecord:
+-            if td^.RecSize <= 4 then
++            if td^.RecSize = 0 then
++              { an empty one is not passed }
++            else if td^.RecSize <= 4 then
                AddStackArg(PPtrUInt(aArgs[stackargs[i]].ValueRef)^)
              else
                AddStackArg(PtrUInt(aArgs[stackargs[i]].ValueRef));
@@ -97,7 +128,57 @@ index 80a81935..6a9cbada 100644
            tkWString,
            tkUString,
            tkAString,
-@@ -523,6 +520,13 @@ procedure CallbackRegister; assembler; nostackframe;
+@@ -368,6 +371,8 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+             end;
+           end;
+           tkEnumeration,
++          tkChar,
++          tkWChar,
+           tkInteger: begin
+             case td^.OrdType of
+               otSByte: AddStackArg(PShortInt(aArgs[stackargs[i]].ValueRef)^);
+@@ -383,11 +388,14 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+               otUByte: AddStackArg(ShortInt(System.PBoolean(aArgs[stackargs[i]].ValueRef)^));
+               otUWord: AddStackArg(Byte(PBoolean16(aArgs[stackargs[i]].ValueRef)^));
+               otULong: AddStackArg(SmallInt(PBoolean32(aArgs[stackargs[i]].ValueRef)^));
+-              otUQWord: AddStackArg(QWord(PBoolean64(aArgs[stackargs[i]].ValueRef)));
++              otUQWord,
++              otSQWord: begin
++                AddStackArg(PInt32(aArgs[stackargs[i]].ValueRef)[0]);
++                AddStackArg(PInt32(aArgs[stackargs[i]].ValueRef)[1]);
++              end;
+               otSByte: AddStackArg(Word(PByteBool(aArgs[stackargs[i]].ValueRef)^));
+               otSWord: AddStackArg(LongInt(PWordBool(aArgs[stackargs[i]].ValueRef)^));
+               otSLong: AddStackArg(LongWord(PLongBool(aArgs[stackargs[i]].ValueRef)^));
+-              otSQWord: AddStackArg(PtrUInt(PQWordBool(aArgs[stackargs[i]].ValueRef)));
+             end;
+           end;
+           tkFloat: begin
+@@ -422,8 +430,8 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+   InvokeKernelRegister(aCodeAddress, @regstack[0], 3 + stackidx);
+ 
+   if Assigned(aResultType) and not retinparam then begin
++    td := GetTypeData(aResultType);
+     if aResultType^.Kind = tkFloat then begin
+-      td := GetTypeData(aResultType);
+       asm
+         lea floatres, %eax
+         fstpt (%eax)
+@@ -440,8 +448,12 @@ procedure SystemInvokeRegister(aCodeAddress: CodePointer; const aArgs: TFunction
+         ftComp:
+           PComp(aResultValue)^ := Comp(floatres);
+       end;
+-    end else if aResultType^.Kind in [tkQWord, tkInt64] then
++    end else if (aResultType^.Kind in [tkQWord, tkInt64]) or
++        ((aResultType^.Kind = tkBool) and (td^.OrdType in [otUQWord, otSQWord])) then
+       PQWord(aResultValue)^ := regstack[0] or (QWord(regstack[1]) shl 32)
++    else if aResultType^.Kind = tkRecord then
++      { the caller's record can be smaller than the register }
++      Move(regstack[0], aResultValue^, td^.RecSize)
+     else
+       PPtrUInt(aResultValue)^ := regstack[0];
+   end;
+@@ -523,6 +535,13 @@ procedure CallbackRegister; assembler; nostackframe;
  CallbackRegisterEnd:
  end;
  
@@ -111,7 +192,7 @@ index 80a81935..6a9cbada 100644
  type
    TSystemFunctionCallback = class(TFunctionCallCallback)
    private type
-@@ -746,26 +750,18 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -746,26 +765,18 @@ procedure TSystemFunctionCallback.CreateArgInfos;
    i, c, argcount, stackcount, idx, argidx: SizeInt;
    stackargs: array of SizeInt;
  begin
@@ -143,7 +224,7 @@ index 80a81935..6a9cbada 100644
  
    SetLength(stackargs, argcount);
    stackcount := 0;
-@@ -776,8 +772,6 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -776,8 +787,6 @@ procedure TSystemFunctionCallback.CreateArgInfos;
      else
        c := stackcount - 1;
      for i := 0 to c do begin
@@ -152,7 +233,7 @@ index 80a81935..6a9cbada 100644
        if pfResult in fArgs[i].ParamFlags then begin
          fResultIdx := argidx;
          fResultInParam := True;
-@@ -807,19 +801,20 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -807,19 +816,26 @@ procedure TSystemFunctionCallback.CreateArgInfos;
          td := GetTypeData(fArgs[idx].ParamType);
          case fArgs[idx].ParamType^.Kind of
            tkSString,
@@ -162,30 +243,65 @@ index 80a81935..6a9cbada 100644
 +          tkObject:
              fArgInfos[argidx].Deref := True;
            tkArray:
--            if td^.ArrayData.Size <= 4 then begin
-+            if td^.ArrayData.Size <= 4 then
-+              fArgInfos[argidx].ArgType := TArgType.Stack
-+            else
-               fArgInfos[argidx].Deref := True;
--              fArgInfos[argidx].ArgType := TArgType.Stack;
+             if td^.ArrayData.Size <= 4 then begin
+-              fArgInfos[argidx].Deref := True;
+               fArgInfos[argidx].ArgType := TArgType.Stack;
 -            end;
++              { an empty one is not passed }
++              if td^.ArrayData.Size = 0 then
++                fArgInfos[argidx].Slots := 0;
++            end else
++              fArgInfos[argidx].Deref := True;
            tkRecord:
--            if td^.RecSize <= 4 then begin
-+            if td^.RecSize <= 4 then
-+              fArgInfos[argidx].ArgType := TArgType.Stack
-+            else
-               fArgInfos[argidx].Deref := True;
--              fArgInfos[argidx].ArgType := TArgType.Stack;
+             if td^.RecSize <= 4 then begin
+-              fArgInfos[argidx].Deref := True;
+               fArgInfos[argidx].ArgType := TArgType.Stack;
 -            end;
 -          tkObject,
++              { an empty one is not passed }
++              if td^.RecSize = 0 then
++                fArgInfos[argidx].Slots := 0;
++            end else
++              fArgInfos[argidx].Deref := True;
            tkWString,
            tkUString,
            tkAString,
+@@ -852,13 +868,17 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+             end;
+           end;
+           tkEnumeration,
++          tkChar,
++          tkWChar,
+           tkInteger:
+             ;
+           tkBool:
+             case td^.OrdType of
+               otUQWord,
+-              otSQWord:
++              otSQWord: begin
+                 fArgInfos[argidx].ArgType := TArgType.Stack;
++                fArgInfos[argidx].Slots := 2;
++              end;
+             end;
+           tkFloat: begin
+             fArgInfos[argidx].ArgType := TArgType.Stack;
 diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
-index 905003ef..9e918a3e 100644
+index 905003ef..09cf4e43 100644
 --- a/packages/rtl-objpas/src/inc/rtti.pp
 +++ b/packages/rtl-objpas/src/inc/rtti.pp
-@@ -1577,6 +1577,12 @@ class procedure TValue.Make(ABuffer: pointer; ATypeInfo: PTypeInfo; out result:
+@@ -1360,7 +1360,10 @@ constructor TValueDataIntImpl.CreateCopy(ACopyFromBuffer: Pointer; ALen: SizeInt
+         system.move(ACopyFromBuffer^,FBuffer^,FDataSize)
+       else
+         FillChar(FBuffer^, FDataSize, 0);
+-    end;
++    end
++  else
++    { an empty value needs an address as well, a result for example }
++    FBuffer := AllocMem(1);
+   FIsCopy := True;
+   FUseAddRef := AAddRef;
+   if AAddRef and (ALen > 0) then begin
+@@ -1577,6 +1580,12 @@ class procedure TValue.Make(ABuffer: pointer; ATypeInfo: PTypeInfo; out result:
      tkObject,
      tkRecord   : result.FData.FValueData := TValueDataIntImpl.CreateCopy(ABuffer, Result.TypeData^.RecSize, ATypeInfo, False);
      tkInterface: result.FData.FValueData := TValueDataIntImpl.CreateRef(ABuffer, ATypeInfo, True);
@@ -198,7 +314,7 @@ index 905003ef..9e918a3e 100644
    end;
    if not Assigned(ABuffer) then
      Exit;
-@@ -2996,28 +3002,33 @@ procedure TMethodImplementation.InitArgs;
+@@ -2996,28 +3005,33 @@ procedure TMethodImplementation.InitArgs;
  
  procedure TMethodImplementation.HandleCallback(const aArgs: specialize TArray<Pointer>; aResult: Pointer; aContext: Pointer);
  var
@@ -238,10 +354,10 @@ index 905003ef..9e918a3e 100644
  
    if Assigned(fCallbackMethod) then
 diff --git a/packages/rtl-objpas/src/x86_64/invoke.inc b/packages/rtl-objpas/src/x86_64/invoke.inc
-index 04b2a89f..0b3bf426 100644
+index 04b2a89f..39ed4ab8 100644
 --- a/packages/rtl-objpas/src/x86_64/invoke.inc
 +++ b/packages/rtl-objpas/src/x86_64/invoke.inc
-@@ -99,12 +99,11 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+@@ -99,21 +99,20 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
        tkUString,
        tkWString,
        tkInterface,
@@ -257,8 +373,10 @@ index 04b2a89f..0b3bf426 100644
 -      end;
        tkRecord: begin
          td := GetTypeData(aType);
-         Result := not (td^.RecSize in [1, 2, 4, 8]);
-@@ -113,7 +112,7 @@ function ReturnResultInParam(aType: PTypeInfo): Boolean;
+-        Result := not (td^.RecSize in [1, 2, 4, 8]);
++        Result := IsManaged(aType) or not (td^.RecSize in [1, 2, 4, 8]);
+       end;
+       tkSet: begin
          td := GetTypeData(aType);
          case td^.OrdType of
            otUByte:
@@ -304,7 +422,37 @@ index 04b2a89f..0b3bf426 100644
                  else
                    val := PtrUInt(aArgs[i].ValueRef);
                end;
-@@ -359,6 +350,15 @@ procedure Callback; assembler; nostackframe;
+@@ -220,6 +211,8 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+           end;
+         end;
+         tkEnumeration,
++        tkChar,
++        tkWChar,
+         tkInteger: begin
+           case td^.OrdType of
+             otSByte: val := PShortInt(aArgs[i].ValueRef)^;
+@@ -275,12 +268,14 @@ procedure SystemInvoke(aCodeAddress: CodePointer; const aArgs: TFunctionCallPara
+   val := InvokeKernelWin64(stackidx * SizeOf(PtrUInt), stackptr, @regs[0], aCodeAddress);
+ 
+   if Assigned(aResultType) and not retinparam then begin
+-    PPtrUInt(aResultValue)^ := val;
+-    if aResultType^.Kind = tkFloat then begin
+-      td := GetTypeData(aResultType);
+-      if td^.FloatType in [ftSingle, ftDouble] then
+-        PPtrUInt(aResultValue)^ := regs[0];
+-    end;
++    td := GetTypeData(aResultType);
++    if aResultType^.Kind = tkRecord then
++      { the caller's record can be smaller than the register }
++      Move(val, aResultValue^, td^.RecSize)
++    else if (aResultType^.Kind = tkFloat) and (td^.FloatType in [ftSingle, ftDouble]) then
++      PPtrUInt(aResultValue)^ := regs[0]
++    else
++      PPtrUInt(aResultValue)^ := val;
+   end;
+ {$else}
+   raise EInvocationError.Create(SErrPlatformNotSupported);
+@@ -359,6 +354,15 @@ procedure Callback; assembler; nostackframe;
  end;
  {$endif}
  
@@ -320,7 +468,7 @@ index 04b2a89f..0b3bf426 100644
  type
    TSystemFunctionCallback = class(TFunctionCallCallback)
    {$ifdef windows}
-@@ -422,7 +422,7 @@   TSystemFunctionCallbackProc = class(TSystemFunctionCallback)
+@@ -422,7 +426,7 @@   TSystemFunctionCallbackProc = class(TSystemFunctionCallback)
  function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
  var
    args: specialize TArray<Pointer>;
@@ -329,7 +477,7 @@ index 04b2a89f..0b3bf426 100644
    val: PPtrUInt;
    resptr: Pointer;
  begin
-@@ -430,6 +430,7 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
+@@ -430,6 +434,7 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
    if fResultInParam then
      Dec(len);
    SetLength(args, len);
@@ -337,7 +485,7 @@ index 04b2a89f..0b3bf426 100644
    for i := 0 to High(fArgInfos) do begin
      if i = fResultIdx then
        Continue;
-@@ -441,9 +442,10 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
+@@ -441,9 +446,10 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
          val := @PPtrUInt(aFP)[fArgInfos[i].Offset];
      end;
      if fArgInfos[i].Deref then
@@ -350,7 +498,7 @@ index 04b2a89f..0b3bf426 100644
    end;
  
    if fResultInParam then begin
-@@ -460,6 +462,10 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
+@@ -460,6 +466,10 @@ function TSystemFunctionCallback.Handler(aStack, aFP: Pointer): PtrUInt;
      resptr := @Result;
  
    CallHandler(args, resptr, fContext);
@@ -361,7 +509,7 @@ index 04b2a89f..0b3bf426 100644
  end;
  
  procedure TSystemFunctionCallback.CreateCallback;
-@@ -517,28 +523,23 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -517,28 +527,23 @@ procedure TSystemFunctionCallback.CreateArgInfos;
    td: PTypeData;
    argcount: SizeInt;
  begin
@@ -400,7 +548,7 @@ index 04b2a89f..0b3bf426 100644
      if pfResult in fArgs[i].ParamFlags then begin
        fResultIdx := argidx;
        fResultInParam := True;
-@@ -555,16 +556,14 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -555,16 +560,14 @@ procedure TSystemFunctionCallback.CreateArgInfos;
        td := GetTypeData(fArgs[i].ParamType);
        case fArgs[i].ParamType^.Kind of
          tkSString,
@@ -422,7 +570,7 @@ index 04b2a89f..0b3bf426 100644
          tkWString,
          tkUString,
          tkAString,
-@@ -583,7 +582,7 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+@@ -583,7 +586,7 @@ procedure TSystemFunctionCallback.CreateArgInfos;
            case td^.OrdType of
              otUByte: begin
                case td^.SetSize of
@@ -431,3 +579,12 @@ index 04b2a89f..0b3bf426 100644
                    ;
                  else
                    fArgInfos[argidx].Deref := True;
+@@ -595,6 +598,8 @@ procedure TSystemFunctionCallback.CreateArgInfos;
+           end;
+         end;
+         tkEnumeration,
++        tkChar,
++        tkWChar,
+         tkInteger,
+         tkBool:
+           ;

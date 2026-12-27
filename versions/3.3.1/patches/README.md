@@ -995,22 +995,30 @@ program of the row `<host>:library` does so with a function of a shared library.
 
 `Invoke`, `CreateImplementation`, `TVirtualInterface` and `CreateCallbackProc` decide in `invoke.inc` which parameters
 are passed by address and which results are returned in memory. 0298 (issue #156) makes them agree with the compiler
-on 64-bit Windows and on i386:
+on 64-bit Windows and on i386 for these types:
 
 | type | before | now |
 |---|---|---|
 | static arrays of 1, 2, 4 or 8 bytes, sets of 8 bytes (64-bit Windows) | a value in a register | by address, result in memory |
+| static arrays of 1, 2 or 4 bytes as result (Win32) | in a register | in memory |
 | `const` records of 1, 2, 4 or 8 bytes (64-bit Windows callbacks) | a value in a register | by address |
+| records with a reference counted field and the size of a register, as result (64-bit Windows and Win32) | in a register | in memory |
 | records and static arrays (i386 callbacks) | up to 4 bytes by address, larger ones as a value | the other way round |
+| empty records (i386) | take a stack slot | are not passed |
 | `object` types | a pointer | by address, result in memory |
-| `Variant` (i386) | an error | by address, result in memory |
-| sets of more than 8 bytes, as result of `Invoke` | no memory for it | memory for it |
+| `Variant` | an error (i386), result in a register (64-bit Windows) | by address, result in memory |
+| `Char` and `WideChar` | an error | as an ordinal |
+| `Boolean64` and `QWordBool` (i386) | one stack slot, result of 32 bits | two stack slots, result of 64 bits |
+| sets of more than 8 bytes and empty records, as result of `Invoke` | no memory for it | memory for it |
 
 A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes its place among the parameters now:
-on 64-bit Windows the first one or the one after `Self`, on i386 the last one. A callback with an open array parameter
-still raises an error, because the RTTI of the parameter does not have the array's type.
+on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
+record that is smaller than the register it is returned in. A callback with an open array parameter still raises an
+error: the callback has one argument more than the type has visible parameters, the array's length, which
+`HandleCallback` does not expect.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 29 types through each of these ways.
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 44 types through `Invoke` and
+`CreateImplementation`, and a record and numbers through `CreateCallbackProc`.
 
 ## Updating the series
 
