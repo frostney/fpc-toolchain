@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 14:54:15 -0400
+Subject: [PATCH] compiler: store in a unit that a record has a variant part
+
+The compiler did not store it, so for code that uses the record of another unit the fields lay one after the other.
+From -O3 the record promotion of optloop.pas then kept the fields of a local record in registers of their own in a loop,
+and a field that was read there did not have what was written to the field beside it. On some processors the record was
+passed in another register than the routine in the unit expected, as has_single_field does not count a record with
+variants. Store it with each record, a copied one included, and where the variant part starts; this changes the format
+of the units.
+---
+ compiler/ppu.pas                   |  2 +-
+ compiler/symdef.pas                | 12 +++++++++++-
+ compiler/symtable.pas              |  5 ++++-
+ compiler/utils/ppuutils/ppudump.pp |  2 ++
+ 4 files changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index e004a86f..23f44feb 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -48,7 +48,7 @@ const
+   CurrentPPUVersion = 208;
+   { for any other changes to the ppu format, increase this version number
+     (it's a cardinal) }
+-  CurrentPPULongVersion = 36;
++  CurrentPPULongVersion = 37;
+ 
+ { unit flags }
+   uf_big_endian          = $000004;
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 637fa0fe..0b0a9cec 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -402,6 +402,8 @@ interface
+        public
+           variantrecdesc : pvariantrecdesc;
+           isunion       : boolean;
++          { where the variant part starts if isunion is true }
++          variantoffset : asizeint;
+           constructor create(const n:string; p:TSymtable);virtual;
+           constructor create_global_internal(const n: string; packrecords, recordalignmin: shortint); virtual;
+           constructor create_internal(const n: string; packrecords, recordalignmin: shortint; where: tsymtable); virtual;
+@@ -5402,6 +5404,7 @@ implementation
+          if symtable.refcount=1 then
+            symtable.defowner:=self;
+          isunion:=false;
++         variantoffset:=0;
+          cloneddefderef.reset;
+       end;
+ 
+@@ -5430,6 +5433,7 @@ implementation
+         symtable:=trecordsymtable.create(pname^,packrecords,recordalignmin);
+         symtable.defowner:=self;
+         isunion:=false;
++        variantoffset:=0;
+         inherited create(pname^,recorddef,true);
+         where.insertdef(self);
+         { if we specified a name, then we'll probably want to look up the
+@@ -5515,6 +5519,8 @@ implementation
+ 
+       begin
+          inherited ppuload(recorddef,ppufile);
++         isunion:=boolean(ppufile.getbyte);
++         variantoffset:=ppufile.getasizeint;
+          if df_copied_def in defoptions then
+            begin
+              ppufile.getderef(cloneddefderef);
+@@ -5544,7 +5550,6 @@ implementation
+              { requires usefieldalignment to be set }
+              symtable.defowner:=self;
+            end;
+-         isunion:=false;
+       end;
+ 
+ 
+@@ -5583,6 +5588,7 @@ implementation
+       begin
+         result:=crecorddef.create(objrealname^,symtable.getcopy);
+         trecorddef(result).isunion:=isunion;
++        trecorddef(result).variantoffset:=variantoffset;
+         include(trecorddef(result).defoptions,df_copied_def);
+         if assigned(tcinitcode) then
+           trecorddef(result).tcinitcode:=tcinitcode.getcopy;
+@@ -5678,6 +5684,10 @@ implementation
+ 
+       begin
+          inherited ppuwrite(ppufile);
++         { has_single_field and the loop optimizer have to know that fields share
++           their memory }
++         ppufile.putbyte(byte(isunion));
++         ppufile.putasizeint(variantoffset);
+          if df_copied_def in defoptions then
+            ppufile.putderef(cloneddefderef)
+          else
+diff --git a/compiler/symtable.pas b/compiler/symtable.pas
+index 43b8312a..0936b1f1 100644
+--- a/compiler/symtable.pas
++++ b/compiler/symtable.pas
+@@ -2155,7 +2155,10 @@ implementation
+           non-composite field" in the context of certain ABIs requiring
+           special treatment for such records }
+         if defowner.typ=recorddef then
+-          trecorddef(defowner).isunion:=true;
++          begin
++            trecorddef(defowner).isunion:=true;
++            trecorddef(defowner).variantoffset:=offset;
++          end;
+       end;
+ 
+ 
+diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
+index 2d3af222..96cc0e14 100644
+--- a/compiler/utils/ppuutils/ppudump.pp
++++ b/compiler/utils/ppuutils/ppudump.pp
+@@ -4649,6 +4649,8 @@ begin
+              readobjectdefoptions(objdef);
+              writeln([space,'    Extended RTTI : ']);
+              readextendedrtti;
++             writeln([space,'          IsUnion : ',getbyte<>0]);
++             writeln([space,'    VariantOffset : ',getasizeint]);
+              if (df_copied_def in defoptions) then
+                begin
+                  Include(TPpuRecordDef(def).Options, ooCopied);

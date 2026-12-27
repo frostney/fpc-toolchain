@@ -1179,6 +1179,53 @@ on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl`
 makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
 and SPARC64.
 
+## Records with floating-point values on RISC-V and LoongArch
+
+0309 (issue #171): the C ABIs of 64-bit RISC-V and LoongArch pass a record of one floating-point number like the number,
+and a record of two values, one of them a floating-point number and the other one a floating-point number or an integer,
+in a register for each value. When too few registers are free, the record goes to integer registers and the stack as its
+bytes. The compiler did this differently:
+
+- at a record of one `Double` or `Single` it stopped with internal error 2002090904 (RISC-V) or 2022111939 (LoongArch)
+  when all eight floating-point registers were used;
+- on RISC-V every record of two values went to integer registers;
+- on LoongArch a record of two values had a register for each when both were direct fields, but not when they were in a
+  nested record or an array. An address counted as an integer, which it is not for the ABI. With too few registers, one
+  half went to a register and the other to the stack;
+- on both, a plain number went to the stack when an integer register was free.
+
+On RISC-V, a `Single` that has padding behind it is now loaded so that the upper half of its register is set, as the ABI
+says. On 32-bit RISC-V, a `Single` and a record of one `Double` go to integer registers when no floating-point register
+is free, with the ABIs ILP32F and ILP32D. That was not tested: Linux programs for it use the ABI ILP32 here, which has
+no floating-point registers for arguments.
+
+`ffi.manager` describes a record of one number to `libffi` as the number, because `libffi` 3.4.6 uses a floating-point
+register for such a record even when none is left, and a record of two values as these values. The type information does
+not name a variant part, so the unit passes a record with one as a record without. On LoongArch, `libffi` writes 8 bytes
+for each integer of a structure, so the unit takes such a result in a buffer of its own.
+
+Both sides of a call have to agree: compile units again that pass such values. The Pascal convention changes with
+`cdecl`, since the compiler uses one set of rules for both. The smoke row `<target>:fpargs` (`SMOKE_FPARGS`) calls
+functions through types that have the same registers in another form, so it checks the ABI without a C compiler.
+
+## Records with variants from another unit
+
+0310 (issue #173): `trecorddef.isunion` says that a record has a variant part, so that some of its fields share their
+memory. The parser sets it, but a unit did not store it: for a unit or program that uses the type, the fields lay one
+after the other. Two things went wrong without a message:
+
+- from `-O3`, on every processor, the compiler keeps the fields of a local record in registers of their own during a
+  `while` or `repeat` loop (`_optimize_record_writes` in `compiler/optloop.pas`). It leaves out records with variants,
+  but not one whose type is from another unit. Such a loop wrote one field and read the old value of the other one;
+- on PowerPC64, RISC-V and LoongArch such a record can count as a record of one or two numbers, which has registers of
+  its own. The program then passed it in another register than the routine in the unit expected.
+
+The unit now has this for each record, and where the variant part starts, and `CurrentPPULongVersion` is 37. Units from
+before are compiled again where their source is found, and are refused otherwise.
+
+The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
+results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
