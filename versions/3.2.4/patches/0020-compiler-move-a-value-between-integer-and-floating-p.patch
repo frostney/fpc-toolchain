@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:31:56 -0400
+Subject: [PATCH] compiler: move a value between integer and floating-point
+ registers with FMOV on AArch64
+
+A record of a one-element array of Double or Single is in an integer register where the compiler keeps the value in a
+floating-point register, from -O2. a_loadmm_intreg_reg and a_loadmm_reg_intreg moved it with INS and UMOV and named
+the whole vector register, which assemblers refuse. FMOV is the instruction for one value.
+---
+ compiler/aarch64/cgcpu.pas | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 765a28f5..eff49954 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1105,7 +1105,17 @@ implementation
+          if not(tcgsize2size[fromsize] in [4,8]) or
+             (tcgsize2size[fromsize]<>tcgsize2size[tosize]) then
+            internalerror(2014122803);
+-         list.concat(taicpu.op_reg_reg(A_INS,mmreg,intreg));
++         if tcgsize2size[tosize]=4 then
++           begin
++             setsubreg(mmreg,R_SUBMMS);
++             intreg:=makeregsize(intreg,OS_32);
++           end
++         else
++           begin
++             setsubreg(mmreg,R_SUBMMD);
++             intreg:=makeregsize(intreg,OS_64);
++           end;
++         list.concat(taicpu.op_reg_reg(A_FMOV,mmreg,intreg));
+        end;
+ 
+ 
+@@ -1122,7 +1132,11 @@ implementation
+            r:=makeregsize(intreg,fromsize)
+          else
+            r:=intreg;
+-         list.concat(taicpu.op_reg_reg(A_UMOV,r,mmreg));
++         if tcgsize2size[fromsize]=4 then
++           setsubreg(mmreg,R_SUBMMS)
++         else
++           setsubreg(mmreg,R_SUBMMD);
++         list.concat(taicpu.op_reg_reg(A_FMOV,r,mmreg));
+        end;
+ 
+ 

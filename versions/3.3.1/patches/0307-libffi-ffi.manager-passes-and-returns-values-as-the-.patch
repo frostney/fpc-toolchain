@@ -1,0 +1,1836 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 13:26:07 -0400
+Subject: [PATCH] libffi: ffi.manager passes and returns values as the compiler
+ does
+
+ffi.manager makes the calls and callbacks of the Rtti unit where the unit has none of its own, as on x86_64 Linux and
+macOS. It decided on its own what is passed by address and what is returned in memory: static arrays, objects, sets,
+short strings and Variants were wrong, a method that returns a record in memory got Self and the address of the result
+in the wrong order, and records were described to libffi by their fields only, without the variant part, arrays of
+arrays and packed fields.
+
+Take these decisions as push_addr_param and ret_in_param of each processor do, and describe a record or array to libffi
+by the registers that it needs. On AArch64 give a routine copies of the values that the compiler copies in the caller.
+Free the types of a call and of a callback, which were never freed.
+
+On i386 a callback with the calling convention cdecl removes the address of its result from the stack, as a C function
+does. Leave the conventions register and pascal to other managers there: libffi puts them at wrong places on the stack.
+
+ffi: use the ABI O32 on 32-bit MIPS, where N32 was the default. Give ffi_cif the fields that it has in libffi on MIPS,
+RISC-V and ARM64 Windows: libffi wrote behind the record.
+---
+ packages/libffi/src/ffi.manager.pp | 1595 ++++++++++++++++++----------
+ packages/libffi/src/ffi.pp         |   18 +-
+ 2 files changed, 1035 insertions(+), 578 deletions(-)
+
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index a1f2e70b..3edccb5c 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -30,462 +30,849 @@ uses
+   TypInfo, Rtti, ffi;
+ {$ENDIF FPC_DOTTEDUNITS}
+ 
+-type
+-  Tpffi_typeArray = array of pffi_type;
+-
+-procedure FreeFFIType(t: pffi_type);
+-var
+-  elements: Tpffi_typeArray;
+-  i: LongInt;
+-begin
+-  if t^._type <> _FFI_TYPE_STRUCT then
+-    Exit;
+-  elements := Tpffi_typeArray(t^.elements);
+-  for i := Low(elements) to High(elements) do
+-    FreeFFIType(elements[i]);
+-  { with this the array will be freed }
+-  elements := Nil;
+-  Dispose(t);
+-end;
+-
++{ What is passed by address and what is returned in memory is decided here as in push_addr_param and ret_in_param of the
++  processor's cpupara.pas in the compiler. libffi gets the address then. Values in registers, and values on the stack,
++  are left to libffi. }
+ 
+-function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): pffi_type; forward;
+-function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv; aIsResult: Boolean): Boolean; forward;
+-
+-function RecordOrObjectToFFIType(aTypeInfo: PTypeInfo): pffi_type;
+-var
+-  curindex: SizeInt;
+-  elements: Tpffi_typeArray;
+-
+-  function AddElement(t: pffi_type) : Integer;
+-  var
+-    aCif : ffi_cif;
+-    t2 : ffi_type;
++const
++  { a record can be in registers up to this size: eight doubles on powerpc64 }
++  MaxLeaves = 64;
+ 
+-  begin
+-    Result:=0;
+-    if assigned(t) then
+-      begin
+-      aCIF:=Default(ffi_cif);
+-      FillChar(aCIF,SizeOf(aCIF),0);
+-      t2:=t^;
+-      if ffi_prep_cif(@aCIF, FFI_DEFAULT_ABI, 0, @t2, Nil) = FFI_OK then
+-        Result:=t2.size;
+-      end;
+-    if curindex = Length(elements) then
+-      SetLength(elements, Length(elements) * 2);
+-    elements[curindex] := t;
+-    Inc(curindex);
++type
++  { the numbers and addresses that a record or array consists of }
++  TLeaf = record
++    Offset: SizeInt;
++    FFIType: pffi_type;
++    TypeInfo: PTypeInfo;
+   end;
+ 
+-var
+-  td, fieldtd: PTypeData;
+-  i, j, asize,expoffset, curoffset, remoffset: SizeInt;
+-  field: PManagedField;
+-  ffitype: pffi_type;
+-  {$IFDEF TESTCIFSIZE}
+-  aCif : ffi_cif;
+-  r2 : ffi_type;
+-  {$ENDIF}
+-
+-begin
+-  td := GetTypeData(aTypeInfo);
+-  if td^.TotalFieldCount = 0 then
+-    { uhm... }
+-    Exit(Nil);
+-  New(Result);
+-  FillChar(Result^, SizeOf(Result), 0);
+-  Result^._type := _FFI_TYPE_STRUCT;
+-  Result^.elements := Nil;
+-  expoffset := 0;
+-  curoffset := 0;
+-  curindex := 0;
+-  asize := 0;
+-  field := PManagedField(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount));
+-  { assume first that there are no paddings }
+-  SetLength(elements, td^.TotalFieldCount);
+-  for i := 0 to td^.TotalFieldCount - 1 do begin
+-    curoffset := field^.FldOffset;
+-    if (curoffset < expoffset) then begin
+-      Inc(field);
+-      Continue;
+-    end;
+-    remoffset := curoffset - expoffset;
+-    { insert padding elements }
+-    while remoffset >= SizeOf(QWord) do begin
+-      AddElement(@ffi_type_uint64);
+-      Dec(remoffset, SizeOf(QWord));
+-    end;
+-    while remoffset >= SizeOf(LongWord) do begin
+-      AddElement(@ffi_type_uint32);
+-      Dec(remoffset, SizeOf(LongWord));
+-    end;
+-    while remoffset >= SizeOf(Word) do begin
+-      AddElement(@ffi_type_uint16);
+-      Dec(remoffset, SizeOf(Word));
+-    end;
+-    while remoffset >= SizeOf(Byte) do begin
+-      AddElement(@ffi_type_uint8);
+-      Dec(remoffset, SizeOf(Byte))
+-    end;
+-    { now add the real field type (Note: some are handled differently from
+-      being passed as arguments, so we handle those here) }
+-    aSize:=0;
+-    if field^.TypeRef^.Kind in [tkRecord, tkObject] then
+-      aSize:=AddElement(RecordOrObjectToFFIType(field^.TypeRef))
+-    else if field^.TypeRef^.Kind = tkSString then begin
+-      fieldtd := GetTypeData(field^.TypeRef);
+-      for j := 0 to fieldtd^.MaxLength + 1 do
+-        aSize:=aSize+AddElement(@ffi_type_uint8);
+-    end else if field^.TypeRef^.Kind = tkArray then begin
+-      fieldtd := GetTypeData(field^.TypeRef);
+-      ffitype := TypeInfoToFFIType(fieldtd^.ArrayData.ElType, [], ccReg);
+-      for j := 0 to fieldtd^.ArrayData.ElCount - 1 do
+-        aSize:=aSize+AddElement(ffitype);
+-    end else
+-      aSize:=AddElement(TypeInfoToFFIType(field^.TypeRef, [], ccReg));
+-    expoffset := field^.FldOffset + aSize;
+-    Inc(field);
+-  end;
+-  { add a final Nil element }
+-  AddElement(Nil);
+-  { reduce array to final size }
+-  SetLength(elements, curindex);
+-  { this is a bit cheeky, but it works }
+-  Tpffi_typeArray(Result^.elements) := elements;
+-{$IFDEF TESTCIFSIZE}
+-  aCIF:=Default(ffi_cif);
+-  r2:=Result^;
+-  if ffi_prep_cif(@aCIF, FFI_DEFAULT_ABI, 0, @R2, Nil) = FFI_OK then
+-    Writeln('Rec size ',R2.size,' (expected: ',td^.RecSize,')')
+-  else
+-    Writeln('Fail');
+-{$ENDIF}
+-end;
+-
+-function SetToFFIType(aSize: SizeInt): pffi_type;
+-var
+-  elements: Tpffi_typeArray;
+-  curindex: SizeInt;
+-
+-  procedure AddElement(t: pffi_type);
+-  begin
+-    if curindex = Length(elements) then begin
+-      SetLength(elements, Length(elements) * 2);
+-    end;
+-    elements[curindex] := t;
+-    Inc(curindex);
++  TLeaves = record
++    Items: array[0..MaxLeaves - 1] of TLeaf;
++    Count: SizeInt;
++    Alignment: SizeInt;
++    { it has short strings, large sets or objects, or more leaves than fit in Items }
++    Opaque: Boolean;
++    { it has values that the type information does not describe, such as bit-packed records and arrays }
++    Unknown: Boolean;
++    { a leaf is at an offset that its type does not have in C }
++    Unaligned: Boolean;
++    { leaves share memory, as in the variant part of a record }
++    Overlaps: Boolean;
+   end;
+ 
+-begin
+-  if aSize = 0 then
+-    Exit(Nil);
+-  New(Result);
+-  Result^._type := _FFI_TYPE_STRUCT;
+-  Result^.elements := Nil;
+-  curindex := 0;
+-  SetLength(elements, aSize);
+-  while aSize >= SizeOf(QWord) do begin
+-    AddElement(@ffi_type_uint64);
+-    Dec(aSize, SizeOf(QWord));
++  PFFIAggregate = ^TFFIAggregate;
++  TFFIAggregate = record
++    FFIType: ffi_type;
++    Next: PFFIAggregate;
++    Elements: array[0..MaxLeaves] of pffi_type;
+   end;
+-  while aSize >= SizeOf(LongWord) do begin
+-    AddElement(@ffi_type_uint32);
+-    Dec(aSize, SizeOf(LongWord));
+-  end;
+-  while aSize >= SizeOf(Word) do begin
+-    AddElement(@ffi_type_uint16);
+-    Dec(aSize, SizeOf(Word));
++
++  { the memory of a value that is passed by address follows }
++  PFFICopy = ^TFFICopy;
++  TFFICopy = record
++    Next: PFFICopy;
++    Address: Pointer;
++    IsVariant: Boolean;
+   end;
+-  while aSize >= SizeOf(Byte) do begin
+-    AddElement(@ffi_type_uint8);
+-    Dec(aSize, SizeOf(Byte));
++
++  TFFIArgument = record
++    { of Types; -1 for a value without size, which is not passed, and for the result }
++    Index: SizeInt;
++    Indirect: Boolean;
++    { a Variant that a callback clears }
++    Clear: Boolean;
+   end;
+-  AddElement(Nil);
+-  SetLength(elements, curindex);
+-  Tpffi_typeArray(Result^.elements) := elements;
+-end;
+ 
+-function TypeInfoToFFIType(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): pffi_type;
++  TFFIResultKind = (
++    { in memory of the caller, whose address is an argument }
++    rkAddress,
++    { libffi stores the value itself }
++    rkValue,
++    { an ordinal value that libffi widens to a register }
++    rkOrdinal,
++    { a record in eax and edx, whose size need not be that of a number }
++    rkRegisters,
++    { Currency and Comp in a register of the x87 }
++    rkCurrency,
++    rkComp,
++    rkNone
++  );
+ 
+-  function TypeKindName: String;
+-  begin
+-    Result := '';
+-    WriteStr(Result, aTypeInfo^.Kind);
++  TFFIData = record
++    Types: array of pffi_type;
++    Values: array of Pointer;
++    Arguments: array of TFFIArgument;
++    Aggregates: PFFIAggregate;
++    Copies: PFFICopy;
++    ResultKind: TFFIResultKind;
++    { of Types, for rkAddress }
++    ResultIndex: SizeInt;
++    { of Arguments, if the result is one of them }
++    ResultArgument: SizeInt;
++    ResultType: pffi_type;
++    ResultValue: Pointer;
++    ResultSize: SizeInt;
++    { of a callback: libffi takes the first argument, an address, for that of the result, so that the callback removes it
++      from the stack }
++    FirstIsReturn: Boolean;
++    { put this at the end just in case we messed up the size }
++    CIF: ffi_cif;
+   end;
+ 
++{ on X86 platforms Currency and Comp results are passed by the X87 if the
++  Extended type is available }
++{$if (defined(CPUI8086) or defined(CPUI386) or defined(CPUX86_64)) and defined(FPC_HAS_TYPE_EXTENDED)}
++{$define EXTENDED_RESULTS}
++{$endif}
++
++{ on these systems the caller gives a routine the address of a copy of a value, which the routine may change, and a
++  Variant that the routine clears: systems_caller_copy_addr_value_para in the compiler's systems.pas }
++{$if defined(CPUAARCH64)}
++{$define CALLER_COPIES}
++{$endif}
++
++function TypeSize(aTypeInfo: PTypeInfo): SizeInt;
+ var
+   td: PTypeData;
+ begin
+-  Result := @ffi_type_void;
+-  if Assigned(aTypeInfo) then begin
+-    td := GetTypeData(aTypeInfo);
+-    if ArgIsIndirect(aTypeInfo, aFlags, aCallConv, False)  then
+-      Result := @ffi_type_pointer
++  td := GetTypeData(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkSString:
++      Result := td^.MaxLength + 1;
++    tkSet:
++      Result := td^.SetSize;
++    tkArray:
++      Result := td^.ArrayData.Size;
++    tkRecord,
++    tkObject:
++      Result := td^.RecSize;
++    tkVariant:
++      Result := SizeOf(tvardata);
++    tkMethod:
++      Result := SizeOf(TMethod);
+     else
+-      case aTypeInfo^.Kind of
+-        tkInteger,
+-        tkEnumeration,
+-        tkBool,
+-        tkInt64,
+-        tkQWord:
+-          case td^.OrdType of
+-            otSByte:
+-              Result := @ffi_type_sint8;
+-            otUByte:
+-              Result := @ffi_type_uint8;
+-            otSWord:
+-              Result := @ffi_type_sint16;
+-            otUWord:
+-              Result := @ffi_type_uint16;
+-            otSLong:
+-              Result := @ffi_type_sint32;
+-            otULong:
+-              Result := @ffi_type_uint32;
+-            otSQWord:
+-              Result := @ffi_type_sint64;
+-            otUQWord:
+-              Result := @ffi_type_uint64;
+-          end;
+-        tkChar:
+-          Result := @ffi_type_uint8;
+-        tkFloat:
+-          case td^.FloatType of
+-            ftSingle:
+-              Result := @ffi_type_float;
+-            ftDouble:
+-              Result := @ffi_type_double;
+-            ftExtended:
+-              Result := @ffi_type_longdouble;
+-            { Comp and Currency are passed as Int64 (ToDo: on all platforms?) }
+-            ftComp:
+-              Result := @ffi_type_sint64;
+-            ftCurr:
+-              Result := @ffi_type_sint64;
+-          end;
+-        tkSet:
+-          case td^.OrdType of
+-            otUByte: begin
+-              if td^.SetSize = 1 then
+-                Result := @ffi_type_uint8
+-              else begin
+-                { ugh... build a of suitable record }
+-                Result := SetToFFIType(td^.SetSize);
+-              end;
+-            end;
+-            otUWord:
+-              Result := @ffi_type_uint16;
+-            otULong:
+-              Result := @ffi_type_uint32;
+-          end;
+-        tkWChar,
+-        tkUChar:
+-          Result := @ffi_type_uint16;
+-        tkInterface,
+-        tkAString,
+-        tkUString,
+-        tkWString,
+-        tkInterfaceRaw,
+-        tkProcVar,
+-        tkDynArray,
+-        tkClass,
+-        tkClassRef,
+-        tkPointer:
+-          Result := @ffi_type_pointer;
+-        tkMethod:
+-          Result := RecordOrObjectToFFIType(TypeInfo(TMethod));
+-        tkSString:
+-          { since shortstrings are rather large they're passed as references }
+-          Result := @ffi_type_pointer;
+-        tkObject:
+-          { passed around as pointer as well }
+-          Result := @ffi_type_pointer;
+-        tkArray:
+-          { arrays are passed as pointers to be compatible to C }
+-          Result := @ffi_type_pointer;
+-        tkRecord:
+-          Result := RecordOrObjectToFFIType(aTypeInfo);
+-        tkVariant:
+-          Result := RecordOrObjectToFFIType(TypeInfo(tvardata));
+-        //tkLString: ;
+-        //tkHelper: ;
+-        //tkFile: ;
+-        else
+-          raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName]);
+-      end;
+-  end else if aFlags * [pfOut, pfVar, pfConst, pfConstRef] <> [] then
+-    Result := @ffi_type_pointer;
++      Result := SizeOf(Pointer);
++  end;
+ end;
+ 
+-{ whether the compiler passes a const record by address where it passes another record by value: push_addr_param of its
+-  cpupara.pas. What both pass by address, such as a large record on AArch64, is up to libffi. }
+-function ConstRecordIsIndirect(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
++function IsSmallSet(aTypeInfo: PTypeInfo): Boolean;
+ begin
+-{$if defined(WIN64)}
+-  Result := True;
+-{$elseif defined(CPUX86_64)}
+-  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 16);
+-{$elseif defined(CPUI386)}
+-  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 4);
+-{$elseif defined(CPUPOWERPC64) or (defined(CPUPOWERPC) and (defined(AIX) or defined(DARWIN)))}
+-  Result := not (aCallConv in [ccCdecl, ccCppdecl]) and (GetTypeData(aTypeInfo)^.RecSize > 8);
+-{$elseif defined(CPUM68K)}
+-  Result := aCallConv = ccReg;
+-{$elseif defined(CPUARM) or defined(CPURISCV) or defined(CPUXTENSA)}
+-  Result := True;
+-{$else}
+-  Result := False;
+-{$endif}
++  Result := GetTypeData(aTypeInfo)^.SetSize in [1, 2, 4];
+ end;
+ 
+-function ArgIsIndirect(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv; aIsResult: Boolean): Boolean;
+-const
+-  ResultTypeNeedsIndirection = [
+-   tkAString,
+-   tkWString,
+-   tkUString,
+-   tkInterface,
+-   tkDynArray
+-  ];
+-var
+-  Kind: TTypeKind;
+-begin
+-  Result := False;
+-  if aTypeInfo = nil then
+-    Kind := tkUnknown
+-  else
+-    Kind := aTypeInfo^.Kind;
+-  if (Kind = tkSString) or
+-      (aIsResult and (Kind in ResultTypeNeedsIndirection)) or
+-      (aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> []) or
+-      ((pfConst in aFlags) and (Kind = tkObject)) or
+-      ((pfConst in aFlags) and (Kind = tkRecord) and ConstRecordIsIndirect(aTypeInfo, aCallConv)) or
+-      ((Kind = tkUnknown) and (pfConst in aFlags))
+-      // This is true for all CPUs except sparc64/xtensa and i386/X86_64 on windows.
+-      // The latter 2 are handled by the i386-specific invoke, so need not concern us here.
+-{$IF NOT (DEFINED(CPUSPARC64) or DEFINED(CPUXTENSA))}
+-      or (Kind=tkVariant)
+-{$ENDIF}
+-      then
+-    Result := True;
+-end;
+-
+-procedure FFIValueToValue(Source, Dest: Pointer; TypeInfo: PTypeInfo);
++{ the type of a number, address or small set, or Nil }
++function ScalarType(aTypeInfo: PTypeInfo): pffi_type;
+ var
+-  size: SizeInt;
+   td: PTypeData;
+ begin
+-  td := GetTypeData(TypeInfo);
+-  size := 0;
+-  case TypeInfo^.Kind of
+-    tkChar,
+-    tkWChar,
+-    tkUChar,
++  Result := Nil;
++  td := GetTypeData(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkInteger,
+     tkEnumeration,
+     tkBool,
+-    tkInteger,
+     tkInt64,
+     tkQWord:
+       case td^.OrdType of
+-        otSByte,
++        otSByte:
++          Result := @ffi_type_sint8;
+         otUByte:
+-          size := 1;
+-        otSWord,
++          Result := @ffi_type_uint8;
++        otSWord:
++          Result := @ffi_type_sint16;
+         otUWord:
+-          size := 2;
+-        otSLong,
++          Result := @ffi_type_uint16;
++        otSLong:
++          Result := @ffi_type_sint32;
+         otULong:
+-          size := 4;
+-        otSQWord,
++          Result := @ffi_type_uint32;
++        otSQWord:
++          Result := @ffi_type_sint64;
+         otUQWord:
+-          size := 8;
++          Result := @ffi_type_uint64;
+       end;
+-    tkSet:
+-      size := td^.SetSize;
++    tkChar:
++      Result := @ffi_type_uint8;
++    tkWChar,
++    tkUChar:
++      Result := @ffi_type_uint16;
+     tkFloat:
+       case td^.FloatType of
+         ftSingle:
+-          size := SizeOf(Single);
++          Result := @ffi_type_float;
+         ftDouble:
+-          size := SizeOf(Double);
++          Result := @ffi_type_double;
+         ftExtended:
+-          size := SizeOf(Extended);
+-        ftComp:
+-          size := SizeOf(Comp);
++          Result := @ffi_type_longdouble;
++        { Comp and Currency are passed as Int64 (ToDo: on all platforms?) }
++        ftComp,
+         ftCurr:
+-          size := SizeOf(Currency);
++          Result := @ffi_type_sint64;
+       end;
+-    tkMethod:
+-      size := SizeOf(TMethod);
+-    tkSString:
+-      size := td^.MaxLength + 1;
+-    tkDynArray,
+-    tkLString,
++    tkSet:
++      case td^.SetSize of
++        1:
++          Result := @ffi_type_uint8;
++        2:
++          Result := @ffi_type_uint16;
++        4:
++          Result := @ffi_type_uint32;
++      end;
++    tkInterface,
++    tkInterfaceRaw,
+     tkAString,
+     tkUString,
+     tkWString,
++    tkProcVar,
++    tkDynArray,
+     tkClass,
+-    tkPointer,
+     tkClassRef,
+-    tkInterfaceRaw:
+-      size := SizeOf(Pointer);
++    tkPointer:
++      Result := @ffi_type_pointer;
++  end;
++end;
++
++{$ifdef CALLER_COPIES}
++function ElementSize(aTypeInfo: PTypeInfo): SizeInt;
++var
++  scalar: pffi_type;
++begin
++  scalar := ScalarType(aTypeInfo);
++  if Assigned(scalar) then
++    Result := scalar^.size
++  else
++    Result := TypeSize(aTypeInfo);
++end;
++{$endif}
++
++{ the alignment that a field of a record gives the record: field2recordalignment of the compiler's symtable.pas }
++function FieldAlignment(aOffset, aAlignment: SizeInt): SizeInt;
++begin
++  Result := aAlignment;
++  while aOffset mod Result <> 0 do
++    Result := Result div 2;
++end;
++
++procedure AddLeaf(var aLeaves: TLeaves; aType: pffi_type; aTypeInfo: PTypeInfo; aOffset: SizeInt);
++var
++  i: SizeInt;
++begin
++  if aLeaves.Count > High(aLeaves.Items) then
++    aLeaves.Opaque := True;
++  if aLeaves.Opaque then
++    Exit;
++  for i := 0 to aLeaves.Count - 1 do
++    if (aOffset < aLeaves.Items[i].Offset + SizeInt(aLeaves.Items[i].FFIType^.size)) and
++        (aLeaves.Items[i].Offset < aOffset + SizeInt(aType^.size)) then
++      aLeaves.Overlaps := True;
++  aLeaves.Items[aLeaves.Count].FFIType := aType;
++  aLeaves.Items[aLeaves.Count].TypeInfo := aTypeInfo;
++  aLeaves.Items[aLeaves.Count].Offset := aOffset;
++  Inc(aLeaves.Count);
++end;
++
++{ returns the alignment of the type }
++function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt): SizeInt;
++var
++  td: PTypeData;
++  field: PManagedField;
++  i, elsize, alignment: SizeInt;
++  scalar: pffi_type;
++begin
++  Result := 1;
++  td := GetTypeData(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkRecord,
++    tkObject: begin
++      if aTypeInfo^.Kind = tkObject then
++        aLeaves.Opaque := True;
++      field := PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
++      for i := 0 to td^.TotalFieldCount - 1 do begin
++        if Assigned(field^.TypeRef) then begin
++          alignment := FieldAlignment(field^.FldOffset, AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset));
++          if alignment > Result then
++            Result := alignment;
++        end else begin
++          aLeaves.Opaque := True;
++          aLeaves.Unknown := True;
++        end;
++        Inc(field);
++      end;
++    end;
++    tkArray:
++      if td^.ArrayData.ElCount > 0 then begin
++        elsize := td^.ArrayData.Size div td^.ArrayData.ElCount;
++        if elsize > 0 then
++          for i := 0 to td^.ArrayData.ElCount - 1 do begin
++            Result := AddLeaves(aLeaves, td^.ArrayData.ElType, aOffset + i * elsize);
++            { all others are aligned like the first two }
++            if aLeaves.Opaque and (i > 0) then
++              Break;
++          end;
++      end;
++    tkMethod: begin
++      Result := SizeOf(Pointer);
++      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset);
++      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset + SizeOf(Pointer));
++    end;
++    tkVariant:
++      Result := AddLeaves(aLeaves, TypeInfo(tvardata), aOffset);
++    tkSString: begin
++      aLeaves.Opaque := True;
++{$ifdef FPC_REQUIRES_PROPER_ALIGNMENT}
++      Result := 2;
++{$endif}
++    end;
++    tkUnknown: begin
++      aLeaves.Opaque := True;
++      aLeaves.Unknown := True;
++    end;
++    else begin
++      scalar := ScalarType(aTypeInfo);
++      if Assigned(scalar) then begin
++        Result := scalar^.alignment;
++        AddLeaf(aLeaves, scalar, aTypeInfo, aOffset);
++      end else begin
++        { a set that is not small }
++        aLeaves.Opaque := True;
++        if td^.SetSize = 3 then
++          Result := 4
++        else
++          Result := SizeOf(Pointer);
++      end;
++    end;
++  end;
++  if aOffset mod Result <> 0 then
++    aLeaves.Unaligned := True;
++end;
++
++procedure GetLeaves(aTypeInfo: PTypeInfo; out aLeaves: TLeaves);
++begin
++  aLeaves.Count := 0;
++  aLeaves.Opaque := False;
++  aLeaves.Unknown := False;
++  aLeaves.Unaligned := False;
++  aLeaves.Overlaps := False;
++  aLeaves.Alignment := AddLeaves(aLeaves, aTypeInfo, 0);
++end;
++
++function TypeKindName(aKind: TTypeKind): String;
++begin
++  Result := '';
++  WriteStr(Result, aKind);
++end;
++
++{$if defined(CPUX86_64) and not defined(WIN64)}
++type
++  TEightbyteClass = (ebNone, ebSSE, ebInteger, ebX87, ebX87Up, ebMemory);
++
++{ the class of one eightbyte of a record or array: merge_classes of the compiler's cpupara.pas }
++function EightbyteClass(const aLeaves: TLeaves; aIndex: SizeInt): TEightbyteClass;
++var
++  i: SizeInt;
++  leafclass: TEightbyteClass;
++begin
++  Result := ebNone;
++  for i := 0 to aLeaves.Count - 1 do
++    with aLeaves.Items[i] do begin
++      if FFIType = @ffi_type_longdouble then begin
++        if Offset div 8 = aIndex then
++          leafclass := ebX87
++        else if Offset div 8 + 1 = aIndex then
++          leafclass := ebX87Up
++        else
++          Continue;
++      end else if Offset div 8 <> aIndex then
++        Continue
++      else if (FFIType = @ffi_type_float) or (FFIType = @ffi_type_double) then
++        leafclass := ebSSE
++      else
++        leafclass := ebInteger;
++      if (Result = ebNone) or (Result = leafclass) then
++        Result := leafclass
++      else if Result <> ebMemory then
++        if (Result = ebInteger) or (leafclass = ebInteger) then
++          Result := ebInteger
++        else
++          { an Extended and another floating-point number }
++          Result := ebMemory;
++    end;
++end;
++
++{ whether the System V ABI gives a record or array the class MEMORY }
++function InMemory(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
++var
++  first, second: TEightbyteClass;
++begin
++  if aLeaves.Unaligned or (TypeSize(aTypeInfo) > 16) then
++    Exit(True);
++  { without the types of all fields the class is not known }
++  if aLeaves.Unknown then
++    raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName(tkUnknown)]);
++  first := EightbyteClass(aLeaves, 0);
++  second := EightbyteClass(aLeaves, 1);
++  Result := aLeaves.Opaque or (first = ebMemory) or (second = ebMemory) or ((first = ebX87) <> (second = ebX87Up));
++end;
++{$endif}
++
++{ whether a record or array has one to four floating-point numbers of the same type and nothing else: is_hfa of the
++  compiler's armpara.pas }
++function IsHomogeneous(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
++var
++  i: SizeInt;
++begin
++  if aLeaves.Opaque or not (aLeaves.Count in [1..4]) then
++    Exit(False);
++  for i := 0 to aLeaves.Count - 1 do
++    { TDateTime and Double are not the same type }
++    if (aLeaves.Items[i].TypeInfo <> aLeaves.Items[0].TypeInfo) or
++        ((aLeaves.Items[i].FFIType <> @ffi_type_float) and (aLeaves.Items[i].FFIType <> @ffi_type_double)) then
++      Exit(False);
++  Result := TypeSize(aTypeInfo) = aLeaves.Count * SizeInt(aLeaves.Items[0].FFIType^.size);
++end;
++
++{ push_addr_param }
++function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): Boolean;
++var
++  isconst, iscdecl: Boolean;
++  size: SizeInt;
++  leaves: TLeaves;
++begin
++  if aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> [] then
++    Exit(True);
++  isconst := pfConst in aFlags;
++  if not Assigned(aTypeInfo) then
++    Exit(isconst);
++  Result := False;
++  iscdecl := aCallConv in [ccCdecl, ccCppdecl];
++  size := TypeSize(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkSString:
++      Result := True;
+     tkVariant:
+-      size := SizeOf(tvardata);
++{$if defined(CPUI386)}
++      Result := (aCallConv = ccReg) {$ifdef WIN32}or (isconst and (aCallConv = ccStdCall)){$endif};
++{$elseif defined(CPUSPARC64)}
++      Result := False;
++{$elseif defined(CPUXTENSA)}
++      Result := isconst;
++{$else}
++      Result := True;
++{$endif}
++    tkObject:
++{$if defined(CPUARM)}
++      Result := isconst or (size = 0);
++{$elseif defined(CPUXTENSA)}
++      Result := isconst;
++{$elseif defined(CPUSPARC64)}
++      Result := size > 16;
++{$else}
++      Result := True;
++{$endif}
+     tkArray:
+-      size := td^.ArrayData.Size;
+-    tkRecord:
+-      size := td^.RecSize;
+-    tkProcVar:
+-      size := SizeOf(CodePointer);
+-    tkObject: ;
+-    tkHelper: ;
+-    tkFile: ;
++{$if defined(CPUAARCH64)}
++      begin
++        Result := isconst or iscdecl;
++        if not Result then begin
++          GetLeaves(aTypeInfo, leaves);
++          Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
++        end;
++      end;
++{$elseif defined(CPUI386)}
++      Result := iscdecl or (size > 4);
++{$else}
++      Result := True;
++{$endif}
++    tkSet:
++{$if defined(CPUAARCH64)}
++      Result := size > 16;
++{$elseif defined(CPUXTENSA)}
++      Result := isconst;
++{$elseif defined(CPUI386)}
++      Result := not iscdecl and not IsSmallSet(aTypeInfo);
++{$else}
++      Result := not IsSmallSet(aTypeInfo);
++{$endif}
++    tkMethod:
++{$if defined(CPURISCV)}
++      Result := isconst;
++{$elseif defined(CPUPOWERPC64)}
++      Result := isconst and not iscdecl;
++{$elseif defined(CPUPOWERPC) and not (defined(AIX) or defined(DARWIN))}
++      Result := True;
++{$elseif defined(CPUI386)}
++      Result := not iscdecl;
++{$else}
++      Result := False;
++{$endif}
++    tkRecord: begin
++{$if defined(WIN64)}
++{$ifdef CPUAARCH64}
++      GetLeaves(aTypeInfo, leaves);
++      Result := isconst or ((size > 16) and not IsHomogeneous(aTypeInfo, leaves));
++{$else}
++      Result := isconst or not (size in [1, 2, 4, 8]);
++{$endif}
++{$elseif defined(CPUX86_64)}
++      GetLeaves(aTypeInfo, leaves);
++      Result := ((isconst and not iscdecl) or (size = 16)) and InMemory(aTypeInfo, leaves);
++{$elseif defined(CPUI386)}
++      Result := not iscdecl and (size > 4) {$ifdef WIN32}and (isconst or (aCallConv <> ccStdCall)){$endif};
++{$elseif defined(CPUPOWERPC64) or (defined(CPUPOWERPC) and (defined(AIX) or defined(DARWIN)))}
++      Result := isconst and not iscdecl and (size > 8);
++{$elseif defined(CPUPOWERPC)}
++      Result := True;
++{$elseif defined(CPUM68K)}
++      Result := isconst and (aCallConv = ccReg);
++{$elseif defined(CPUARM)}
++      Result := isconst or (size = 0);
++{$elseif defined(CPURISCV)}
++      Result := isconst or (size > 2 * SizeOf(Pointer));
++{$elseif defined(CPUXTENSA)}
++      Result := isconst;
++{$elseif defined(CPULOONGARCH64) or defined(CPUSPARC64)}
++      Result := size > 16;
++{$elseif defined(CPUSPARC)}
++      Result := True;
++{$elseif defined(CPUAARCH64)}
++      { libffi would pass the address of the value itself, not of a copy }
++      GetLeaves(aTypeInfo, leaves);
++      Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
++{$endif}
++    end;
+   end;
++end;
+ 
+-  if size > 0 then
+-    Move(Source^, Dest^, size);
++{$ifdef CPUI386}
++{ whether a C function returns a record, or a method pointer, in eax and edx }
++function InRegisters(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
++var
++  size: SizeInt;
++begin
++  size := TypeSize(aTypeInfo);
++{$if defined(WIN32)}
++  if aCallConv in [ccCdecl, ccCppdecl] then
++    Result := size in [1..8]
++  else
++    Result := (aCallConv in [ccReg, ccStdCall]) and (size in [1, 2, 4]);
++  Result := Result and (aTypeInfo^.Kind = tkRecord);
++{$elseif defined(DARWIN) or defined(FREEBSD) or defined(OPENBSD)}
++  Result := (aTypeInfo^.Kind in [tkRecord, tkMethod]) and (aCallConv in [ccCdecl, ccCppdecl]) and (size in [1, 2, 4, 8]);
++{$else}
++  Result := False;
++{$endif}
+ end;
++{$endif}
+ 
+-{ move this to type info? }
+-function RetInParam(aCallConv: TCallConv; aTypeInfo: PTypeInfo): Boolean;
++{ ret_in_param, for results that the caller gives the address of as an argument }
++function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
++var
++  size: SizeInt;
++{$if defined(CPUX86_64) or defined(CPUARM)}
++  leaves: TLeaves;
++{$endif}
+ begin
++  if IsManaged(aTypeInfo) then
++    Exit(True);
+   Result := False;
+-  if not Assigned(aTypeInfo) then
++{$ifdef CPUI386}
++  if InRegisters(aTypeInfo, aCallConv) then
+     Exit;
++{$endif}
++{$if not defined(CPUAARCH64)}
++  size := TypeSize(aTypeInfo);
+   case aTypeInfo^.Kind of
++{$if defined(CPUXTENSA)}
+     tkSString,
+-    tkAString,
+-    tkWString,
+-    tkUString,
+-    tkInterface,
+-    tkDynArray:
++    tkObject,
++    tkArray,
++    tkSet,
++    tkRecord:
++      Result := size > 16;
++{$else}
++    tkSString,
++    tkObject,
++    tkArray:
+       Result := True;
++    tkSet:
++      Result := not IsSmallSet(aTypeInfo);
++    tkMethod:
++{$if defined(CPUX86_64) and not defined(WIN64) or defined(CPURISCV64) or defined(CPULOONGARCH64)}
++      Result := False;
++{$else}
++      Result := True;
++{$endif}
++    tkRecord: begin
++{$if defined(WIN64)}
++      Result := not (size in [1, 2, 4, 8]);
++{$elseif defined(CPUX86_64)}
++      GetLeaves(aTypeInfo, leaves);
++      Result := InMemory(aTypeInfo, leaves);
++{$elseif defined(CPUARM)}
++      Result := size > 4;
++{$ifdef CPUARMHF}
++      GetLeaves(aTypeInfo, leaves);
++      Result := Result and not IsHomogeneous(aTypeInfo, leaves);
++{$endif}
++{$elseif defined(CPURISCV64) or defined(CPULOONGARCH64)}
++      Result := size > 16;
++{$elseif defined(CPUSPARC64)}
++      Result := size > 32;
++{$elseif defined(CPUM68K)}
++      Result := not (size in [1, 2, 4]);
++{$else}
++      Result := True;
++{$endif}
++    end;
++{$endif}
+   end;
++{$endif}
+ end;
+ 
+-{ on X86 platforms Currency and Comp results are passed by the X87 if the
+-  Extended type is available }
+-{$if (defined(CPUI8086) or defined(CPUI386) or defined(CPUX86_64)) and defined(FPC_HAS_TYPE_EXTENDED) and (not defined(FPC_COMP_IS_INT64) or not defined(FPC_CURRENCY_IS_INT64))}
+-{$define USE_EXTENDED_AS_COMP_CURRENCY_RES}
++{ a type of the size of a record, array or set that is passed or returned as a value }
++function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
++var
++  aggregate: PFFIAggregate;
++  leaves: TLeaves;
++  count, offset, size, i: SizeInt;
++
++  procedure Add(aType: pffi_type);
++  begin
++    aggregate^.Elements[count] := aType;
++    Inc(count);
++    Inc(offset, aType^.size);
++  end;
++
++  procedure AddBytes(aEnd: SizeInt);
++  begin
++    while (offset < aEnd) and (count < High(aggregate^.Elements)) do
++      Add(@ffi_type_uint8);
++  end;
++
++{$if defined(CPUX86_64) and not defined(WIN64)}
++  procedure AddEightbyte;
++  begin
++    if EightbyteClass(leaves, count) = ebSSE then
++      if size - count * 8 <= 4 then
++        Add(@ffi_type_float)
++      else
++        Add(@ffi_type_double)
++    else
++      Add(@ffi_type_uint64);
++  end;
+ {$endif}
+ 
+-type
+-  TFFIData = record
+-    Types: array of pffi_type;
+-    Values: array of Pointer;
+-    Indirect: array of Boolean;
+-    ResultType: pffi_type;
+-    ResultValue: Pointer;
+-    ResultIndex: SizeInt;
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-    ResultTypeData: PTypeData;
+-    ResultExtended: Extended;
++begin
++  size := TypeSize(aTypeInfo);
++  GetLeaves(aTypeInfo, leaves);
++  New(aggregate);
++  aggregate^.Next := aData.Aggregates;
++  aData.Aggregates := aggregate;
++  count := 0;
++  offset := 0;
++  { with a size libffi does not lay out the elements itself }
++  aggregate^.FFIType.size := size;
++  aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
++  aggregate^.FFIType.alignment := leaves.Alignment;
++{$if defined(CPUX86_64) and not defined(WIN64)}
++  if InMemory(aTypeInfo, leaves) or (EightbyteClass(leaves, 0) = ebX87) then
++    { libffi puts it on the stack }
++    Add(@ffi_type_longdouble)
++  else
++    while count * 8 < size do
++      AddEightbyte;
++{$elseif defined(CPUAARCH64)}
++  if IsHomogeneous(aTypeInfo, leaves) then
++    for i := 0 to leaves.Count - 1 do
++      Add(leaves.Items[i].FFIType)
++  else
++    Add(@ffi_type_uint8);
++{$else}
++  if leaves.Opaque or leaves.Unaligned or leaves.Overlaps then
++    AddBytes(size)
++  else
++    for i := 0 to leaves.Count - 1 do begin
++      if offset < leaves.Items[i].Offset then
++        offset := (offset + leaves.Items[i].FFIType^.alignment - 1) and not SizeInt(leaves.Items[i].FFIType^.alignment - 1);
++      AddBytes(leaves.Items[i].Offset);
++      Add(leaves.Items[i].FFIType);
++    end;
+ {$endif}
+-    { put this at the end just in case we messed up the size }
+-    CIF: ffi_cif;
++  aggregate^.Elements[count] := Nil;
++  aggregate^.FFIType.elements := @aggregate^.Elements[0];
++  Result := @aggregate^.FFIType;
++end;
++
++{$if defined(CPUI386) and not defined(WIN32)}
++{ the type of a result in memory }
++function NewAddressResult(var aData: TFFIData): pffi_type;
++var
++  aggregate: PFFIAggregate;
++begin
++  New(aggregate);
++  aggregate^.Next := aData.Aggregates;
++  aData.Aggregates := aggregate;
++  aggregate^.Elements[0] := @ffi_type_pointer;
++  aggregate^.Elements[1] := Nil;
++  aggregate^.FFIType.size := SizeOf(Pointer);
++  aggregate^.FFIType.alignment := SizeOf(Pointer);
++  aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
++  aggregate^.FFIType.elements := @aggregate^.Elements[0];
++  Result := @aggregate^.FFIType;
++end;
++{$endif}
++
++{$ifdef CALLER_COPIES}
++{ the address of a pointer to a copy. The called routine counts the references of what is in it. }
++function NewCopy(var aData: TFFIData; aValue: Pointer; aSize: SizeInt; aIsVariant: Boolean): Pointer;
++var
++  copy: PFFICopy;
++begin
++  GetMem(copy, SizeOf(TFFICopy) + aSize + 15);
++  copy^.Next := aData.Copies;
++  aData.Copies := copy;
++  copy^.Address := Align(Pointer(copy + 1), 16);
++  copy^.IsVariant := aIsVariant;
++  if aIsVariant then begin
++    Initialize(PVariant(copy^.Address)^);
++    PVariant(copy^.Address)^ := PVariant(aValue)^;
++  end else
++    Move(aValue^, copy^.Address^, aSize);
++  Result := @copy^.Address;
++end;
++{$endif}
++
++{ for a call that is not made: the routine would have cleared the Variants }
++procedure ClearCopies(var aData: TFFIData);
++var
++  copy: PFFICopy;
++begin
++  copy := aData.Copies;
++  while Assigned(copy) do begin
++    if copy^.IsVariant then
++      Finalize(PVariant(copy^.Address)^);
++    copy := copy^.Next;
+   end;
++end;
+ 
+-procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; out aData: TFFIData);
++procedure FreeData(var aData: TFFIData);
++var
++  aggregate: PFFIAggregate;
++  copy: PFFICopy;
++begin
++  while Assigned(aData.Copies) do begin
++    copy := aData.Copies;
++    aData.Copies := copy^.Next;
++    FreeMem(copy);
++  end;
++  while Assigned(aData.Aggregates) do begin
++    aggregate := aData.Aggregates;
++    aData.Aggregates := aggregate^.Next;
++    Dispose(aggregate);
++  end;
++end;
++
++{ the type of a value that is not passed by address, or Nil if it has no size }
++function ValueType(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
++begin
++  Result := ScalarType(aTypeInfo);
++  if Assigned(Result) then
++    Exit;
++  case aTypeInfo^.Kind of
++    tkSet,
++    tkSString,
++    tkArray,
++    tkRecord,
++    tkObject,
++    tkMethod,
++    tkVariant:
++      if TypeSize(aTypeInfo) > 0 then
++        Result := NewAggregate(aData, aTypeInfo);
++    else
++      raise EInvocationError.CreateFmt(SErrTypeKindNotSupported, [TypeKindName(aTypeInfo^.Kind)]);
++  end;
++end;
++
++procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallConv);
++{$if defined(CPUI386) and not defined(WIN32)}
++var
++  leaves: TLeaves;
++{$endif}
++begin
++  aData.ResultType := @ffi_type_void;
++  aData.ResultKind := rkNone;
++  if not Assigned(aTypeInfo) then
++    Exit;
++  if ReturnedInParam(aTypeInfo, aCallConv) then begin
++    aData.ResultKind := rkAddress;
++    Exit;
++  end;
++{$ifdef CPUI386}
++  if InRegisters(aTypeInfo, aCallConv) then begin
++{$ifndef WIN32}
++    { these systems return a record of one floating-point number like the number }
++    GetLeaves(aTypeInfo, leaves);
++    if (leaves.Count = 1) and not leaves.Opaque and
++        ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) then begin
++      aData.ResultType := leaves.Items[0].FFIType;
++      aData.ResultKind := rkValue;
++      Exit;
++    end;
++{$endif}
++    aData.ResultSize := TypeSize(aTypeInfo);
++    aData.ResultType := @ffi_type_uint64;
++    aData.ResultKind := rkRegisters;
++    Exit;
++  end;
++{$endif}
++{$ifdef EXTENDED_RESULTS}
++  if aTypeInfo^.Kind = tkFloat then
++    case GetTypeData(aTypeInfo)^.FloatType of
++{$ifndef FPC_CURRENCY_IS_INT64}
++      ftCurr: begin
++        aData.ResultType := @ffi_type_longdouble;
++        aData.ResultKind := rkCurrency;
++        Exit;
++      end;
++{$endif}
++{$ifndef FPC_COMP_IS_INT64}
++      ftComp: begin
++        aData.ResultType := @ffi_type_longdouble;
++        aData.ResultKind := rkComp;
++        Exit;
++      end;
++{$endif}
++    end;
++{$endif}
++  aData.ResultType := ValueType(aData, aTypeInfo);
++  if not Assigned(aData.ResultType) then begin
++    aData.ResultType := @ffi_type_void;
++    Exit;
++  end;
++  aData.ResultKind := rkValue;
++  if aData.ResultType^._type <> _FFI_TYPE_STRUCT then begin
++    if (aData.ResultType^.size < SizeOf(ffi_arg)) and (aData.ResultType <> @ffi_type_float) then
++      aData.ResultKind := rkOrdinal;
++    Exit;
++  end;
++{$if defined(CPUX86_64) and not defined(WIN64)}
++  { a record of an Extended, in a register of the x87 }
++  if aData.ResultType^.elements^ = @ffi_type_longdouble then
++    aData.ResultType := @ffi_type_longdouble;
++{$elseif defined(CPUAARCH64)}
++  { short strings and objects are in memory whatever their size, and so are the arrays of a C function: libffi gives the
++    address of a result of more than 16 bytes in x8, as the compiler does, unless it has only floating-point numbers }
++  if (aTypeInfo^.Kind in [tkSString, tkObject]) or
++      ((aTypeInfo^.Kind = tkArray) and (aCallConv in [ccCdecl, ccCppdecl])) then begin
++    aData.ResultType^.elements[0] := @ffi_type_uint8;
++    aData.ResultType^.elements[1] := Nil;
++    if aData.ResultType^.size <= 16 then
++      aData.ResultType^.size := 17;
++  end;
++{$endif}
++end;
++
++procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; constref aArgValues: array of Pointer; aCallConv: TCallConv; aResultType: PTypeInfo; aResultValue: Pointer; aFlags: TFunctionCallFlags; aIsCallback: Boolean; out aData: TFFIData);
+ 
+   function CallConvName: String; inline;
+   begin
+@@ -494,28 +881,61 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+ 
+ var
+   abi: ffi_abi;
+-  i, arglen, argoffset, argstart: LongInt;
+-  usevalues, retparam: Boolean;
+-  types: ppffi_type;
++  i, count: SizeInt;
++  argtype: pffi_type;
++
++  procedure Add(aType: pffi_type; aValue: Pointer);
++  begin
++    aData.Types[count] := aType;
++    aData.Values[count] := aValue;
++    Inc(count);
++  end;
++
++  procedure AddResult;
++  begin
++    if aData.ResultKind <> rkAddress then
++      Exit;
++    aData.ResultIndex := count;
++    Add(@ffi_type_pointer, @aData.ResultValue);
++  end;
++
++{$ifdef CALLER_COPIES}
++  { whether an argument is an open array that is passed as a value, and has elements }
++  function IsOpenArrayValue(aIndex: SizeInt): Boolean;
++  begin
++    Result := (aArgInfos[aIndex].ParamFlags * [pfArray, pfConst, pfConstRef, pfVar, pfOut] = [pfArray]) and
++      Assigned(aArgInfos[aIndex].ParamType) and Assigned(aArgValues[aIndex]) and (aIndex < High(aArgInfos)) and
++      (pfHigh in aArgInfos[aIndex + 1].ParamFlags) and (PSizeInt(aArgValues[aIndex + 1])^ >= 0);
++  end;
++{$endif}
+ 
+ begin
++  aData.Types := Nil;
++  aData.Values := Nil;
++  aData.Arguments := Nil;
++  aData.Aggregates := Nil;
++  aData.Copies := Nil;
++  aData.ResultIndex := -1;
++  aData.ResultArgument := -1;
++  aData.ResultValue := aResultValue;
++  aData.ResultSize := 0;
++  aData.FirstIsReturn := False;
++
+   if not (fcfStatic in aFlags) and (Length(aArgInfos) = 0) then
+     raise EInvocationError.Create(SErrMissingSelfParam);
+ 
++  { if no values are provided we are called to prepare a callback, otherwise
++    we are asked to prepare a invokation }
+   Assert((Length(aArgInfos) = Length(aArgValues)) or (Length(aArgValues) = 0), 'Amount of arguments does not match needed arguments');
+ 
+   case aCallConv of
+ {$if defined(CPUI386)}
+-    ccReg:
+-      abi := FFI_REGISTER;
+     ccCdecl:
+ {$ifdef WIN32}
+       abi := FFI_MS_CDECL;
+ {$else}
+-      abi := FFI_STDCALL;
++      abi := FFI_SYSV;
+ {$endif}
+-    ccPascal:
+-      abi := FFI_PASCAL;
+     ccStdCall:
+       abi := FFI_STDCALL;
+     ccCppdecl:
+@@ -535,109 +955,83 @@ begin
+       raise EInvocationError.CreateFmt(SErrCallConvNotSupported, [CallConvName]);
+   end;
+ 
+-  { if no values are provided we are called to prepare a callback, otherwise
+-    we are asked to prepare a invokation }
+-  usevalues := (Length(aArgInfos) > 0) and (Length(aArgValues) > 0);
+-
+-  retparam := RetInParam(aCallConv, aResultType);
+-
+-  arglen := Length(aArgInfos);
+-  if retparam then begin
+-    Inc(arglen);
+-    usevalues := True;
+-    argoffset := 1;
+-    aData.ResultIndex := 0;
+-  end else begin
+-    argoffset := 0;
+-    aData.ResultIndex := -1;
+-  end;
+-
+-  SetLength(aData.Types, arglen);
+-  SetLength(aData.Indirect, arglen);
+-  if usevalues then
+-    SetLength(aData.Values, arglen);
+-
+-  { the order is Self/Vmt (if any), Result param (if any), other params }
+-
+-  if not (fcfStatic in aFlags) and retparam then begin
+-    aData.Types[0] := TypeInfoToFFIType(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags, aCallConv);
+-    aData.Indirect[0] := ArgIsIndirect(aArgInfos[0].ParamType, aArgInfos[0].ParamFlags, aCallConv, False);
+-    if usevalues then
+-      if aData.Indirect[0] then
+-        aData.Values[0] := @aArgValues[0]
+-      else
+-        aData.Values[0] := aArgValues[0];
+-    if retparam then
+-      Inc(aData.ResultIndex);
+-    argstart := 1;
+-  end else
+-    argstart := 0;
+-
+-  for i := argstart to High(aArgInfos) do begin
+-    aData.Types[i + argoffset] := TypeInfoToFFIType(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv);
+-    if (pfResult in aArgInfos[i].ParamFlags) and not retparam then
+-      aData.ResultIndex := i + argoffset;
+-    aData.Indirect[i + argoffset] := ArgIsIndirect(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv, False);
+-    if usevalues then
+-      if aData.Indirect[i + argoffset] then
+-        aData.Values[i + argoffset] := @aArgValues[i]
+-      else
+-        aData.Values[i + argoffset] := aArgValues[i];
+-  end;
++  { the result can be one of the arguments }
++  for i := 0 to High(aArgInfos) do
++    if pfResult in aArgInfos[i].ParamFlags then begin
++      aData.ResultArgument := i;
++      aResultType := aArgInfos[i].ParamType;
++      if Length(aArgValues) > 0 then
++        aData.ResultValue := aArgValues[i];
++    end;
+ 
+-  if retparam then begin
+-    aData.Types[aData.ResultIndex] := TypeInfoToFFIType(aResultType, [], aCallConv);
+-    aData.Indirect[aData.ResultIndex] := ArgIsIndirect(aResultType, [], aCallConv, True);
+-    if usevalues then
+-      if aData.Indirect[aData.ResultIndex] then
+-        aData.Values[aData.ResultIndex] := @aResultValue
+-      else
+-        aData.Values[aData.ResultIndex] := aResultValue;
+-    aData.ResultType := @ffi_type_void;
+-    aData.ResultValue := Nil;
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-    aData.ResultTypeData := Nil;
+-{$endif}
+-  end else begin
+-    aData.ResultValue := Nil;
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-    { special case for Comp/Currency as such arguments are passed as Int64,
+-      but the result is handled through the X87 }
+-    if Assigned(aResultType) and (aResultType^.Kind = tkFloat) then begin
+-      aData.ResultTypeData := GetTypeData(aResultType);
+-      case aData.ResultTypeData^.FloatType of
+-{$ifndef FPC_CURRENCY_IS_INT64}
+-        ftCurr: begin
+-          aData.ResultType := @ffi_type_longdouble;
+-          aData.ResultValue := @aData.ResultExtended;
+-        end;
++  try
++    SetResult(aData, aResultType, aCallConv);
++    SetLength(aData.Arguments, Length(aArgInfos));
++    SetLength(aData.Types, Length(aArgInfos) + 1);
++    SetLength(aData.Values, Length(aArgInfos) + 1);
++    count := 0;
++
++    { the order is Self/Vmt (if any), Result param (if any), other params }
++    if fcfStatic in aFlags then
++      AddResult;
++    for i := 0 to High(aArgInfos) do begin
++      aData.Arguments[i].Index := -1;
++      aData.Arguments[i].Indirect := False;
++      aData.Arguments[i].Clear := False;
++      if i <> aData.ResultArgument then begin
++        aData.Arguments[i].Indirect := PassedByAddress(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv);
++        if aData.Arguments[i].Indirect then
++          argtype := @ffi_type_pointer
++        else if Assigned(aArgInfos[i].ParamType) then
++          argtype := ValueType(aData, aArgInfos[i].ParamType)
++        else
++          argtype := Nil;
++        if Assigned(argtype) then begin
++          aData.Arguments[i].Index := count;
++{$ifdef CALLER_COPIES}
++          aData.Arguments[i].Clear := aData.Arguments[i].Indirect and Assigned(aArgInfos[i].ParamType) and
++            (aArgInfos[i].ParamType^.Kind = tkVariant) and
++            (aArgInfos[i].ParamFlags * [pfArray, pfConst, pfConstRef, pfVar, pfOut] = []);
+ {$endif}
+-{$ifndef FPC_COMP_IS_INT64}
+-        ftComp: begin
+-          aData.ResultType := @ffi_type_longdouble;
+-          aData.ResultValue := @aData.ResultExtended;
+-        end;
++          if Length(aArgValues) = 0 then
++            Add(argtype, Nil)
++{$ifdef CALLER_COPIES}
++          else if aData.Arguments[i].Indirect and Assigned(aArgInfos[i].ParamType) and
++              (aArgInfos[i].ParamFlags * [pfArray, pfConst, pfConstRef, pfVar, pfOut] = []) then
++            Add(argtype, NewCopy(aData, aArgValues[i], TypeSize(aArgInfos[i].ParamType),
++              aArgInfos[i].ParamType^.Kind = tkVariant))
++          else if IsOpenArrayValue(i) then
++            Add(argtype, NewCopy(aData, aArgValues[i],
++              (PSizeInt(aArgValues[i + 1])^ + 1) * ElementSize(aArgInfos[i].ParamType), False))
+ {$endif}
++          else if aData.Arguments[i].Indirect then
++            Add(argtype, @aArgValues[i])
++          else
++            Add(argtype, aArgValues[i]);
++        end;
+       end;
+-    end else
+-      aData.ResultTypeData := Nil;
+-{$endif}
+-    if not Assigned(aData.ResultValue) then begin
+-      aData.ResultType := TypeInfoToFFIType(aResultType, [], aCallConv);
+-      if Assigned(aResultType) then
+-        aData.ResultValue := aResultValue
+-      else
+-        aData.ResultValue := Nil;
++      if (i = 0) and not (fcfStatic in aFlags) then
++        AddResult;
+     end;
+-  end;
+ 
+-  if Assigned(aData.Types) then
+-    types := @aData.Types[0]
+-  else
+-    types := Nil;
+-
+-  if ffi_prep_cif(@aData.CIF, abi, arglen, aData.ResultType, types) <> FFI_OK then
+-    raise EInvocationError.Create(SErrInvokeFailed);
++{$if defined(CPUI386) and not defined(WIN32)}
++    { a C function removes the address of its result from the stack }
++    if aIsCallback and (aData.ResultKind = rkAddress) and (aCallConv = ccCdecl) then begin
++      aData.FirstIsReturn := True;
++      aData.ResultType := NewAddressResult(aData);
++    end;
++{$endif}
++    { a C function returns that address in a register where the ABI asks for it, and nothing reads the register elsewhere }
++    if aIsCallback and (aData.ResultKind = rkAddress) and not aData.FirstIsReturn then
++      aData.ResultType := @ffi_type_pointer;
++    if ffi_prep_cif(@aData.CIF, abi, count - Ord(aData.FirstIsReturn), aData.ResultType,
++        @aData.Types[Ord(aData.FirstIsReturn)]) <> FFI_OK then
++      raise EInvocationError.Create(SErrInvokeFailed);
++  except
++    ClearCopies(aData);
++    FreeData(aData);
++    raise;
++  end;
+ end;
+ 
+ procedure FFIInvoke(aCodeAddress: Pointer; const aArgs: TFunctionCallParameterArray; aCallConv: TCallConv;
+@@ -647,6 +1041,12 @@ var
+   i: SizeInt;
+   arginfos: array of TFunctionCallParameterInfo;
+   argvalues: array of Pointer;
++  buffer: Pointer;
++  ordinal: ffi_arg;
++  registers: Int64;
++{$ifdef EXTENDED_RESULTS}
++  float: Extended;
++{$endif}
+ begin
+   if Assigned(aResultType) and not Assigned(aResultValue) then
+     raise EInvocationError.Create(SErrInvokeResultTypeNoValue);
+@@ -657,33 +1057,47 @@ begin
+     arginfos[i] := aArgs[i].Info;
+     argvalues[i] := aArgs[i].ValueRef;
+   end;
+-  CreateCIF(arginfos, argvalues, aCallConv, aResultType, aResultValue, aFlags, ffidata);
+-{$ifopt R+}
+-  if Length(aArgs)=0 then
+-    ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), ffidata.ResultValue, nil)
+-  else
+-    ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), ffidata.ResultValue, @ffidata.Values[0]);
+-{$else}
+-  ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), ffidata.ResultValue, @ffidata.Values[0]);
+-{$endif}
+-  arginfos := Nil;
+-  argvalues := Nil;
+-
+-
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-  if Assigned(ffidata.ResultTypeData) then begin
+-    case ffidata.ResultTypeData^.FloatType of
+-{$ifndef FPC_CURRENCY_IS_INT64}
+-      ftCurr:
+-        PInt64(aResultValue)^ := Round(ffidata.ResultExtended);
++  CreateCIF(arginfos, argvalues, aCallConv, aResultType, aResultValue, aFlags, False, ffidata);
++  try
++    ordinal := 0;
++    case ffidata.ResultKind of
++      rkValue:
++        buffer := ffidata.ResultValue;
++      rkOrdinal:
++        buffer := @ordinal;
++      rkRegisters:
++        buffer := @registers;
++{$ifdef EXTENDED_RESULTS}
++      rkCurrency,
++      rkComp:
++        buffer := @float;
+ {$endif}
+-{$ifndef FPC_COMP_IS_INT64}
+-      ftComp:
+-        PComp(aResultValue)^ := Comp(ffidata.ResultExtended);
++      else
++        buffer := Nil;
++    end;
++    ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), buffer, @ffidata.Values[0]);
++    case ffidata.ResultKind of
++      rkOrdinal:
++        case ffidata.ResultType^.size of
++          1:
++            PByte(ffidata.ResultValue)^ := Byte(ordinal and $ff);
++          2:
++            PWord(ffidata.ResultValue)^ := Word(ordinal and $ffff);
++          4:
++            PLongWord(ffidata.ResultValue)^ := LongWord(ordinal and $ffffffff);
++        end;
++      rkRegisters:
++        Move(registers, ffidata.ResultValue^, ffidata.ResultSize);
++{$ifdef EXTENDED_RESULTS}
++      rkCurrency:
++        PInt64(ffidata.ResultValue)^ := Round(float);
++      rkComp:
++        PComp(ffidata.ResultValue)^ := Comp(float);
+ {$endif}
+     end;
++  finally
++    FreeData(ffidata);
+   end;
+-{$endif}
+ end;
+ 
+ type
+@@ -732,74 +1146,97 @@ end;
+ procedure TFFIFunctionCallback.PassToHandler(aRet: Pointer; aArgs: PPointer);
+ var
+   args: array of Pointer;
+-  i, arglen, argidx: SizeInt;
++  i, count: SizeInt;
+   resptr: Pointer;
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-{$ifndef FPC_COMP_IS_INT64}
+-  rescomp: Comp;
+-{$endif}
+-{$ifndef FPC_CURR_IS_INT64}
+-  rescurr: Currency;
++  number: Int64;
++{$ifdef EXTENDED_RESULTS}
++  comp: System.Comp;
+ {$endif}
+-{$endif}
+-begin
+-  arglen := Length(fFFIData.Types);
+-  if fFFIData.ResultIndex >= 0 then
+-    Dec(arglen);
+-  SetLength(args, arglen);
+-  argidx := 0;
+-  for i := 0 to High(fFFIData.Types) do begin
+-    if i = fFFIData.ResultIndex then
+-      Continue;
+-    args[argidx] := aArgs[i];
+-    if fFFIData.Indirect[i] then
+-      args[argidx] := PPointer(aArgs[i])^
++
++  { the address of an argument }
++  function Argument(aIndex: SizeInt): Pointer;
++  begin
++    if not fFFIData.FirstIsReturn then
++      Result := aArgs[aIndex]
++    else if aIndex = 0 then
++      Result := @aRet
+     else
+-      args[argidx] := aArgs[i];
+-    Inc(argidx);
++      Result := aArgs[aIndex - 1];
+   end;
+ 
+-  if fFFIData.ResultIndex >= 0 then begin
+-    if fFFIData.Indirect[fFFIData.ResultIndex] then
+-      resptr := PPointer(aArgs[fFFIData.ResultIndex])^
+-    else
+-      resptr := aArgs[fFFIData.ResultIndex];
+-  end else begin
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-    resptr := Nil;
+-    if Assigned(fFFIData.ResultTypeData) then begin
+-      case fFFIData.ResultTypeData^.FloatType of
+-{$ifndef FPC_COMP_IS_INT64}
+-        ftComp:
+-          resptr := @rescomp;
+-{$endif}
+-{$ifndef FPC_CURR_IS_INT64}
+-        ftCurr:
+-          resptr := @rescurr;
+-{$endif}
+-      end;
+-    end;
+-    if not Assigned(resptr) then
+-{$endif}
++begin
++  number := 0;
++  case fFFIData.ResultKind of
++    rkAddress:
++      resptr := PPointer(Argument(fFFIData.ResultIndex))^;
++    rkValue:
+       resptr := aRet;
++{$ifdef EXTENDED_RESULTS}
++    rkComp:
++      resptr := @comp;
++{$endif}
++    else
++      resptr := @number;
+   end;
+ 
+-  CallHandler(args, resptr, fContext);
++  { the handler gets the result apart from the other arguments }
++  SetLength(args, Length(fFFIData.Arguments));
++  count := 0;
++  for i := 0 to High(fFFIData.Arguments) do begin
++    if i = fFFIData.ResultArgument then
++      Continue;
++    if fFFIData.Arguments[i].Index < 0 then
++      { a value without size }
++      args[count] := @number
++    else if fFFIData.Arguments[i].Indirect then
++      args[count] := PPointer(Argument(fFFIData.Arguments[i].Index))^
++    else
++      args[count] := Argument(fFFIData.Arguments[i].Index);
++    Inc(count);
++  end;
++  SetLength(args, count);
++
++  try
++    CallHandler(args, resptr, fContext);
++  finally
++    for i := 0 to High(fFFIData.Arguments) do
++      if fFFIData.Arguments[i].Clear then
++        Finalize(PVariant(PPointer(Argument(fFFIData.Arguments[i].Index))^)^);
++  end;
+ 
+-{$ifdef USE_EXTENDED_AS_COMP_CURRENCY_RES}
+-  if Assigned(fFFIData.ResultTypeData) then begin
+-    case fFFIData.ResultTypeData^.FloatType of
+-{$ifndef FPC_COMP_IS_INT64}
+-      ftComp:
+-        PExtended(aRet)^ := rescomp;
+-{$endif}
+-{$ifndef FPC_CURR_IS_INT64}
+-      ftCurr:
+-        PExtended(aRet)^ := PInt64(@rescurr)^;
+-{$endif}
++  case fFFIData.ResultKind of
++    rkAddress:
++      if not fFFIData.FirstIsReturn then
++        PPointer(aRet)^ := resptr;
++    rkOrdinal: begin
++      if fFFIData.ResultType = @ffi_type_sint8 then
++        number := PShortInt(@number)^
++      else if fFFIData.ResultType = @ffi_type_sint16 then
++        number := PSmallInt(@number)^
++      else if fFFIData.ResultType = @ffi_type_sint32 then
++        number := PLongInt(@number)^
++      else
++        case fFFIData.ResultType^.size of
++          1:
++            number := PByte(@number)^;
++          2:
++            number := PWord(@number)^;
++          4:
++            number := PLongWord(@number)^;
++        end;
++      {$push}{$Q-}{$R-}
++      ffi_arg(aRet^) := ffi_arg(number);
++      {$pop}
+     end;
+-  end;
++    rkRegisters:
++      PInt64(aRet)^ := number;
++{$ifdef EXTENDED_RESULTS}
++    rkCurrency:
++      PExtended(aRet)^ := number;
++    rkComp:
++      PExtended(aRet)^ := comp;
+ {$endif}
++  end;
+ end;
+ 
+ function TFFIFunctionCallback.GetCodeAddress: CodePointer;
+@@ -813,7 +1250,7 @@ var
+ begin
+   fContext := aContext;
+ 
+-  CreateCIF(aArgs, [], aCallConv, aResultType, Nil, aFlags, fFFIData);
++  CreateCIF(aArgs, [], aCallConv, aResultType, Nil, aFlags, True, fFFIData);
+ 
+   fData := ffi_closure_alloc(SizeOf(ffi_closure), @fCode);
+   if not Assigned(fData) or not Assigned(fCode) then
+@@ -828,6 +1265,8 @@ destructor TFFIFunctionCallback.Destroy;
+ begin
+   if Assigned(fData) then
+     ffi_closure_free(fData);
++  FreeData(fFFIData);
++  inherited Destroy;
+ end;
+ 
+ constructor TFFIFunctionCallbackProc.Create(aHandler: TFunctionCallProc; aContext: Pointer; aCallConv: TCallConv; constref aArgs: array of TFunctionCallParameterInfo; aResultType: PTypeInfo; aFlags: TFunctionCallFlags);
+@@ -874,7 +1313,13 @@ var
+   OldManagers: TFunctionCallManagerArray;
+ 
+ const
++{$ifdef CPUI386}
++  { the Rtti unit has the compiler's own convention itself. libffi's FFI_REGISTER and FFI_PASCAL are of no use: it puts
++    up to 12 bytes beneath the arguments, and its callbacks leave the arguments on the stack. }
++  SupportedCallConvs = [ccCdecl, ccStdCall];
++{$else}
+   SupportedCallConvs = [ccReg, ccCdecl, ccStdCall, {ccCppdecl,} ccPascal];
++{$endif}
+ 
+ procedure InitFuncCallManager;
+ begin
+diff --git a/packages/libffi/src/ffi.pp b/packages/libffi/src/ffi.pp
+index 7a8ee116..c73d971d 100644
+--- a/packages/libffi/src/ffi.pp
++++ b/packages/libffi/src/ffi.pp
+@@ -64,7 +64,7 @@ uses
+ { ToDo: we need defines for the MIPS ABI }
+ 
+ const
+-{$if defined(CPUMIPS) or defined(CPU64)}
++{$if defined(CPU64)}
+   FFI_SIZEOF_ARG = 8;
+ {$else}
+   FFI_SIZEOF_ARG = 4;
+@@ -179,7 +179,11 @@ const
+   FFI_DEFAULT_ABI = FFI_VFP;
+ {$elseif defined(CPUMIPS)}
+   { ToDo: needs define for ABI }
+-  FFI_DEFAULT_ABI = FFI_N32;
++  {$if defined(CPUMIPS64)}
++  FFI_DEFAULT_ABI = FFI_N64;
++  {$else}
++  FFI_DEFAULT_ABI = FFI_O32;
++  {$endif}
+ {$elseif defined(CPUX86_64)}
+   {$ifdef WIN64}
+   FFI_DEFAULT_ABI = FFI_WIN64;
+@@ -389,9 +393,17 @@ type
+     vfp_nargs: cushort;
+     vfp_args: array[0..15] of cchar;
+ {$elseif defined(CPUAARCH64)}
+-  {$ifdef DARWIN}
++  {$if defined(DARWIN)}
+     aarch64_nfixedargs: cuint;
++  {$elseif defined(WINDOWS)}
++    is_variadic: cuint;
+   {$endif}
++{$elseif defined(CPUMIPS)}
++    rstruct_flag: cuint;
++    mips_nfixedargs: cuint;
++{$elseif defined(CPURISCV)}
++    riscv_nfixedargs: cuint;
++    riscv_unused: cuint;
+ {$elseif defined(CPUSPARC64)}
+     nfixedargs: cuint;
+ {$elseif defined(CPUPOWERPC)}

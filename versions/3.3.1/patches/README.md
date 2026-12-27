@@ -1025,7 +1025,7 @@ A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 48 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 64 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
 
@@ -1043,9 +1043,9 @@ cannot make at run time.
   record of 1, 2, 4 or 8 bytes. A unit compiled before has the bit clear and works as it did. With `{$VARPROPSETTER ON}`
   a write method can take the value itself as `constref`, which the type information cannot say: `SetValue` passes it as
   a `const` one.
-- `ffi.manager` of the `libffi` package, which the unit uses on 64-bit Linux and macOS, passes a `const` record by
-  address where the compiler does so for the target. It did so for each record with a string or the like that is larger
-  than a pointer, and for no other. No smoke row covers it, as it needs libffi.
+- `ffi.manager` of the `libffi` package passes a `const` record by address where the compiler does so for the target.
+  It did so for each record with a string or the like that is larger than a pointer, and for no other. 0307 below has
+  the processors and the smoke rows of that unit.
 - An indexed property calls the virtual methods of the instance's class. It finds its write method also when the read
   access is of another kind.
 - A `Currency` keeps all its digits. Properties went through an `Extended`, which is a `Double` on 64-bit Windows, and
@@ -1071,7 +1071,12 @@ and `contains_float_field`, which chooses between `f64` and `i64`, did not. A fu
 one value too, which is not what clang does; it is passed by address now. A function that never sets its result gives a
 zero back, and for a record of one float that zero had the wrong type. Code for wasm32 with such records has to be
 compiled again: a unit from before passes them in the other way. The smoke row `wasm32-wasip1:onefield`
-(`SMOKE_ONEFIELD`) passes and returns 22 types.
+(`SMOKE_ONEFIELD`) passes and returns 30 types.
+
+0306 (issue #169): a record of 8 bytes whose only field is a short string, a set, an object or a method pointer counted
+as one value too, although a function's type has no such value. The function had an `i32` in its type and an `i64` in
+its code, and the module did not load. Such a record is passed by address now, also by `Invoke`. A record of 1, 2 or 4
+such bytes is still passed as a value. As with 0300, code for wasm32 with such records has to be compiled again.
 
 ## Expressions in an except block
 
@@ -1102,6 +1107,42 @@ although `with` has such an expression: a static class method that is declared `
 other accessor needs the instance, and `SizeOf` and the like of a field. Put the instance into a variable there, too.
 
 The smoke row `<target>:withanon` (`SMOKE_WITHANON`) uses fields, properties and methods this way.
+
+## Records of a one-element array on AArch64
+
+0305 (issue #168): from `-O2` the compiler can keep the value of such a record in a floating-point register although it
+arrives in an integer register. It moved the value with `ins d0[0],x0`, which the assembler refuses, so the build
+stopped; it uses `fmov` now. The smoke row `<target>:onefield` (`SMOKE_ONEFIELD`) runs on AArch64 at `-O2`.
+
+## Calls and callbacks with libffi
+
+0307 (issue #165): on x86_64 Linux and macOS, on AArch64 and on most other processors the `Rtti` unit calls and makes
+routines only with a manager from another unit, such as `ffi.manager` of the package `libffi`. That unit decided on its
+own what is passed by address and what is returned in memory, and was wrong for static arrays, objects, sets, short
+strings, Variants and many records. It now decides as `push_addr_param` and `ret_in_param` of each processor's
+`cpupara.pas` do, which are different for each processor; the comments in `ffi.manager.pp` name them. A change to those
+functions needs the same change there.
+
+`libffi` knows only C types. So the unit describes a record or array by the registers that it needs, and not by its
+fields. On AArch64 the caller gives a routine the address of a copy of a large record, Variant or open array, which
+`libffi` does not make; the unit makes it. The types of a call and of a callback are freed now. On i386 the unit serves
+the conventions `cdecl` and `stdcall` only. `register` stays with the `Rtti` unit, and `pascal` with no manager, since
+`libffi` puts the arguments of both at wrong places on the stack. A value of up to 16 bytes with a `bitpacked` field
+raises `EInvocationError` on x86_64 Linux and macOS: the type information does not say where its fields are. Nor does it
+say that a record of `Single`s or `Double`s is aligned to 16 bytes, as with `{$codealign recordmin=16}`: the compiler
+passes such a record in one register of 16 bytes there, and the unit in two of 8, so its second half is wrong.
+
+`ffi.pp` uses the ABI O32 on 32-bit MIPS, as the compiler does, where N32 was the default. Its record `ffi_cif` has the
+fields that `libffi` adds on MIPS, RISC-V and AArch64 Windows; without them `ffi_prep_cif` wrote behind the record.
+
+The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`SMOKE_FFICALL`, `SMOKE_FFICDECL`,
+`SMOKE_FFIPROP`) run the programs of `rtticall` and `rttiprop` with `ffi.manager` on macOS, whose SDK has `libffi`;
+`fficdecl` is `fficall` with the convention `cdecl`, which returns static arrays another way on AArch64. A build has no
+`libffi` for its other targets. On i386 the rules for small records on Windows, FreeBSD, OpenBSD and macOS are taken
+from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6
+on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit
+makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
+and SPARC64.
 
 ## Updating the series
 

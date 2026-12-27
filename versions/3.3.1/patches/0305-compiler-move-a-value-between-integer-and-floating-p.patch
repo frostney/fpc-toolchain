@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:31:55 -0400
+Subject: [PATCH] compiler: move a value between integer and floating-point
+ registers with FMOV on AArch64
+
+A record of a one-element array of Double or Single is in an integer register where the compiler keeps the value in a
+floating-point register, from -O2. a_loadmm_intreg_reg moved it with INS and named the whole vector register, or an
+element of a register that is no vector, which assemblers refuse. FMOV is the instruction for one value.
+---
+ compiler/aarch64/cgcpu.pas | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 05d682fe..046ce86b 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1254,13 +1254,19 @@ implementation
+            internalerror(2014122803);
+          case tcgsize2size[tosize] of
+            4:
+-             setsubreg(mmreg,R_SUBMMS);
++             begin
++               setsubreg(mmreg,R_SUBMMS);
++               intreg:=makeregsize(intreg,OS_32);
++             end;
+            8:
+-             setsubreg(mmreg,R_SUBMMD);
++             begin
++               setsubreg(mmreg,R_SUBMMD);
++               intreg:=makeregsize(intreg,OS_64);
++             end;
+            else
+              internalerror(2020101310);
+          end;
+-         list.concat(taicpu.op_indexedreg_reg(A_INS,mmreg,0,intreg));
++         list.concat(taicpu.op_reg_reg(A_FMOV,mmreg,intreg));
+        end;
+ 
+ 

@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302) and of specialized routines in except blocks (3.3.1's 0303) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302), of specialized routines in except blocks (3.3.1's 0303), of `Extended` arguments on the stack on x86_64 Linux and macOS (3.3.1's base has it), of records of a one-element array of floats on AArch64 (3.3.1's 0305) and of the calls that `ffi.manager` makes (3.3.1's 0307) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -265,7 +265,8 @@ Notes:
   aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), `keepxmm` (x86_64 Windows, at
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
-  (wasm32-wasip1), and `exceptexpr` and `withanon` (x86_64 and aarch64 Linux and macOS).
+  (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
+  Linux and macOS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -303,12 +304,14 @@ Notes:
   `xmm6` to `xmm15` (patch 0296, issue #153). `retaddr` checks that functions with a C calling convention return the
   address of a result that is in memory, without optimization and at `-O1` to `-O4` (patches 0297 and 0299,
   issues #155 and #157). `rtticall` calls compiled routines with the `Rtti` unit and makes routines with it that
-  compiled code calls, for values of 48 types, 47 in 3.2.4, and counts the references of strings (patches
+  compiled code calls, for values of 64 types, 63 in 3.2.4, and counts the references of strings (patches
   0298 and 0301, issues #156 and #162). `rttiprop` reads and writes properties with it, `Currency` values with all
   their digits among them, and gives its callbacks open arrays, untyped parameters and values of other types (patch
-  0302, issue #163). `onefield` passes records of one value, such as a one-element array of `Double` (patch 0300,
-  issue #161). `exceptexpr` uses specialized routines and anonymous functions in `except` blocks (patch 0303,
-  issue #164). `withanon` uses the members of a `with` statement in anonymous functions (patch 0304, issue #166).
+  0302, issue #163). `onefield` passes records of one value, such as a one-element array of `Double` (patches
+  0300, 0305 and 0306, issues #161, #168 and #169). `exceptexpr` uses specialized routines and anonymous functions in
+  `except` blocks (patch 0303, issue #164). `withanon` uses the members of a `with` statement in anonymous functions
+  (patch 0304, issue #166). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
+  which makes the calls with `libffi`, and `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -334,9 +337,10 @@ Notes:
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
-  `rttiprop` (patch 0017) and `exceptexpr` (patch 0018). A program that needs the C library, such as `atomic`, says so
-  in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program is built for the
-  host's own only.
+  `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patch 0020), and `fficall`,
+  `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
+  `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
+  is built for the host's own only.
   Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,

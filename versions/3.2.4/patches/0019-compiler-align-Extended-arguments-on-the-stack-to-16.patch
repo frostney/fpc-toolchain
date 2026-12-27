@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 11:31:56 -0400
+Subject: [PATCH] compiler: align Extended arguments on the stack to 16 bytes
+ on x86_64 Linux and macOS
+
+The System V ABI aligns an argument on the stack as its type. create_paraloc_info_intern aligned every one to 8 bytes,
+so a C routine read a long double after an odd number of 8-byte arguments from the wrong place. Use the alignment of
+the type, and align the offset itself, as the development version does.
+---
+ compiler/x86_64/cpupara.pas | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index 2a97c7cb..4cae454c 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -1631,11 +1631,12 @@                 paraloc^.def:=classes[i].def;
+         locidx,
+         i,j,
+         varalign,
++        procparaalign,
+         paraalign  : longint;
+         use_ms_abi : boolean;
+         elementsize: asizeint; { for HVAs and HFAs under vectorcall }
+       begin
+-        paraalign:=get_para_align(p.proccalloption);
++        procparaalign:=get_para_align(p.proccalloption);
+         use_ms_abi:=x86_64_use_ms_abi(p.proccalloption);
+         { Register parameters are assigned from left to right }
+         for i:=0 to paras.count-1 do
+@@ -1659,6 +1660,7 @@                ((paradef.typ=recorddef) {or
+                 loc[1].typ:=X86_64_NO_CLASS;
+                 paracgsize:=OS_ADDR;
+                 paralen:=sizeof(pint);
++                paraalign:=procparaalign;
+                 paradef:=cpointerdef.getreusable_no_free(paradef);
+                 loc[0].def:=paradef;
+                 loc[1].def:=nil;
+@@ -1672,6 +1674,7 @@                ((paradef.typ=recorddef) {or
+               begin
+                 getvalueparaloc(p.proccalloption,hp.varspez,paradef,loc);
+                 paralen:=push_size(hp.varspez,paradef,p.proccalloption);
++                paraalign:=max(procparaalign,paradef.alignment);
+                 if p.proccalloption = pocall_vectorcall then
+                   begin
+                     { TODO: Can this set of instructions be put into 'defutil' without it relying on the argument classification? [Kit] }
+@@ -1927,8 +1930,8 @@                ((paradef.typ=recorddef) {or
+                           else
+                             paraloc^.reference.index:=NR_FRAME_POINTER_REG;
+                           varalign:=used_align(size_2_align(paralen),paraalign,paraalign);
+-                          paraloc^.reference.offset:=parasize;
+-                          parasize:=align(parasize+paralen,varalign);
++                          paraloc^.reference.offset:=align(parasize,varalign);
++                          parasize:=align(paraloc^.reference.offset+paralen,varalign);
+                           paralen:=0;
+                         end;
+                       else
