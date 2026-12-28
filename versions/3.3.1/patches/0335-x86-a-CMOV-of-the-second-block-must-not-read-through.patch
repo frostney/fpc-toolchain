@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 07:26:45 -0400
+Subject: [PATCH] x86: a CMOV of the second block must not read through a
+ register that the first block changed
+
+AnalyseMOVBlock accepts a reference that also appears in the condition, because the comparison has read it already.  The
+CMOVs of the second block come after those of the first one, and a CMOV reads its reference even if its condition is
+false.  If the first block writes a register of that reference, the address is another one by then, nil for example.
+---
+ compiler/x86/aoptx86.pas    | 29 ++++++++++++++-
+ tests/test/opt/tcmovref1.pp | 71 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 99 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tcmovref1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 2e5978f1..ba39d0c9 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -375,6 +375,8 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+           without a change to the upper half of a 64-bit variable }
+         function KeepsUpperHalf(p, BlockStart: tai): Boolean;
+ {$endif x86_64}
++        { Returns True if the first block writes a register of a reference in the condition }
++        function FirstBlockModifiesRef: Boolean;
+         function AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+         function SecondBlockReadsReg(Reg: TRegister): Boolean;
+       public
+@@ -15175,6 +15177,29 @@       TJumpTrackingItem = class(TLinkedListItem)
+ {$endif x86_64}
+ 
+ 
++    function TCMOVTracking.FirstBlockModifiesRef: Boolean;
++      var
++        hp1: tai;
++        i: Integer;
++      begin
++        Result := True;
++        if Assigned(fCondition) then
++          begin
++            hp1 := fFirstMovBlock;
++            while (hp1 <> fFirstMovBlockStop) do
++              begin
++                if (hp1.typ = ait_instruction) then
++                  for i := 0 to taicpu(fCondition).ops - 1 do
++                    if (taicpu(fCondition).oper[i]^.typ = top_ref) and
++                      fOptimizer.RegInRef(taicpu(hp1).oper[1]^.reg, taicpu(fCondition).oper[i]^.ref^) then
++                      Exit;
++                fOptimizer.GetNextInstruction(hp1, hp1);
++              end;
++          end;
++        Result := False;
++      end;
++
++
+     function TCMOVTracking.AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+       var
+         hp1: tai;
+@@ -15182,7 +15207,9 @@       TJumpTrackingItem = class(TLinkedListItem)
+       begin
+         Result := 0;
+         hp1 := BlockStart;
+-        RefModified := False; { As long as the condition is inverted, this can be reset }
++        { The CMOVs of the second block come after those of the first one, and a
++          CMOV reads its reference even if its condition is false }
++        RefModified := (BlockStart <> fFirstMovBlock) and FirstBlockModifiesRef;
+ 
+         while assigned(hp1) and
+           (hp1 <> BlockStop) do
+diff --git a/tests/test/opt/tcmovref1.pp b/tests/test/opt/tcmovref1.pp
+new file mode 100644
+index 00000000..49f13153
+--- /dev/null
++++ b/tests/test/opt/tcmovref1.pp
+@@ -0,0 +1,71 @@
++{ %OPT=-O2 }
++{ On x86 the CMOVs of both branches come one after the other, and a CMOV reads
++  its reference even if its condition is false.  The second branch must not read
++  through a register that the first one has changed. }
++program tcmovref1;
++
++{$mode objfpc}
++
++type
++  P = ^Int64;
++
++var
++  Value: Int64;
++  Seen: Int64;
++
++procedure TakeNil(Q: P; L, S: Int64); noinline;
++var
++  X: Int64;
++begin
++  if Q^ = 5 then
++  begin
++    X := L;
++    Q := nil;
++  end
++  else
++  begin
++    X := Q^;
++    Q := P(S);
++  end;
++  Seen := X + Int64(PtrUInt(Q));
++end;
++
++procedure TakeOther(Q, R: P; L: Int64); noinline;
++var
++  X: Int64;
++begin
++  if Q^ = 5 then
++  begin
++    X := L;
++    Q := R;
++  end
++  else
++  begin
++    X := Q^;
++    Q := P(L);
++  end;
++  Seen := X + Int64(PtrUInt(Q));
++end;
++
++procedure Check(Expected: Int64; Code: Integer);
++begin
++  if Seen <> Expected then
++  begin
++    WriteLn(Code, ': ', Seen);
++    Halt(Code);
++  end;
++end;
++
++begin
++  Value := 5;
++  TakeNil(@Value, 1, 2);
++  Check(1, 1);
++  TakeOther(@Value, P(3), 1);
++  Check(4, 2);
++  Value := 7;
++  TakeNil(@Value, 1, 2);
++  Check(9, 3);
++  TakeOther(@Value, P(3), 1);
++  Check(8, 4);
++  WriteLn('ok');
++end.

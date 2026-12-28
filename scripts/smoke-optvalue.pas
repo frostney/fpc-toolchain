@@ -23,6 +23,7 @@
   A copy of a parameter changed with the parameter (check 31, seen on i386), and a variable with another one (check 32,
   seen on x86_64), because the two shared a place in memory (patch 0331, issue 206). On x86_64 a variable lost its
   first value and had that of a parameter on the stack (check 33, patch 0333, issue 209).
+  On ARM macOS a change to a small parameter on the stack changed the next one (checks 34 and 35, patch 0334, issue 213).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -633,6 +634,26 @@ begin
   Show(Q0);
 end;
 
+procedure SmallParameters(P0, P1, P2, P3, P4, P5, P6, P7: Int64; A, B: LongInt); noinline;
+var
+  L0, L1, L2, L3, L4, L5: Int64;
+begin
+  L0 := P0 + 1;
+  L1 := P1 + 1;
+  L2 := P2 + 1;
+  L3 := P3 + 1;
+  L4 := P4 + 1;
+  L5 := P5 + 1;
+  A := A - 9;
+  Show(0);
+  Show(P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7);
+  Show(P0 * P1 - P2 * P3 + P4 * P5 - P6 * P7);
+  Show(L0 + L1 + L2 + L3 + L4 + L5);
+  Show(L0 * L1 - L2 * L3 + L4 * L5);
+  Check(A, -7, 34);
+  Check(B, 7, 35);
+end;
+
 procedure SharedPlaces;
 var
   Counted: TCounted;
@@ -648,6 +669,8 @@ begin
   Counted.Mask := 3;
   OwnFirstValue(2, 1, @Counted, 0, 0, 0, 4, 7);
   Check(Shown div 100000000, 404, 33);
+  Shown := 0;
+  SmallParameters(1, 2, 3, 4, 5, 6, 7, 8, 2, 7);
 end;
 
 var

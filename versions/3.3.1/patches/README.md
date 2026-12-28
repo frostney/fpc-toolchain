@@ -466,11 +466,11 @@ only. `tests/test/opt/tloopstore3.pp` and three checks in the `optvalue` row cov
 
 0331, `spill_registers` in `compiler/rgobj.pas`: from `-O3` on, a variable that does not get a register may use the place
 in memory of another such variable that it is copied from or to, if the two are never needed at the same time. Only these
-two were compared, and not a third one that was in that place already, nor any when a parameter on the stack went back
-to its own place. Two copies of a parameter could so share a place,
-and one changed when the other was written (issue #206). The new variable is now compared with all that are in the place.
-Wrong values were seen on i386, and on x86_64 in 4 of 25,200 random functions with 15 to 30 variables. Upstream's `main`
-and 3.2.4 have the same code; no wrong value was found with 3.2.4. The fix changes nothing in the run-time library for
+two were compared, and not a third one that was in that place already. Two copies of a parameter could then share a
+place, and one changed when the other was written (issue #206). The new variable is now compared with all that are in the
+place. A parameter on the stack could also go back to its own place without any comparison. Wrong values were seen on
+i386, and on x86_64 in 4 of 25,200 random functions with 15 to 30 variables. Upstream's `main` has the same code; 3.2.4
+has only the first fault, and no wrong value was found with it. The fix changes nothing in the run-time library for
 x86_64 Linux at `-O4`. `tests/test/opt/tspillshare1.pp` and two checks in the `optvalue` row cover it.
 
 0333, the same procedure: from `-O2` on, the load of a parameter on the stack is removed if the parameter does not get a
@@ -478,6 +478,13 @@ register. A variable that is assigned this parameter later can share its registe
 instruction was removed as well, so it had the parameter's value from the start (issue #209). It was seen on x86_64 in one
 of about 30,000 random functions. Upstream's `main` has the same code, 3.2.4 does not. `tests/test/opt/tspillload1.pp` (at
 `-O2`) and a check in the `optvalue` row cover it.
+
+0334, `set_para_regvar_initial_location` in `compiler/ncgutil.pas` (issue #213): from `-O2` on, a parameter on the stack
+that gets no register stays in its place there. On AArch64 a register is always stored with 8 bytes. A parameter of less
+than 8 bytes was let through nevertheless, because the size of its own register was compared with the place. On macOS and
+iOS the next parameter starts directly after it and was overwritten by an assignment to the first one, in 12 of 240 random
+functions with such parameters. These parameters get another place now. Upstream's `main` has the same code, 3.2.4 does
+not. `tests/test/opt/tsmallpara1.pp` (at `-O2`) and two checks in the `optvalue` row cover it.
 
 ## Peephole rules and 64-bit operations that random programs found wrong
 
@@ -556,6 +563,10 @@ arm. Most of the rules below are upstream's.
   assign the same constant, the register was free in the first branch only, and the second one could write to it before
   it was read. A register for a constant of the second branch was not compared with the first one. Now both branches
   are looked at. 3.2.4 has neither rule, and upstream's `main` has both faults.
+- 0335, x86 (issue #214): a `cmov` reads its memory operand even if its condition is false, so this is only allowed for
+  an address that the comparison has just read. The `cmov`s of the second branch come after those of the first one, which
+  could have changed a register of that address. `if P^ = 5 then begin X := A; P := nil end else begin X := P^; P := B
+  end` stopped with a run-time error on x86_64. 3.2.4 makes no `cmov` that reads memory; upstream's `main` has the fault.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp`
 (0193 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at
@@ -563,8 +574,8 @@ Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` 
 `opt/tconstrange1.pp` and `opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220),
 `opt/tmovaps2.pp` to `opt/tmovaps4.pp` and `opt/tpeepcomis1.pp` (0231 and 0232, the last with `-CfAVX`),
 `opt/tpeeptest1.pp` (0233), `opt/tcmovupper1.pp` and `opt/tcmovupper2.pp` (0322), `opt/tcmovconst1.pp` (0323, at
-`-O2`), `opt/tjumpconst1.pp` (0324), `opt/tmovor1.pp` (0330, at `-O2`), `opt/tcmovconst2.pp` (0332), `tandcmp0.pp` (0197)
-and `tnotint1.pp` (0198). The smoke row `<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all of them but 0231, 0232,
+`-O2`), `opt/tjumpconst1.pp` (0324), `opt/tmovor1.pp` (0330, at `-O2`), `opt/tcmovconst2.pp` (0332), `opt/tcmovref1.pp`
+(0335, at `-O2`), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all of them but 0231, 0232,
 0323 and 0330 at `-O3` on all six hosts, i386 Linux and Windows, and arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
 ## Upstream's fixes of wrong code after the base

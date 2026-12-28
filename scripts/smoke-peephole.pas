@@ -17,7 +17,9 @@
   that is assigned to a 64-bit variable under a condition cleared the variable's upper half when the condition was false
   (checks 49 to 53 on x86_64, 52 on Windows only, patch 0322, issue 199). A variable was read as a constant that it only
   gets under a condition (check 54 on x86, patch 0324, issue 202). A constant that one branch assigns became the value
-  of another variable (check 55 on x86_64, patch 0332, issue 207). Prints "peephole ok". }
+  of another variable (check 55 on x86_64, patch 0332, issue 207). A branch read through a pointer that the other branch
+  sets to nil, which ends the program with a run-time error (checks 56 and 57 on x86_64, patch 0335, issue 214). Prints
+  "peephole ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program peephole;
 
@@ -625,6 +627,23 @@ begin
   Collect(Q3);
 end;
 
+procedure OtherPointer(P: PInt64; A, B: Int64); noinline;
+var
+  X: Int64;
+begin
+  if P^ = 5 then
+  begin
+    X := A;
+    P := nil;
+  end
+  else
+  begin
+    X := P^;
+    P := PInt64(PtrUInt(B));
+  end;
+  Collect(X + Int64(PtrUInt(P)));
+end;
+
 begin
   Count := 40;
   LoadedAgain(100, @W);
@@ -733,6 +752,14 @@ begin
   Total := 0;
   ZeroInBranch(7, 9);
   Check(Total, 0, 55);
+  Total := 0;
+  Wide[0] := 5;
+  OtherPointer(@Wide[0], 1, 2);
+  Check(Total, 1, 56);
+  Total := 0;
+  Wide[0] := 7;
+  OtherPointer(@Wide[0], 1, 2);
+  Check(Total, 9, 57);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');
