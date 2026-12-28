@@ -1,0 +1,1716 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 21:36:03 -0400
+Subject: [PATCH] x86_64-linux: a library allocates its thread variables itself
+ and finds them without a call
+
+Position independent code called __tls_get_addr once per routine for the start of its module's thread variables. It
+now loads the address of their block from one thread variable of the system unit, which has a fixed offset from the
+thread pointer, and tests it. Only at a thread's first use does it call FPC_TLSBLOCK_FIRST, behind the
+routine's ret. That call keeps all registers, so a leaf routine stays one, and the code behind the ret has the
+frame information of the routine's body.
+
+The linker script puts the variables of Pascal code behind all others, and the compiler takes them out of the
+library's segment for thread-local storage after the link (with -s, the script that links does). The library then
+needs almost nothing of the C library's small reserve, and the RTL allocates the block: from the system, without
+locks, since a signal handler can be a thread's first use. The destructor of a thread key frees it after the RTL's
+own clean-up of the thread, and the end of the library frees those of all threads. When a library exports a thread
+variable whose declaration does not say so, all of them stay with the C library, and the compiler gives a warning.
+
+In a program, the block is the module's ordinary thread-local storage. Other systems keep their code.
+---
+ compiler/aasmbase.pas         |  16 +
+ compiler/aasmdata.pas         |  14 +
+ compiler/aggas.pas            |   2 +-
+ compiler/cfidwarf.pas         |  48 +++
+ compiler/cgbase.pas           |   2 +-
+ compiler/dwarfbase.pas        |   2 +
+ compiler/ncgutil.pas          |  10 +
+ compiler/ngenutil.pas         |   6 +-
+ compiler/nld.pas              |  11 +-
+ compiler/ogbase.pas           |   2 +-
+ compiler/ogelf.pas            |   4 +-
+ compiler/options.pas          |  11 +
+ compiler/procinfo.pas         |   6 +
+ compiler/systems/t_linux.pas  | 258 ++++++++++++++++
+ compiler/x86/aasmcpu.pas      |  14 +-
+ compiler/x86/agx86att.pas     |   6 +-
+ compiler/x86/nx86ld.pas       |  17 +-
+ compiler/x86/rax86.pas        |   2 +-
+ compiler/x86/rax86att.pas     |  15 +-
+ compiler/x86_64/cpuelf.pas    |   4 +-
+ compiler/x86_64/tlsbase.pas   |  99 ++++--
+ rtl/inc/heap.inc              |  23 ++
+ rtl/inc/system.inc            |  12 +
+ rtl/inc/thread.inc            |   3 +
+ rtl/linux/system.pp           |   9 +
+ rtl/linux/x86_64/tlsblock.inc | 555 ++++++++++++++++++++++++++++++++++
+ tests/test/opt/ttlsbase1.pp   |   7 +-
+ tests/test/opt/ttlsbase2.pp   |   7 +-
+ 28 files changed, 1109 insertions(+), 56 deletions(-)
+ create mode 100644 rtl/linux/x86_64/tlsblock.inc
+
+diff --git a/compiler/aasmbase.pas b/compiler/aasmbase.pas
+index 06f2ab79..37a2996a 100644
+--- a/compiler/aasmbase.pas
++++ b/compiler/aasmbase.pas
+@@ -255,6 +255,11 @@ interface
+ 
+     function ApplyAsmSymbolRestrictions(const s: ansistring): ansistring;
+ 
++    { the section of a thread variable on Linux. A name with
++      threadvar_block_prefix is of a variable in the block of a shared library,
++      which has a section of its own (see the unit tlsbase of x86_64) }
++    function threadvar_section(const aname: string): string;
++
+     { dummy default noop callback }
+     procedure default_global_used;
+ 
+@@ -265,6 +270,8 @@ interface
+       TGlobalUsedProcedure = procedure;
+ 
+   const
++    threadvar_block_prefix = '.fpc.';
++
+     global_used : TGlobalUsedProcedure = @default_global_used;
+ 
+ implementation
+@@ -449,4 +456,13 @@ implementation
+       begin
+       end;
+ 
++
++    function threadvar_section(const aname: string): string;
++      begin
++        if copy(aname,1,length(threadvar_block_prefix))=threadvar_block_prefix then
++          result:='.tbss.'+copy(threadvar_block_prefix,1,length(threadvar_block_prefix)-1)
++        else
++          result:='.tbss';
++      end;
++
+ end.
+diff --git a/compiler/aasmdata.pas b/compiler/aasmdata.pas
+index 86f04e36..763960c4 100644
+--- a/compiler/aasmdata.pas
++++ b/compiler/aasmdata.pas
+@@ -180,6 +180,10 @@ interface
+         procedure cfa_def_cfa(list:TAsmList;reg:tregister;ofs:longint);virtual;
+         procedure cfa_def_cfa_register(list:TAsmList;reg:tregister);virtual;
+         procedure cfa_def_cfa_offset(list:TAsmList;ofs:longint);virtual;
++        { code behind the routine's exit code can go on with the rules from
++          before it }
++        procedure cfa_remember_state(list:TAsmList);virtual;
++        procedure cfa_restore_state(list:TAsmList);virtual;
+         function get_frame_start: TAsmLabel;virtual;
+         function get_cfa_list : TAsmList;virtual;
+       end;
+@@ -339,6 +343,16 @@ implementation
+       end;
+ 
+ 
++    procedure TAsmCFI.cfa_remember_state(list:TAsmList);
++      begin
++      end;
++
++
++    procedure TAsmCFI.cfa_restore_state(list:TAsmList);
++      begin
++      end;
++
++
+     function TAsmCFI.get_frame_start: TAsmLabel;
+       begin
+         Result:=nil;
+diff --git a/compiler/aggas.pas b/compiler/aggas.pas
+index d4822f6e..834cb7aa 100644
+--- a/compiler/aggas.pas
++++ b/compiler/aggas.pas
+@@ -370,7 +370,7 @@ implementation
+             if (target_info.system in (systems_windows+systems_wince)) then
+               secname:='.tls'
+             else if (target_info.system in (systems_linux+systems_wasm)) then
+-              secname:='.tbss';
++              secname:=threadvar_section(aname);
+           end;
+ 
+         { go32v2 stub only loads .text and .data sections, and allocates space for .bss.
+diff --git a/compiler/cfidwarf.pas b/compiler/cfidwarf.pas
+index cbdd8151..4cdbf2f6 100644
+--- a/compiler/cfidwarf.pas
++++ b/compiler/cfidwarf.pas
+@@ -103,6 +103,8 @@ interface
+         procedure cfa_def_cfa(list:TAsmList;reg:tregister;ofs:longint);override;
+         procedure cfa_def_cfa_register(list:TAsmList;reg:tregister);override;
+         procedure cfa_def_cfa_offset(list:TAsmList;ofs:longint);override;
++        procedure cfa_remember_state(list:TAsmList);override;
++        procedure cfa_restore_state(list:TAsmList);override;
+       end;
+ 
+ 
+@@ -119,6 +121,8 @@ interface
+         procedure cfa_def_cfa(list:TAsmList;reg:tregister;ofs:longint);override;
+         procedure cfa_def_cfa_register(list:TAsmList;reg:tregister);override;
+         procedure cfa_def_cfa_offset(list:TAsmList;ofs:longint);override;
++        procedure cfa_remember_state(list:TAsmList);override;
++        procedure cfa_restore_state(list:TAsmList);override;
+       end;
+ 
+ implementation
+@@ -678,6 +682,24 @@ implementation
+       end;
+ 
+ 
++    procedure TDwarfAsmCFILowLevel.cfa_remember_state(list:TAsmList);
++      begin
++        if datatype=dt_none then
++          exit;
++        cfa_advance_loc(list);
++        DwarfList.concat(tdwarfitem.create(DW_CFA_remember_state));
++      end;
++
++
++    procedure TDwarfAsmCFILowLevel.cfa_restore_state(list:TAsmList);
++      begin
++        if datatype=dt_none then
++          exit;
++        cfa_advance_loc(list);
++        DwarfList.concat(tdwarfitem.create(DW_CFA_restore_state));
++      end;
++
++
+ {****************************************************************************
+                              TDwarfAsmCFILowLevel
+ ****************************************************************************}
+@@ -797,6 +819,32 @@ implementation
+       end;
+ 
+ 
++    procedure TDwarfAsmCFIHighLevel.cfa_remember_state(list: TAsmList);
++      begin
++        if not(tf_use_hlcfi in target_info.flags) then
++          begin
++            inherited;
++            exit;
++          end;
++        if not(af_supports_hlcfi in target_asm.flags) then
++          exit;
++        list.concat(tai_cfi_op_none.create(cfi_remember_state));
++      end;
++
++
++    procedure TDwarfAsmCFIHighLevel.cfa_restore_state(list: TAsmList);
++      begin
++        if not(tf_use_hlcfi in target_info.flags) then
++          begin
++            inherited;
++            exit;
++          end;
++        if not(af_supports_hlcfi in target_asm.flags) then
++          exit;
++        list.concat(tai_cfi_op_none.create(cfi_restore_state));
++      end;
++
++
+ begin
+   CAsmCFI:=TDwarfAsmCFIHighLevel;
+ end.
+diff --git a/compiler/cgbase.pas b/compiler/cgbase.pas
+index b1835742..4daa4e83 100644
+--- a/compiler/cgbase.pas
++++ b/compiler/cgbase.pas
+@@ -164,8 +164,8 @@ interface
+ {$ifdef x86_64}
+           ,addr_tpoff
+           ,addr_tlsgd
+-          ,addr_tlsld
+           ,addr_dtpoff
++          ,addr_gottpoff
+ {$endif x86_64}
+ {$ifdef wasm32}
+           ,addr_got_tls
+diff --git a/compiler/dwarfbase.pas b/compiler/dwarfbase.pas
+index 1df05693..0af23f15 100644
+--- a/compiler/dwarfbase.pas
++++ b/compiler/dwarfbase.pas
+@@ -34,6 +34,8 @@ unit dwarfbase;
+       DW_CFA_offset_extended  = $05;
+       DW_CFA_restore_extended = $06;
+       DW_CFA_undefined        = $07;
++      DW_CFA_remember_state   = $0a;
++      DW_CFA_restore_state    = $0b;
+       DW_CFA_def_cfa          = $0c;
+       DW_CFA_def_cfa_register = $0d;
+       DW_CFA_def_cfa_offset   = $0e;
+diff --git a/compiler/ncgutil.pas b/compiler/ncgutil.pas
+index 5a42ad1b..a4a9ae04 100644
+--- a/compiler/ncgutil.pas
++++ b/compiler/ncgutil.pas
+@@ -872,6 +872,9 @@ implementation
+               dec(parasize,sizeof(pint));
+           end;
+ 
++        if assigned(current_procinfo.tailcode) then
++          current_asmdata.asmcfi.cfa_remember_state(list);
++
+         { generate target specific proc exit code }
+         hlcg.g_proc_exit(list,parasize,(po_nostackframe in current_procinfo.procdef.procoptions));
+ 
+@@ -887,6 +890,13 @@ implementation
+               cg.ungetcpuregister(list,addrreg);
+           end;
+ 
++        { code that the routine jumps to with its stack frame in place }
++        if assigned(current_procinfo.tailcode) then
++          begin
++            current_asmdata.asmcfi.cfa_restore_state(list);
++            list.concatlist(current_procinfo.tailcode);
++          end;
++
+         { end of frame marker for call frame info }
+         current_asmdata.asmcfi.end_frame(list);
+       end;
+diff --git a/compiler/ngenutil.pas b/compiler/ngenutil.pas
+index ea959aa2..77c1e388 100644
+--- a/compiler/ngenutil.pas
++++ b/compiler/ngenutil.pas
+@@ -163,7 +163,7 @@ implementation
+ 
+     uses
+       verbose,version,globals,cutils,constexp,compinnr,
+-      systems,procinfo,pparautl,
++      systems,procinfo,pparautl,{$ifdef x86_64}tlsbase,{$endif x86_64}
+       aasmtai,aasmcnst,
+       symbase,symtable,defutil,
+       nadd,ncal,ncnv,ncon,nflw,ninl,nld,nmem,nutils,
+@@ -1035,6 +1035,10 @@ implementation
+       maybe_new_object_file(list);
+       if vo_has_section in sym.varoptions then
+         new_section(list,sec_user,sym.section,varalign)
++{$ifdef x86_64}
++      else if threadvar_uses_tls_base(sym) then
++        new_section(list,sectype,threadvar_block_prefix+lower(sym.mangledname),varalign)
++{$endif x86_64}
+       else
+         new_section(list,sectype,lower(sym.mangledname),varalign);
+       insertbsssym(list,sym,l,varalign,asmtype);
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 905e1e32..769c9c0b 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -55,6 +55,8 @@ interface
+           fprocdef : tprocdef;
+           fprocdefderef : tderef;
+           function handle_threadvar_access: tnode; virtual;
++          { true if the code that finds the thread variable has a call }
++          function threadvar_needs_call: boolean; virtual;
+        public
+           loadnodeflags : set of tloadnodeflags;
+           symtableentry : tsym;
+@@ -564,7 +566,8 @@ implementation
+                 { call to get address of threadvar }
+                 if (vo_is_thread_var in tabstractvarsym(symtableentry).varoptions) then
+                   begin
+-                    include(current_procinfo.flags,pi_do_call);
++                    if threadvar_needs_call then
++                      include(current_procinfo.flags,pi_do_call);
+                     include(current_procinfo.flags,pi_uses_threadvar);
+                   end;
+               end;
+@@ -594,6 +597,12 @@ implementation
+       end;
+ 
+ 
++    function tloadnode.threadvar_needs_call: boolean;
++      begin
++        result:=true;
++      end;
++
++
+     function tloadnode.docompare(p: tnode): boolean;
+       begin
+         docompare :=
+diff --git a/compiler/ogbase.pas b/compiler/ogbase.pas
+index 36d07d1a..c91f76f0 100644
+--- a/compiler/ogbase.pas
++++ b/compiler/ogbase.pas
+@@ -63,7 +63,7 @@ interface
+          RELOC_REX_GOTPCRELX,
+          RELOC_PLT32,
+          RELOC_TLSGD,
+-         RELOC_TLSLD,
++         RELOC_GOTTPOFF,
+          RELOC_TPOFF,
+ {$endif x86_64}
+ {$ifdef i386}
+diff --git a/compiler/ogelf.pas b/compiler/ogelf.pas
+index b926c122..7eaa7bd0 100644
+--- a/compiler/ogelf.pas
++++ b/compiler/ogelf.pas
+@@ -641,7 +641,7 @@ implementation
+                 if (target_info.system in (systems_windows+systems_wince)) then
+                   secname:='.tls'
+                 else if (target_info.system in systems_linux) then
+-                  secname:='.tbss';
++                  secname:=threadvar_section(aname);
+               end;
+ 
+             if create_smartlink_sections and (aname<>'') then
+@@ -737,7 +737,7 @@ implementation
+             { RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX] need special handling
+               this is done in x86/aasmcpu unit }
+             if reltype in [RELOC_RELATIVE{$ifdef x86},RELOC_PLT32{$endif}
+-               {$ifdef x86_64}, RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX,RELOC_TLSGD,RELOC_TLSLD{$endif}] then
++               {$ifdef x86_64}, RELOC_GOTPCREL, RELOC_REX_GOTPCRELX, RELOC_GOTPCRELX,RELOC_TLSGD,RELOC_GOTTPOFF{$endif}] then
+               dec(data,len);
+             if ElfTarget.relocs_use_addend then
+               begin
+diff --git a/compiler/options.pas b/compiler/options.pas
+index 78d7130d..a8e8090e 100644
+--- a/compiler/options.pas
++++ b/compiler/options.pas
+@@ -2157,6 +2157,17 @@ begin
+     else
+       undef_system_macro('FPC_SECTION_THREADVARS');
+ 
++{$ifdef x86_64}
++  { the code calls FPC_TLSBLOCK_FIRST at a thread's first use of a thread
++    variable (see the unit tlsbase) }
++  if (tf_section_threadvars in target_info.flags) and
++     (target_info.system=system_x86_64_linux) then
++    if def then
++      def_system_macro('FPC_TLSBLOCK')
++    else
++      undef_system_macro('FPC_TLSBLOCK');
++{$endif x86_64}
++
+   if (tf_use_psabieh in target_info.flags) then
+     if def then
+       def_system_macro('FPC_USE_PSABIEH')
+diff --git a/compiler/procinfo.pas b/compiler/procinfo.pas
+index feec19af..3d965556 100644
+--- a/compiler/procinfo.pas
++++ b/compiler/procinfo.pas
+@@ -101,6 +101,10 @@ unit procinfo;
+           { code of if branches that never return (raise), placed after the
+             body instead of between its hot parts (see tcgifnode) }
+           coldcode : TAsmList;
++          { code behind the routine's ret, which the routine jumps to with its
++            stack frame in place and which jumps back. It uses no register that
++            the allocator gives out }
++          tailcode : TAsmList;
+ 
+           { register used as frame pointer }
+           framepointer : tregister;
+@@ -297,6 +301,8 @@ implementation
+          aktlocaldata := nil;
+          coldcode.free;
+          coldcode := nil;
++         tailcode.free;
++         tailcode := nil;
+          localrefsyms.free;
+          localrefsyms := nil;
+          localrefdefs.free;
+diff --git a/compiler/systems/t_linux.pas b/compiler/systems/t_linux.pas
+index be1f9986..1c6a4a2b 100644
+--- a/compiler/systems/t_linux.pas
++++ b/compiler/systems/t_linux.pas
+@@ -590,6 +590,242 @@ begin
+     end;
+ end;
+ 
++{ true if the RTL allocates the block of the module's thread variables }
++function threadvars_in_block(isdll: boolean): boolean;
++begin
++  result:=
++    isdll and
++    (target_info.system=system_x86_64_linux) and
++    not(cs_link_pre_binutils_2_19 in current_settings.globalswitches);
++end;
++
++
++const
++  exportedthreadvar =
++    ' exports a thread variable whose declaration does not say ''export'', so dlopen can lack room for all of them';
++
++{ The dynamic linker allocates the thread variables of a library for each
++  thread, and those of a library that a program loads later have to fit into a
++  small reserve when code reads one of them with a fixed offset from the thread
++  pointer. The compiler's own variables need neither: the RTL allocates their
++  block (rtl/linux/x86_64/tlsblock.inc). So this takes their section, which is
++  the last one, out of the file's thread-local storage, and tells the RTL the
++  size of the block. If it leaves the file as it is, for example because the
++  library exports such a variable, all of them are ordinary thread variables. }
++procedure TakeThreadvarsOutOfTLS(const fn: TCmdStr);
++type
++  tehdr=packed record
++    ident     : array[0..15] of byte;
++    etype,machine : word;
++    version   : longword;
++    entry,phoff,shoff : qword;
++    flags     : longword;
++    ehsize,phentsize,phnum,shentsize,shnum,shstrndx : word;
++  end;
++  tphdr=packed record
++    ptype,flags : longword;
++    offset,vaddr,paddr,filesz,memsz,align : qword;
++  end;
++  tshdr=packed record
++    name,stype : longword;
++    flags,addr,offset,size : qword;
++    link,info : longword;
++    addralign,entsize : qword;
++  end;
++  tsym=packed record
++    name      : longword;
++    info,other : byte;
++    shndx     : word;
++    value,size : qword;
++  end;
++const
++  PT_TLS=7;
++  SHT_DYNSYM=11;
++  STT_TLS=6;
++var
++  f       : file;
++  ehdr    : tehdr;
++  phdr    : tphdr;
++  shdrs   : array of tshdr;
++  names   : array of ansichar;
++  tlspos,
++  i,j,
++  vars,
++  info    : longint;
++  sym     : tsym;
++  { size of the block, and its address modulo the size of a page }
++  block   : array[0..1] of qword;
++  oldmode : byte;
++  exported,
++  ok      : boolean;
++
++  procedure readat(ofs: qword; out buf; count: longint);
++    var
++      done: longint;
++    begin
++      done:=0;
++      if ok then
++        begin
++          seek(f,ofs);
++          if ioresult=0 then
++            blockread(f,buf,count,done);
++        end;
++      if (ioresult<>0) or (done<>count) then
++        ok:=false;
++    end;
++
++  procedure writeat(ofs: qword; const buf; count: longint);
++    var
++      done: longint;
++    begin
++      done:=0;
++      seek(f,ofs);
++      if ioresult=0 then
++        blockwrite(f,buf,count,done);
++      if (ioresult<>0) or (done<>count) then
++        Message1(execinfo_f_cant_process_executable,fn);
++    end;
++
++begin
++  oldmode:=filemode;
++  filemode:=2;
++  assign(f,fn);
++  {$push}{$I-}
++  reset(f,1);
++  filemode:=oldmode;
++  if ioresult<>0 then
++    begin
++      Message1(execinfo_f_cant_open_executable,fn);
++      exit;
++    end;
++  ok:=true;
++  vars:=-1;
++  info:=-1;
++  tlspos:=-1;
++  readat(0,ehdr,sizeof(ehdr));
++  ok:=ok and
++    (leton(ehdr.phentsize)=sizeof(tphdr)) and
++    (leton(ehdr.shentsize)=sizeof(tshdr)) and
++    (leton(ehdr.shstrndx)<leton(ehdr.shnum));
++  if ok then
++    begin
++      setlength(shdrs,leton(ehdr.shnum));
++      readat(leton(ehdr.shoff),shdrs[0],length(shdrs)*sizeof(tshdr));
++    end;
++  if ok then
++    begin
++      { one more, which stays 0 }
++      setlength(names,leton(shdrs[leton(ehdr.shstrndx)].size)+1);
++      readat(leton(shdrs[leton(ehdr.shstrndx)].offset),names[0],length(names)-1);
++    end;
++  if ok then
++    for i:=0 to high(shdrs) do
++      if leton(shdrs[i].name)<length(names) then
++        if strcomp(@names[leton(shdrs[i].name)],'.fpc_threadvars')=0 then
++          vars:=i
++        else if strcomp(@names[leton(shdrs[i].name)],'.fpc_tlsblock')=0 then
++          info:=i;
++  if ok then
++    for i:=0 to leton(ehdr.phnum)-1 do
++      begin
++        readat(leton(ehdr.phoff)+i*sizeof(tphdr),phdr,sizeof(phdr));
++        if ok and (leton(phdr.ptype)=PT_TLS) then
++          begin
++            tlspos:=i;
++            break;
++          end;
++      end;
++  ok:=ok and (vars>=0) and (info>=0) and (tlspos>=0) and
++    (leton(shdrs[info].size)>=sizeof(block)) and
++    (leton(phdr.align)<=4096) and
++    (leton(shdrs[vars].addr)+leton(shdrs[vars].size)=leton(phdr.vaddr)+leton(phdr.memsz));
++  { another module finds an exported variable through the dynamic linker }
++  exported:=false;
++  if ok then
++    for i:=0 to high(shdrs) do
++      if leton(shdrs[i].stype)=SHT_DYNSYM then
++        for j:=1 to leton(shdrs[i].size) div sizeof(sym)-1 do
++          begin
++            readat(leton(shdrs[i].offset)+j*sizeof(sym),sym,sizeof(sym));
++            if (sym.info and 15=STT_TLS) and (leton(sym.shndx)=vars) then
++              exported:=true;
++          end;
++  if exported then
++    Comment(V_Warning,fn+exportedthreadvar)
++  else if ok then
++    begin
++      block[0]:=phdr.memsz;
++      block[1]:=ntole(qword(leton(phdr.vaddr) and 4095));
++      phdr.memsz:=ntole(qword(leton(shdrs[vars].addr)-leton(phdr.vaddr)));
++      { no longer SHF_ALLOC and SHF_TLS }
++      shdrs[vars].flags:=0;
++      writeat(leton(ehdr.phoff)+tlspos*sizeof(tphdr),phdr,sizeof(phdr));
++      writeat(leton(ehdr.shoff)+vars*sizeof(tshdr),shdrs[vars],sizeof(tshdr));
++      writeat(leton(shdrs[info].offset),block,sizeof(block));
++    end;
++  close(f);
++  if ioresult<>0 then;
++  {$pop}
++end;
++
++
++{ the same as a part of the script that links the library later (option -s) }
++procedure AddTakeThreadvarsOutOfTLS(const fn: TCmdStr);
++const
++  lines : array[0..40] of string[170] = (
++    '# the RTL allocates the thread variables of .fpc_threadvars, not the dynamic linker',
++    'num() { od -An -tu$2 -j$1 -N$2 "$lib" | tr -d " "; }',
++    'put() { n=$2; s=; for b in 1 2 3 4 5 6 7 8; do s="$s\\$(printf %03o $((n&255)))"; n=$((n>>8)); done',
++    '  printf "$s" | dd of="$lib" bs=1 seek=$1 conv=notrunc 2>/dev/null; }',
++    'sections=$(num 40 8); names=$(num $((sections+64*$(num 62 2)+24)) 8); vars=; block=; dyn=; tls=; ok=',
++    'i=0; count=$(num 60 2)',
++    'while [ $i -lt $count ]; do',
++    '  p=$((sections+64*i))',
++    '  if [ $(num $((p+4)) 4) = 11 ]; then dyn=$p; fi',
++    '  case "$(dd if="$lib" bs=1 skip=$((names+$(num $p 4))) count=16 2>/dev/null | tr "\\000" " ")" in',
++    '    ".fpc_threadvars "*) vars=$p; index=$i;;',
++    '    ".fpc_tlsblock "*) block=$p;;',
++    '  esac',
++    '  i=$((i+1))',
++    'done',
++    'i=0; count=$(num 56 2)',
++    'while [ $i -lt $count ]; do',
++    '  p=$((64+56*i)); i=$((i+1))',
++    '  if [ $(num $p 4) = 7 ]; then tls=$p; break; fi',
++    'done',
++    'if [ "$vars" ] && [ "$block" ] && [ "$tls" ]; then',
++    '  start=$(num $((tls+16)) 8); size=$(num $((tls+40)) 8); from=$(num $((vars+16)) 8)',
++    '  if [ $((from+$(num $((vars+32)) 8))) = $((start+size)) ] && [ $(num $((tls+48)) 8) -le 4096 ]; then ok=1; fi',
++    'fi',
++    'if [ "$ok" ] && [ "$dyn" ]; then',
++    '  # another module finds an exported variable through the dynamic linker, so all of them stay with that one',
++    '  i=0',
++    '  for n in $(od -An -v -tu4 -j$(num $((dyn+24)) 8) -N$(num $((dyn+32)) 8) "$lib"); do',
++    '    i=$((i+1))',
++    '    if [ $((i%6)) = 2 ] && [ $((n&15)) = 6 ] && [ $((n>>16)) = $index ]; then ok=; fi',
++    '  done',
++    '  if [ -z "$ok" ]; then echo "Warning: $lib'+exportedthreadvar+'" >&2; fi',
++    'fi',
++    'if [ "$ok" ]; then',
++    '  block=$(num $((block+24)) 8)',
++    '  put $block $size',
++    '  put $((block+8)) $((start&4095))',
++    '  put $((tls+40)) $((from-start))',
++    '  put $((vars+8)) 0',
++    'fi',
++    'unset lib'
++  );
++var
++  i : longint;
++begin
++  if not(AsmRes is TAsmScriptUnix) then
++    exit;
++  AsmRes.Add('lib='+maybequoted_for_script(fn,script_unix));
++  for i:=low(lines) to high(lines) do
++    AsmRes.Add(lines[i]);
++end;
++
++
+ Function TLinkerLinux.WriteResponseFile(isdll:boolean) : Boolean;
+ Var
+   linkres      : TLinkRes;
+@@ -845,6 +1081,22 @@ begin
+         -T is used" }
+       if not(cs_link_pre_binutils_2_19 in current_settings.globalswitches) then
+         add('INSERT AFTER .data;');
++      if threadvars_in_block(isdll) then
++        begin
++          { the thread variables of the RTL's block (see the unit tlsbase) come
++            behind all others, so that they can be cut off. The linker gives
++            the second section the address of the first one without the
++            expression, as such sections take no room in memory }
++          add('SECTIONS');
++          add('{');
++          add('  .fpc_tbss : { *(.tbss .tbss.[!.]* .gnu.linkonce.tb.*) *(.tcommon) }');
++          add('  .fpc_threadvars ALIGN(ADDR(.fpc_tbss)+SIZEOF(.fpc_tbss),ALIGNOF(.fpc_threadvars)) :');
++          add('    { *(.tbss..fpc .tbss..fpc.*) }');
++          add('}');
++          add('INSERT AFTER .tbss;');
++          add('SECTIONS { .fpc_tlsblock : { KEEP (*(.fpc.tlsblock)) } }');
++          add('INSERT AFTER .data;');
++        end;
+       { Write and Close response }
+       writetodisk;
+       Free;
+@@ -1045,6 +1297,12 @@ begin
+   Replace(cmdstr,'$GCSECTIONS',GCSectionsStr);
+   success:=DoExec(FindUtil(utilsprefix+binstr),cmdstr,true,false);
+ 
++  if success and threadvars_in_block(true) then
++    if cs_link_nolink in current_settings.globalswitches then
++      AddTakeThreadvarsOutOfTLS(current_module.sharedlibfilename)
++    else
++      TakeThreadvarsOutOfTLS(current_module.sharedlibfilename);
++
+ { Strip the library ? }
+   if success and (cs_link_strip in current_settings.globalswitches) then
+    begin
+diff --git a/compiler/x86/aasmcpu.pas b/compiler/x86/aasmcpu.pas
+index f705fb2a..7939a792 100644
+--- a/compiler/x86/aasmcpu.pas
++++ b/compiler/x86/aasmcpu.pas
+@@ -1587,7 +1587,7 @@ implementation
+ {$endif i386}
+ {$ifdef x86_64}
+                      or (
+-                         (ref^.refaddr in [addr_pic,addr_pic_no_got,addr_tlsgd,addr_tlsld]) and
++                         (ref^.refaddr in [addr_pic,addr_pic_no_got,addr_tlsgd,addr_gottpoff]) and
+                          (ref^.base<>NR_NO)
+                         )
+ {$endif x86_64}
+@@ -3781,11 +3781,11 @@ implementation
+                       currabsreloc:=RELOC_DTPOFF;
+                       currabsreloc32:=RELOC_DTPOFF;
+                     end
+-                  else if oper[opidx]^.ref^.refaddr=addr_tlsld then
++                  else if oper[opidx]^.ref^.refaddr=addr_gottpoff then
+                     begin
+-                      currrelreloc:=RELOC_TLSLD;
+-                      currabsreloc:=RELOC_TLSLD;
+-                      currabsreloc32:=RELOC_TLSLD;
++                      currrelreloc:=RELOC_GOTTPOFF;
++                      currabsreloc:=RELOC_GOTTPOFF;
++                      currabsreloc32:=RELOC_GOTTPOFF;
+                     end
+                   else if oper[opidx]^.ref^.refaddr=addr_tlsgd then
+                     begin
+@@ -4796,8 +4796,8 @@ implementation
+                            currabsreloc:=RELOC_TLSGD
+                          else if oper[opidx]^.ref^.refaddr=addr_tpoff then
+                            currabsreloc:=RELOC_TPOFF
+-                         else if oper[opidx]^.ref^.refaddr=addr_tlsld then
+-                           currabsreloc:=RELOC_TLSLD
++                         else if oper[opidx]^.ref^.refaddr=addr_gottpoff then
++                           currabsreloc:=RELOC_GOTTPOFF
+                          else if oper[opidx]^.ref^.refaddr=addr_dtpoff then
+                            currabsreloc:=RELOC_DTPOFF
+                          else
+diff --git a/compiler/x86/agx86att.pas b/compiler/x86/agx86att.pas
+index 607ccc7a..31ddb0da 100644
+--- a/compiler/x86/agx86att.pas
++++ b/compiler/x86/agx86att.pas
+@@ -190,8 +190,8 @@ interface
+                owner.writer.AsmWrite('@tpoff');
+              addr_tlsgd:
+                owner.writer.AsmWrite('@tlsgd');
+-             addr_tlsld:
+-               owner.writer.AsmWrite('@tlsld');
++             addr_gottpoff:
++               owner.writer.AsmWrite('@gottpoff');
+              addr_dtpoff:
+                owner.writer.AsmWrite('@dtpoff');
+ {$endif x86_64}
+@@ -260,7 +260,7 @@ interface
+           top_ref :
+             if o.ref^.refaddr in [addr_no,addr_pic,addr_pic_no_got
+               {$ifdef i386},addr_ntpoff,addr_tlsgd{$endif i386}
+-              {$ifdef x86_64},addr_tpoff,addr_tlsgd,addr_tlsld,addr_dtpoff{$endif x86_64}
++              {$ifdef x86_64},addr_tpoff,addr_tlsgd,addr_dtpoff,addr_gottpoff{$endif x86_64}
+               ] then
+               WriteReference(o.ref^)
+             else
+diff --git a/compiler/x86/nx86ld.pas b/compiler/x86/nx86ld.pas
+index 7cf54d7f..9fdc776f 100644
+--- a/compiler/x86/nx86ld.pas
++++ b/compiler/x86/nx86ld.pas
+@@ -33,6 +33,9 @@ interface
+       tx86loadnode = class(tcgloadnode)
+        protected
+          procedure generate_threadvar_access(gvs: tstaticvarsym); override;
++{$ifdef x86_64}
++         function threadvar_needs_call: boolean; override;
++{$endif x86_64}
+       end;
+ 
+ implementation
+@@ -137,7 +140,7 @@ implementation
+                         begin
+                           hregister:=current_procinfo.tlsoffset;
+                           if hregister=NR_NO then
+-                            hregister:=load_tls_base(current_asmdata.CurrAsmList,gvs);
++                            hregister:=load_tls_base(current_asmdata.CurrAsmList);
+                           location.reference.base:=hregister;
+                           location.reference.refaddr:=addr_dtpoff;
+                         end
+@@ -173,6 +176,18 @@ implementation
+       end;
+ 
+ 
++{$ifdef x86_64}
++    function tx86loadnode.threadvar_needs_call: boolean;
++      begin
++        { the call for a thread's first use keeps all registers and aligns the
++          stack itself, so a routine without other calls stays one }
++        result:=
++          (symtableentry.typ<>staticvarsym) or
++          not threadvar_uses_tls_base(tstaticvarsym(symtableentry));
++      end;
++{$endif x86_64}
++
++
+ begin
+    cloadnode:=tx86loadnode;
+ end.
+diff --git a/compiler/x86/rax86.pas b/compiler/x86/rax86.pas
+index c55808d7..2cd058a2 100644
+--- a/compiler/x86/rax86.pas
++++ b/compiler/x86/rax86.pas
+@@ -362,7 +362,7 @@ begin
+          assigned(opr.ref.symbol) and
+          not assigned(opr.ref.relsymbol) then
+         begin
+-          if not(opr.ref.refaddr in [addr_pic,addr_pic_no_got]) then
++          if not(opr.ref.refaddr in [addr_pic,addr_pic_no_got{$ifdef x86_64},addr_gottpoff,addr_dtpoff{$endif x86_64}]) then
+             begin
+               if (opr.ref.symbol.name <> '_GLOBAL_OFFSET_TABLE_') then
+                 begin
+diff --git a/compiler/x86/rax86att.pas b/compiler/x86/rax86att.pas
+index 143a3ee8..d45749a9 100644
+--- a/compiler/x86/rax86att.pas
++++ b/compiler/x86/rax86att.pas
+@@ -339,7 +339,7 @@ Implementation
+ {$ifdef x86_64}
+               { non-GOT based RIP-relative accesses are also position-independent }
+               if (oper.opr.ref.base=NR_RIP) and
+-                 (oper.opr.ref.refaddr<>addr_pic) then
++                 not(oper.opr.ref.refaddr in [addr_pic,addr_gottpoff]) then
+                 oper.opr.ref.refaddr:=addr_pic_no_got;
+ {$endif x86_64}
+               Consume(AS_REGISTER);
+@@ -481,7 +481,9 @@ Implementation
+                 begin
+ {$ifdef x86_64}
+                   if (actasmpattern='GOTPCREL') or
+-		     (actasmpattern='PLT') then
++		     (actasmpattern='PLT') or
++		     (actasmpattern='GOTTPOFF') or
++		     (actasmpattern='DTPOFF') then
+ {$endif x86_64}
+ {$ifdef i386}
+                   if actasmpattern='GOT' then
+@@ -507,7 +509,14 @@ Implementation
+                         else
+                           Message(asmr_e_invalid_reference_syntax)
+                       end;
+-                      oper.opr.ref.refaddr:=addr_pic;
++{$ifdef x86_64}
++                      if actasmpattern='GOTTPOFF' then
++                        oper.opr.ref.refaddr:=addr_gottpoff
++                      else if actasmpattern='DTPOFF' then
++                        oper.opr.ref.refaddr:=addr_dtpoff
++                      else
++{$endif x86_64}
++                        oper.opr.ref.refaddr:=addr_pic;
+                       consume(AS_ID);
+                     end
+                   else
+diff --git a/compiler/x86_64/cpuelf.pas b/compiler/x86_64/cpuelf.pas
+index 2e50cd9b..18078bdf 100644
+--- a/compiler/x86_64/cpuelf.pas
++++ b/compiler/x86_64/cpuelf.pas
+@@ -186,8 +186,8 @@ implementation
+             InternalError(2019091701);
+         RELOC_TLSGD:
+           result:=R_X86_64_TLSGD;
+-        RELOC_TLSLD:
+-          result:=R_X86_64_TLSLD;
++        RELOC_GOTTPOFF:
++          result:=R_X86_64_GOTTPOFF;
+         RELOC_DTPOFF:
+           if objrel.size=8 then
+             result:=R_X86_64_DTPOFF64
+diff --git a/compiler/x86_64/tlsbase.pas b/compiler/x86_64/tlsbase.pas
+index e24a59a4..c09bf629 100644
+--- a/compiler/x86_64/tlsbase.pas
++++ b/compiler/x86_64/tlsbase.pas
+@@ -1,7 +1,7 @@
+ {
+     Copyright (c) 2026 by Johannes Stein
+ 
+-    One call per routine for the thread variables of a shared library
++    The thread variables of a shared library, found without a call
+ 
+     This program is free software; you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+@@ -20,12 +20,39 @@
+  ****************************************************************************
+ }
+ {
+-  Position independent code finds a thread variable through a call of
+-  __tls_get_addr. For a variable of the shared library (or program) that the
+-  code itself belongs to, the call need not name the variable: it can ask for
+-  the start of the module's block, and the variable lies at an offset from
+-  it that the linker knows (the "local dynamic" model). That start is the
+-  same for the whole routine, so one call is enough for all its variables.
++  The psABI's way to a thread variable from position independent code is a call
++  of __tls_get_addr. These variables need none: they lie in one block per
++  thread, whose address is in a thread variable of the system unit,
++  FPC_TLSBLOCK. That one has a fixed offset from the thread pointer (the
++  "initial exec" model), so two loads find the block, and a variable lies at an
++  offset from it that the linker knows:
++
++      .Lagain:
++        movq FPC_TLSBLOCK@gottpoff(%rip),%reg
++        movq %fs:(%reg),%reg
++        testq %reg,%reg
++        je .Lfirst
++        ...
++        ret
++      .Lfirst:
++        call FPC_TLSBLOCK_FIRST
++        jmp .Lagain
++
++  FPC_TLSBLOCK_FIRST (rtl/linux/x86_64/tlsblock.inc) is called at a thread's
++  first use. It changes no register but the flags, so the routine keeps what it
++  has in registers, and it needs no aligned stack, so a routine without other
++  calls stays one.
++
++  The variables are in the section .tbss..fpc, which the linker puts behind all
++  other thread variables. In a shared library the compiler then takes that part
++  out of what the dynamic linker allocates (TLinkerLinux in t_linux.pas), and
++  FPC_TLSBLOCK_FIRST allocates it. Of the library, only the few variables that
++  C code or assembler can name need the dynamic linker's small reserve for
++  libraries that a program loads later. In a program, and in a library that
++  another linker made, the block is the module's ordinary one.
++
++  The address of the block is the same for the whole routine, so loading it
++  once is enough for all its variables.
+ 
+   place_tls_base looks for the innermost list of statements that has all uses
+   of such variables in a routine, never inside a loop, and puts a node before
+@@ -45,13 +72,12 @@ unit tlsbase;
+     uses
+       node,symsym,cgbase,aasmdata;
+ 
+-    { true if the thread variable is found through the start of the module's
+-      block }
++    { true if the thread variable is in the block. A variable that another
++      language can name is not }
+     function threadvar_uses_tls_base(gvs: tstaticvarsym): boolean;
+ 
+-    { loads the start of the module's block into a new register; gvs is any
+-      variable of the block }
+-    function load_tls_base(list: TAsmList; gvs: tstaticvarsym): tregister;
++    { loads the address of the block into a new register }
++    function load_tls_base(list: TAsmList): tregister;
+ 
+     procedure place_tls_base(code: tnode);
+ 
+@@ -98,26 +124,47 @@ unit tlsbase;
+           (tf_section_threadvars in target_info.flags) and
+           (current_settings.tlsmodel=tlsm_global_dynamic) and
+           (vo_is_thread_var in gvs.varoptions) and
+-          (gvs.varoptions*[vo_is_external,vo_is_weak_external,vo_is_dll_var]=[]);
++          (gvs.varoptions*[vo_is_external,vo_is_weak_external,vo_is_dll_var,
++                           vo_is_public,vo_has_mangledname,vo_has_section]=[]);
+       end;
+ 
+ 
+-    function load_tls_base(list: TAsmList; gvs: tstaticvarsym): tregister;
++    function load_tls_base(list: TAsmList): tregister;
+       var
+         href: treference;
++        again,first: tasmlabel;
++        ai: taicpu;
++        tail: TAsmList;
+       begin
+-        { the linker looks for exactly these two instructions when it turns
+-          them into a load from %fs:0 for a program }
+-        reference_reset_symbol(href,current_asmdata.RefAsmSymbol(gvs.mangledname,AT_TLS),0,1,[]);
+-        href.base:=NR_RIP;
+-        href.refaddr:=addr_tlsld;
+-        cg.getcpuregister(list,NR_RDI);
+-        list.concat(taicpu.op_ref_reg(A_LEA,S_Q,href,NR_RDI));
+-        cg.g_call(list,'__tls_get_addr');
+-        cg.ungetcpuregister(list,NR_RDI);
+-        cg.ungetcpuregister(list,NR_RAX);
++        current_asmdata.getjumplabel(again);
++        current_asmdata.getjumplabel(first);
+         result:=cg.getaddressregister(list);
+-        cg.a_load_reg_reg(list,OS_ADDR,OS_ADDR,NR_RAX,result);
++        cg.a_label(list,again);
++        { the linker looks for exactly this instruction when it turns it into
++          the constant offset for a program }
++        reference_reset_symbol(href,current_asmdata.RefAsmSymbol('FPC_TLSBLOCK',AT_TLS),0,sizeof(pint),[]);
++        href.base:=NR_RIP;
++        href.refaddr:=addr_gottpoff;
++        list.concat(taicpu.op_ref_reg(A_MOV,S_Q,href,result));
++        reference_reset_base(href,result,0,ctempposinvalid,sizeof(pint),[]);
++        href.segment:=NR_FS;
++        list.concat(taicpu.op_ref_reg(A_MOV,S_Q,href,result));
++        cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
++        list.concat(taicpu.op_reg_reg(A_TEST,S_Q,result,result));
++        ai:=taicpu.op_sym(A_Jcc,S_NO,first);
++        ai.SetCondition(C_E);
++        ai.is_jmp:=true;
++        list.concat(ai);
++        cg.a_reg_dealloc(list,NR_DEFAULTFLAGS);
++
++        if not assigned(current_procinfo.tailcode) then
++          current_procinfo.tailcode:=TAsmList.create;
++        tail:=current_procinfo.tailcode;
++        cg.a_label(tail,first);
++        tail.concat(taicpu.op_sym(A_CALL,S_NO,current_asmdata.RefAsmSymbol('FPC_TLSBLOCK_FIRST',AT_FUNCTION)));
++        ai:=taicpu.op_sym(A_JMP,S_NO,again);
++        ai.is_jmp:=true;
++        tail.concat(ai);
+       end;
+ 
+ 
+@@ -143,7 +190,7 @@ unit tlsbase;
+       begin
+         location_reset(location,LOC_VOID,OS_NO);
+         if assigned(gvs) then
+-          current_procinfo.tlsoffset:=load_tls_base(current_asmdata.CurrAsmList,gvs)
++          current_procinfo.tlsoffset:=load_tls_base(current_asmdata.CurrAsmList)
+         else
+           begin
+             { a loop needs the register up to its end, not up to the last
+diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
+index 1bcb4bc4..e869d30c 100644
+--- a/rtl/inc/heap.inc
++++ b/rtl/inc/heap.inc
+@@ -2708,6 +2708,29 @@ begin
+ end;
+ 
+ {$ifdef FPC_HAS_FEATURE_THREADING}
++{$ifdef FPC_TLSBLOCK}
++{ True if the heap's data refers to the variables of a thread, also after FinalizeHeap. Difference is the distance of
++  that thread's block from the calling thread's. }
++function HeapUsesBlock(Difference: PtrInt): boolean;
++var
++  ts: HeapInc.pThreadState;
++begin
++  ts := pointer(@HeapInc.thisTs) + Difference;
++  HeapUsesBlock :=
++  {$if defined(SUPPORT_INIT_HEAP_PROCESS_WIDE) and defined(HAS_SYSOSFREE)}
++    Assigned(ts^.prev) or Assigned(ts^.next) or (HeapInc.gs.threads = ts) or
++  {$endif}
++    Assigned(ts^.varOS) or Assigned(ts^.freeOS1) or Assigned(ts^.outgoingToFree);
++end;
++
++{ Before the memory with these variables goes. }
++procedure OrphanHeapOfBlock(Difference: PtrInt);
++begin
++  if (errorcode<>203) and (errorcode<>204) and HeapUsesBlock(Difference) then
++    HeapInc.pThreadState(pointer(@HeapInc.thisTs) + Difference)^.Orphan;
++end;
++{$endif FPC_TLSBLOCK}
++
+ { Ends one use of the heap's lock, and the lock with its last use. }
+ procedure DoneHeapLockUse;
+ begin
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index 30ff6829..ca24699f 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -1492,11 +1492,23 @@ begin
+     the library, the heap stays. Otherwise it goes, also at the end of the
+     process, which looks the same from here on Unix (Windows says which it is) }
+   if assigned(LibraryDoneProc) and not LibraryDoneProc() then
++{$ifdef FPC_TLSBLOCK}
++    begin
++      DoneTLSBlocks;
++      exit;
++    end;
++{$else FPC_TLSBLOCK}
+     exit;
++{$endif FPC_TLSBLOCK}
+ {$ifdef HAS_DONELIBRARYHEAP}
+   DoneLibraryHeap;
+ {$endif HAS_DONELIBRARYHEAP}
+ {$endif FPC_HAS_FEATURE_THREADING}
++{$ifdef FPC_TLSBLOCK}
++  { the threads' blocks with these variables. It knows the end of the process
++    from that of the library }
++  DoneTLSBlocks;
++{$endif FPC_TLSBLOCK}
+ end;
+ 
+ 
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index e05de80a..bafcbe0c 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -44,6 +44,9 @@ Var
+         { initialize this thread's heap }
+         InitHeapThread;
+ {$endif ndef HAS_MEMORYMANAGER}
++{$ifdef FPC_TLSBLOCK}
++        ReapTLSBlocks;
++{$endif FPC_TLSBLOCK}
+         if MemoryManager.InitThread <> nil then
+           MemoryManager.InitThread();
+ {$ifdef FPC_HAS_FEATURE_WIDESTRINGS}
+diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
+index 34b06d19..78d639e4 100644
+--- a/rtl/linux/system.pp
++++ b/rtl/linux/system.pp
+@@ -102,6 +102,11 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+ {$define HAS_GETCPUCOUNT}
+ {$define FPC_SYSTEM_HAS_SYSTHREADSTACK}
+ 
++{$ifdef FPC_TLSBLOCK}
++procedure DoneTLSBlocks; forward;
++procedure ReapTLSBlocks; forward;
++{$endif FPC_TLSBLOCK}
++
+ {$I system.inc}
+ 
+ {$ifdef android}
+@@ -112,6 +117,10 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+                                TLS handling
+ *****************************************************************************}
+ 
++{$ifdef FPC_TLSBLOCK}
++{$i tlsblock.inc}
++{$endif FPC_TLSBLOCK}
++
+ { TLS initialization is not required if linking against libc }
+ {$if not defined(FPC_USE_LIBC)}
+ 
+diff --git a/rtl/linux/x86_64/tlsblock.inc b/rtl/linux/x86_64/tlsblock.inc
+new file mode 100644
+index 00000000..6773ca8d
+--- /dev/null
++++ b/rtl/linux/x86_64/tlsblock.inc
+@@ -0,0 +1,555 @@
++{
++    This file is part of the Free Pascal run time library.
++    Copyright (c) 2026 by Johannes Stein
++
++    The block of a shared library's thread variables on x86_64 Linux
++
++    See the file COPYING.FPC, included in this distribution,
++    for details about the copyright.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++
++ **********************************************************************}
++
++{ Position independent code reads the address of its thread's block from
++  FPC_TLSBLOCK and finds each thread variable at an offset from it (compiler
++  unit tlsbase). The address is nil at the thread's first use, and the code
++  calls FPC_TLSBLOCK_FIRST.
++
++  In a program, and in a library that the compiler did not finish itself, the
++  block is the module's part of the thread-local storage that the C library or
++  InitTLS made.
++
++  In a library, the compiler has taken the variables out of that storage and has
++  put their size into a ttlsblockinfo. The block is allocated here:
++    - it is freed when the thread ends. That is the destructor of a pthread
++      key, which waits until the destructors of others ran, since the clean-up
++      of cthreads and of the host program can still use the variables. The
++      first use of the library after that gives the thread another block, and
++      the next destructor frees it. When there is none any more, a new thread
++      frees the block of the one that ended. So it does when no key was left
++      for the library, or when the program has so many that setting one can
++      allocate memory, which happens when the RTL starts to look after the
++      thread and not at its first use;
++    - the library's end frees the blocks of all threads, so all of them are in
++      a table. At the end of the process, other threads can still run in the
++      library, so nothing is freed then.
++  A thread's first use can be in a signal handler that interrupted another first
++  use, so there are no locks.
++
++  Nothing here uses a thread variable before the block is there, or after it is
++  gone, so the system calls are made without errno. }
++
++threadvar
++  tlsblock : pointer; public name 'FPC_TLSBLOCK';
++  { how often the destructor of the key ran for the thread. Not in the block,
++    as the thread can get a new one }
++  tlsends : longint; public name 'FPC_TLSBLOCK_ENDS';
++
++type
++  ptlsblockinfo = ^ttlsblockinfo;
++  ttlsblockinfo = record
++    { of the block; 0: the variables are ordinary thread-local storage }
++    size,
++    { the block's address has this remainder when divided by the size of a page.
++      It gives each variable its alignment }
++    start : ptruint;
++  end;
++
++  { behind the variables }
++  ptlsheader = ^ttlsheader;
++  ttlsheader = record
++    block,
++    mem     : pointer;
++    memsize : ptruint;
++    slot    : longint;
++    page    : pointer;
++    owner   : qword;
++  end;
++
++  ttlsslot = record
++    { process and thread, 0: free, 1: the block is being freed }
++    owner : qword;
++    header : ptlsheader;
++  end;
++
++  ptlspage = ^ttlspage;
++  ttlspage = record
++    next  : ptlspage;
++    dummy : pointer;
++    slots : array[0..254] of ttlsslot;
++  end;
++
++  ttlskeydestructor = procedure(p: pointer); cdecl;
++
++const
++  tlspagesize = 4096;
++
++var
++  tlspages : ptlspage;
++  tlskey : dword;
++  tlskeyset,
++  { the process ends }
++  tlsexit : boolean;
++  { of the block, as in ttlsblockinfo }
++  tlssize : ptruint;
++  { the process, and in the low half how many of its threads are freeing their
++    block. After a fork, the child does not have those of its parent }
++  tlsending : qword;
++  { where tls_reap goes on }
++  tlsreappage : ptlspage;
++  tlsreapslot : longint;
++
++{ a library that does not name the C library itself finds these where the
++  program has it }
++function tls_key_create(out key: dword; d: ttlskeydestructor): longint; cdecl; weakexternal name 'pthread_key_create';
++function tls_key_delete(key: dword): longint; cdecl; weakexternal name 'pthread_key_delete';
++function tls_setspecific(key: dword; p: pointer): longint; cdecl; weakexternal name 'pthread_setspecific';
++function tls_atexit(f: ttlskeydestructor; p, dso: pointer): longint; cdecl; weakexternal name '__cxa_atexit';
++procedure tls_finalize(dso: pointer); cdecl; weakexternal name '__cxa_finalize';
++
++{$ifdef LEGACYHEAP}
++{ that heap forgets a thread in FinalizeHeap only, as it always did }
++function HeapUsesBlock(difference: ptrint): boolean;
++begin
++  HeapUsesBlock:=false;
++end;
++
++procedure OrphanHeapOfBlock(difference: ptrint);
++begin
++end;
++{$endif LEGACYHEAP}
++
++{$push}
++{ no checks that would use thread variables }
++{$S-}{$Q-}{$R-}{$I-}
++
++function tls_syscall(nr, a, b, c, d, e, f: int64): int64; assembler; nostackframe;
++asm
++  movq %rdi,%rax
++  movq %rsi,%rdi
++  movq %rdx,%rsi
++  movq %rcx,%rdx
++  movq %r8,%r10
++  movq %r9,%r8
++  movq 8(%rsp),%r9
++  syscall
++end;
++
++function tls_mmap(size: ptruint): pointer;
++var
++  r: int64;
++begin
++  { read and write, private and anonymous }
++  r:=tls_syscall(syscall_nr_mmap,0,size,3,$22,-1,0);
++  if (r<0) and (r>-4096) then
++    r:=0;
++  tls_mmap:=pointer(r);
++end;
++
++procedure tls_munmap(p: pointer; size: ptruint);
++begin
++  tls_syscall(syscall_nr_munmap,int64(p),size,0,0,0,0);
++end;
++
++procedure tls_nomemory; noreturn;
++const
++  msg : array[0..40] of ansichar = 'No memory for a thread''s variables'#10;
++begin
++  tls_syscall(syscall_nr_write,2,int64(@msg),strlen(@msg),0,0,0);
++  repeat
++    tls_syscall(syscall_nr_exit_group,226,0,0,0,0,0);
++  until false;
++end;
++
++function tls_owner: qword;
++begin
++  tls_owner:=
++    qword(tls_syscall(syscall_nr_getpid,0,0,0,0,0,0)) shl 32 or
++    qword(tls_syscall(syscall_nr_gettid,0,0,0,0,0,0));
++end;
++
++{ sets the calling thread's block, if it still is the old one }
++function tls_change(old, new: pointer): pointer; assembler; nostackframe;
++asm
++  movq %rdi,%rax
++  movq tlsblock@gottpoff(%rip),%rcx
++  { a signal handler can come between, but no other thread }
++  cmpxchgq %rsi,%fs:(%rcx)
++end;
++
++
++{ finds a place for the header in the table }
++procedure tls_enter(header: ptlsheader);
++var
++  page, new: ptlspage;
++  i: longint;
++begin
++  repeat
++    page:=ptlspage(volatile(tlspages));
++    while assigned(page) do
++      begin
++        for i:=low(page^.slots) to high(page^.slots) do
++          if (volatile(page^.slots[i].owner)=0) and
++             (InterlockedCompareExchange64(page^.slots[i].owner,int64(header^.owner),0)=0) then
++            begin
++              header^.page:=page;
++              header^.slot:=i;
++              page^.slots[i].header:=header;
++              exit;
++            end;
++        page:=page^.next;
++      end;
++    new:=tls_mmap(sizeof(ttlspage));
++    if not assigned(new) then
++      tls_nomemory;
++    repeat
++      page:=ptlspage(volatile(tlspages));
++      new^.next:=page;
++    until InterlockedCompareExchangePointer(pointer(tlspages),new,page)=pointer(page);
++  until false;
++end;
++
++
++procedure tls_free(header: ptlsheader);
++var
++  page: ptlspage;
++  slot: longint;
++begin
++  page:=header^.page;
++  slot:=header^.slot;
++  { tls_reap can hold it for a moment }
++  while InterlockedCompareExchange64(page^.slots[slot].owner,1,int64(header^.owner))<>int64(header^.owner) do
++    ;
++  page^.slots[slot].header:=nil;
++  tls_munmap(header^.mem,header^.memsize);
++  InterlockedExchange64(page^.slots[slot].owner,0);
++end;
++
++
++{ true if the thread does not exist any more }
++function tls_ended(owner, me: qword): boolean;
++const
++  ESRCH = 3;
++begin
++  tls_ended:=
++    (owner>1) and
++    { after a fork, a block can have an owner of the parent process, and one of
++      them is this thread's }
++    (owner shr 32=me shr 32) and
++    (tls_syscall(syscall_nr_tgkill,owner shr 32,owner and $ffffffff,0,0,0,0)=-ESRCH);
++end;
++
++
++{ frees blocks of threads that are gone. A thread leaves one behind when a
++  destructor calls the library after tls_thread_end has run for the last time,
++  or when tls_new did not set the key. Looks at a few places of the table only,
++  as there can be many threads. With heap, it can use the heap's lock, so it is
++  not for a signal handler then }
++procedure tls_reap(heap: boolean);
++var
++  me: qword;
++  page: ptlspage;
++  slot, i: longint;
++  owner: qword;
++  header: ptlsheader;
++begin
++  if not assigned(tlspages) then
++    exit;
++  me:=tls_owner;
++  page:=ptlspage(volatile(tlsreappage));
++  slot:=volatile(tlsreapslot);
++  for i:=1 to 16 do
++    begin
++      inc(slot);
++      if not assigned(page) or (slot>high(page^.slots)) or (slot<0) then
++        begin
++          if assigned(page) then
++            page:=page^.next;
++          if not assigned(page) then
++            page:=tlspages;
++          slot:=0;
++        end;
++      owner:=volatile(page^.slots[slot].owner);
++      if tls_ended(owner,me) and
++         (qword(InterlockedCompareExchange64(page^.slots[slot].owner,1,int64(owner)))=owner) then
++        { the place can have a new owner with the same number since }
++        if tls_ended(owner,me) and
++           (heap or
++            not assigned(page^.slots[slot].header) or
++            not HeapUsesBlock(page^.slots[slot].header^.block-tls_change(nil,nil))) then
++          begin
++            header:=page^.slots[slot].header;
++            page^.slots[slot].header:=nil;
++            if assigned(header) then
++              begin
++                if heap then
++                  OrphanHeapOfBlock(header^.block-tls_change(nil,nil));
++                tls_munmap(header^.mem,header^.memsize);
++              end;
++            InterlockedExchange64(page^.slots[slot].owner,0);
++          end
++        else
++          InterlockedExchange64(page^.slots[slot].owner,int64(owner));
++    end;
++  tlsreappage:=page;
++  tlsreapslot:=slot;
++end;
++
++
++{ The C library has room for the values of the first 32 keys in each thread. For
++  the others it allocates memory, which a signal handler must not do }
++function tls_keyneedsmemory: boolean; inline;
++begin
++  tls_keyneedsmemory:=(tlskey>=32) and (tlskey<>high(tlskey));
++end;
++
++
++{ the RTL starts to look after a thread }
++procedure ReapTLSBlocks;
++begin
++  if not tlskeyset then
++    exit;
++  { what tls_new left out. Not when the thread is ending: it has the key then, or
++    its block is freed later }
++  if tls_keyneedsmemory and (tlsends=0) then
++    tls_setspecific(tlskey,align(tls_change(nil,nil)+tlssize,16));
++  tls_reap(true);
++end;
++
++
++{ counts the threads that are freeing their block }
++procedure tls_countending(change: longint);
++var
++  me, old, new: qword;
++begin
++  me:=tls_owner shr 32 shl 32;
++  repeat
++    old:=volatile(tlsending);
++    if old shr 32 shl 32=me then
++      new:=old+qword(change)
++    else if change>0 then
++      new:=me+1
++    else
++      exit;
++  until qword(InterlockedCompareExchange64(tlsending,int64(new),int64(old)))=old;
++end;
++
++
++{ the destructor of the key. The C library calls the destructors up to four
++  times, as long as one of them sets its key again }
++procedure tls_thread_end(p: pointer); cdecl;
++var
++  header: ptlsheader absolute p;
++begin
++  inc(tlsends);
++  { the others first: once in any case, and until the RTL's own clean-up of the
++    thread is done }
++  if (tlsends<3) and
++     ((tlsends=1) or (ThreadID<>TThreadID(0))) and
++     (tls_setspecific(tlskey,header)=0) then
++    exit;
++{$ifdef FPC_HAS_FEATURE_THREADING}
++  if ThreadID<>TThreadID(0) then
++    DetachThread;
++{$endif FPC_HAS_FEATURE_THREADING}
++  { a destructor can have used the heap since the clean-up }
++  OrphanHeapOfBlock(0);
++  tls_change(header^.block,nil);
++  tls_countending(1);
++  tls_free(header);
++  tls_countending(-1);
++end;
++
++
++procedure tls_process_end(p: pointer); cdecl;
++begin
++  tlsexit:=true;
++end;
++
++
++{ allocates the thread's block. Called by FPC_TLSBLOCK_FIRST }
++procedure tls_new(info: ptlsblockinfo); [public, alias: 'FPC_TLSBLOCK_NEW'];
++var
++  mem, block: pointer;
++  memsize: ptruint;
++  header: ptlsheader;
++begin
++  memsize:=align(info^.start+info^.size,16)+sizeof(ttlsheader);
++  memsize:=align(memsize,tlspagesize);
++  mem:=tls_mmap(memsize);
++  if not assigned(mem) then
++    tls_nomemory;
++  block:=mem+info^.start;
++  header:=align(block+info^.size,16);
++  header^.block:=block;
++  header^.mem:=mem;
++  header^.memsize:=memsize;
++  header^.owner:=tls_owner;
++  tls_enter(header);
++  if assigned(tls_change(nil,block)) then
++    begin
++      { a signal handler was faster }
++      tls_free(header);
++      exit;
++    end;
++  if not tlskeyset then
++    begin
++      { the thread that loads the library; no other one is in it yet }
++      tlskeyset:=true;
++      tlssize:=info^.size;
++      tlsexit:=not assigned(@tls_atexit) or not assigned(@tls_finalize);
++      if not tlsexit then
++        tls_atexit(@tls_process_end,nil,@tlskey);
++      if not assigned(@tls_key_create) or
++         (tls_key_create(tlskey,@tls_thread_end)<>0) then
++        tlskey:=high(tlskey);
++    end;
++  if tls_keyneedsmemory or (tlskey=high(tlskey)) then
++    { no destructor will free this block }
++    tls_reap(false)
++  else
++    tls_setspecific(tlskey,header);
++end;
++
++
++{ the end of the library. Nothing can use a thread variable after it }
++procedure DoneTLSBlocks;
++var
++  page, next: ptlspage;
++  header: ptlsheader;
++  i: longint;
++begin
++  if tlsexit or not tlskeyset then
++    exit;
++  tls_finalize(@tlskey);
++  if tlskey<>high(tlskey) then
++    tls_key_delete(tlskey);
++  { a thread that ends right now still runs this library's code. Nothing holds
++    it up there }
++  while (longword(volatile(tlsending))<>0) and
++        (volatile(tlsending) shr 32=tls_owner shr 32) do
++    tls_syscall(syscall_nr_sched_yield,0,0,0,0,0,0);
++  page:=tlspages;
++  tlspages:=nil;
++  while assigned(page) do
++    begin
++      for i:=low(page^.slots) to high(page^.slots) do
++        begin
++          header:=page^.slots[i].header;
++          if assigned(header) then
++            tls_munmap(header^.mem,header^.memsize);
++        end;
++      next:=page^.next;
++      tls_munmap(page,sizeof(ttlspage));
++      page:=next;
++    end;
++end;
++{$pop}
++
++
++{ returns the address of the module's ttlsblockinfo in the first parameter's
++  register. It is in a section of its own, where the compiler finds it after the
++  link }
++procedure tls_getinfo; assembler; nostackframe;
++asm
++  leaq .Linfo(%rip),%rdi
++  ret
++  .section ".fpc.tlsblock","aw",@PROGBITS
++  .balign 8
++.Linfo:
++  .quad 0,0
++  .text
++end;
++
++
++{ Sets the thread's block. The code that calls it has not saved anything, so all
++  registers keep their values, those of the FPU and the vector units too. The
++  compiler makes the stack frame, so that a debugger knows it }
++{$push}
++{$optimization nostackframe}
++procedure fpc_tlsblock_first; assembler; [public, alias: 'FPC_TLSBLOCK_FIRST'];
++var
++  saved: pointer;
++asm
++  pushq %rax
++  pushq %rcx
++  pushq %rdx
++  pushq %rsi
++  pushq %rdi
++  pushq %r8
++  pushq %r9
++  pushq %r10
++  pushq %r11
++  pushq %rbx
++  movq %rsp,saved
++  call tls_getinfo
++  cmpq $0,(%rdi)
++  jne .Lown
++  { the start of the module's block: in a program, the linker makes both offsets
++    the same one, and its variables are at their offsets from %fs:0 }
++  movq tlsblock@gottpoff(%rip),%rax
++  addq %fs:0,%rax
++  xorl %ecx,%ecx
++  leaq tlsblock@dtpoff(%rcx),%rcx
++  movq %rax,%rdx
++  subq %rcx,%rax
++  movq %rax,(%rdx)
++  jmp .Lpop
++.Lown:
++  { the state as xsave writes it, without the parts of AMX and those behind it:
++    2688 bytes with those of AVX-512 }
++  subq $2752,%rsp
++  andq $-64,%rsp
++  movl $1,%eax
++  xorl %ecx,%ecx
++  cpuid
++  xorl %ebx,%ebx
++  testl $0x8000000,%ecx
++  je .Lfxsave
++  xorl %ecx,%ecx
++  xgetbv
++  movl %eax,%ebx
++  andl $0xe7,%ebx
++  xorl %eax,%eax
++  movq %rax,512(%rsp)
++  movq %rax,520(%rsp)
++  movq %rax,528(%rsp)
++  movq %rax,536(%rsp)
++  movq %rax,544(%rsp)
++  movq %rax,552(%rsp)
++  movq %rax,560(%rsp)
++  movq %rax,568(%rsp)
++  xorl %edx,%edx
++  movl %ebx,%eax
++  xsave64 (%rsp)
++  cld
++  call tls_new
++  xorl %edx,%edx
++  movl %ebx,%eax
++  xrstor64 (%rsp)
++  jmp .Lrestored
++.Lfxsave:
++  .byte 0x48
++  fxsave (%rsp)
++  cld
++  call tls_new
++  .byte 0x48
++  fxrstor (%rsp)
++.Lrestored:
++  movq saved,%rsp
++.Lpop:
++  popq %rbx
++  popq %r11
++  popq %r10
++  popq %r9
++  popq %r8
++  popq %rdi
++  popq %rsi
++  popq %rdx
++  popq %rcx
++  popq %rax
++end;
++{$pop}
+diff --git a/tests/test/opt/ttlsbase1.pp b/tests/test/opt/ttlsbase1.pp
+index 213d6038..3a3700ea 100644
+--- a/tests/test/opt/ttlsbase1.pp
++++ b/tests/test/opt/ttlsbase1.pp
+@@ -1,9 +1,10 @@
+ { %CPU=x86_64 }
+ { %TARGET=linux }
+ { %OPT=-O1 -Cg -CVglobal-dynamic }
+-{ position independent code finds the thread variables of its own module through one
+-  call per routine: the result is the same as with other variables, in several
+-  threads at once. The linker turns the calls into loads here. ttlsbase2.pp does the
++{ position independent code finds the thread variables of its own module through
++  the address of their block, which a routine loads once: the result is the same as
++  with other variables, in several threads at once. The block is the program's
++  ordinary thread-local storage here. ttlsbase2.pp does the
+   same with -O4 }
+ program ttlsbase1;
+ 
+diff --git a/tests/test/opt/ttlsbase2.pp b/tests/test/opt/ttlsbase2.pp
+index 31fef804..91da6ef3 100644
+--- a/tests/test/opt/ttlsbase2.pp
++++ b/tests/test/opt/ttlsbase2.pp
+@@ -1,9 +1,10 @@
+ { %CPU=x86_64 }
+ { %TARGET=linux }
+ { %OPT=-O4 -Cg -CVglobal-dynamic }
+-{ position independent code finds the thread variables of its own module through one
+-  call per routine: the result is the same as with other variables, in several
+-  threads at once. The linker turns the calls into loads here. ttlsbase1.pp does the
++{ position independent code finds the thread variables of its own module through
++  the address of their block, which a routine loads once: the result is the same as
++  with other variables, in several threads at once. The block is the program's
++  ordinary thread-local storage here. ttlsbase1.pp does the
+   same with -O1 }
+ program ttlsbase2;
+ 
