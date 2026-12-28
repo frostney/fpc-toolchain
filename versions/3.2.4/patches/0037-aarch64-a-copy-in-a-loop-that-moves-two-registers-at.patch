@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 23:26:33 -0400
+Subject: [PATCH] aarch64: a copy in a loop that moves two registers at a time
+ ends with the value
+
+With -Os, a value a little larger than the largest copy without a loop is
+copied in a loop. With LDP and STP the number of turns was computed as
+"len div size*2" instead of "len div (size*2)", so the loop wrote four times as
+much. The bytes left after the loop were computed for one register. As in main.
+---
+ compiler/aarch64/cgcpu.pas | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index eff49954..10d1f9cb 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -2264,7 +2264,7 @@ implementation
+             current_asmdata.getjumplabel(hl);
+             countreg:=getintregister(list,OS_32);
+             if loadop=A_LDP then
+-              a_load_const_reg(list,OS_32,len div tcgsize2size[opsize]*2,countreg)
++              a_load_const_reg(list,OS_32,len div (tcgsize2size[opsize]*2),countreg)
+             else
+               a_load_const_reg(list,OS_32,len div tcgsize2size[opsize],countreg);
+             a_label(list,hl);
+@@ -2283,7 +2283,10 @@ implementation
+                 genloadstore(list,storeop,regs[1],tmpdest,postfix,opsize);
+               end;
+             list.concat(taicpu.op_reg_sym_ofs(A_CBNZ,countreg,hl,0));
+-            len:=len mod tcgsize2size[opsize];
++            if loadop=A_LDP then
++              len:=len mod (tcgsize2size[opsize]*2)
++            else
++              len:=len mod tcgsize2size[opsize];
+           end;
+         gencopyleftovers(list,tmpsource,tmpdest,len);
+       end;

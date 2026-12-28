@@ -1459,6 +1459,26 @@ that `align` makes larger had 8 wrong on RISC-V and 8 on LoongArch, 138 on Power
 It has none wrong now, but for 29 on SPARC64 that are the [case named above](#the-c-abi-of-sparc64). The smoke row
 `cargs` has these cases.
 
+## Records on the stack of ARM macOS
+
+0321 (issue #197): on ARM macOS and iOS, numbers on the stack take only their own size, so a `Byte` can be right behind
+another. The compiler did the same with records. clang gives a record of up to 16 bytes one or two places of 8 bytes,
+which start at a multiple of 8. Only a record of one to four floating-point numbers of one type is placed like the
+numbers. So a C function got wrong values for a record behind a `Byte`, and for a parameter behind a record whose size
+is no multiple of 8. A Pascal routine that C calls got them wrong the same way. The compiler does as clang now, in
+`compiler/aarch64/cpupara.pas`. The Pascal convention changes with `cdecl`, since the compiler uses one set of rules for
+both. Compile units again that pass such records.
+
+Records with a size and an alignment that are multiples of 8, such as `NSRange`, were right and do not change. Neither
+do `CGPoint`, `CGRect`, records of more than 16 bytes and values in registers.
+
+The `libffi` of macOS places records as the compiler did. `ffi.manager` now describes such a record to it as one or two
+numbers of 8 bytes, so the `Rtti` unit's calls and callbacks have the layout of clang too. Code that calls `ffi_call`
+itself still gets the layout of `libffi`.
+
+In random tests with 28 types of records, 246 to 282 of 600 calls between Pascal and clang were wrong. None is wrong
+now, directly or through `Rtti`. The smoke row `<host>:crecord` calls C functions with 25 types.
+
 ## What 0307 and 0312 left
 
 0319 (issue #172): the type information of `type TMoney = type Currency` has its kind of floating-point type at the

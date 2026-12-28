@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 23:19:45 -0400
+Subject: [PATCH] aarch64-darwin: records that are no homogeneous floats take
+ whole double words on the stack
+
+Apple's ABI packs numbers on the stack at their natural alignment, but clang
+passes a composite that is not a homogeneous floating-point aggregate as one or
+two double words: it starts at a multiple of 8 and takes up a multiple of 8.
+The compiler gave it only its own alignment and size, so a call of a C function
+with such a record on the stack, or a call from C, passed wrong values when the
+record's size is not a multiple of 8 or when a smaller parameter is before it.
+
+libffi on macOS has the same layout as the compiler had. ffi.manager now
+describes such an argument to it as whole double words.
+---
+ compiler/aarch64/cpupara.pas       | 14 ++++++++++--
+ packages/libffi/src/ffi.manager.pp | 35 +++++++++++++++++++++++++++++-
+ 2 files changed, 46 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
+index 3eef5502..7f9a9917 100644
+--- a/compiler/aarch64/cpupara.pas
++++ b/compiler/aarch64/cpupara.pas
+@@ -417,7 +417,8 @@        tcpuparamanager = class(tparamanager)
+         paralen, stackslotlen: asizeint;
+         loc: tcgloc;
+         paracgsize, locsize: tcgsize;
+-        firstparaloc: boolean;
++        firstparaloc,
++        ondoublewords: boolean;
+       begin
+         result.init;
+ 
+@@ -627,11 +628,19 @@        tcpuparamanager = class(tparamanager)
+                   else
+                     paraloc^.def:=paradef;
+ 
++                  { on Darwin too, C passes a composite that is not an hfa as one or
++                    two double words. Not a set, which stands for a number in C }
++                  ondoublewords:=(target_info.abi=abi_aarch64_darwin) and
++                    not assigned(hfabasedef) and
++                    (paradef.typ in [recorddef,arraydef]);
++
+                   { the current stack offset may not be properly aligned in
+                     case we're on Darwin and have allocated a non-variadic argument
+                     < 8 bytes previously }
+                   if target_info.abi=abi_aarch64_darwin then
+                     begin
++                      if ondoublewords then
++                        curstackoffset:=align(curstackoffset,8);
+                       curstackoffset:=align(curstackoffset,paraloc^.def.alignment);
+                       if firstparaloc then
+                         result.alignment:=newalignment(result.alignment,curstackoffset);
+@@ -641,7 +650,8 @@        tcpuparamanager = class(tparamanager)
+                     on the stack; on other platforms, they take up a multiple of
+                     8 bytes }
+                   if (target_info.abi=abi_aarch64_darwin) and
+-                     not isvariadic then
++                     not isvariadic and
++                     not ondoublewords then
+                     stackslotlen:=paralen
+                   else
+                     stackslotlen:=align(paralen,8);
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 54c2c92c..dc675e1a 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -61,6 +61,9 @@   TFFIAggregate = record
+     FFIType: ffi_type;
+     Next: PFFIAggregate;
+     Elements: array[0..MaxLeaves] of pffi_type;
++{$if defined(CPUAARCH64) and defined(DARWIN)}
++    DoubleWords: array[0..1] of Int64;
++{$endif}
+   end;
+ 
+   { the memory of a value that is passed by address follows }
+@@ -860,6 +863,27 @@ procedure FreeData(var aData: TFFIData);
+   end;
+ end;
+ 
++{$if defined(CPUAARCH64) and defined(DARWIN)}
++{ On the stack, the compiler and clang give a record or array one or two double words, unless it has only floating-point
++  numbers. Apple's libffi puts it at a multiple of its alignment and the next argument right behind it. So it gets a
++  type of whole double words, and aValue, unless it is Nil, is replaced by a copy of that size. }
++procedure UseDoubleWords(aType: pffi_type; aTypeInfo: PTypeInfo; var aValue: Pointer);
++var
++  aggregate: PFFIAggregate absolute aType;
++begin
++  if not (aTypeInfo^.Kind in [tkArray, tkRecord]) or (aType^._type <> _FFI_TYPE_STRUCT) or
++      (aType^.elements^ <> @ffi_type_uint8) then
++    Exit;
++  if Assigned(aValue) then begin
++    Move(aValue^, aggregate^.DoubleWords, aType^.size);
++    aValue := @aggregate^.DoubleWords;
++  end;
++  aType^.size := (aType^.size + 7) and not 7;
++  if aType^.alignment < 8 then
++    aType^.alignment := 8;
++end;
++{$endif}
++
+ { the type of a value that is not passed by address, or Nil if it has no size }
+ function ValueType(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+ begin
+@@ -987,6 +1011,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+   abi: ffi_abi;
+   i, count: SizeInt;
+   argtype: pffi_type;
++  value: Pointer;
+ {$ifdef CPUMIPS}
+   afteremptyrecord: Boolean;
+ {$endif}
+@@ -1114,6 +1139,14 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+           aData.Arguments[i].Clear := aData.Arguments[i].Indirect and Assigned(aArgInfos[i].ParamType) and
+             (aArgInfos[i].ParamType^.Kind = tkVariant) and
+             (aArgInfos[i].ParamFlags * [pfArray, pfConst, pfConstRef, pfVar, pfOut] = []);
++{$endif}
++          if Length(aArgValues) = 0 then
++            value := Nil
++          else
++            value := aArgValues[i];
++{$if defined(CPUAARCH64) and defined(DARWIN)}
++          if not aData.Arguments[i].Indirect then
++            UseDoubleWords(argtype, aArgInfos[i].ParamType, value);
+ {$endif}
+           if Length(aArgValues) = 0 then
+             Add(argtype, Nil)
+@@ -1129,7 +1162,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+           else if aData.Arguments[i].Indirect then
+             Add(argtype, @aArgValues[i])
+           else
+-            Add(argtype, aArgValues[i]);
++            Add(argtype, value);
+         end;
+       end;
+       if (i = 0) and not ResultIsFirst and not (fcfStatic in aFlags) then

@@ -25,6 +25,8 @@
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
 # checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
+# On a host its build lists in SMOKE_CRECORD, the row <host>:crecord (selectable with --targets) builds a Pascal program
+# with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -716,6 +718,40 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       LC_ALL=C readelf --debug-dump=frames-interp -W "$d/O4lines/libsmokelib.so" > "$d/frames.txt" 2> /dev/null
       txt=$(awk -f "$d/frames.awk" "$d/code.txt" "$d/frames.txt") || { r=FAIL; detail="frame information: $txt"; }
     fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# records by value between C and Pascal (issue #197): smoke-crecord/crecord.c, built with the host's C compiler, and
+# smoke-crecord/crecord.pas call each other with 25 types of records, in registers and on the stack. Runs with -O1 and
+# -O2 on the hosts listed in SMOKE_CRECORD, and fails where there is no C compiler; --targets selects it by its row
+# name, <host>:crecord.
+cr="$hostcpu-$hostos:crecord"
+crhosts=$(sed -n 's/^SMOKE_CRECORD=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$crhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$cr,"*) true ;; *) false ;; esac; }; then
+  d=$out/crecord; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-crecord/* "$d/"
+  t=$cr; c=ok; l=ok; r=ok; detail=
+  cc=$(command -v cc || command -v clang || command -v gcc || true)
+  if [ -z "$cc" ]; then
+    c=FAIL; l=-; r=-; detail='no C compiler for crecord.c'
+  elif ! (cd "$d" && "$cc" -O1 -c -o crecordc.o crecord.c > cc.log 2>&1); then
+    c=FAIL; l=-; r=-; detail="crecord.c: $(grep -m1 error "$d/cc.log" | cut -c1-120)"
+  else
+    for w in O1 O2; do
+      mkdir -p "$d/$w"
+      # $fpc is a command and its options: split it on purpose
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && limit 300 $fpc "-$w" -Fo"$d" -FU"$d/$w" -FE"$d/$w" crecord.pas > "$w.log" 2>&1); then
+        c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+      fi
+      if ! { txt=$(limit 60 "$d/$w/crecord" 2>&1) && grep -q "crecord ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+      fi
+      detail="crecord ok (O1 O2)"
+    done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
