@@ -15,9 +15,9 @@ covers two Single registers.
  compiler/rgobj.pas            |   2 +-
  compiler/sparc64/cgcpu.pas    |  12 ++
  compiler/sparc64/cpupara.pas  | 296 ++++++++++++++++++++++++++++------
- compiler/sparcgen/cgsparc.pas |  10 +-
+ compiler/sparcgen/cgsparc.pas |   6 +
  compiler/sparcgen/rgcpu.pas   |  21 ++-
- 6 files changed, 288 insertions(+), 56 deletions(-)
+ 6 files changed, 285 insertions(+), 55 deletions(-)
 
 diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
 index 56a29470..7f44c98b 100644
@@ -490,26 +490,22 @@ index b94b3870..bb1aff67 100644
              { sparc64 calling conventions are difficult, so better check if everything is ok }
              if result.location^.loc=LOC_INVALID then
 diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
-index 53628413..446c96cf 100644
+index 53628413..ec81d01d 100644
 --- a/compiler/sparcgen/cgsparc.pas
 +++ b/compiler/sparcgen/cgsparc.pas
-@@ -334,7 +334,15 @@ implementation
-             paramanager.allocparaloc(list,hloc);
-             case hloc^.loc of
-               LOC_REGISTER,LOC_CREGISTER :
--                a_load_ref_reg(list,hloc^.size,hloc^.size,href,hloc^.register);
-+                begin
-+                  a_load_ref_reg(list,hloc^.size,hloc^.size,href,hloc^.register);
-+                  { a part of a record in the upper half of the register, see the
-+                    SPARC64 ABI; what has the size of the register is there
-+                    already }
-+                  if (hloc^.shiftval<0) and
-+                     (tcgsize2size[hloc^.size]<sizeof(aint)) then
-+                    a_op_const_reg(list,OP_SHL,OS_INT,-hloc^.shiftval,hloc^.register);
-+                end;
-               LOC_REFERENCE :
-                 begin
-                   reference_reset_base(href2,hloc^.reference.index,hloc^.reference.offset,ctempposinvalid,paraloc.alignment,[]);
+@@ -327,6 +327,12 @@ implementation
+          href,href2 : treference;
+          hloc : pcgparalocation;
+       begin
++        { the parts of a record: this routine loads the last one with the size of its place and not only the bytes left }
++        if paraloc.def.typ=recorddef then
++          begin
++            a_load_ref_cgpara(list,OS_NO,ref,paraloc);
++            exit;
++          end;
+         href:=ref;
+         hloc:=paraloc.location;
+         while assigned(hloc) do
 diff --git a/compiler/sparcgen/rgcpu.pas b/compiler/sparcgen/rgcpu.pas
 index 272558c8..40229da1 100644
 --- a/compiler/sparcgen/rgcpu.pas

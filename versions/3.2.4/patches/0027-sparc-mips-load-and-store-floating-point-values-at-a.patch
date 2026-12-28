@@ -58,10 +58,10 @@ index 3190f6e5..1dd4ce5f 100644
    make_simple_ref(list,href);
    case tosize of
 diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
-index e7e27aa4..f89e2312 100644
+index 14cc0f47..fbc4c4eb 100644
 --- a/compiler/sparcgen/cgsparc.pas
 +++ b/compiler/sparcgen/cgsparc.pas
-@@ -606,12 +606,28 @@ implementation
+@@ -604,12 +604,28 @@         if paraloc.def.typ=recorddef then
        end;
  
  
@@ -90,7 +90,7 @@ index e7e27aa4..f89e2312 100644
         begin
           tmpreg:=NR_NO;
           if (fromsize<>tosize) then
-@@ -619,7 +635,15 @@ implementation
+@@ -617,7 +633,15 @@         if paraloc.def.typ=recorddef then
               tmpreg:=reg;
               reg:=getfpuregister(list,fromsize);
             end;
@@ -107,7 +107,7 @@ index e7e27aa4..f89e2312 100644
           if (fromsize<>tosize) then
             a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
         end;
-@@ -631,6 +655,7 @@ implementation
+@@ -629,6 +653,7 @@         if paraloc.def.typ=recorddef then
             (A_STF,A_STDF);
         var
           tmpreg: tregister;
@@ -115,7 +115,7 @@ index e7e27aa4..f89e2312 100644
         begin
           if (fromsize<>tosize) then
             begin
-@@ -638,7 +663,15 @@ implementation
+@@ -636,7 +661,15 @@         if paraloc.def.typ=recorddef then
               a_loadfpu_reg_reg(list,fromsize,tosize,reg,tmpreg);
               reg:=tmpreg;
             end;

@@ -7,7 +7,7 @@ of an upstream commit as 3.3.1's 0296, and 0013 is the port of 0297. 0014 is an 
 and 0016 are the ports of 0298 and 0299, and 0017 is the part of 0302 that 3.2.4 needs: its unit has no indexed
 properties and does not write record properties. 0018 is the part of 0303 that it needs, as it has no anonymous
 functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 0307, 0310 to 0313 and 0315 to 0319. 0031
-does what 3.3.1's base does.
+and 0033 do what 3.3.1's base does, and 0032 is the part of 0314 that 3.2.4 needs.
 
 | patch | upstream | why |
 |---|---|---|
@@ -41,7 +41,9 @@ does what 3.3.1's base does.
 | 0028 | none | From `-O2` on MIPS, a value cut to 8 bits before the store of another byte was stored in place of it ([#182](https://github.com/frostney/fpc-toolchain/issues/182)). |
 | 0029 | none | C functions got wrong values for packed records that start with an `Int64` or `Double` on ARM and MIPS, records of a floating-point number and an empty record on PowerPC64 and m68k, and records of 3, 5, 6 or 7 bytes on PowerPC64. A record of one byte was wrong on big-endian MIPS and SPARC64, also between Pascal routines ([#183](https://github.com/frostney/fpc-toolchain/issues/183)). |
 | 0030 | none | `MaxLength` of a short string and the published properties of a class were read at another place than the compiler puts them, on processors that need aligned data. `ffi.manager` passes dynamic arrays and numbers behind an empty record on MIPS as the compiler does, and packed records to `cdecl` routines on ARM and MIPS, as far as the type information shows that they are packed, and on SPARC64 empty records and numbers in arrays as 0026 does ([#172](https://github.com/frostney/fpc-toolchain/issues/172)). |
-| 0031 | in 3.3.1's base | A class variable in a record counted as one of its fields, so the record was passed and returned in another place than the same record without it: on the stack on x86_64 Linux and macOS, and in other registers for two to four equal floating-point numbers on AArch64. On ARM a `cdecl` function returned small ones in memory. C functions and `ffi.manager` got wrong values ([#185](https://github.com/frostney/fpc-toolchain/issues/185)). Units that pass such records have to be compiled again; the compiler does that for all units because of 0022. |
+| 0031 | in 3.3.1's base | A class variable in a record counted as one of its fields, so the record was passed and returned in another place than the same record without it: on the stack on x86_64 Linux and macOS, and in other registers for two to four equal floating-point numbers on AArch64. C functions and `ffi.manager` got wrong values ([#185](https://github.com/frostney/fpc-toolchain/issues/185)). Units that pass such records have to be compiled again; the compiler does that for all units because of 0022. |
+| 0032 | none | From `-O2` on PowerPC and big-endian PowerPC64, a write to a part of a short string or of a record of three bytes was lost when that is a field of a record small enough for a register ([#191](https://github.com/frostney/fpc-toolchain/issues/191)). |
+| 0033 | in 3.3.1's base | The operators `Initialize` and `Finalize` of a class variable's type also ran with those of the record or object that declares it, at an address outside of it, which crashed the program or changed other memory ([#192](https://github.com/frostney/fpc-toolchain/issues/192)). |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

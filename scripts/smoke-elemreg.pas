@@ -3,6 +3,7 @@
   that fit into a register, alone and as fields of records. From -O2 the compiler keeps such a record in a register. It
   then wrote an element of one register's size to a copy in memory, so the record kept its old value. From -O3 it
   keeps the fields of a record in registers inside a loop, and did the same with small arrays of any integer type.
+  Fields that belong into no register, such as objects, short strings and records of three bytes, were lost as well.
   Prints "elemreg ok". }
 {$mode objfpc}{$h+}
 program smokeelemreg;
@@ -185,6 +186,110 @@ begin
   CheckLoop('a read byte', Total, 9 * Count);
 end;
 
+type
+  TThree = packed record R, G, B: Byte; end;
+  TThreeBefore = record C: TThree; N: LongInt; end;
+  TThreeAfter = record N: Byte; C: TThree; end;
+  TPlain = object N, M: SmallInt; end;
+  TObjRec = record O: TPlain; end;
+  TObjLoop = record N: LongInt; O: TObjRec; end;
+  TShort = record S: string[3]; end;
+  TShortLoop = record N: LongInt; R: TShort; end;
+  TThreeLoop = record N: LongInt; X: TThreeAfter; end;
+
+procedure CheckPart(const What: string; Got, Wanted: LongInt);
+begin
+  if Got = Wanted then
+    Exit;
+  Inc(Failures);
+  WriteLn('wrong: ', What, ': ', Got, ' instead of ', Wanted);
+end;
+
+function GiveObject(N, M: LongInt): TObjRec;
+begin
+  Result.O.N := N;
+  Result.O.M := M;
+end;
+
+function TakeObject(R: TObjRec): LongInt;
+begin
+  Inc(R.O.N);
+  R.O.M := R.O.M + 2;
+  Result := R.O.N * 1000 + R.O.M;
+end;
+
+function TakeThree(R: TThreeBefore): LongInt;
+begin
+  R.C.G := 7;
+  Inc(R.N);
+  Result := R.C.R * 1000 + R.C.G * 100 + R.C.B * 10 + R.N;
+end;
+
+{ fields that belong into no integer register, in a record of a register's size }
+procedure Parts(X: LongInt);
+var
+  Before: TThreeBefore;
+  After: TThreeAfter;
+  Obj: TObjRec;
+  Short: TShort;
+begin
+  Before.C.R := X;
+  Before.C.G := 2;
+  Before.C.B := 3;
+  Before.N := 4;
+  CheckPart('three bytes before a number', Before.C.R * 1000 + Before.C.G * 100 + Before.C.B * 10 + Before.N,
+    X * 1000 + 234);
+  CheckPart('parameter with three bytes', TakeThree(Before), X * 1000 + 735);
+  After.N := X;
+  After.C.R := 2;
+  After.C.G := 3;
+  After.C.B := 4;
+  CheckPart('three bytes after a number', After.N * 1000 + After.C.R * 100 + After.C.G * 10 + After.C.B,
+    X * 1000 + 234);
+  Obj.O.N := X;
+  Obj.O.M := X + 1;
+  CheckPart('object', Obj.O.N * 1000 + Obj.O.M, X * 1001 + 1);
+  Obj := GiveObject(X, X + 1);
+  Inc(Obj.O.N, 5);
+  CheckPart('result with an object', Obj.O.N * 1000 + Obj.O.M, X * 1001 + 5001);
+  CheckPart('parameter with an object', TakeObject(Obj), X * 1001 + 6003);
+  Short.S := 'xyz';
+  Short.S[2] := Char(X);
+  CheckPart('short string', Ord(Short.S[2]) * 1000 + Ord(Short.S[1]), X * 1000 + Ord('x'));
+end;
+
+procedure PartLoops(Count: LongInt);
+var
+  Obj: TObjLoop;
+  Short: TShortLoop;
+  Three: TThreeLoop;
+begin
+  Obj.N := 0;
+  Obj.O.O.N := 0;
+  Obj.O.O.M := 7;
+  while Obj.N < Count do begin
+    Obj.O.O.N := Obj.O.O.N + 1;
+    Inc(Obj.N);
+  end;
+  CheckLoop('an object', Obj.O.O.N, Count);
+  Short.N := 0;
+  Short.R.S := 'abc';
+  while Short.N < Count do begin
+    Short.R.S[1] := Char(65 + Short.N);
+    Inc(Short.N);
+  end;
+  CheckLoop('a short string', Ord(Short.R.S[1]), 64 + Count);
+  Three.N := 0;
+  Three.X.N := 1;
+  Three.X.C.R := 0;
+  while Three.N < Count do begin
+    Inc(Three.X.C.R);
+    Three.X.N := Three.X.C.R;
+    Inc(Three.N);
+  end;
+  CheckLoop('three bytes', Three.X.C.R * 100 + Three.X.N, Count * 101);
+end;
+
 { the element has the size of a register, but not all of its bits belong to the array }
 procedure PackedBits(X: Int64);
 var
@@ -199,6 +304,8 @@ end;
 
 begin
   Loops(10, 2);
+  Parts(6);
+  PartLoops(10);
   PackedBits($123456789ABCDEF);
   specialize TArrays<Byte>.Test('Byte', 200, 7);
   specialize TArrays<Word>.Test('Word', 60000, 7);

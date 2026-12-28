@@ -16,9 +16,9 @@ when the record is used in a loop, and a write to an element was lost there. Lea
 ---
  compiler/htypechk.pas |  7 ++++++-
  compiler/ncgmem.pas   |  5 ++++-
- compiler/nmem.pas     | 24 ++++++++++++++++++++++--
- compiler/optloop.pas  | 23 ++++++++++++++++++++++-
- 4 files changed, 54 insertions(+), 5 deletions(-)
+ compiler/nmem.pas     | 31 +++++++++++++++++++++++++++----
+ compiler/optloop.pas  | 31 +++++++++++++++++++++++++------
+ 4 files changed, 62 insertions(+), 12 deletions(-)
 
 diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
 index bdb5cc4b..3618a643 100644
@@ -55,10 +55,25 @@ index 240df051..83aa49a0 100644
                            if location.reference.offset>3 then
                              hreg:=left.location.register64.reghi
 diff --git a/compiler/nmem.pas b/compiler/nmem.pas
-index e36a6695..e3408310 100644
+index e36a6695..01aa812b 100644
 --- a/compiler/nmem.pas
 +++ b/compiler/nmem.pas
-@@ -1128,6 +1128,27 @@ implementation
+@@ -1019,9 +1019,12 @@ implementation
+         resultdef:=vs.vardef;
+ 
+         // don't put records from which we load float fields
+-        // in integer registers
++        // in integer registers. The same goes for other fields that do not
++        // belong into a register, such as objects and records of 3 bytes:
++        // tcgsubscriptnode copies the record to memory to get at them, and
++        // what is written to the copy would be lost
+         if (left.resultdef.typ=recorddef) and
+-           (resultdef.typ=floatdef) then
++           not tstoreddef(resultdef).is_intregable then
+           make_not_regable(left,[ra_addr_regable]);
+ 
+         if is_currency(resultdef) then
+@@ -1128,6 +1131,27 @@ implementation
           newordtyp: tordtype;
           valid : boolean;
           minvalue, maxvalue: Tconstexprint;
@@ -86,7 +101,7 @@ index e36a6695..e3408310 100644
        begin
           result:=nil;
           typecheckpass(left);
-@@ -1298,8 +1319,7 @@ implementation
+@@ -1298,8 +1322,7 @@ implementation
             can't be a regvar either }
           if ((left.resultdef.typ=arraydef) and
               not is_special_array(left.resultdef) and
@@ -97,7 +112,7 @@ index e36a6695..e3408310 100644
               (tstringdef(left.resultdef).stringtype in [st_shortstring,st_longstring])) then
             make_not_regable(left,[ra_addr_regable]);
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
-index 92418159..f159b930 100644
+index 92418159..64187f2d 100644
 --- a/compiler/optloop.pas
 +++ b/compiler/optloop.pas
 @@ -55,7 +55,7 @@ unit optloop;
@@ -109,25 +124,27 @@ index 92418159..f159b930 100644
        defutil,
        nutils,
        nadd,nbas,nflw,ncon,ninl,ncal,nld,nmem,ncnv,
-@@ -898,6 +898,26 @@ unit optloop;
+@@ -898,6 +898,28 @@ unit optloop;
          Depth: Integer;
        end;
  
-+    { An element of an array in a register is written to a copy in memory. The
-+      vector node knows that when its array is not in a register from the start,
-+      but it is not checked again when the field becomes a register temp. }
-+    function field_has_array(def: tdef): boolean;
++    { An element of an array in a register and a part of a field that does not
++      belong into an integer register, such as an object or a short string, are
++      written to a copy in memory. The nodes for them keep a variable in memory,
++      but this is not checked again when the field becomes a register temp. }
++    function field_needs_memory(def: tdef): boolean;
 +      var
 +        i: longint;
 +        symlist: TFPHashObjectList;
 +      begin
-+        result:=(def.typ=arraydef) and not is_vector(def);
++        result:=def.typ=arraydef;
 +        if def.typ=recorddef then
 +          begin
 +            symlist:=trecorddef(def).symtable.symlist;
 +            for i:=0 to symlist.count-1 do
 +              if is_normal_fieldvarsym(tsym(symlist[i])) and
-+                 field_has_array(tfieldvarsym(symlist[i]).vardef) then
++                 (not tstoreddef(tfieldvarsym(symlist[i]).vardef).is_intregable or
++                  field_needs_memory(tfieldvarsym(symlist[i]).vardef)) then
 +                exit(true);
 +          end;
 +      end;
@@ -136,11 +153,22 @@ index 92418159..f159b930 100644
      function recordloopfindrefs(var n: tnode; arg: pointer): foreachnoderesult; forward;
  
      { Needed as we can't reference recordloopfindrefs directly within itself }
-@@ -918,6 +938,7 @@ unit optloop;
+@@ -918,16 +940,13 @@ unit optloop;
                not is_string(TSubscriptNode(n).vs.vardef) and
                not is_object(TSubscriptNode(n).vs.vardef) and
                not is_managed_type(TSubscriptNode(n).vs.vardef) and
-+              not field_has_array(TSubscriptNode(n).vs.vardef) and
++              not field_needs_memory(TSubscriptNode(n).vs.vardef) and
                (
                  (
                    tstoreddef(TSubscriptNode(n).vs.vardef).is_intregable and
+                   (TSubscriptNode(n).vs.vardef.size<=sizeof(aint))
+                 ) or
+-                tstoreddef(TSubscriptNode(n).vs.vardef).is_fpuregable or
+-                (
+-                  is_vector(tstoreddef(TSubscriptNode(n).vs.vardef)) and
+-                  fits_in_mm_register(tstoreddef(TSubscriptNode(n).vs.vardef))
+-                )
++                tstoreddef(TSubscriptNode(n).vs.vardef).is_fpuregable
+               ) then
+               begin
+                 { See if we've defined this field already }

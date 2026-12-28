@@ -13,13 +13,13 @@ On m68k Linux, a cdecl function returns a record of 8 bytes in d0 and d1, and a 
 where the caller passed an address. A Double directly below the frame pointer, or below the address in another
 register, was pushed by decrementing that register itself, so the program crashed later; use a register of its own.
 ---
- compiler/m68k/cgcpu.pas        |  8 ++++++--
- compiler/m68k/cpupara.pas      | 21 ++++++++++++++++++++-
- compiler/mips/cpupara.pas      |  5 ++++-
- compiler/powerpc/cpupara.pas   | 13 ++++++++++++-
- compiler/powerpc64/cpupara.pas |  7 +++++++
- compiler/sparc64/cpupara.pas   |  6 ++++--
- 6 files changed, 53 insertions(+), 7 deletions(-)
+ compiler/m68k/cgcpu.pas        |  8 +++--
+ compiler/m68k/cpupara.pas      | 61 +++++++++++++++++++++++++++++++---
+ compiler/mips/cpupara.pas      |  5 ++-
+ compiler/powerpc/cpupara.pas   | 13 +++++++-
+ compiler/powerpc64/cpupara.pas |  7 ++++
+ compiler/sparc64/cpupara.pas   |  6 ++--
+ 6 files changed, 89 insertions(+), 11 deletions(-)
 
 diff --git a/compiler/m68k/cgcpu.pas b/compiler/m68k/cgcpu.pas
 index 2725a9e6..6e962c32 100644
@@ -50,31 +50,79 @@ index 2725a9e6..6e962c32 100644
                      cg.a_load_ref_ref(list,OS_32,OS_32,href2,href);
                      cg.a_load_ref_ref(list,OS_32,OS_32,href2,href);
 diff --git a/compiler/m68k/cpupara.pas b/compiler/m68k/cpupara.pas
-index 83dc9873..ebc2eef1 100644
+index 83dc9873..63fad9a5 100644
 --- a/compiler/m68k/cpupara.pas
 +++ b/compiler/m68k/cpupara.pas
-@@ -71,6 +71,7 @@ unit cpupara;
+@@ -71,7 +71,9 @@ unit cpupara;
         systems,
         cpuinfo,
         defutil,
 +       symtable,
         cutils,
++       symutil,
         hlcgobj;
  
-@@ -195,7 +196,11 @@ unit cpupara;
+     const
+@@ -188,18 +190,53 @@ unit cpupara;
+         end;
+       end;
+ 
++    { Whether the C compilers for Linux keep a value in registers: a record or
++      array has 1, 2, 4 or 8 bytes, and so does each record and array in it. An
++      empty record inside does not count. }
++    function has_register_mode(def:tdef):boolean;
++      var
++        i : longint;
++        fielddef : tdef;
++      begin
++        result:=true;
++        if not(def.typ in [recorddef,arraydef]) then
++          exit;
++        if not(def.size in [1,2,4,8]) then
++          exit(false);
++        if def.typ=arraydef then
++          exit(has_register_mode(tarraydef(def).elementdef));
++        for i:=0 to trecorddef(def).symtable.symlist.count-1 do
++          if is_normal_fieldvarsym(tsym(trecorddef(def).symtable.symlist[i])) then
++            begin
++              fielddef:=tfieldvarsym(trecorddef(def).symtable.symlist[i]).vardef;
++              if (fielddef.size<>0) and
++                 not has_register_mode(fielddef) then
++                exit(false);
++            end;
++      end;
++
++
+     function tcpuparamanager.ret_in_param(def:tdef;pd:tabstractprocdef):boolean;
++      var
++        registerresult : boolean;
+       begin
+         if handle_common_ret_in_param(def,pd,result) then
+           exit;
  
          case def.typ of
            recorddef:
 -            if def.size in [1,2,4] then
-+            { the C compilers for Linux return 8 bytes in registers, too }
-+            if (def.size in [1,2,4]) or
-+               ((def.size=8) and
-+                (target_info.system=system_m68k_linux) and
-+                (pd.proccalloption in [pocall_cdecl,pocall_cppdecl])) then
-               begin
-                 result:=false;
-                 exit;
-@@ -228,10 +233,24 @@ unit cpupara;
+-              begin
+-                result:=false;
+-                exit;
+-              end;
++            begin
++              if (target_info.system=system_m68k_linux) and
++                 (pd.proccalloption in [pocall_cdecl,pocall_cppdecl]) then
++                registerresult:=has_register_mode(def)
++              else
++                registerresult:=def.size in [1,2,4];
++              if registerresult then
++                begin
++                  result:=false;
++                  exit;
++                end;
++            end;
+           else
+             ;
+         end;
+@@ -228,10 +265,24 @@ unit cpupara;
          paraloc    : pcgparalocation;
          retcgsize  : tcgsize;
          retregtype : tregistertype;

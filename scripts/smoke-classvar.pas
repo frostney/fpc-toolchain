@@ -1,6 +1,7 @@
 { smoke-classvar.pas: the smoke row <target>:classvar (SMOKE_CLASSVAR in toolchain.conf). A class variable is no part of
   the memory of its record, so a record with one is passed like the same record without it. The compiler took it for a
-  field and used other registers, or the stack (issue #185). Prints "classvar ok". }
+  field and used other registers, or the stack (issue #185). It also ran the management operators of such a variable for
+  each object of its class, at an address outside of the object. Prints "classvar ok". }
 {$mode objfpc}
 {$modeswitch advancedrecords}
 program classvartest;
@@ -13,6 +14,18 @@ type
   TDoubles = record A, B: Double; end;
   TDoublesWith = record A, B: Double; class var Count: LongInt; end;
 
+  TManaged = record
+    Value: LongInt;
+    class operator Initialize(var A: TManaged);
+    class operator Finalize(var A: TManaged);
+  end;
+  TOwner = class
+    Before: LongInt;
+    Own: TManaged;
+    class var Shared: TManaged;
+    var After: LongInt;
+  end;
+
   TNumbersCall = function(A: LongInt; B: TNumbersWith; C: LongInt): LongInt; cdecl;
   TDoublesCall = function(A: LongInt; B: TDoublesWith; C: LongInt): LongInt; cdecl;
   TOneResult = function(A: LongInt): TOne; cdecl;
@@ -20,7 +33,18 @@ type
   TDoublesResult = function(A: LongInt): TDoubles; cdecl;
 
 var
-  Failures: LongInt;
+  Failures, Initialized, Finalized: LongInt;
+
+class operator TManaged.Initialize(var A: TManaged);
+begin
+  A.Value := 42;
+  Inc(Initialized);
+end;
+
+class operator TManaged.Finalize(var A: TManaged);
+begin
+  Inc(Finalized);
+end;
 
 procedure Check(const What: string; Got, Want: LongInt);
 begin
@@ -57,6 +81,20 @@ begin
   Result.B := A + 1;
 end;
 
+procedure CheckOperators;
+var
+  Owner: TOwner;
+begin
+  Initialized := 0;
+  Finalized := 0;
+  Owner := TOwner.Create;
+  Check('initialized records of an object', Initialized, 1);
+  Check('the record of an object', Owner.Own.Value, 42);
+  Check('the fields beside it', Owner.Before + Owner.After, 0);
+  Owner.Free;
+  Check('finalized records of an object', Finalized, 1);
+end;
+
 var
   Numbers: TNumbersWith;
   Doubles: TDoublesWith;
@@ -74,6 +112,7 @@ begin
   Check('a result of two numbers', NumbersResult.A + 10 * NumbersResult.B, 65);
   DoublesResult := TDoublesResult(@GiveDoubles)(5);
   Check('a result of two Doubles', Trunc(DoublesResult.A + 10 * DoublesResult.B), 65);
+  CheckOperators;
   if Failures = 0 then
     WriteLn('classvar ok')
   else

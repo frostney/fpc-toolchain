@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 19:46:04 -0400
+Subject: [PATCH] compiler: leave class variables out of a record's management
+ operators
+
+The list of fields whose management operators run with those of the record
+also had the class variables of the record. Their offset is the one in the
+data section, so Initialize ran on an address outside of the record.
+---
+ compiler/symtable.pas | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/compiler/symtable.pas b/compiler/symtable.pas
+index 4fcf95d6..1796f269 100644
+--- a/compiler/symtable.pas
++++ b/compiler/symtable.pas
+@@ -1696,6 +1696,9 @@               if currentdef.typ=recorddef then
+       begin
+         if sym.typ<>fieldvarsym then
+           exit;
++        { a class variable is not a part of the record }
++        if sp_static in sym.symoptions then
++          exit;
+         if not is_record(fsym.vardef) and not is_object(fsym.vardef) and not is_cppclass(fsym.vardef) then
+           exit;
+         mop:=tmanagementoperator(ptruint(arg));

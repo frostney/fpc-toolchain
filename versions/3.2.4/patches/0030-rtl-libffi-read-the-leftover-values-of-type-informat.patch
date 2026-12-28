@@ -10,10 +10,10 @@ floating-point field after an empty record in integer registers. On ARM and MIPS
 routine at the alignment of its packing. On SPARC64 it passes an empty record by address, and floating-point numbers in
 an array in integer registers.
 ---
- compiler/ncgrtti.pas               |  7 +++++
- packages/libffi/src/ffi.manager.pp | 49 +++++++++++++++++++++++++++++-
+ compiler/ncgrtti.pas               |  7 +++
+ packages/libffi/src/ffi.manager.pp | 94 +++++++++++++++++++++++++++++-
  rtl/objpas/typinfo.pp              |  2 +-
- 3 files changed, 56 insertions(+), 2 deletions(-)
+ 3 files changed, 101 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/ncgrtti.pas b/compiler/ncgrtti.pas
 index c4c42c6e..3efc5f4e 100644
@@ -35,7 +35,7 @@ index c4c42c6e..3efc5f4e 100644
            end;
          end;
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index 07ad3d2f..f0c5757e 100644
+index 07ad3d2f..54c2c92c 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
 @@ -111,6 +111,9 @@   TFFIData = record
@@ -83,7 +83,60 @@ index 07ad3d2f..f0c5757e 100644
        end;
      tkMethod: begin
        Result := SizeOf(Pointer);
-@@ -490,6 +507,10 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+@@ -354,6 +371,52 @@ function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt)
+     aLeaves.Unaligned := True;
+ end;
+ 
++{$if defined(CPUARM) or defined(CPUMIPS)}
++{ The alignment that a type has in C, where a packed record has none. The type information does not say that a record is
++  packed, but its size and the places of its fields can show it. }
++function CAlignment(aTypeInfo: PTypeInfo): SizeInt;
++var
++  td: PTypeData;
++  field: PManagedField;
++  i, alignment: SizeInt;
++  scalar: pffi_type;
++begin
++  Result := 1;
++  td := GetTypeData(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkRecord,
++    tkObject: begin
++      field := PManagedField(AlignToPtr(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
++      for i := 0 to td^.TotalFieldCount - 1 do begin
++        if Assigned(field^.TypeRef) then begin
++          alignment := CAlignment(field^.TypeRef);
++          if field^.FldOffset mod alignment <> 0 then
++            Exit(1);
++          if alignment > Result then
++            Result := alignment;
++        end;
++        Inc(field);
++      end;
++      if TypeSize(aTypeInfo) mod Result <> 0 then
++        Result := 1;
++    end;
++    tkArray:
++      if td^.ArrayData.ElCount > 0 then
++        Result := CAlignment(td^.ArrayData.ElType);
++    tkVariant:
++      Result := CAlignment(TypeInfo(tvardata));
++    tkSString,
++    tkUnknown:
++      ;
++    else begin
++      scalar := ScalarType(aTypeInfo);
++      if Assigned(scalar) then
++        Result := scalar^.alignment;
++    end;
++  end;
++end;
++{$endif}
++
+ procedure GetLeaves(aTypeInfo: PTypeInfo; out aLeaves: TLeaves);
+ begin
+   aLeaves.Count := 0;
+@@ -490,6 +553,10 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
        Result := iscdecl or (size > 4);
  {$else}
        Result := True;
@@ -94,7 +147,7 @@ index 07ad3d2f..f0c5757e 100644
  {$endif}
      tkSet:
  {$if defined(CPUAARCH64)}
-@@ -538,8 +559,10 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+@@ -538,8 +605,10 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
        Result := isconst or (size > 2 * SizeOf(Pointer));
  {$elseif defined(CPUXTENSA)}
        Result := isconst;
@@ -106,20 +159,19 @@ index 07ad3d2f..f0c5757e 100644
  {$elseif defined(CPUSPARC)}
        Result := True;
  {$elseif defined(CPUAARCH64)}
-@@ -687,6 +710,12 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+@@ -687,6 +756,11 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
    aggregate^.FFIType.size := size;
    aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
    aggregate^.FFIType.alignment := leaves.Alignment;
 +{$if defined(CPUARM) or defined(CPUMIPS)}
-+  { C passes a packed record at a multiple of 4. The type information does not say that a record is packed, but its size
-+    and its fields can show it. }
-+  if aData.IsC and (leaves.Alignment = 8) and (leaves.Unaligned or (size mod 8 <> 0)) then
++  { C passes a packed record at a multiple of 4 }
++  if aData.IsC and (leaves.Alignment = 8) and (CAlignment(aTypeInfo) < 8) then
 +    aggregate^.FFIType.alignment := 4;
 +{$endif}
  {$if defined(CPUX86_64) and not defined(WIN64)}
    if InMemory(aTypeInfo, leaves) or (EightbyteClass(leaves, 0) = ebX87) then
      { libffi puts it on the stack }
-@@ -913,6 +942,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -913,6 +987,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
    abi: ffi_abi;
    i, count: SizeInt;
    argtype: pffi_type;
@@ -129,7 +181,7 @@ index 07ad3d2f..f0c5757e 100644
  
    procedure Add(aType: pffi_type; aValue: Pointer);
    begin
-@@ -949,6 +981,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -949,6 +1026,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
    aData.ResultArgument := -1;
    aData.ResultValue := aResultValue;
    aData.ResultSize := 0;
@@ -139,7 +191,7 @@ index 07ad3d2f..f0c5757e 100644
    aData.FirstIsReturn := False;
  
    if not (fcfStatic in aFlags) and (Length(aArgInfos) = 0) then
-@@ -1000,6 +1035,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -1000,6 +1080,9 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
      SetLength(aData.Types, Length(aArgInfos) + 1);
      SetLength(aData.Values, Length(aArgInfos) + 1);
      count := 0;
@@ -149,7 +201,7 @@ index 07ad3d2f..f0c5757e 100644
  
      { the order is Self/Vmt (if any), Result param (if any), other params }
      if ResultIsFirst or (fcfStatic in aFlags) then
-@@ -1016,6 +1054,15 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+@@ -1016,6 +1099,15 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
            argtype := ValueType(aData, aArgInfos[i].ParamType)
          else
            argtype := Nil;

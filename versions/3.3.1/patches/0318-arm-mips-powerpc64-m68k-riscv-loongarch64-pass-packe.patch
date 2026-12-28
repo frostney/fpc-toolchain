@@ -13,13 +13,15 @@ RISC-V and LoongArch. For "..." these two start only such a record in an even re
 8 bytes.
 ---
  compiler/arm/cpupara.pas         |  4 +-
- compiler/loongarch64/cpupara.pas | 13 ++++++-
+ compiler/loongarch64/cpupara.pas | 18 +++++++--
+ compiler/m68k/cpupara.pas        |  4 +-
  compiler/mips/cpupara.pas        |  2 +-
  compiler/paramgr.pas             | 67 ++++++++++++++++++++++++++++++--
- compiler/powerpc64/cpupara.pas   | 11 ++++++
- compiler/riscv/pararv.pas        | 13 ++++++-
- compiler/symtable.pas            |  2 +-
- 7 files changed, 101 insertions(+), 11 deletions(-)
+ compiler/powerpc64/cpupara.pas   | 15 ++++++-
+ compiler/riscv/cgrv.pas          | 20 +++++++---
+ compiler/riscv/pararv.pas        | 20 ++++++++--
+ compiler/symtable.pas            |  6 ++-
+ 9 files changed, 135 insertions(+), 21 deletions(-)
 
 diff --git a/compiler/arm/cpupara.pas b/compiler/arm/cpupara.pas
 index bf17f6fe..5473df09 100644
@@ -44,7 +46,7 @@ index bf17f6fe..5473df09 100644
                                stack_offset:=align(stack_offset,8);
                                hp.paraloc[side].Alignment:=8;
 diff --git a/compiler/loongarch64/cpupara.pas b/compiler/loongarch64/cpupara.pas
-index 8f0ea505..bea9a6b4 100644
+index 8f0ea505..bd4bb374 100644
 --- a/compiler/loongarch64/cpupara.pas
 +++ b/compiler/loongarch64/cpupara.pas
 @@ -303,6 +303,7 @@ implementation
@@ -68,7 +70,19 @@ index 8f0ea505..bea9a6b4 100644
              { a record of two values with a floating-point number }
              if not isVararg and
                 create_paralocs_for_two_values(para,paradef,nextfloatreg,nextintreg,RS_F7,RS_R11,8) then
-@@ -397,9 +401,9 @@ implementation
+@@ -339,7 +343,10 @@ implementation
+               begin
+                 paradef:=tmpdef;
+                 loc:=getparaloc(paradef);
+-                paracgsize:=def_cgsize(paradef)
++                paracgsize:=def_cgsize(paradef);
++                { the record can have padding, which needs no register }
++                if not isVararg then
++                  paralen:=paradef.size;
+               end
+             else if (((paradef.typ=arraydef) and not
+                     is_special_array(paradef)) or
+@@ -397,9 +404,9 @@ implementation
            end;
          firstparaloc:=true;
  
@@ -80,7 +94,7 @@ index 8f0ea505..bea9a6b4 100644
             (loc = LOC_REGISTER) and
             (nextintreg <= RS_R11) and
             odd(nextintreg) then
-@@ -500,6 +504,11 @@ implementation
+@@ -500,6 +507,11 @@ implementation
                      if assigned(current_procinfo) then
                        tloongarch64procinfo(current_procinfo).needs_frame_pointer := true;
                    end;
@@ -92,6 +106,21 @@ index 8f0ea505..bea9a6b4 100644
                  paraloc^.reference.offset := stack_offset;
  
                  { align temp contents to next register size }
+diff --git a/compiler/m68k/cpupara.pas b/compiler/m68k/cpupara.pas
+index 63fad9a5..711e79be 100644
+--- a/compiler/m68k/cpupara.pas
++++ b/compiler/m68k/cpupara.pas
+@@ -276,7 +276,9 @@ unit cpupara;
+            (p.proccalloption in [pocall_cdecl,pocall_cppdecl]) and
+            (result.def.typ=recorddef) and
+            tabstractrecordsymtable(trecorddef(result.def).symtable).has_single_field(fielddef) and
+-           (fielddef.typ=floatdef) then
++           (fielddef.typ=floatdef) and
++           { not with padding behind it }
++           (fielddef.size=result.def.size) then
+           begin
+             result.def:=fielddef;
+             retcgsize:=def_cgsize(fielddef);
 diff --git a/compiler/mips/cpupara.pas b/compiler/mips/cpupara.pas
 index e0ff9d5e..379ca464 100644
 --- a/compiler/mips/cpupara.pas
@@ -198,10 +227,21 @@ index 24ba535a..96cdc168 100644
        begin
          result:=[];
 diff --git a/compiler/powerpc64/cpupara.pas b/compiler/powerpc64/cpupara.pas
-index d5333fe6..14406b7e 100644
+index d5333fe6..1b9c24e0 100644
 --- a/compiler/powerpc64/cpupara.pas
 +++ b/compiler/powerpc64/cpupara.pas
-@@ -563,6 +563,17 @@ implemented
+@@ -532,7 +532,9 @@ implemented
+     else if (target_info.abi in [abi_powerpc_aix,abi_powerpc_sysv]) and
+        (paradef.typ=recorddef) and
+        tabstractrecordsymtable(tabstractrecorddef(paradef).symtable).has_single_field(tmpdef) and
+-       (tmpdef.typ=floatdef) then
++       (tmpdef.typ=floatdef) and
++       { a record with padding is not passed like its number }
++       (tmpdef.size=paradef.size) then
+       begin
+         paradef:=tmpdef;
+         loc:=getparaloc(paradef);
+@@ -563,6 +565,17 @@ implemented
            without special adjustments (incl. Darwin h) }
          loc:=LOC_REGISTER;
          paracgsize:=int_cgsize(paralen);
@@ -219,8 +259,71 @@ index d5333fe6..14406b7e 100644
        end
      else
        begin
+diff --git a/compiler/riscv/cgrv.pas b/compiler/riscv/cgrv.pas
+index bff6ae1f..19ee93e2 100644
+--- a/compiler/riscv/cgrv.pas
++++ b/compiler/riscv/cgrv.pas
+@@ -690,6 +690,16 @@ unit cgrv;
+        end;
+ 
+ 
++    { the stack pointer is always a multiple of this value }
++    function stack_alignment: longint;
++      begin
++        if target_info.abi=abi_riscv_ilp32e then
++          result:=sizeof(pint)
++        else
++          result:=16;
++      end;
++
++
+     procedure tcgrv.g_proc_entry(list: TAsmList; localsize: longint; nostackframe: boolean);
+       const
+ {$ifdef cpu64bitalu}
+@@ -729,13 +739,13 @@ unit cgrv;
+               if r in fregs then
+                 inc(stackcount,8);
+ 
+-            inc(localsize,stackcount);
++            localsize:=align(localsize+stackcount,stack_alignment);
+             if not is_imm12(-localsize) then
+               begin
+                 if not (RS_RETURN_ADDRESS_REG in regs) then
+                   begin
+                     include(regs,RS_RETURN_ADDRESS_REG);
+-                    inc(localsize,sizeof(pint));
++                    inc(localsize,stack_alignment);
+                   end;
+               end;
+ 
+@@ -769,8 +779,6 @@ unit cgrv;
+ 
+             if localsize>0 then
+               begin
+-                localsize:=align(localsize,sizeof(pint));
+-
+                 if is_imm12(-localsize) then
+                   list.concat(taicpu.op_reg_reg_const(A_ADDI,NR_STACK_POINTER_REG,NR_STACK_POINTER_REG,-localsize))
+                 else
+@@ -820,14 +828,14 @@ unit cgrv;
+             localsize:=current_procinfo.calc_stackframe_size+stacksize;
+             if localsize>0 then
+               begin
+-                localsize:=align(localsize,sizeof(pint));
++                localsize:=align(localsize,stack_alignment);
+ 
+                 if not is_imm12(-localsize) then
+                   begin
+                     if not (RS_RETURN_ADDRESS_REG in regs) then
+                       begin
+                         include(regs,RS_RETURN_ADDRESS_REG);
+-                        inc(localsize,sizeof(pint));
++                        inc(localsize,stack_alignment);
+                         inc(stacksize,sizeof(pint));
+                       end;
+                   end;
 diff --git a/compiler/riscv/pararv.pas b/compiler/riscv/pararv.pas
-index 6ba780df..6b372c49 100644
+index 6ba780df..4626a4e0 100644
 --- a/compiler/riscv/pararv.pas
 +++ b/compiler/riscv/pararv.pas
 @@ -415,6 +415,7 @@ implementation
@@ -244,7 +347,19 @@ index 6ba780df..6b372c49 100644
  {$ifdef RISCV64}
              { a record of two values with a floating-point number }
              if not isVararg and
-@@ -508,9 +512,9 @@ implementation
+@@ -453,7 +457,10 @@ implementation
+               begin
+                 paradef:=tmpdef;
+                 loc:=getparaloc(paradef);
+-                paracgsize:=def_cgsize(paradef)
++                paracgsize:=def_cgsize(paradef);
++                { the record can have padding, which needs no register }
++                if not isVararg then
++                  paralen:=paradef.size;
+               end
+             else if (((paradef.typ=arraydef) and not
+                  is_special_array(paradef)) or
+@@ -508,9 +515,10 @@ implementation
            end;
          firstparaloc:=true;
  
@@ -253,26 +368,39 @@ index 6ba780df..6b372c49 100644
          if isVararg and
 -           (paralen > sizeof(AInt)) and
 +           (paraalign >= 2*sizeof(AInt)) and
++           (target_info.abi <> abi_riscv_ilp32e) and
             (loc = LOC_REGISTER) and
             (nextintreg <= rv_max_int_param_reg) and
             odd(nextintreg) then
-@@ -620,6 +624,11 @@ implementation
+@@ -620,6 +628,12 @@ implementation
                      trv32procinfo(current_procinfo).needs_frame_pointer := true;
  {$endif RISCV32}
                  end;
 +              { a value aligned to two registers starts at a multiple of
 +                their size, unless a register has its first part }
 +              if firstparaloc and
++                 (target_info.abi <> abi_riscv_ilp32e) and
 +                 (paraalign >= 2*sizeof(AInt)) then
 +                stack_offset := align(stack_offset, 2*sizeof(AInt));
                paraloc^.reference.offset := stack_offset;
  
                { align temp contents to next register size }
 diff --git a/compiler/symtable.pas b/compiler/symtable.pas
-index 0936b1f1..e2fcefda 100644
+index 0936b1f1..fead6c59 100644
 --- a/compiler/symtable.pas
 +++ b/compiler/symtable.pas
-@@ -1778,7 +1778,7 @@ implementation
+@@ -1651,6 +1651,10 @@ implementation
+             else
+               padalignment:=min(recordalignment,usefieldalignment);
+           end;
++        { "align" behind the declaration counts for each kind of packing, as the
++          alignment of a type in C does }
++        if padalignment<explicitrecordalignment then
++          padalignment:=explicitrecordalignment;
+         padded_datasize:=align(_datasize,padalignment);
+         _paddingsize:=padded_datasize-_datasize;
+         _datasize:=padded_datasize;
+@@ -1778,7 +1782,7 @@ implementation
              for i:=0 to currentsymlist.Count-1 do
                begin
                  if is_normal_fieldvarsym(tsym(currentsymlist[i]))
