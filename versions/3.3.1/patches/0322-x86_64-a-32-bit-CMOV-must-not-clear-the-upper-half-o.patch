@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 04:26:35 -0400
+Subject: [PATCH] x86_64: a 32-bit CMOV must not clear the upper half of a
+ 64-bit variable
+
+A CMOV with a 32-bit destination clears the upper half of the register also when its condition is false. The optimizer
+made one from "if A then B := Small", with an Int64 and a LongWord, and B lost its upper half when A was false.
+
+A 32-bit MOV of a register or memory only becomes a CMOV when the upper half of its register is known to be zero, as in
+upstream's merge request 2187, by Thorsten Engler. Two cases go beyond that request. A MOV of a constant is written in
+its 64-bit form otherwise, as the constant has a register of its own there. And the MOVs of an else branch get one more
+condition: the CMOVs of the then branch run before theirs, so none of these may have written 64 bits to the register.
+---
+ compiler/x86/aoptx86.pas      |  61 +++++++++++-
+ tests/test/opt/tcmovupper1.pp | 169 ++++++++++++++++++++++++++++++++++
+ tests/test/opt/tcmovupper2.pp |   3 +
+ 3 files changed, 229 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test/opt/tcmovupper1.pp
+ create mode 100644 tests/test/opt/tcmovupper2.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index a140b0d1..0ee81642 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -367,8 +367,13 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+         fState: TCMovTrackingState;
+ 
+-        function TryCMOVConst(p, start, stop: tai; var Count: LongInt): Boolean;
++        function TryCMOVConst(p, BlockStart, start, stop: tai; var Count: LongInt): Boolean;
+         function InitialiseBlock(BlockStart, OneBeforeBlock: tai; out BlockStop: tai; out EndJump: tai): Boolean;
++{$ifdef x86_64}
++        { Returns True if the MOV p of the block at BlockStart can become a CMOV
++          without a change to the upper half of a 64-bit variable }
++        function KeepsUpperHalf(p, BlockStart: tai): Boolean;
++{$endif x86_64}
+         function AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+         function SecondBlockReadsReg(Reg: TRegister): Boolean;
+       public
+@@ -15112,6 +15117,41 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++{$ifdef x86_64}
++    function TCMOVTracking.KeepsUpperHalf(p, BlockStart: tai): Boolean;
++      var
++        hp1: tai;
++      begin
++        Result := (taicpu(p).opsize <> S_L);
++        if Result then
++          Exit;
++
++        { A 32-bit CMOV clears the upper half of its destination even if the
++          condition is false.  At this point nothing says if the register holds
++          a 32-bit or a 64-bit variable, so the upper half must be zero already }
++        if not fOptimizer.Upper32BitsZero(taicpu(p).oper[1]^.reg, fInitialJump) then
++          Exit;
++
++        { The CMOVs of the second block come after those of the first one, which
++          may have written all 64 bits }
++        if (BlockStart <> fFirstMovBlock) then
++          begin
++            hp1 := fFirstMovBlock;
++            while (hp1 <> fFirstMovBlockStop) do
++              begin
++                if (hp1.typ = ait_instruction) and
++                  (taicpu(hp1).opsize = S_Q) and
++                  fOptimizer.SuperRegistersEqual(taicpu(hp1).oper[1]^.reg, taicpu(p).oper[1]^.reg) then
++                  Exit;
++                fOptimizer.GetNextInstruction(hp1, hp1);
++              end;
++          end;
++
++        Result := True;
++      end;
++{$endif x86_64}
++
++
+     function TCMOVTracking.AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+       var
+         hp1: tai;
+@@ -15128,7 +15168,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               ait_instruction:
+                 if MatchInstruction(hp1, A_MOV, [S_W, S_L{$ifdef x86_64}, S_Q{$endif x86_64}]) then
+                   begin
+-                    if fOptimizer.CanBeCMOV(hp1, fCondition, RefModified) then
++                    if {$ifdef x86_64}KeepsUpperHalf(hp1, BlockStart) and {$endif x86_64}
++                      fOptimizer.CanBeCMOV(hp1, fCondition, RefModified) then
+                       begin
+                         Inc(Result);
+ 
+@@ -15160,7 +15201,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+                       end
+                     else if not (cs_opt_size in current_settings.optimizerswitches) and
+                       { CMOV with constants grows the code size }
+-                      TryCMOVConst(hp1, SearchStart, BlockStop, Result) then
++                      TryCMOVConst(hp1, BlockStart, SearchStart, BlockStop, Result) then
+                       begin
+                         { Register was reserved by TryCMOVConst and
+                           stored on ConstRegs }
+@@ -15456,7 +15497,7 @@       TJumpTrackingItem = class(TLinkedListItem)
+ 
+     { Tries to convert a mov const,%reg instruction into a CMOV by reserving a
+       new register to store the constant }
+-    function TCMOVTracking.TryCMOVConst(p, start, stop: tai; var Count: LongInt): Boolean;
++    function TCMOVTracking.TryCMOVConst(p, BlockStart, start, stop: tai; var Count: LongInt): Boolean;
+       var
+         RegSize: TSubRegister;
+         CurrentVal: TCGInt;
+@@ -15472,6 +15513,18 @@       TJumpTrackingItem = class(TLinkedListItem)
+           { Arrays are full }
+           Exit;
+ 
++{$ifdef x86_64}
++        if not KeepsUpperHalf(p, BlockStart) then
++          begin
++            { The 64-bit form writes the same value and, as a CMOV, leaves the
++              upper half alone if the condition is false.  The MOV may change
++              here: it means the same if it does not become a CMOV }
++            taicpu(p).opsize := S_Q;
++            setsubreg(taicpu(p).oper[1]^.reg, R_SUBQ);
++            taicpu(p).oper[0]^.val := taicpu(p).oper[0]^.val and $FFFFFFFF;
++          end;
++{$endif x86_64}
++
+         { Remember that CMOV can't encode 8-bit registers }
+         case taicpu(p).opsize of
+           S_W:
+diff --git a/tests/test/opt/tcmovupper1.pp b/tests/test/opt/tcmovupper1.pp
+new file mode 100644
+index 00000000..1d0f5d14
+--- /dev/null
++++ b/tests/test/opt/tcmovupper1.pp
+@@ -0,0 +1,169 @@
++{ %OPT=-O3 }
++{ A 32-bit CMOV clears the upper half of its destination on x86_64, also if its condition is false.  A longword that is
++  assigned to a 64-bit variable under a condition must not change the variable otherwise. }
++{$mode objfpc}
++program tcmovupper1;
++
++var
++  Global: LongWord;
++  Seen: Int64;
++  Failures: LongInt = 0;
++
++procedure Check(const AName: string; AActual, AExpected: Int64);
++begin
++  if AActual = AExpected then
++    Exit;
++  WriteLn(AName, ': ', AActual, ', expected ', AExpected);
++  Inc(Failures);
++end;
++
++function Find(AIndex: Int64; out AFound: LongWord): Boolean; noinline;
++begin
++  AFound := 7;
++  Result := AIndex > 5;
++end;
++
++procedure Fill(out AVar: LongWord; AValue: LongWord); noinline;
++begin
++  AVar := AValue;
++end;
++
++procedure Fill(out AVar: Int64; AValue: Int64); noinline;
++begin
++  AVar := AValue;
++end;
++
++function FromLocal(AIndex, AStart: Int64): Int64; noinline;
++var
++  Found: LongWord;
++begin
++  Result := AStart;
++  if Find(AIndex, Found) then
++    Result := Found;
++end;
++
++function FromStack(A, B: LongInt; AStart: QWord; C, D, E, F: Int64; ASmall: LongWord): QWord; noinline;
++begin
++  if A < B then
++    AStart := ASmall;
++  Result := AStart;
++end;
++
++function FromGlobal(A, B: LongInt; AStart: Int64): Int64; noinline;
++begin
++  if A < B then
++    AStart := Global;
++  Result := AStart;
++end;
++
++function InLoop(AStart: Int64; AFrom: LongInt): Int64; noinline;
++var
++  I: LongInt;
++  Small: LongWord;
++begin
++  Fill(Small, 7);
++  Result := AStart;
++  for I := 0 to 3 do
++    begin
++      if I >= AFrom then
++        Result := Small;
++      Inc(Seen, I);
++    end;
++end;
++
++{ The else branch assigns a longword to a register whose upper half was zero before the then branch }
++function WideOrSmall(AStart, ASmall: LongWord; ABig: Int64): Int64; noinline;
++var
++  Start, Small: LongWord;
++  Big: Int64;
++begin
++  Fill(Start, AStart);
++  Fill(Small, ASmall);
++  Fill(Big, ABig);
++  Result := Start;
++  if Result < 6 then
++    Result := Big
++  else
++    Result := Small;
++end;
++
++function SmallOrWide(AStart, ASmall: LongWord; ABig: Int64): Int64; noinline;
++var
++  Start, Small: LongWord;
++  Big: Int64;
++begin
++  Fill(Start, AStart);
++  Fill(Small, ASmall);
++  Fill(Big, ABig);
++  Result := Start;
++  if Result < 6 then
++    Result := Small
++  else
++    Result := Big;
++end;
++
++{ The compiler knows the value of Small, so the optimizer has a constant to assign }
++function FromKnown(A, B: LongInt; AStart, AOther: Int64): Int64; noinline;
++var
++  Small: LongWord;
++begin
++  Small := 7;
++  if B = 3 then
++    Small := Small;
++  if A > 1 then
++    begin
++      AOther := Small;
++      AStart := AOther;
++    end;
++  Fill(Global, Small);
++  Inc(Seen, AOther);
++  Result := AStart;
++end;
++
++function FromKnownElse(A: LongInt; AStart, AOther: Int64): Int64; noinline;
++var
++  Small: LongWord;
++begin
++  Small := $FFFFFFF9;
++  if AStart = 5 then
++    begin
++      AStart := Small;
++      Small := $FFFFFFF9;
++    end;
++  if A > 1 then
++    begin
++      AOther := Small;
++      AStart := AOther;
++    end
++  else
++    AOther := Small;
++  Fill(Global, Small);
++  Inc(Seen, AOther);
++  Result := AStart;
++end;
++
++const
++  Wide = Int64($123456789);
++
++begin
++  Global := 7;
++  Check('local, kept', FromLocal(1, -1), -1);
++  Check('local, assigned', FromLocal(9, -1), 7);
++  Check('stack, kept', Int64(FromStack(2, 1, Wide, 0, 0, 0, 0, 7)), Wide);
++  Check('stack, assigned', Int64(FromStack(1, 2, Wide, 0, 0, 0, 0, 7)), 7);
++  Check('global, kept', FromGlobal(2, 1, -2), -2);
++  Check('global, assigned', FromGlobal(1, 2, -2), 7);
++  Check('loop, kept', InLoop(Wide, 4), Wide);
++  Check('loop, assigned', InLoop(Wide, 3), 7);
++  Check('wide or small, wide', WideOrSmall(1, 7, -1), -1);
++  Check('wide or small, small', WideOrSmall(9, 7, -1), 7);
++  Check('small or wide, small', SmallOrWide(1, 7, -1), 7);
++  Check('small or wide, wide', SmallOrWide(9, 7, -1), -1);
++  Check('known, kept', FromKnown(0, 5, Wide, 1), Wide);
++  Check('known, assigned', FromKnown(2, 5, Wide, 1), 7);
++  Check('known with else, kept', FromKnownElse(0, Wide, 1), Wide);
++  Check('known with else, assigned', FromKnownElse(2, Wide, 1), $FFFFFFF9);
++  if Failures > 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/opt/tcmovupper2.pp b/tests/test/opt/tcmovupper2.pp
+new file mode 100644
+index 00000000..0eaf6ff3
+--- /dev/null
++++ b/tests/test/opt/tcmovupper2.pp
+@@ -0,0 +1,3 @@
++{ %OPT=-O2 }
++{ tcmovupper1 at -O2, where the optimizer looks at fewer instructions }
++{$i tcmovupper1.pp}
