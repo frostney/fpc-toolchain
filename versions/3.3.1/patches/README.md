@@ -741,7 +741,7 @@ is unloaded.
 
 **Unloading** gives the library's heap back to the system, also what is still allocated in it. On Unix it does so only if
 every other thread has detached or ended. Otherwise the heap and, on macOS and AArch64 Linux, a thread key stay. The
-thread variables of a thread that has neither detached nor ended stay on every system.
+thread variables of a thread that has neither detached nor ended stay, except on x86_64 Linux (0320, below).
 A host must not use memory that it got from the library after that. On Unix the same happens at the end of the process,
 since a library cannot tell the two apart there: code of the host that runs after the library's end, such as the
 destructor of a static object, must not read such memory either. Windows does tell them apart, and there the heap stays
@@ -785,7 +785,8 @@ before. With 0219 one still did, from another defect (issue #128).
 0221 (issue #119) makes position independent code on x86_64 Linux ask for its module's thread variables once per
 routine. Before, each access called `__tls_get_addr` for its variable (the global dynamic TLS model). A variable that
 the module defines itself lies at a fixed offset from the start of the module's TLS block. One call can return that
-start, and it serves all such variables of the routine (the local dynamic model).
+start, and it serves all such variables of the routine (the local dynamic model). 0320 (next section) then replaced the
+call with two loads. The place in the routine is still the one that 0221 chose.
 
 - **Where the call goes** (`compiler/x86_64/tlsbase.pas`): before the first statement with such a variable, in the
   innermost list of statements that has all of them, and never in a loop. Uses in a branch that ends in `raise` or
@@ -797,9 +798,8 @@ start, and it serves all such variables of the routine (the local dynamic model)
   such a branch if the branch uses it. A loop in the branch needs it in each pass, also after its last use.
 - **Not changed:** a program built without `-Cg` (local exec model, no call), a library built with another TLS model,
   a variable of another module (an `external` one), and other systems and processors.
-- **Relocations:** the internal assembler writes `R_X86_64_TLSLD` and `R_X86_64_DTPOFF32`; with `-Aas` the compiler
-  writes `@tlsld` and `@dtpoff`. The system's linker links them. No Linux target of this compiler uses the internal
-  linker.
+- **Relocations:** the internal assembler writes `R_X86_64_DTPOFF32` for a variable's offset; with `-Aas` the compiler
+  writes `@dtpoff`. The system's linker links them. No Linux target of this compiler uses the internal linker.
 - **Peephole optimizer:** it now keeps the base register of a reference to a thread variable alive when it moves the
   reference, and takes such a reference as one that may overlap with a pointer's.
 
@@ -823,9 +823,96 @@ patch cannot give it: the RTL gives each variable its place when the program sta
 distance between two of them.
 
 The host smoke row `<host>:library` runs routines with 17 thread variables from eight threads of the C program, and
-compares the results with those of the same routines over other variables. On x86_64 Linux it also counts the calls of
-`__tls_get_addr` in a routine with loops and branches: one. `tests/test/opt/ttlsbase1.pp` and `ttlsbase2.pp` cover more
-cases.
+compares the results with those of the same routines over other variables. `tests/test/opt/ttlsbase1.pp` and
+`ttlsbase2.pp` cover more cases.
+
+## The memory of these variables
+
+0320 (issue #189) removes that call. The address of a thread's block is in a thread variable of the system unit,
+`FPC_TLSBLOCK`, which has a fixed offset from the thread pointer (the initial exec TLS model):
+
+```
+.Lagain:
+  movq  FPC_TLSBLOCK@gottpoff(%rip), %rax
+  movq  %fs:(%rax), %rax
+  testq %rax, %rax
+  je    .Lfirst
+  ...                        # variables at offsets from %rax
+  ret
+.Lfirst:                     # behind the routine
+  call  FPC_TLSBLOCK_FIRST   # a thread's first use; keeps every register
+  jmp   .Lagain
+```
+
+The routine without other calls stays one: it saves no registers and needs no aligned stack.
+
+**Who allocates the block.** One variable of that model makes the C library put all thread variables of the library
+into a small reserve, about 1.7 KB in glibc 2.39, which all libraries loaded with `dlopen` share. So the variables
+of Pascal code leave the library's thread-local storage:
+
+- They have a section of their own, which the linker script puts behind all other thread variables. After the link, the
+  compiler shortens the library's `PT_TLS` segment by that part and writes the size of the block into the library
+  (`TakeThreadvarsOutOfTLS` in `compiler/systems/t_linux.pas`). With `-s`, the script `ppas.sh` does the same.
+- `FPC_TLSBLOCK_FIRST` (`rtl/linux/x86_64/tlsblock.inc`) takes the block from the system with `mmap`, zeroed. It uses no
+  lock and does not change `errno`, because a signal handler can be a thread's first use.
+- The destructor of a `pthread` key frees it when the thread ends, after the destructors of others and the RTL's own
+  clean-up have run. If one of them uses the library even later, the thread gets a new block, and a thread that starts
+  later frees that one.
+- When the program had 32 keys before the library was loaded, glibc allocates memory for the value of another key, which
+  a signal handler must not do. The key then gets its value later, when the RTL starts to look after the thread. A
+  thread that never needs that leaves its block to a thread that starts later. So does every thread when no key was left
+  for the library.
+- Unloading the library frees the blocks of all threads, also of those that still run. When the library is loaded again,
+  every thread starts with zeroed variables. At the end of the process nothing is freed.
+- Without memory for the block, the process ends with a message and exit code 226. glibc ends it too, with `abort`.
+
+In a program built with `-Cg`, the block is the ordinary thread-local storage, and the linker turns the first load into
+a constant.
+
+**What to know:**
+
+- **C code linked into the library** can have thread variables of its own. They stay in the C library's reserve,
+  together with a Pascal variable that C code can name (declared `public` or `export`). When they do not fit, `dlopen`
+  fails with "cannot allocate memory in static TLS block". A program that is linked with the library, instead of loading
+  it with `dlopen`, has no such limit.
+- **Exporting a thread variable** needs the directive `export` in its declaration. A name in the `exports` clause alone
+  is not enough: another module would then look for the variable in the library's thread-local storage. So the compiler,
+  or `ppas.sh`, leaves all of them there and gives a warning. A program linked with such a library works, but `dlopen`
+  fails as above, since the RTL's own variables need about 7.5 KB. Before 0320 it did not fail.
+- **A thread must not be ending while the library is unloaded.** The library waits for a thread that frees its block,
+  but the thread returns through the library's code. That holds for every library with a key destructor.
+- **With stack checking (`-Ct`)**, a thread's first call asks the C library for the thread's stack, which can allocate
+  memory. So that call must not be in a signal handler that can interrupt `malloc`. 0320 does not change this.
+- **Debuggers** show wrong values for thread variables of a library, since they look in the module's thread-local
+  storage. They find the callers of a first use: the code behind the routine belongs to its frame information
+  (`.debug_frame`), with the rules from before the routine's exit code.
+- **musl:** a library built here needs glibc and does not load with musl, as before. Programs do not change.
+- **`-X9`** (a linker older than binutils 2.19) cannot take the variables out, and `dlopen` then fails as above.
+
+GocciaScript's library at `40b39d4e3`, built with `-O4` by the compiler without and with 0320:
+
+| | Without | With |
+| --- | ---: | ---: |
+| `call __tls_get_addr` instructions | 1,870 | 3 |
+| Thread-local storage that the C library allocates (bytes) | 84,048 | 12 |
+| Size of the code (bytes) | 5,025,632 | 5,051,760 |
+| Number loop, instructions more than in the program | 10.1 % | 2.4 % |
+| Object loop, instructions more than in the program | 16.6 % | 4.8 % |
+
+The calls left are in the clean-up of a thread that ends, and where the key gets its value later. The instruction counts
+are the mean of five runs. With 0320 the runs were at most 0.4 points away from it, without it up to 2.8 points for the
+object loop. The first use of a small library made a thread 8 µs to 9 µs longer, without 0320 1 µs to 2 µs. The 234
+object files of the program are the same with and without 0320, and so are those of the RTL for 16 other systems and
+processors.
+
+The host smoke row `<host>:library` checks each point above on x86_64 Linux: threads that the program started before and
+after it loaded the library, 200 loads under threads that keep running, destructors before and after the library's, two
+libraries at once, `fork`, no memory, first uses in signal handlers, C thread variables, an exported thread variable,
+and the size of the library's thread-local storage. A signal handler that uses the library interrupts an allocation
+after each of its instructions, and the registers before and after the allocation are compared. The row does this again
+in a program with 40 keys of its own, and starts 1,000 threads in one that has all keys. It also unloads the library in
+a child process that was forked while threads of its parent were ending, and checks that a loop over thread variables
+does not call `__tls_get_addr`, and the frame information of each first use.
 
 ## Stack checking in a library
 

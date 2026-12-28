@@ -7,7 +7,9 @@
    - has no text relocations (ELF)
    - works in threads that this program starts, whatever they call first, also when several call at once, and gives
      back what it kept for a thread that ended or detached
-   - keeps many thread variables apart and, on x86_64 Linux, does not call the C library for them in a loop
+   - keeps many thread variables apart and, on x86_64 Linux, does not call the C library for them
+   - on x86_64 Linux, takes almost nothing of the C library's reserve for thread variables, and gives back the memory of
+     its own: when a thread ends, whatever other destructors do then, and of all threads when it is unloaded
    - returns a record that does not fit into registers and, on x86, its address, which a caller built with Microsoft's
      compiler reads it through
    - reports a stack overflow, with stack checking (-Ct), on the main thread and on threads that this program starts
@@ -15,6 +17,7 @@
    and prints "library ok". */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,14 +35,26 @@
 #include <limits.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
+#ifdef __x86_64__
+#include <cpuid.h>
+#endif
 #include <link.h>
+#include <sys/resource.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <ucontext.h>
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+/* the library allocates its thread variables itself */
+#define OWN_THREAD_BLOCKS
 #endif
 
 static const char *path;
@@ -239,6 +254,8 @@ typedef struct {
   int (*overflow)(void);
   int (*thread_overflow)(void);
   int (*descend)(int kilobytes);
+  int (*stack_checking)(void);
+  int (*c_variables)(void);
 } library;
 
 static void *symbol(void *handle, const char *name) {
@@ -280,6 +297,10 @@ static library load(void) {
   *(void **)&l.overflow = symbol(l.handle, "SmokeOverflow");
   *(void **)&l.thread_overflow = symbol(l.handle, "SmokeThreadOverflow");
   *(void **)&l.descend = symbol(l.handle, "SmokeDescend");
+  *(void **)&l.stack_checking = symbol(l.handle, "SmokeStackChecking");
+#ifdef OWN_THREAD_BLOCKS
+  *(void **)&l.c_variables = symbol(l.handle, "SmokeCVariables");
+#endif
   return l;
 }
 
@@ -489,7 +510,7 @@ static void check_crowd(void) {
   unload(&crowd_library);
 }
 
-#if defined(__linux__) && defined(__x86_64__)
+#ifdef OWN_THREAD_BLOCKS
 /* stands in for the C library's own, as the program's symbols come first (it is linked with -rdynamic) */
 static _Thread_local long tls_calls;
 void *__tls_get_addr(void *index) {
@@ -512,11 +533,11 @@ static void check_thread_vars(void) {
   for (int i = 0; i < CROWD; i++) threads[i] = begin_thread(use_thread_vars, &l);
   use_thread_vars(&l);
   for (int i = 0; i < CROWD; i++) end_thread(threads[i]);
-#if defined(__linux__) && defined(__x86_64__)
+#ifdef OWN_THREAD_BLOCKS
   l.loop(1);
   tls_calls = 0;
   l.loop(1000);
-  if (tls_calls != 1) fail("a loop over thread variables called __tls_get_addr %ld times", tls_calls);
+  if (tls_calls != 0) fail("a loop over thread variables called __tls_get_addr %ld times", tls_calls);
 #endif
   unload(&l);
 }
@@ -745,6 +766,485 @@ static void check_passing_on(void) {
   end_thread(survivor);
 }
 
+/* ---- the memory of thread variables ---- */
+
+#ifdef OWN_THREAD_BLOCKS
+
+/* the library uses 28 KB for each thread */
+
+/* threads that are there before the library is loaded and after it is unloaded, again and again. The last one never
+   calls it */
+enum { ROUNDS = 200, STAYING = 4 };
+static library comes_and_goes;
+static flag stay_turn, stay_done;
+
+static void stay(void *number) {
+  for (int i = 1; i <= ROUNDS; i++) {
+    wait_flag(&stay_turn, i);
+    if ((intptr_t)number < STAYING) {
+      for (int n = 1; n <= 3; n++) {
+        int count = comes_and_goes.count();
+        if (count != n) fail("load %d: a new thread variable has the value %d instead of %d", i, count, n);
+      }
+      /* a thread that has not detached leaves its part of the heap behind, so this is not repeated */
+      if (i <= 10) work(&comes_and_goes);
+    }
+    set_flag(&stay_done);
+  }
+  wait_flag(&stay_turn, ROUNDS + 1);
+}
+
+static void check_unloading_under_threads(void) {
+  thread threads[STAYING];
+  long level = 0;
+  stay_turn = stay_done = 0;
+  for (int i = 0; i < STAYING; i++) threads[i] = begin_thread(stay, (void *)(intptr_t)(i + 1));
+  for (int i = 1; i <= ROUNDS; i++) {
+    comes_and_goes = load();
+    set_flag(&stay_turn);
+    wait_flag(&stay_done, i * STAYING);
+    unload(&comes_and_goes);
+    if (i == 20) level = memory_level();
+  }
+  expect_level(level, 1024, "unloading 180 times under 3 threads that used the library");
+  set_flag(&stay_turn);
+  for (int i = 0; i < STAYING; i++) end_thread(threads[i]);
+}
+
+/* destructors of the program that use the library at the end of a thread: they run before the library's and after it,
+   up to four times */
+static library ending;
+static pthread_key_t end_keys[2];
+static _Thread_local int ends, last_count;
+
+static void use_at_end(void *key) {
+  int count = ending.count();
+  ends++;
+  if (ends <= 2 && count != last_count + 1)
+    fail("the end of a thread: a thread variable has the value %d instead of %d", count, last_count + 1);
+  last_count = count;
+  if (ending.raise() != 1) fail("the end of a thread: an exception");
+  ending.allocate(10);
+  if (ends <= 6 && pthread_setspecific(*(pthread_key_t *)key, key) != 0) fail("pthread_setspecific");
+}
+
+static void use_and_end(void *unused) {
+  (void)unused;
+  pthread_setspecific(end_keys[0], &end_keys[0]);
+  pthread_setspecific(end_keys[1], &end_keys[1]);
+  ending.allocate(10);
+  for (int i = 0; i < 10; i++) last_count = ending.count();
+}
+
+/* threads that use the library's variables and nothing else of it */
+static void only_count(void *l) { ((library *)l)->count(); }
+
+static void check_ends_of_threads(void) {
+  long level = 0;
+  if (pthread_key_create(&end_keys[0], use_at_end) != 0) fail("pthread_key_create");
+  ending = load();
+  if (pthread_key_create(&end_keys[1], use_at_end) != 0) fail("pthread_key_create");
+  for (int i = 0; i < 300; i++) {
+    if (i == 50) level = memory_level();
+    run_thread(use_and_end, NULL);
+  }
+  expect_level(level, 2048, "250 threads whose destructors used the library");
+  for (int i = 0; i < 1000; i++) {
+    if (i == 200) level = memory_level();
+    run_thread(only_count, &ending);
+  }
+  expect_level(level, 2048, "800 threads that used a thread variable only");
+  pthread_key_delete(end_keys[0]);
+  pthread_key_delete(end_keys[1]);
+  unload(&ending);
+}
+
+/* two libraries that have the same names for everything */
+static library twins[2];
+static flag twins_ready, twin_gone;
+
+static void use_twins(void *unused) {
+  (void)unused;
+  for (int i = 1; i <= 50; i++)
+    for (int k = 0; k < 2; k++) {
+      int count = twins[k].count();
+      if (count != i) fail("two libraries: number %d counted %d calls instead of %d", k + 1, count, i);
+    }
+  work(&twins[0]);
+  work(&twins[1]);
+  set_flag(&twins_ready);
+  wait_flag(&twin_gone, 1);
+  work(&twins[1]);
+}
+
+static void check_two_libraries(void) {
+  char other[4096], command[9000];
+  const char *first = path;
+  thread threads[4];
+  snprintf(other, sizeof other, "%s.%ld", path, (long)getpid());
+  snprintf(command, sizeof command, "cp '%s' '%s'", path, other);
+  if (system(command) != 0) fail("%s", command);
+  twins[0] = load();
+  path = other;
+  twins[1] = load();
+  path = first;
+  if (twins[0].handle == twins[1].handle) fail("two libraries: loaded only one");
+  for (int i = 0; i < 4; i++) threads[i] = begin_thread(use_twins, NULL);
+  wait_flag(&twins_ready, 4);
+  unload(&twins[0]);
+  set_flag(&twin_gone);
+  for (int i = 0; i < 4; i++) end_thread(threads[i]);
+  work(&twins[1]);
+  unload(&twins[1]);
+  remove(other);
+}
+
+/* waits for a child process that ran body and returns its exit code */
+static int run_process(void (*body)(library *), library *l) {
+  int status;
+  pid_t child;
+  fflush(stdout);
+  child = fork();
+  if (child < 0) fail("fork");
+  if (child == 0) {
+    body(l);
+    fflush(stdout);
+    _exit(0);
+  }
+  if (waitpid(child, &status, 0) != child) fail("waitpid");
+  if (WIFSIGNALED(status)) fail("a child process ended with signal %d", WTERMSIG(status));
+  return WEXITSTATUS(status);
+}
+
+static int count_before_fork;
+
+static void live_in_child(library *l) {
+  int count = l->count();
+  if (count != count_before_fork + 1) fail("a child process: a thread variable has the value %d instead of %d", count,
+    count_before_fork + 1);
+  work(l);
+  for (int i = 0; i < 50; i++) run_thread(short_life, l);
+  unload(l);
+  *l = load();
+  if ((count = l->count()) != 1) fail("a child process: a new thread variable has the value %d", count);
+  unload(l);
+}
+
+static void fork_here(void *l) {
+  for (int i = 0; i < 5; i++) count_before_fork = ((library *)l)->count();
+  if (run_process(live_in_child, l) != 0) fail("a child process");
+  if (((library *)l)->count() != count_before_fork + 1) fail("a child process changed its parent's thread variable");
+}
+
+static flag no_memory_ready, no_memory;
+static void use_without_memory(void *l) {
+  set_flag(&no_memory_ready);
+  wait_flag(&no_memory, 1);
+  ((library *)l)->count();
+}
+
+/* a thread's first use when there is no memory for its variables */
+static void run_out_of_memory(library *l) {
+  struct rlimit limit = { 4096, 4096 };
+  thread t = begin_thread(use_without_memory, l);
+  wait_flag(&no_memory_ready, 1);
+  if (setrlimit(RLIMIT_AS, &limit) != 0) fail("setrlimit");
+  set_flag(&no_memory);
+  pthread_join(t, NULL);
+}
+
+/* A child process unloads the library while threads of its parent, which the child does not have, are ending. They do
+   not use the heap: the child would wait for a lock that one of them held, as it does with the C library's */
+static flag crowd_ready, crowd_end;
+static void end_with_others(void *l) {
+  ((library *)l)->count();
+  set_flag(&crowd_ready);
+  wait_flag(&crowd_end, 1);
+}
+
+static void unload_in_child(library *l) {
+  alarm(20);
+  if (dlclose(l->handle) != 0) fail("%s", dlerror());
+}
+
+static void check_fork_while_threads_end(void) {
+  enum { THREADS = 16 };
+  library l = load();
+  for (int i = 0; i < 100; i++) {
+    thread threads[THREADS];
+    crowd_ready = crowd_end = 0;
+    for (int k = 0; k < THREADS; k++) threads[k] = begin_thread(end_with_others, &l);
+    wait_flag(&crowd_ready, THREADS);
+    set_flag(&crowd_end);
+    if (run_process(unload_in_child, &l) != 0) fail("a child process while threads end");
+    for (int k = 0; k < THREADS; k++) end_thread(threads[k]);
+  }
+  unload(&l);
+}
+
+static void check_processes(void) {
+  library l = load();
+  int code;
+  fork_here(&l);
+  run_thread(fork_here, &l);
+  if (freopen("/dev/null", "w", stderr) == NULL) fail("/dev/null");
+  code = run_process(run_out_of_memory, &l);
+  if (code != 226) fail("without memory for a thread's variables, the process ended with the code %d", code);
+  work(&l);
+  unload(&l);
+}
+
+/* a signal handler that uses the library, also before its thread did, and while the thread does so for the first
+   time */
+static library interrupted;
+static flag handled;
+static void on_signal(int signal) {
+  int saved = errno;
+  (void)signal;
+  interrupted.loop(3);
+  interrupted.count();
+  set_flag(&handled);
+  errno = saved;
+}
+
+static flag signal_ready;
+static void wait_for_signal(void *unused) {
+  int count;
+  (void)unused;
+  set_flag(&signal_ready);
+  wait_flag(&handled, 1);
+  count = interrupted.count();
+  if (count != 2) fail("a thread variable has the value %d after a signal handler used it", count);
+  work(&interrupted);
+}
+
+static void first_use_under_signals(void *unused) {
+  int first, second;
+  (void)unused;
+  first = interrupted.count();
+  second = interrupted.count();
+  if (first < 1 || second <= first) fail("under signals, a thread variable had the values %d and %d", first, second);
+}
+
+/* The same after every single instruction of the call that allocates a thread's variables: with the processor's trap
+   flag, each one ends with a signal. The handler uses the library after the instruction step.at. It also compares the
+   registers before and after that call, which the compiler does not expect to change any */
+static _Thread_local int allocating_variables;
+
+/* the C library calls these two for itself as well. A signal handler must not */
+extern void *__libc_malloc(size_t size);
+extern void *__libc_calloc(size_t count, size_t size);
+void *malloc(size_t size) {
+  if (allocating_variables) fail("a thread's first use called malloc");
+  return __libc_malloc(size);
+}
+void *calloc(size_t count, size_t size) {
+  if (allocating_variables) fail("a thread's first use called calloc");
+  return __libc_calloc(count, size);
+}
+
+typedef struct {
+  greg_t general[REG_RSP + 1];
+  char x87[136], xmm[256], extended[4096];
+} registers;
+
+static struct {
+  int at, now, first, last, count;
+  greg_t returns;
+  registers before;
+} step;
+
+static void read_registers(const ucontext_t *context, registers *r) {
+  const char *state = (const char *)context->uc_mcontext.fpregs;
+  uint32_t extended, size, offset, c, d;
+  uint64_t parts = 0;
+  memset(r, 0, sizeof *r);
+  memcpy(r->general, context->uc_mcontext.gregs, sizeof r->general);
+  /* the kernel's layout: the state as fxsave writes it, with a mark at 464 when the rest of xsave's follows */
+  memcpy(&extended, state + 464, sizeof extended);
+  if (extended == 0x46505853) memcpy(&parts, state + 512, sizeof parts);
+  /* control, status and tags, then the registers. Behind them is the last instruction of the FPU */
+  memcpy(r->x87, state, 6);
+  memcpy(r->x87 + 8, state + 32, 128);
+  memcpy(r->xmm, state + 160, sizeof r->xmm);
+  /* the upper halves of ymm0 to ymm15 and what AVX-512 adds, as far as the thread uses it */
+  for (unsigned i = 2; i < 8; i++)
+    if (parts >> i & 1) {
+      __cpuid_count(13, i, size, offset, c, d);
+      if (offset < 576 || offset - 576 + size > sizeof r->extended) fail("the processor's part %u is at %u", i, offset);
+      memcpy(r->extended + offset - 576, state + offset, size);
+    }
+}
+
+static void on_step(int signal, siginfo_t *info, void *context) {
+  int saved = errno;
+  greg_t next = ((ucontext_t *)context)->uc_mcontext.gregs[REG_RIP];
+  const unsigned char *code = (const unsigned char *)next;
+  (void)signal;
+  (void)info;
+  allocating_variables = 0;
+  step.now++;
+  if (!step.first && code[0] == 0xe8 && (code[5] == 0xeb || code[5] == 0xe9)) {
+    /* the call, and the jump back into the routine behind it */
+    read_registers(context, &step.before);
+    step.first = step.now;
+    step.returns = next + 5;
+  } else if (step.first && !step.last && next == step.returns) {
+    registers after;
+    read_registers(context, &after);
+    if (memcmp(&after, &step.before, sizeof after) != 0) fail("a thread's first use changed a register");
+    step.last = step.now;
+  }
+  if (step.now == step.at) step.count = interrupted.count();
+  allocating_variables = step.first && !step.last;
+  errno = saved;
+}
+
+static void first_use_by_steps(void *unused) {
+  static const char values[32] = "thread variables in a library";
+  int count;
+  (void)unused;
+  __asm__ volatile("fld1\n\tfldpi");
+  if (__builtin_cpu_supports("avx512f"))
+    __asm__ volatile("vbroadcasti64x4 %0, %%zmm0\n\tvmovdqa64 %%zmm0, %%zmm15\n\tvmovdqa64 %%zmm0, %%zmm31\n\t"
+      "kmovw %1, %%k1\n\tkmovw %1, %%k7" : : "m"(values), "r"(0x5a5a) : "xmm0", "xmm15");
+  else if (__builtin_cpu_supports("avx"))
+    __asm__ volatile("vmovdqu %0, %%ymm0\n\tvmovdqu %0, %%ymm7\n\tvmovdqu %0, %%ymm15" : : "m"(values)
+      : "xmm0", "xmm7", "xmm15");
+  else
+    __asm__ volatile("movdqu %0, %%xmm0\n\tmovdqu %0, %%xmm7\n\tmovdqu %0, %%xmm15" : : "m"(values)
+      : "xmm0", "xmm7", "xmm15");
+  __asm__ volatile("lea -128(%%rsp), %%rsp\n\tpushfq\n\torq $0x100, (%%rsp)\n\tpopfq\n\tlea 128(%%rsp), %%rsp"
+    : : : "cc", "memory");
+  interrupted.count();
+  __asm__ volatile("lea -128(%%rsp), %%rsp\n\tpushfq\n\tandq $~0x100, (%%rsp)\n\tpopfq\n\tlea 128(%%rsp), %%rsp"
+    : : : "cc", "memory");
+  __asm__ volatile("fstp %st(0)\n\tfstp %st(0)");
+  count = interrupted.count();
+  if (count != 2 + (step.count > 0))
+    fail("a thread variable has the value %d after a signal handler used it at step %d", count, step.at);
+}
+
+static void check_every_step(void) {
+  struct sigaction action = { .sa_sigaction = on_step, .sa_flags = SA_SIGINFO }, old;
+  int first, last, overlaps = 0;
+  long level;
+  sigaction(SIGTRAP, &action, &old);
+  memset(&step, 0, sizeof step);
+  run_thread(first_use_by_steps, NULL);
+  first = step.first;
+  last = step.last;
+  if (!last) fail("a thread's first use did not allocate its variables");
+  level = memory_level();
+  for (int at = first; at <= last; at++) {
+    memset(&step, 0, sizeof step);
+    step.at = at;
+    run_thread(first_use_by_steps, NULL);
+    /* the handler was the first, and the thread went on with its own first use */
+    if (step.count == 1 && step.last) overlaps++;
+  }
+  sigaction(SIGTRAP, &old, NULL);
+  if (getenv("SMOKE_VERBOSE")) printf("a signal handler was first at %d of %d steps\n", overlaps, last - first + 1);
+  if (overlaps < 100) fail("a signal handler was first at only %d of %d steps", overlaps, last - first + 1);
+  expect_level(level, 2048, "a signal at every step of an allocation");
+}
+
+static void check_signals(void) {
+  struct sigaction action = { .sa_handler = on_signal, .sa_flags = SA_RESTART }, ignore = { .sa_handler = SIG_IGN };
+  struct itimerval often = { { 0, 100 }, { 0, 100 } }, never = { { 0, 0 }, { 0, 0 } };
+  thread t;
+  long level;
+  signal_ready = handled = 0;
+  interrupted = load();
+  sigaction(SIGUSR1, &action, NULL);
+  sigaction(SIGPROF, &action, NULL);
+  t = begin_thread(wait_for_signal, NULL);
+  wait_flag(&signal_ready, 1);
+  pthread_kill(t, SIGUSR1);
+  end_thread(t);
+  check_every_step();
+  /* with stack checking, a thread's first call asks the C library for the thread's stack. That can allocate memory, so
+     it must not be in a handler that interrupted malloc */
+  if (!interrupted.stack_checking()) {
+    level = memory_level();
+    setitimer(ITIMER_PROF, &often, NULL);
+    for (int i = 0; i < 3000; i++) run_thread(first_use_under_signals, NULL);
+    setitimer(ITIMER_PROF, &never, NULL);
+    sigaction(SIGPROF, &ignore, NULL);
+    expect_level(level, 2048, "3000 threads under signals");
+  }
+  work(&interrupted);
+  unload(&interrupted);
+}
+
+/* the thread variables of C code in the library, and what the library takes of the C library's reserve */
+static void use_c_variables(void *l) {
+  for (int i = 1; i <= 5; i++) {
+    int value = ((library *)l)->c_variables();
+    if (value != 1000 + i) fail("a thread variable of C code has the value %d instead of %d", value, 1000 + i);
+  }
+}
+
+static int find_library(struct dl_phdr_info *info, size_t size, void *base) {
+  (void)size;
+  if (info->dlpi_addr != ((struct link_map *)base)->l_addr) return 0;
+  for (int i = 0; i < info->dlpi_phnum; i++)
+    if (info->dlpi_phdr[i].p_type == PT_TLS) return (int)info->dlpi_phdr[i].p_memsz + 1;
+  return 1;
+}
+
+static void check_other_thread_variables(void) {
+  struct link_map *map;
+  library l = load();
+  int size;
+  for (int i = 0; i < 4; i++) run_thread(use_c_variables, &l);
+  use_c_variables(&l);
+  if (dlinfo(l.handle, RTLD_DI_LINKMAP, &map) != 0) fail("dlinfo");
+  size = dl_iterate_phdr(find_library, map) - 1;
+  if (size < 8 || size > 256) fail("the library needs %d bytes of the C library's thread variables", size);
+  unload(&l);
+}
+
+/* the program has all keys when it loads the library, so the library gets none */
+static void check_without_key(void) {
+  static pthread_key_t keys[4096];
+  int count = 0;
+  long level = 0;
+  library l;
+  while (count < 4096 && pthread_key_create(&keys[count], NULL) == 0) count++;
+  l = load();
+  for (int i = 0; i < 1000; i++) {
+    if (i == 200) level = memory_level();
+    run_thread(only_count, &l);
+  }
+  expect_level(level, 2048, "800 threads of a program that has all thread keys");
+  unload(&l);
+  while (count > 0) pthread_key_delete(keys[--count]);
+}
+
+static void check_blocks(void) {
+  /* the C library allocates memory for the value of a key when there are 32 before it */
+  static pthread_key_t keys[40];
+  check_other_thread_variables();
+  check_unloading_under_threads();
+  check_two_libraries();
+  check_processes();
+  check_fork_while_threads_end();
+  check_ends_of_threads();
+  check_signals();
+  for (int i = 0; i < 40; i++)
+    if (pthread_key_create(&keys[i], NULL) != 0) fail("pthread_key_create");
+  check_unloading_under_threads();
+  check_ends_of_threads();
+  check_signals();
+  for (int i = 0; i < 40; i++) pthread_key_delete(keys[i]);
+  check_without_key();
+}
+
+#else
+static void check_blocks(void) { }
+#endif
+
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   path = argv[1];
@@ -761,6 +1261,7 @@ int main(int argc, char **argv) {
   check_overflow();
   check_levels();
   check_detached_threads();
+  check_blocks();
   printf("library ok\n");
   return 0;
 }

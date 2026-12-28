@@ -55,6 +55,8 @@ function SmokeOverflow: LongInt; cdecl;
 function SmokeThreadOverflow: LongInt; cdecl;
 { Uses at least Kilobytes of the stack, with stack checking. Returns 1 when that is not reported as an overflow }
 function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
+{ 1 with -Ct }
+function SmokeStackChecking: LongInt; cdecl;
 
 implementation
 
@@ -319,6 +321,11 @@ begin
   Thread := BeginThread(@OverflowOnThread, @Result, Number, 256 * 1024);
   WaitForThreadTerminate(Thread, 0);
   CloseThread(Thread);
+end;
+
+function SmokeStackChecking: LongInt; cdecl;
+begin
+  Result := {$ifopt S+}1{$else}0{$endif};
 end;
 
 function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
