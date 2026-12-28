@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 28 Dec 2026 04:26:35 -0400
+Date: Mon, 28 Dec 2026 05:00:03 -0400
 Subject: [PATCH] x86: "Mov2Nop 2" counted the jumps to a label twice
 
 After the rule removed a MOV of a constant that the register held already, the search for the next use started from the
@@ -14,7 +14,7 @@ now goes on from the place of the removed MOV.
  create mode 100644 tests/test/opt/tjumpconst1.pp
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 87779384..6b02a72b 100644
+index 475a30ce..428cded7 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -5720,6 +5720,10 @@       TJumpTrackingItem = class(TLinkedListItem)
