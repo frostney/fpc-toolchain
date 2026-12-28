@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 04:26:35 -0400
+Subject: [PATCH] x86: "CMOVcc/Jcc -> MOV/Jcc" took a constant that an ADD had
+ already changed
+
+The rule searches backwards for a constant in the source register of the CMOV. It skipped each instruction that writes
+the flags, meant for the comparison, also when the instruction changes that register. So "Size := 7; Inc(Size, Step);
+if A = B then Other := Size" could set Other to 7. The search now ends at a write to the source or the destination.
+---
+ compiler/x86/aoptx86.pas      |  5 +++
+ tests/test/opt/tcmovconst1.pp | 68 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 73 insertions(+)
+ create mode 100644 tests/test/opt/tcmovconst1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 0ee81642..87779384 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -11694,6 +11694,11 @@       TJumpTrackingItem = class(TLinkedListItem)
+                     begin
+                       if RegModifiedByInstruction(NR_DEFAULTFLAGS, hp1) then
+                         begin
++                          { An ADD, for example, also changes a register }
++                          if RegModifiedByInstruction(taicpu(p).oper[0]^.reg, hp1) or
++                            RegModifiedByInstruction(taicpu(p).oper[1]^.reg, hp1) then
++                            Break;
++
+                           FoundComparison := True;
+                           Continue;
+                         end;
+diff --git a/tests/test/opt/tcmovconst1.pp b/tests/test/opt/tcmovconst1.pp
+new file mode 100644
+index 00000000..2dd2ed31
+--- /dev/null
++++ b/tests/test/opt/tcmovconst1.pp
+@@ -0,0 +1,68 @@
++{ %OPT=-O2 }
++{ An x86 rule replaces a register by the constant that was loaded into it.  It looked past an addition to the register,
++  as that writes the flags like a comparison. }
++{$mode objfpc}
++program tcmovconst1;
++
++var
++  Last: Int64;
++  Failures: LongInt = 0;
++
++procedure Check(const AName: string; AActual, AExpected: Int64);
++begin
++  if AActual = AExpected then
++    Exit;
++  WriteLn(AName, ': ', AActual, ', expected ', AExpected);
++  Inc(Failures);
++end;
++
++function Pick(A, B, AStep, AOther: LongInt): LongInt; noinline;
++var
++  Size: LongInt;
++begin
++  Size := 7;
++  Size := Size + AStep;
++  if A = B then
++  begin
++    AOther := Size;
++    Result := AOther;
++  end
++  else
++  begin
++    Size := Size * 5;
++    Result := Size;
++  end;
++  Last := AOther;
++end;
++
++function PickMasked(A, B, AStart, AOther: Int64): Int64; noinline;
++var
++  Size: LongWord;
++begin
++  Size := LongWord($80000000);
++  Size := Size or 5;
++  Last := 3;
++  if A = B then
++    AOther := Size
++  else
++  begin
++    Size := Size and $FFFFFFFB;
++    AStart := Size;
++  end;
++  Last := AOther;
++  Result := AStart;
++end;
++
++begin
++  Check('added, equal', Pick(3, 3, 1, 0), 8);
++  Check('added, equal, other', Last, 8);
++  Check('added, different', Pick(3, 4, 1, 2), 40);
++  Check('added, different, other', Last, 2);
++  Check('masked, equal', PickMasked(3, 3, 1, 0), 1);
++  Check('masked, equal, other', Last, $80000005);
++  Check('masked, different', PickMasked(3, 4, 1, 2), $80000001);
++  Check('masked, different, other', Last, 2);
++  if Failures > 0 then
++    Halt(1);
++  WriteLn('ok');
++end.

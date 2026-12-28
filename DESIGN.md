@@ -295,9 +295,9 @@ Notes:
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an
   extended value twice, tests bits of a field whose address was copied, and assigns a `LongWord` to a 64-bit variable
-  under a condition (patches 0188 to 0200, 0220, 0233 and 0322, issues #102 to #111, #128, #148 and #199). `relro`
-  checks that a program cannot write to the method tables of its own classes and of the RTL's (patches 0205, 0207 and
-  0212, issue #117).
+  under a condition and the same constant under two conditions (patches 0188 to 0200, 0220, 0233, 0322 and 0324, issues
+  #102 to #111, #128, #148, #199 and #202). `relro` checks that a program cannot write to the method tables of its own
+  classes and of the RTL's (patches 0205, 0207 and 0212, issue #117).
   `hostthread` checks that a program is single-threaded until it calls `InitMultiThreading`, and that threads of the
   operating system can use the RTL after it (patches 0215 and 0218, issue #118).
   `stackcheck` checks that a program with `-Ct` reports that its main thread's stack is full (patch 0222, issue #135).

@@ -560,6 +560,38 @@ begin
   Result := AStart;
 end;
 
+procedure Collect(AValue: Int64); noinline;
+begin
+  Total := Total * 100 + AValue;
+end;
+
+function KeepOrKnown(A, B: LongInt; AStart, AOther: Int64): Int64; noinline;
+var
+  Value: LongWord;
+begin
+  Value := 7;
+  if B = 3 then
+    Value := Value;
+  if A > 1 then
+  begin
+    AOther := Value;
+    AStart := AOther;
+  end;
+  Collect(Value);
+  Inc(Total, AOther);
+  Result := AStart;
+end;
+
+procedure KeepOrFour(A: LongInt; X: Int64); noinline;
+begin
+  if A > 1 then
+    X := 4;
+  if A > 1 then
+    X := 4;
+  Collect(X);
+  Collect(X);
+end;
+
 begin
   Count := 40;
   LoadedAgain(100, @W);
@@ -661,6 +693,10 @@ begin
   Check(KeepOrStacked(2, 1, -1, 0, 0, 0, 0, 7), -1, 50);
   Check(WideOrSmall(9, @Wide[1]), -1, 51);
   Check(KeepOrGlobal(2, 1, -1), -1, 52);
+  Check(KeepOrKnown(0, 5, -1, 1), -1, 53);
+  Total := 0;
+  KeepOrFour(0, 9);
+  Check(Total, 909, 54);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');
