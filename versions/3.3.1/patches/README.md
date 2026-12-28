@@ -1296,7 +1296,10 @@ register, unless it is bitpacked.
 
 From `-O3`, `_optimize_record_writes` in `compiler/optloop.pas` keeps the fields of a local record in registers of their
 own during a `while` or `repeat` loop. It did so with small arrays, objects, short strings and records of three bytes as
-well, and what the loop wrote to a part of them was lost. It leaves out these fields now.
+well, and what the loop wrote to a part of them was lost. It leaves out these fields now. The same went for a field that
+the loop uses through a typecast to such a type, as in `LongRec(R.I).Bytes[0] := 1`: the type check does not run again
+for the new registers. `make_not_regable` now marks a field that has to stay in memory. A character of such a string,
+`TShort(R.I)[1]`, stopped the compiler with an access violation.
 
 The smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types at `-O3`, alone, in records
 and in loops, and parts of the other fields in variables, parameters, results and loops.
@@ -1357,8 +1360,10 @@ bytes in a register with an even number. The ABIs say this only for an alignment
 `Int64` from the wrong registers. `get_def_param_align` in `compiler/paramgr.pas` gives the alignment. For such a record
 on their stack, RISC-V and LoongArch routines keep the stack pointer at a multiple of 16, as their ABIs ask for.
 
-A record of one `Double` or `Single` that `align` makes larger is still passed like the number on RISC-V, LoongArch,
-PowerPC64 and m68k. And `end align N` with `{$packrecords c}` makes the size of the record a multiple of N, as in C.
+A record of one `Double` or `Single` that `align 16` makes larger is still passed like the number on RISC-V and
+LoongArch. On big-endian PowerPC64 it is in integer registers, and so is such a result on m68k. `end align N` makes the
+size of the record a multiple of N, as in C, for each packing: `packed record A: Byte; B: LongInt; end align 4` grows
+from 5 to 8 bytes.
 
 A generated test with 818 calls between Pascal and gcc in both directions had 18 wrong on ARM, 20 on MIPS, 37 on
 PowerPC64 and 6 on m68k. One with 498 calls and other records had 36 wrong on PowerPC64, and 6 each on RISC-V and

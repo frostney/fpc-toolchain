@@ -4,6 +4,7 @@
   then wrote an element of one register's size to a copy in memory, so the record kept its old value. From -O3 it
   keeps the fields of a record in registers inside a loop, and did the same with small arrays of any integer type.
   Fields that belong into no register, such as objects, short strings and records of three bytes, were lost as well.
+  So were writes to a part of a field through a typecast.
   Prints "elemreg ok". }
 {$mode objfpc}{$h+}
 program smokeelemreg;
@@ -290,6 +291,77 @@ begin
   CheckLoop('three bytes', Three.X.C.R * 100 + Three.X.N, Count * 101);
 end;
 
+type
+  TPoint = object X, Y: SmallInt; end;
+
+{ a field that is used through a typecast: the loop must not change a copy of it, nor read a part that is out of date }
+procedure CastLoops(Count, Index: LongInt);
+type
+  TFour = array[0..3] of Byte;
+  TEight = array[0..7] of Byte;
+  TText = string[3];
+var
+  Four: record I, N: LongInt; end;
+  Eight: record Q: Int64; N: LongInt; end;
+  Real: record D: Double; N: LongInt; end;
+  Text: record I, N: LongInt; end;
+  Point: record I, N: LongInt; end;
+  Sign: record S: SmallInt; N: LongInt; end;
+  Reads: record I, N, Sum: LongInt; end;
+begin
+  Four.I := 0;
+  Four.N := 0;
+  while Four.N < Count do begin
+    TFour(Four.I)[1] := Four.N;
+    Inc(Four.N);
+  end;
+  CheckLoop('a cast to four bytes', TFour(Four.I)[1], Count - 1);
+  Eight.Q := 0;
+  Eight.N := 0;
+  repeat
+    TEight(Eight.Q)[Index] := Eight.N;
+    Inc(Eight.N);
+  until Eight.N >= Count;
+  CheckLoop('a cast to eight bytes', TEight(Eight.Q)[Index], Count - 1);
+  Real.D := 0;
+  Real.N := 0;
+  while Real.N < Count do begin
+    TEight(Real.D)[Index] := Real.N;
+    Inc(Real.N);
+  end;
+  CheckLoop('a cast of a Double', TEight(Real.D)[Index], Count - 1);
+  Text.I := 0;
+  Text.N := 0;
+  while Text.N < Count do begin
+    TText(Text.I)[1] := Char(Text.N);
+    Inc(Text.N);
+  end;
+  CheckLoop('a cast to a short string', Ord(TText(Text.I)[1]), Count - 1);
+  Point.I := 0;
+  Point.N := 0;
+  while Point.N < Count do begin
+    TPoint(Point.I).Y := Point.N;
+    Inc(Point.N);
+  end;
+  CheckLoop('a cast to an object', TPoint(Point.I).Y, Count - 1);
+  Sign.S := 0;
+  Sign.N := 0;
+  while Sign.N < Count do begin
+    Word(Sign.S) := 65535 - Sign.N;
+    Inc(Sign.N);
+  end;
+  CheckLoop('a cast to another sign', Sign.S, -Count);
+  Reads.I := 0;
+  Reads.N := 0;
+  Reads.Sum := 0;
+  while Reads.N < Count do begin
+    Reads.Sum := Reads.Sum + Ord(TText(Reads.I)[1]) + TFour(Reads.I)[Index and 3];
+    Reads.I := Reads.I + $01010101;
+    Inc(Reads.N);
+  end;
+  CheckLoop('reads through a cast', Reads.Sum, Count * (Count - 1));
+end;
+
 { the element has the size of a register, but not all of its bits belong to the array }
 procedure PackedBits(X: Int64);
 var
@@ -306,6 +378,7 @@ begin
   Loops(10, 2);
   Parts(6);
   PartLoops(10);
+  CastLoops(10, 2);
   PackedBits($123456789ABCDEF);
   specialize TArrays<Byte>.Test('Byte', 200, 7);
   specialize TArrays<Word>.Test('Word', 60000, 7);

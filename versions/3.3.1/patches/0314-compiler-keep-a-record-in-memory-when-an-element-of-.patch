@@ -13,18 +13,32 @@ processors, which gave internal error 200310095. An element of a bitpacked array
 
 From -O3 the record promotion of optloop.pas put a field that is an array of small integers into a register as well
 when the record is used in a loop, and a write to an element was lost there. Leave out fields with arrays.
+
+The type check also marks the field when a use needs it in memory, such as LongRec(r.i).Bytes[0]:=1, a cast to an
+object or to a short string. The promotion runs after the type check, so a register temp for such a field did not get
+its restrictions, and the write went to a copy. Leave these fields in the record. A character of a short string whose
+value is in a register crashed the compiler; copy the string to memory first, as for arrays.
 ---
- compiler/htypechk.pas |  7 ++++++-
- compiler/ncgmem.pas   |  5 ++++-
- compiler/nmem.pas     | 31 +++++++++++++++++++++++++++----
- compiler/optloop.pas  | 31 +++++++++++++++++++++++++------
- 4 files changed, 62 insertions(+), 12 deletions(-)
+ compiler/htypechk.pas | 14 ++++++++--
+ compiler/ncgmem.pas   |  9 +++++--
+ compiler/nmem.pas     | 31 +++++++++++++++++++---
+ compiler/node.pas     |  6 ++++-
+ compiler/optloop.pas  | 62 ++++++++++++++++++++++++++++++++++++++-----
+ 5 files changed, 107 insertions(+), 15 deletions(-)
 
 diff --git a/compiler/htypechk.pas b/compiler/htypechk.pas
-index bdb5cc4b..3618a643 100644
+index bdb5cc4b..2c0253db 100644
 --- a/compiler/htypechk.pas
 +++ b/compiler/htypechk.pas
-@@ -1066,7 +1066,12 @@ implementation
+@@ -1055,6 +1055,7 @@ implementation
+           case p.nodetype of
+             subscriptn:
+               begin
++                include(p.transientflags,tnf_field_not_regable);
+                 records_only:=true;
+                 p:=tsubscriptnode(p).left;
+               end;
+@@ -1066,7 +1067,12 @@ implementation
                      not is_special_array(tvecnode(p).left.resultdef)) or
                     ((tvecnode(p).left.resultdef.typ=stringdef) and
                      (tstringdef(tvecnode(p).left.resultdef).stringtype in [st_shortstring,st_longstring])) then
@@ -38,11 +52,35 @@ index bdb5cc4b..3618a643 100644
                  else
                    break;
                end;
+@@ -1749,7 +1755,11 @@ implementation
+                  if not gotsubscript and
+                     not gotvec and
+                     not tstoreddef(hp.resultdef).is_intregable then
+-                   make_not_regable(hp,[ra_addr_regable]);
++                   { the record cannot be in a register, unlike the field itself }
++                   if tsubscriptnode(hp).left.resultdef.typ=recorddef then
++                     make_not_regable(tsubscriptnode(hp).left,[ra_addr_regable])
++                   else
++                     make_not_regable(hp,[ra_addr_regable]);
+ 
+                  gotsubscript:=true;
+                  { loop counter? }
 diff --git a/compiler/ncgmem.pas b/compiler/ncgmem.pas
-index 240df051..83aa49a0 100644
+index 240df051..32c1282a 100644
 --- a/compiler/ncgmem.pas
 +++ b/compiler/ncgmem.pas
-@@ -1073,7 +1073,10 @@ implementation
+@@ -994,7 +994,9 @@ implementation
+                LOC_CREGISTER,
+                LOC_REGISTER:
+                  begin
+-                   if not(is_constnode(right)) or (tarraydef(left.resultdef).elementdef.size<>alusinttype.size) then
++                   if (left.resultdef.typ<>arraydef) or
++                      not(is_constnode(right)) or
++                      (tarraydef(left.resultdef).elementdef.size<>alusinttype.size) then
+                      begin
+                        hlcg.location_force_mem(current_asmdata.CurrAsmList,left.location,left.resultdef);
+                        location_copy(location,left.location);
+@@ -1073,7 +1075,10 @@ implementation
  {$if defined(cpu64bitalu)}
                        hreg:=left.location.register;
  {$else defined(cpu64bitalu)}
@@ -111,8 +149,25 @@ index e36a6695..01aa812b 100644
              ((left.resultdef.typ=stringdef) and
               (tstringdef(left.resultdef).stringtype in [st_shortstring,st_longstring])) then
             make_not_regable(left,[ra_addr_regable]);
+diff --git a/compiler/node.pas b/compiler/node.pas
+index 3e0ffd2a..832bfc9f 100644
+--- a/compiler/node.pas
++++ b/compiler/node.pas
+@@ -267,7 +267,11 @@ interface
+ 
+          { internal flag to indicate that this node has been removed from the tree or must otherwise not be
+            execute.  Running it through firstpass etc. will raise an internal error }
+-         tnf_do_not_execute
++         tnf_do_not_execute,
++
++         { tsubscriptnode: the field is used in a way that needs it in memory (see make_not_regable), so it must not be
++           replaced by a register temp }
++         tnf_field_not_regable
+        );
+ 
+        TTransientNodeFlags = set of TTransientNodeFlag;
 diff --git a/compiler/optloop.pas b/compiler/optloop.pas
-index 92418159..64187f2d 100644
+index 92418159..64185d3e 100644
 --- a/compiler/optloop.pas
 +++ b/compiler/optloop.pas
 @@ -55,7 +55,7 @@ unit optloop;
@@ -172,3 +227,48 @@ index 92418159..64187f2d 100644
                ) then
                begin
                  { See if we've defined this field already }
+@@ -1009,6 +1028,36 @@ unit optloop;
+       end;
+ 
+ 
++    { A field stays in the record when one of its uses needs it in memory, such
++      as "LongRec(r.i).Bytes[0]:=1": what is written to a part of a register
++      temp would be lost }
++    function recordloopremovefields(var n: tnode; arg: pointer): foreachnoderesult;
++      var
++        ThisTemp: TFieldTempPair;
++      begin
++        result:=fen_false;
++        if (n.nodetype=subscriptn) and
++          (tnf_field_not_regable in n.transientflags) and
++          (TSubscriptNode(n).left.nodetype=loadn) and
++          (TLoadNode(TSubscriptNode(n).left).symtableentry=PRecordData(arg)^.BaseSymbol) then
++          begin
++            ThisTemp:=TFieldTempPair(PRecordData(arg)^.Fields.First);
++            while Assigned(ThisTemp) do
++              begin
++                if (ThisTemp.BaseSymbol=PRecordData(arg)^.BaseSymbol) and
++                  (ThisTemp.Field=TSubscriptNode(n).vs) then
++                  begin
++                    ThisTemp.TempCreate.Free;
++                    PRecordData(arg)^.Fields.Remove(ThisTemp);
++                    ThisTemp.Free;
++                    Exit;
++                  end;
++                ThisTemp:=TFieldTempPair(ThisTemp.Next);
++              end;
++          end;
++      end;
++
++
+     function recordloopreplacerefs(var n: tnode; arg: pointer): foreachnoderesult;
+       var
+         ThisTemp: TFieldTempPair;
+@@ -1162,6 +1211,7 @@ unit optloop;
+                             RecordData.Depth:=0;
+ 
+                             foreachnodestatic(pm_postprocess, n, @recordloopfindrefs, @RecordData);
++                            foreachnodestatic(pm_postprocess, n, @recordloopremovefields, @RecordData);
+                           end
+                         else if
+                           (

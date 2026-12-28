@@ -7,15 +7,15 @@ Subject: [PATCH] sparc, mips: load and store floating-point values at
 A field of a packed record can be at any address, and the processor stops the program at a floating-point load or store
 that is not aligned. Go through an aligned copy in that case.
 ---
- compiler/mips/cgcpu.pas       | 24 +++++++++++++++++++++++
+ compiler/mips/cgcpu.pas       | 37 +++++++++++++++++++++++++++++++++++
  compiler/sparcgen/cgsparc.pas | 37 +++++++++++++++++++++++++++++++++--
- 2 files changed, 59 insertions(+), 2 deletions(-)
+ 2 files changed, 72 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
-index 3190f6e5..1dd4ce5f 100644
+index 3190f6e5..1dd04387 100644
 --- a/compiler/mips/cgcpu.pas
 +++ b/compiler/mips/cgcpu.pas
-@@ -673,10 +673,26 @@ procedure TCGMIPS.a_loadfpu_reg_reg(list: tasmlist; fromsize, tosize: tcgsize; r
+@@ -673,10 +673,39 @@ procedure TCGMIPS.a_loadfpu_reg_reg(list: tasmlist; fromsize, tosize: tcgsize; r
  end;
  
  
@@ -27,13 +27,26 @@ index 3190f6e5..1dd4ce5f 100644
 +end;
 +
 +
++{ a temp that is aligned to its size, also when CODEALIGN LOCALMAX is smaller }
++procedure get_aligned_temp(list: tasmlist; size: longint; out ref: treference);
++var
++  localalignmax: shortint;
++begin
++  localalignmax:=current_settings.alignment.localalignmax;
++  if localalignmax<size then
++    current_settings.alignment.localalignmax:=size;
++  tg.GetTemp(list,size,size,tt_normal,ref);
++  current_settings.alignment.localalignmax:=localalignmax;
++end;
++
++
  procedure TCGMIPS.a_loadfpu_ref_reg(list: tasmlist; fromsize, tosize: tcgsize; const ref: TReference; reg: tregister);
  var
    href: TReference;
  begin
 +  if is_unaligned_fpu_ref(fromsize,ref) then
 +    begin
-+      tg.GetTemp(list,TCGSize2Size[fromsize],TCGSize2Size[fromsize],tt_normal,href);
++      get_aligned_temp(list,TCGSize2Size[fromsize],href);
 +      g_concatcopy(list,ref,href,TCGSize2Size[fromsize]);
 +      a_loadfpu_ref_reg(list,fromsize,tosize,href,reg);
 +      tg.Ungettemp(list,href);
@@ -42,13 +55,13 @@ index 3190f6e5..1dd4ce5f 100644
    href:=ref;
    make_simple_ref(list,href);
    case fromsize of
-@@ -697,6 +713,14 @@ procedure TCGMIPS.a_loadfpu_reg_ref(list: tasmlist; fromsize, tosize: tcgsize; r
+@@ -697,6 +726,14 @@ procedure TCGMIPS.a_loadfpu_reg_ref(list: tasmlist; fromsize, tosize: tcgsize; r
  begin
    if tosize<>fromsize then
      a_loadfpu_reg_reg(list,fromsize,tosize,reg,reg);
 +  if is_unaligned_fpu_ref(tosize,ref) then
 +    begin
-+      tg.GetTemp(list,TCGSize2Size[tosize],TCGSize2Size[tosize],tt_normal,href);
++      get_aligned_temp(list,TCGSize2Size[tosize],href);
 +      a_loadfpu_reg_ref(list,tosize,tosize,reg,href);
 +      g_concatcopy(list,href,ref,TCGSize2Size[tosize]);
 +      tg.Ungettemp(list,href);
