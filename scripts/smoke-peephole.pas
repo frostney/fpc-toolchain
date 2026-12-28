@@ -16,7 +16,8 @@
   a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0233, issue 148). A longword
   that is assigned to a 64-bit variable under a condition cleared the variable's upper half when the condition was false
   (checks 49 to 53 on x86_64, 52 on Windows only, patch 0322, issue 199). A variable was read as a constant that it only
-  gets under a condition (check 54 on x86, patch 0324, issue 202). Prints "peephole ok". }
+  gets under a condition (check 54 on x86, patch 0324, issue 202). A constant that one branch assigns became the value
+  of another variable (check 55 on x86_64, patch 0332, issue 207). Prints "peephole ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program peephole;
 
@@ -593,6 +594,37 @@ begin
   Collect(X);
 end;
 
+procedure Toggle(var AValue: LongWord); noinline;
+begin
+  AValue := AValue xor 5;
+end;
+
+procedure ZeroInBranch(A: LongInt; G: LongWord); noinline;
+var
+  Q0, Q2, Q3: Int64;
+  L0, L1, L2, M: LongWord;
+  S0: LongInt;
+begin
+  M := G;
+  Toggle(M);
+  Q3 := 3;
+  L0 := LongWord(A);
+  S0 := A;
+  L1 := 5;
+  L2 := 5;
+  if A = 1 then
+    Q0 := LongWord(0)
+  else
+  begin
+    Q2 := L0;
+    Q3 := LongWord(0);
+    L0 := G;
+    Q0 := M;
+    L2 := M;
+  end;
+  Collect(Q3);
+end;
+
 begin
   Count := 40;
   LoadedAgain(100, @W);
@@ -698,6 +730,9 @@ begin
   Total := 0;
   KeepOrFour(0, 9);
   Check(Total, 909, 54);
+  Total := 0;
+  ZeroInBranch(7, 9);
+  Check(Total, 0, 55);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');

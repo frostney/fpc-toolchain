@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 06:10:00 -0400
+Subject: [PATCH] x86: "MOV 0 / OR -> MOV" lost the zero when the OR reads the
+ register
+
+"mov $0,%reg; or ...,%reg" became "mov ...,%reg".  With "or %reg,%reg" nothing was left that sets the register, so
+"X := 0; X := X or X" gave X what the register held before.  For that form the OR goes now and the MOV stays.  An OR with
+an address that uses the register needs the zero as well, so both stay then.
+---
+ compiler/x86/aoptx86.pas  | 16 ++++++++-
+ tests/test/opt/tmovor1.pp | 75 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 90 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tmovor1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 428cded7..d5cb4331 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -4382,10 +4382,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+                               or  ###,%reg
+                             Change to (only if the flags are not used):
+                               mov ###,%reg
++
++                            or  %reg,%reg keeps the zero, so the OR goes then
++                            and not the MOV.  An address that uses %reg needs
++                            the zero too
+                           }
+                           TransferUsedRegs(TmpUsedRegs);
+                           UpdateUsedRegsBetween(TmpUsedRegs, tai(p.Next), hp1);
+-                          DoOptimisation := True;
++                          DoOptimisation := (taicpu(hp1).oper[0]^.typ <> top_ref) or
++                            not RegInRef(taicpu(p).oper[1]^.reg, taicpu(hp1).oper[0]^.ref^);
+ 
+                           { Even if the flags are used, we might be able to do the optimisation
+                             if the conditions are predictable }
+@@ -4506,6 +4511,15 @@       TJumpTrackingItem = class(TLinkedListItem)
+                                 DoOptimisation := False;
+                             end;
+ 
++                          if DoOptimisation and
++                            MatchOperand(taicpu(hp1).oper[0]^, taicpu(hp1).oper[1]^.reg) then
++                            begin
++                              DebugMsg(SPeepholeOptimization + 'MOV 0 / OR -> MOV 0', p);
++                              RemoveInstruction(hp1);
++                              Result := True;
++                              Exit;
++                            end;
++
+                           if DoOptimisation then
+                             begin
+ {$ifdef x86_64}
+diff --git a/tests/test/opt/tmovor1.pp b/tests/test/opt/tmovor1.pp
+new file mode 100644
+index 00000000..7985fea9
+--- /dev/null
++++ b/tests/test/opt/tmovor1.pp
+@@ -0,0 +1,75 @@
++{ %OPT=-O2 }
++{ x86: "mov $0,%reg; or ...,%reg" became "mov ...,%reg".  The zero was lost
++  when the OR itself reads the register, as its source or in an address. }
++program tmovor1;
++
++{$mode objfpc}
++
++const
++  Table: array[0..3] of LongInt = (6, 1, 2, 3);
++
++function OrSelf(A, B: LongInt): LongInt; noinline;
++var
++  X: LongInt;
++begin
++  X := 0;
++  X := X or X;
++  if A > B then
++    X := X + B;
++  Result := X;
++end;
++
++function OrSelf64(A, B: Int64): Int64; noinline;
++var
++  X: Int64;
++begin
++  X := 0;
++  X := X or X;
++  if A > B then
++    X := X + B;
++  Result := X;
++end;
++
++function OrTable(A, B: LongInt): LongInt; noinline;
++var
++  X: PtrInt;
++  P: PLongInt;
++begin
++  P := @Table[0];
++  X := 0;
++  X := X or P[X];
++  if A > B then
++    X := X + B;
++  Result := X;
++end;
++
++function OrOther(A, B: LongInt): LongInt; noinline;
++var
++  X: LongInt;
++begin
++  X := 0;
++  X := X or B;
++  if A > B then
++    X := X + B;
++  Result := X;
++end;
++
++begin
++  if OrSelf(4, 9) <> 0 then
++    Halt(1);
++  if OrSelf(9, 4) <> 4 then
++    Halt(2);
++  if OrSelf64(4, 9) <> 0 then
++    Halt(3);
++  if OrSelf64(9, 4) <> 4 then
++    Halt(4);
++  if OrTable(4, 9) <> 6 then
++    Halt(5);
++  if OrTable(9, 4) <> 10 then
++    Halt(6);
++  if OrOther(4, 9) <> 9 then
++    Halt(7);
++  if OrOther(9, 4) <> 8 then
++    Halt(8);
++  WriteLn('ok');
++end.

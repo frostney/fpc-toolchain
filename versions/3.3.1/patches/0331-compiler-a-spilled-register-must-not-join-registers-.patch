@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 06:10:00 -0400
+Subject: [PATCH] compiler: a spilled register must not join registers with
+ other values in memory
+
+From -O3 on, the register allocator gives a spilled register the memory of a spilled register that it is moved from or to,
+unless these two interfere.  It did not look at the other registers that were in that memory already, so two copies of a
+parameter could end up in one place although one of them is changed later.  The first register of a memory location now
+collects the interferences of all that join it, and the new one is compared with these.
+
+A register that was spilled in an earlier round knows its interferences with the registers that have been coalesced into
+the new one since then, but not with the new one itself.  These are compared as well.
+---
+ compiler/rgobj.pas             | 34 +++++++++++--
+ tests/test/opt/tspillshare1.pp | 89 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 120 insertions(+), 3 deletions(-)
+ create mode 100644 tests/test/opt/tspillshare1.pp
+
+diff --git a/compiler/rgobj.pas b/compiler/rgobj.pas
+index 3895f682..f20a4475 100644
+--- a/compiler/rgobj.pas
++++ b/compiler/rgobj.pas
+@@ -150,7 +150,11 @@       tspillregsinfo = record
+       tspillinfo = record
+         spilllocation : treference;
+         spilled : boolean;
++        { the interferences of the register; for a locationowner those of all
++          registers in spilllocation }
+         interferences : Tinterferencebitmap;
++        { the first register that was spilled to spilllocation }
++        locationowner : tsuperregister;
+       end;
+ 
+       {#------------------------------------------------------------------
+@@ -2491,6 +2495,23 @@        trgobj=class
+         templist : TAsmList;
+         j : Longint;
+         getnewspillloc : Boolean;
++
++      { True if t may be put into the memory location of the spilled node s.
++        Other nodes can be there already, so t is compared with all of them.
++        A node of an earlier round knows its interferences with the nodes that
++        were coalesced into t since then, but not those with t itself }
++      function can_share_spilllocation(t,s : tsuperregister) : boolean;
++        var
++          k : longint;
++        begin
++          result:=false;
++          with spillinfo[spillinfo[s].locationowner] do
++            for k:=first_imaginary to maxreg-1 do
++              if interferences[0,k] and (get_alias(k)=t) then
++                exit;
++          result:=true;
++        end;
++
+       begin
+         spill_registers:=false;
+         live_registers.clear;
+@@ -2532,6 +2553,7 @@        trgobj=class
+               { Clear all interferences of the spilled register. }
+               clear_interferences(t);
+ 
++              spillinfo[t].locationowner:=t;
+               getnewspillloc:=not (ri_has_initial_loc in reginfo[t].flags);
+               if not getnewspillloc then
+                 spill_temps[t]:=spillinfo[t].spilllocation;
+@@ -2549,9 +2571,10 @@        trgobj=class
+                     y:=Tmoveins(reginfo[t].movelist^.data[j]).y;
+                     if (x=t) and
+                       (spillinfo[get_alias(y)].spilled) and
+-                      not(spillinfo[get_alias(y)].interferences[0,t]) then
++                      can_share_spilllocation(t,get_alias(y)) then
+                       begin
+                         spill_temps[t]:=spillinfo[get_alias(y)].spilllocation;
++                        spillinfo[t].locationowner:=spillinfo[get_alias(y)].locationowner;
+ {$ifdef DEBUG_SPILLCOALESCE}
+                         writeln('trgobj.spill_registers: Spill coalesce ',t,' to ',y);
+ {$endif DEBUG_SPILLCOALESCE}
+@@ -2560,19 +2583,24 @@        trgobj=class
+                       end
+                     else if (y=t) and
+                       (spillinfo[get_alias(x)].spilled) and
+-                      not(spillinfo[get_alias(x)].interferences[0,t]) then
++                      can_share_spilllocation(t,get_alias(x)) then
+                       begin
+ {$ifdef DEBUG_SPILLCOALESCE}
+                         writeln('trgobj.spill_registers: Spill coalesce ',t,' to ',x);
+ {$endif DEBUG_SPILLCOALESCE}
+                         spill_temps[t]:=spillinfo[get_alias(x)].spilllocation;
++                        spillinfo[t].locationowner:=spillinfo[get_alias(x)].locationowner;
+                         getnewspillloc:=false;
+                         break;
+                       end;
+                   end;
+ 
+               if getnewspillloc then
+-                get_spill_temp(templist,spill_temps,t);
++                get_spill_temp(templist,spill_temps,t)
++              else if spillinfo[t].locationowner<>t then
++                for j:=first_imaginary to maxreg-1 do
++                  if spillinfo[t].interferences[0,j] then
++                    spillinfo[spillinfo[t].locationowner].interferences[0,j]:=true;
+ 
+ {$ifdef DEBUG_SPILLCOALESCE}
+               writeln('trgobj.spill_registers: Spill temp: ',getsupreg(spill_temps[t].base),'+',spill_temps[t].offset);
+diff --git a/tests/test/opt/tspillshare1.pp b/tests/test/opt/tspillshare1.pp
+new file mode 100644
+index 00000000..c323c70e
+--- /dev/null
++++ b/tests/test/opt/tspillshare1.pp
+@@ -0,0 +1,89 @@
++{ %OPT=-O3 }
++{ The register allocator puts a spilled register into the memory of a spilled
++  register that it is moved from or to.  It only compared these two, although a
++  third register with another value could be in that memory already. }
++program tspillshare1;
++
++{$mode objfpc}
++
++var
++  Sum: Int64;
++  Global: LongWord = 7;
++
++procedure Show(A: Int64); noinline;
++begin
++  Sum := Sum * 100 + A;
++end;
++
++{ goes wrong on i386 }
++function Copy(A: LongInt; P: Int64; W: Word): Int64; noinline;
++var
++  L: Int64;
++begin
++  L := P;
++  if A <> A then
++  begin
++  end
++  else
++  begin
++    P := P;
++    W := W;
++  end;
++  if A < 0 then
++  begin
++    Show(P);
++    W := W and Word(A);
++  end;
++  P := P + P;
++  W := W;
++  Show(P);
++  Result := L;
++end;
++
++function Small(A: LongInt; out V: LongWord): Boolean; noinline;
++begin
++  V := LongWord(A * 3 + 1);
++  Result := (A and 1) = 0;
++end;
++
++{ goes wrong on x86_64 }
++function Many(P0, P1: LongWord; P2: QWord; P3: LongInt; P4: Int64; P5, P6: LongInt; P7: PtrUInt; P8, P9: Int64;
++  P10, P11: LongWord): Int64; noinline;
++var
++  L3, L9: LongWord;
++  L7, L8: Int64;
++  L12: LongInt;
++begin
++  L7 := Int64(P7);
++  L8 := Int64(P5);
++  L9 := LongWord(P7);
++  L12 := P6;
++  if Small(LongInt(P1), L3) then
++    P4 := L3;
++  if P3 <> 5 then
++  begin
++    P0 := P0 xor Global;
++    P0 := L3;
++    Show(L8);
++  end;
++  if P9 <= L8 then
++    L9 := P11;
++  Show(L7);
++  Show(L12);
++  Result := P6;
++end;
++
++begin
++  if (Copy(-1, 5, 3) <> 5) or (Sum <> 510) then
++    Halt(1);
++  Sum := 0;
++  if (Copy(1, 5, 3) <> 5) or (Sum <> 10) then
++    Halt(2);
++  Sum := 0;
++  if (Many(1, 2, 3, 4, 5, 21, 22, 23, 24, 11, 26, 27) <> 22) or (Sum <> 212322) then
++    Halt(3);
++  Sum := 0;
++  if (Many(1, 2, 3, 5, 5, 21, 22, 23, 24, 31, 26, 27) <> 22) or (Sum <> 2322) then
++    Halt(4);
++  WriteLn('ok');
++end.
