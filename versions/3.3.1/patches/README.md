@@ -518,15 +518,23 @@ arm. Most of the rules below are upstream's.
   (`Y := P^.Next`), a later rule loaded the copy only, and the `test` read through whatever `%a` held. At `-O3` that
   happened in routines that use most registers. Six more rules that move a register or an address to a later
   instruction now keep it allocated too. They are a precaution without a test: no source was found that they broke.
+- 0322, x86_64 (issue #199): from `-O2`, `if A then B := Small` with an `Int64` and a `LongWord` in memory became a
+  32-bit `cmov`. The processor clears the upper half of its destination also when the condition is false, so `B` went
+  from -1 to 4294967295. Now a 32-bit `mov` becomes a `cmov` only when the upper half of its register is known to be
+  zero. That is the rule of upstream's merge request 2187, with its function `UpperRegBitsZeroBefore`. The request
+  leaves `if X < 6 then X := Big else X := Small` wrong from `-O3`, so 0322 also looks at what the `then` branch wrote.
+  The optimizer cannot tell a 32-bit variable from a 64-bit one there, so some code for 32-bit variables keeps its jump:
+  the run-time library for x86_64 Linux has 875 `cmov`s at `-O4` instead of 962. 3.2.4 and AArch64 did not have the
+  fault.
 
 Tests in `tests/test`: `opt/tpeepext1.pp` (0190, at `-O1`), `opt/tpeeprand1.pp` (0188 to 0191), `opt/tpeeprand2.pp`
 (0193 and 0194), `opt/tpeeprand3.pp` (0199), `opt/tint64width1.pp` (0192 and 0195), `opt/tshift32low1.pp` (0192, at
 `-O2`), `opt/tint64width2.pp` (0190 and 0196), `opt/tstorepair1.pp` and `opt/tthumbtst1.pp` (0194),
 `opt/tconstrange1.pp` and `opt/tconstrange2.pp` (0200), `opt/tpeepshift1.pp` and `opt/tpeepext2.pp` (0220),
 `opt/tmovaps2.pp` to `opt/tmovaps4.pp` and `opt/tpeepcomis1.pp` (0231 and 0232, the last with `-CfAVX`),
-`opt/tpeeptest1.pp` (0233), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row `<target>:peephole`
-(`SMOKE_PEEPHOLE`) runs checks of all of them but 0231 and 0232 at `-O3` on all six hosts, i386 Linux and Windows, and
-arm Linux; the `-O1` case of 0190 is in the row `testsize`.
+`opt/tpeeptest1.pp` (0233), `opt/tcmovupper1.pp` (0322), `tandcmp0.pp` (0197) and `tnotint1.pp` (0198). The smoke row
+`<target>:peephole` (`SMOKE_PEEPHOLE`) runs checks of all of them but 0231 and 0232 at `-O3` on all six hosts, i386
+Linux and Windows, and arm Linux; the `-O1` case of 0190 is in the row `testsize`.
 
 ## Upstream's fixes of wrong code after the base
 

@@ -13,8 +13,9 @@
   with an addition that uses the shifted value twice, with a shift that only runs under a condition and with a scaled
   address that did not scale a constant added in between, and a sign extension went although the operation behind it
   uses the extended value twice (checks 40 to 45 on x86, patch 0220, issue 128). A bit test of a field read through
-  a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0233, issue 148). Prints
-  "peephole ok". }
+  a register whose load was removed (checks 46 and 47 on i386, check 48 on x86_64, patch 0233, issue 148). A longword
+  that is assigned to a 64-bit variable under a condition cleared the variable's upper half when the condition was false
+  (checks 49 to 52 on x86_64, the last on Windows only, patch 0322, issue 199). Prints "peephole ok". }
 {$mode objfpc}{$inline on}{$R-}{$Q-}
 program peephole;
 
@@ -515,6 +516,50 @@ var
   Raised: Boolean;
   W: Word;
 
+function Found(AIndex: Int64; out AValue: LongWord): Boolean; noinline;
+begin
+  AValue := 7;
+  Result := AIndex > 5;
+end;
+
+function KeepOrFound(AIndex, AStart: Int64): Int64; noinline;
+var
+  Value: LongWord;
+begin
+  Result := AStart;
+  if Found(AIndex, Value) then
+    Result := Value;
+end;
+
+function KeepOrStacked(A, B: LongInt; AStart, C, D, E, F: Int64; AValue: LongWord): Int64; noinline;
+begin
+  if A < B then
+    AStart := AValue;
+  Result := AStart;
+end;
+
+function WideOrSmall(AIndex: Int64; P: PInt64): Int64; noinline;
+var
+  First, Value: LongWord;
+  Big: Int64;
+begin
+  Found(AIndex, First);
+  Found(AIndex, Value);
+  Move(P^, Big, SizeOf(Big));
+  Result := First;
+  if Result < AIndex then
+    Result := Big
+  else
+    Result := Value;
+end;
+
+function KeepOrGlobal(A, B: LongInt; AStart: Int64): Int64; noinline;
+begin
+  if A < B then
+    AStart := High32;
+  Result := AStart;
+end;
+
 begin
   Count := 40;
   LoadedAgain(100, @W);
@@ -610,6 +655,12 @@ begin
   Check(LinkedSize(@NodeA, 2), 41, 46);
   Check(Adjusted(@NodeA, 2), 36, 47);
   Check(LongInt(CountPlain(@NodeA, @NodeC, 2) - LongInt(NodeA.Link)), 43, 48);
+  Wide[1] := -1;
+  High32 := 7;
+  Check(KeepOrFound(1, -1), -1, 49);
+  Check(KeepOrStacked(2, 1, -1, 0, 0, 0, 0, 7), -1, 50);
+  Check(WideOrSmall(9, @Wide[1]), -1, 51);
+  Check(KeepOrGlobal(2, 1, -1), -1, 52);
   if Failures > 0 then
     Halt(1);
   WriteLn('peephole ok');

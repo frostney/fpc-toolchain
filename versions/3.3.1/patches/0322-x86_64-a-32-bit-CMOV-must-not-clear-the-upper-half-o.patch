@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 03:38:19 -0400
+Subject: [PATCH] x86_64: a 32-bit CMOV must not clear the upper half of a
+ 64-bit variable
+
+A CMOV with a 32-bit destination clears the upper half of the register also when its condition is false. The optimizer
+made one from "if A then B := Small", with an Int64 and a LongWord, and B lost its upper half when A was false.
+
+A 32-bit MOV only becomes a CMOV when the upper half of its register is known to be zero. This is the rule of upstream's
+merge request 2187, by Thorsten Engler, and UpperRegBitsZeroBefore is the function of upstream's main that it uses. The
+MOVs of an else branch get one more condition, which upstream's request lacks: the CMOVs of the then branch run before
+theirs, so none of these may have written 64 bits to the register.
+---
+ compiler/x86/aoptx86.pas      | 134 +++++++++++++++++++++++++++++++++-
+ tests/test/opt/tcmovupper1.pp | 125 +++++++++++++++++++++++++++++++
+ 2 files changed, 258 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tcmovupper1.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index a140b0d1..e661b999 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -144,6 +144,14 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+         { Like UpdateUsedRegs, but ignores deallocations }
+         class procedure UpdateIntRegsNoDealloc(var AUsedRegs: TAllUsedRegs; p: Tai); static;
+ 
++{$ifdef x86_64}
++        { Returns true if the last instruction before p which writes to the
++          super register of Reg left the upper 32 bits of the 64-bit register
++          zero. Only straight-line code is searched and, under -O2, only the
++          instruction right before p }
++        function UpperRegBitsZeroBefore(p: tai; Reg: TRegister): Boolean;
++{$endif x86_64}
++
+         { Returns true if the given logic instruction can be converted into a BTx instruction (BT not included) }
+         class function IsBTXAcceptable(p : tai) : boolean; static;
+ 
+@@ -369,6 +377,11 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+         function TryCMOVConst(p, start, stop: tai; var Count: LongInt): Boolean;
+         function InitialiseBlock(BlockStart, OneBeforeBlock: tai; out BlockStop: tai; out EndJump: tai): Boolean;
++{$ifdef x86_64}
++        { Returns True if the MOV p of the block at BlockStart can become a CMOV
++          without a change to the upper half of a 64-bit variable }
++        function KeepsUpperHalf(p, BlockStart: tai): Boolean;
++{$endif x86_64}
+         function AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+         function SecondBlockReadsReg(Reg: TRegister): Boolean;
+       public
+@@ -15034,6 +15047,89 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++{$ifdef x86_64}
++    function TX86AsmOptimizer.UpperRegBitsZeroBefore(p: tai; Reg: TRegister): Boolean;
++      var
++        hp: tai;
++        Reg64: TRegister;
++        SupReg: TSuperRegister;
++        OperIdx, Written: Integer;
++      begin
++        Result := False;
++        SupReg := getsupreg(Reg);
++        Reg64 := newreg(R_INTREGISTER, SupReg, R_SUBQ);
++        hp := p;
++        while GetLastInstruction(hp, hp) and (hp.typ = ait_instruction) do
++          begin
++            if RegModifiedByInstruction(Reg64, hp) then
++              begin
++                with taicpu(hp) do
++                  case opcode of
++                    { The 32-bit forms do not write the destination
++                      (BSF/BSR with a zero source, CMPXCHG if the comparison
++                      fails) or might be encoded as NOP (XCHG %eax,%eax), so
++                      the upper 32 bits are not necessarily cleared }
++                    A_BSF, A_BSR, A_CMPXCHG, A_XCHG:
++                      Exit;
++                    A_MUL, A_DIV, A_IDIV, A_IMUL:
++                      if (ops = 1) then
++                        begin
++                          { Writes %edx:%eax implicitly }
++                          Result := (opsize = S_L) and (SupReg in [RS_EAX, RS_EDX]);
++                          Exit;
++                        end;
++                    A_SHR:
++                      if opsize = S_Q then
++                        begin
++                          Result := (ops = 2) and
++                            (oper[0]^.typ = top_const) and ((oper[0]^.val and 63) >= 32) and
++                            MatchOperand(oper[1]^, Reg64);
++                          Exit;
++                        end;
++                    A_MOV, A_AND:
++                      if opsize = S_Q then
++                        begin
++                          Result := (oper[0]^.typ = top_const) and
++                            (oper[0]^.val >= 0) and (oper[0]^.val <= $FFFFFFFF) and
++                            MatchOperand(oper[1]^, Reg64);
++                          Exit;
++                        end;
++                    A_MOVZX:
++                      if opsize in [S_BQ, S_WQ] then
++                        begin
++                          Result := MatchOperand(oper[1]^, Reg64);
++                          Exit;
++                        end;
++                    else
++                      ;
++                  end;
++
++                { Writing to a 32-bit register clears the upper 32 bits; the
++                  register must be written through an explicit operand and only
++                  as a 32-bit register }
++                Written := 0;
++                for OperIdx := 0 to taicpu(hp).ops - 1 do
++                  with taicpu(hp).oper[OperIdx]^ do
++                    if (typ = top_reg) and (getregtype(reg) = R_INTREGISTER) and
++                      (getsupreg(reg) = SupReg) and
++                      (taicpu(hp).spilling_get_operation_type(OperIdx) <> operand_read) then
++                      begin
++                        if getsubreg(reg) <> R_SUBD then
++                          Exit;
++                        Inc(Written);
++                      end;
++                Result := Written > 0;
++                Exit;
++              end;
++
++            { Under -O2, only look at the previous instruction }
++            if not (cs_opt_level3 in current_settings.optimizerswitches) then
++              Exit;
++          end;
++      end;
++{$endif x86_64}
++
++
+     class procedure TX86AsmOptimizer.UpdateIntRegsNoDealloc(var AUsedRegs: TAllUsedRegs; p: Tai);
+       begin
+         { Update integer registers, ignoring deallocations }
+@@ -15112,6 +15208,41 @@       TJumpTrackingItem = class(TLinkedListItem)
+       end;
+ 
+ 
++{$ifdef x86_64}
++    function TCMOVTracking.KeepsUpperHalf(p, BlockStart: tai): Boolean;
++      var
++        hp1: tai;
++      begin
++        Result := (taicpu(p).opsize <> S_L);
++        if Result then
++          Exit;
++
++        { A 32-bit CMOV clears the upper half of its destination even if the
++          condition is false.  At this point nothing says if the register holds
++          a 32-bit or a 64-bit variable, so the upper half must be zero already }
++        if not fOptimizer.UpperRegBitsZeroBefore(fInitialJump, taicpu(p).oper[1]^.reg) then
++          Exit;
++
++        { The CMOVs of the second block come after those of the first one, which
++          may have written all 64 bits }
++        if (BlockStart <> fFirstMovBlock) then
++          begin
++            hp1 := fFirstMovBlock;
++            while (hp1 <> fFirstMovBlockStop) do
++              begin
++                if (hp1.typ = ait_instruction) and
++                  (taicpu(hp1).opsize = S_Q) and
++                  fOptimizer.SuperRegistersEqual(taicpu(hp1).oper[1]^.reg, taicpu(p).oper[1]^.reg) then
++                  Exit;
++                fOptimizer.GetNextInstruction(hp1, hp1);
++              end;
++          end;
++
++        Result := True;
++      end;
++{$endif x86_64}
++
++
+     function TCMOVTracking.AnalyseMOVBlock(BlockStart, BlockStop, SearchStart: tai): LongInt;
+       var
+         hp1: tai;
+@@ -15128,7 +15259,8 @@       TJumpTrackingItem = class(TLinkedListItem)
+               ait_instruction:
+                 if MatchInstruction(hp1, A_MOV, [S_W, S_L{$ifdef x86_64}, S_Q{$endif x86_64}]) then
+                   begin
+-                    if fOptimizer.CanBeCMOV(hp1, fCondition, RefModified) then
++                    if {$ifdef x86_64}KeepsUpperHalf(hp1, BlockStart) and {$endif x86_64}
++                      fOptimizer.CanBeCMOV(hp1, fCondition, RefModified) then
+                       begin
+                         Inc(Result);
+ 
+diff --git a/tests/test/opt/tcmovupper1.pp b/tests/test/opt/tcmovupper1.pp
+new file mode 100644
+index 00000000..2b86f600
+--- /dev/null
++++ b/tests/test/opt/tcmovupper1.pp
+@@ -0,0 +1,125 @@
++{ %OPT=-O3 }
++{ A 32-bit CMOV clears the upper half of its destination on x86_64, also if its condition is false.  A longword that is
++  assigned to a 64-bit variable under a condition must not change the variable otherwise. }
++{$mode objfpc}
++program tcmovupper1;
++
++var
++  Global: LongWord;
++  Seen: Int64;
++  Failures: LongInt = 0;
++
++procedure Check(const AName: string; AActual, AExpected: Int64);
++begin
++  if AActual = AExpected then
++    Exit;
++  WriteLn(AName, ': ', AActual, ', expected ', AExpected);
++  Inc(Failures);
++end;
++
++function Find(AIndex: Int64; out AFound: LongWord): Boolean; noinline;
++begin
++  AFound := 7;
++  Result := AIndex > 5;
++end;
++
++procedure Fill(out AVar: LongWord; AValue: LongWord); noinline;
++begin
++  AVar := AValue;
++end;
++
++procedure Fill(out AVar: Int64; AValue: Int64); noinline;
++begin
++  AVar := AValue;
++end;
++
++function FromLocal(AIndex, AStart: Int64): Int64; noinline;
++var
++  Found: LongWord;
++begin
++  Result := AStart;
++  if Find(AIndex, Found) then
++    Result := Found;
++end;
++
++function FromStack(A, B: LongInt; AStart: QWord; C, D, E, F: Int64; ASmall: LongWord): QWord; noinline;
++begin
++  if A < B then
++    AStart := ASmall;
++  Result := AStart;
++end;
++
++function FromGlobal(A, B: LongInt; AStart: Int64): Int64; noinline;
++begin
++  if A < B then
++    AStart := Global;
++  Result := AStart;
++end;
++
++function InLoop(AStart: Int64; AFrom: LongInt): Int64; noinline;
++var
++  I: LongInt;
++  Small: LongWord;
++begin
++  Fill(Small, 7);
++  Result := AStart;
++  for I := 0 to 3 do
++    begin
++      if I >= AFrom then
++        Result := Small;
++      Inc(Seen, I);
++    end;
++end;
++
++{ The else branch assigns a longword to a register whose upper half was zero before the then branch }
++function WideOrSmall(AStart, ASmall: LongWord; ABig: Int64): Int64; noinline;
++var
++  Start, Small: LongWord;
++  Big: Int64;
++begin
++  Fill(Start, AStart);
++  Fill(Small, ASmall);
++  Fill(Big, ABig);
++  Result := Start;
++  if Result < 6 then
++    Result := Big
++  else
++    Result := Small;
++end;
++
++function SmallOrWide(AStart, ASmall: LongWord; ABig: Int64): Int64; noinline;
++var
++  Start, Small: LongWord;
++  Big: Int64;
++begin
++  Fill(Start, AStart);
++  Fill(Small, ASmall);
++  Fill(Big, ABig);
++  Result := Start;
++  if Result < 6 then
++    Result := Small
++  else
++    Result := Big;
++end;
++
++const
++  Wide = Int64($123456789);
++
++begin
++  Global := 7;
++  Check('local, kept', FromLocal(1, -1), -1);
++  Check('local, assigned', FromLocal(9, -1), 7);
++  Check('stack, kept', Int64(FromStack(2, 1, Wide, 0, 0, 0, 0, 7)), Wide);
++  Check('stack, assigned', Int64(FromStack(1, 2, Wide, 0, 0, 0, 0, 7)), 7);
++  Check('global, kept', FromGlobal(2, 1, -2), -2);
++  Check('global, assigned', FromGlobal(1, 2, -2), 7);
++  Check('loop, kept', InLoop(Wide, 4), Wide);
++  Check('loop, assigned', InLoop(Wide, 3), 7);
++  Check('wide or small, wide', WideOrSmall(1, 7, -1), -1);
++  Check('wide or small, small', WideOrSmall(9, 7, -1), 7);
++  Check('small or wide, small', SmallOrWide(1, 7, -1), 7);
++  Check('small or wide, wide', SmallOrWide(9, 7, -1), -1);
++  if Failures > 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
