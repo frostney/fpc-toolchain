@@ -21,7 +21,8 @@
   On ARM, Currency times 2 did not compile, and an integer added to a Currency was scaled twice (check 30, patches 0294
   and 0295).
   A copy of a parameter changed with the parameter (check 31, seen on i386), and a variable with another one (check 32,
-  seen on x86_64), because the two shared a place in memory (patch 0331, issue 206).
+  seen on x86_64), because the two shared a place in memory (patch 0331, issue 206). On x86_64 a variable lost its
+  first value and had that of a parameter on the stack (check 33, patch 0333, issue 209).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -582,7 +583,59 @@ begin
   Result := P6;
 end;
 
+type
+  TCounted = record
+    Amount: Int64;
+    Mask: LongWord;
+  end;
+  PCounted = ^TCounted;
+
+procedure Touch(var X: LongWord); noinline;
+begin
+  X := X xor 5;
+end;
+
+procedure OwnFirstValue(A, B: LongInt; P: PCounted; D1, D2, D3: LongInt; L: LongWord; Q: Int64); noinline;
+var
+  Q0, Q1, Q2, Q3: Int64;
+  L0, L1, L2, M: LongWord;
+  S0, S1: LongInt;
+begin
+  M := L xor LongWord(A);
+  Touch(M);
+  Q0 := -1;
+  Q1 := L;
+  Q2 := -1;
+  Q3 := L;
+  L0 := P^.Mask;
+  L1 := L;
+  L2 := P^.Mask;
+  S0 := A;
+  S1 := B;
+  if (L0 and 1) = 0 then
+  begin
+    Q3 := Q3 + Q3;
+    Q1 := Q;
+  end;
+  Q2 := P^.Amount;
+  if A = B then
+    if (L0 and 1) = 0 then
+    begin
+      Q0 := L;
+      if L1 > L2 then
+        Q3 := S1;
+    end;
+  Show(Q1);
+  Show(Q3);
+  Show(Q2);
+  Show(S0);
+  Show(Q1);
+  Show(Q0);
+end;
+
 procedure SharedPlaces;
+var
+  Counted: TCounted;
 begin
   Shown := 0;
   Show(KeepCopy(1, 5, 3));
@@ -590,6 +643,11 @@ begin
   Shown := 0;
   ManyValues(1, 2, 3, 4, 5, 21, 22, 23, 24, 11, 26, 27);
   Check(Shown, 212322, 32);
+  Shown := 0;
+  Counted.Amount := 1;
+  Counted.Mask := 3;
+  OwnFirstValue(2, 1, @Counted, 0, 0, 0, 4, 7);
+  Check(Shown div 100000000, 404, 33);
 end;
 
 var

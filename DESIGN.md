@@ -290,8 +290,10 @@ Notes:
   in a loop whose condition reads it and raises what a loop before the `raise` computed. It also stores behind a
   condition, counts down past 0, copies through a pointer into the variable it points to, reads a set in a record,
   compares the low byte of a word, passes calls as arguments, adds an integer to a `Currency`, and changes one of two
-  copies of a value in a routine with more variables than registers (patches 0181 to 0187, 0202, 0219, 0239, 0247, 0248,
-  0250, 0252, 0254, 0261, 0294, 0295 and 0331, issues #87 to #90, #92, #94, #95, #115, #127, #150 and #206).
+  copies of a value and assigns a parameter to a variable that is set before, in routines with more variables than
+  registers (patches 0181 to 0187, 0202, 0219, 0239, 0247, 0248,
+  0250, 0252, 0254, 0261, 0294, 0295, 0331 and 0333, issues #87 to #90, #92, #94, #95, #115, #127, #150, #206 and
+  #209).
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an

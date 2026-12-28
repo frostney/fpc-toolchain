@@ -1,71 +1,122 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Mon, 28 Dec 2026 06:10:00 -0400
+Date: Mon, 28 Dec 2026 06:57:34 -0400
 Subject: [PATCH] compiler: a spilled register must not join registers with
  other values in memory
 
 From -O3 on, the register allocator gives a spilled register the memory of a spilled register that it is moved from or to,
 unless these two interfere.  It did not look at the other registers that were in that memory already, so two copies of a
-parameter could end up in one place although one of them is changed later.  The first register of a memory location now
-collects the interferences of all that join it, and the new one is compared with these.
+parameter could end up in one place although one of them is changed later.  All registers in one place now share their
+interferences, and a new one is compared with these.
 
 A register that was spilled in an earlier round knows its interferences with the registers that have been coalesced into
 the new one since then, but not with the new one itself.  These are compared as well.
+
+A spilled register can be spilled again after others were coalesced into it.  If it had its place from the start, as a
+parameter on the stack has, it went back there without a comparison.  Now it is compared like any other.
 ---
- compiler/rgobj.pas             | 34 +++++++++++--
+ compiler/rgobj.pas             | 55 ++++++++++++++++++---
  tests/test/opt/tspillshare1.pp | 89 ++++++++++++++++++++++++++++++++++
- 2 files changed, 120 insertions(+), 3 deletions(-)
+ 2 files changed, 136 insertions(+), 8 deletions(-)
  create mode 100644 tests/test/opt/tspillshare1.pp
 
 diff --git a/compiler/rgobj.pas b/compiler/rgobj.pas
-index 3895f682..f20a4475 100644
+index 3895f682..c9538a34 100644
 --- a/compiler/rgobj.pas
 +++ b/compiler/rgobj.pas
-@@ -150,7 +150,11 @@       tspillregsinfo = record
+@@ -150,6 +150,8 @@       tspillregsinfo = record
        tspillinfo = record
          spilllocation : treference;
          spilled : boolean;
-+        { the interferences of the register; for a locationowner those of all
-+          registers in spilllocation }
++        { the interferences of all registers that were spilled to spilllocation;
++          these registers share the object }
          interferences : Tinterferencebitmap;
-+        { the first register that was spilled to spilllocation }
-+        locationowner : tsuperregister;
        end;
  
-       {#------------------------------------------------------------------
-@@ -2491,6 +2495,23 @@        trgobj=class
+@@ -262,6 +264,8 @@        trgobj=class
+         has_usedmarks: boolean;
+         has_directalloc: boolean;
+         spillinfo : array of tspillinfo;
++        { owns the interferences in spillinfo }
++        spillinterferences : TFPObjectList;
+         moveins_id_counter: longint;
+ 
+         { Disposes of the reginfo array.}
+@@ -699,8 +703,7 @@        trgobj=class
+           so not dispose them yet (FK)
+         }
+ 
+-        for i:=0 to High(spillinfo) do
+-          FreeAndNil(spillinfo[i].interferences);
++        FreeAndNil(spillinterferences);
+         spillinfo:=nil;
+       end;
+ 
+@@ -2491,6 +2494,25 @@        trgobj=class
          templist : TAsmList;
          j : Longint;
          getnewspillloc : Boolean;
++        interferences,sharedinterferences : Tinterferencebitmap;
 +
 +      { True if t may be put into the memory location of the spilled node s.
 +        Other nodes can be there already, so t is compared with all of them.
 +        A node of an earlier round knows its interferences with the nodes that
-+        were coalesced into t since then, but not those with t itself }
++        were coalesced into t since then, but not those with t itself.  s can be
++        t: a node that was spilled in an earlier round, and got others coalesced
++        into it since }
 +      function can_share_spilllocation(t,s : tsuperregister) : boolean;
 +        var
 +          k : longint;
 +        begin
 +          result:=false;
-+          with spillinfo[spillinfo[s].locationowner] do
-+            for k:=first_imaginary to maxreg-1 do
-+              if interferences[0,k] and (get_alias(k)=t) then
-+                exit;
++          for k:=first_imaginary to maxreg-1 do
++            if spillinfo[s].interferences[0,k] and (get_alias(k)=t) then
++              exit;
 +          result:=true;
 +        end;
 +
        begin
          spill_registers:=false;
          live_registers.clear;
-@@ -2532,6 +2553,7 @@        trgobj=class
+@@ -2508,6 +2530,8 @@        trgobj=class
+ {$endif DEBUG_SPILLCOALESCE}
+         { after each round of spilling, more registers could be used due to allocations for spilling }
+         alloc_spillinfo(maxreg);
++        if not assigned(spillinterferences) then
++          spillinterferences:=TFPObjectList.create(true);
+         { Allocate temps and insert in front of the list }
+         templist:=TAsmList.create;
+         { Safe: this procedure is only called if there are spilled nodes. }
+@@ -2521,20 +2545,25 @@        trgobj=class
+               writeln('trgobj.spill_registers: Spilling ',t);
+ {$endif DEBUG_SPILLCOALESCE}
+ 
+-              spillinfo[t].interferences:=Tinterferencebitmap.create;
++              interferences:=Tinterferencebitmap.create;
++              spillinterferences.add(interferences);
+ 
+               { copy interferences }
+               for j:=0 to maxreg-1 do
+-                spillinfo[t].interferences[0,j]:=ibitmap[t,j];
++                interferences[0,j]:=ibitmap[t,j];
+ 
+               { Alternative representation. }
+               supregset_include(regs_to_spill_set,t);
                { Clear all interferences of the spilled register. }
                clear_interferences(t);
  
-+              spillinfo[t].locationowner:=t;
-               getnewspillloc:=not (ri_has_initial_loc in reginfo[t].flags);
+-              getnewspillloc:=not (ri_has_initial_loc in reginfo[t].flags);
++              { a node that is spilled again may not fit into its initial
++                location any more }
++              getnewspillloc:=not (ri_has_initial_loc in reginfo[t].flags) or
++                spillinfo[t].spilled;
                if not getnewspillloc then
                  spill_temps[t]:=spillinfo[t].spilllocation;
-@@ -2549,9 +2571,10 @@        trgobj=class
++              sharedinterferences:=nil;
+ 
+               { check if we can "coalesce" spilled nodes. To do so, it is required that they do not
+                 interfere but are connected by a move instruction
+@@ -2549,9 +2578,10 @@        trgobj=class
                      y:=Tmoveins(reginfo[t].movelist^.data[j]).y;
                      if (x=t) and
                        (spillinfo[get_alias(y)].spilled) and
@@ -73,11 +124,11 @@ index 3895f682..f20a4475 100644
 +                      can_share_spilllocation(t,get_alias(y)) then
                        begin
                          spill_temps[t]:=spillinfo[get_alias(y)].spilllocation;
-+                        spillinfo[t].locationowner:=spillinfo[get_alias(y)].locationowner;
++                        sharedinterferences:=spillinfo[get_alias(y)].interferences;
  {$ifdef DEBUG_SPILLCOALESCE}
                          writeln('trgobj.spill_registers: Spill coalesce ',t,' to ',y);
  {$endif DEBUG_SPILLCOALESCE}
-@@ -2560,19 +2583,24 @@        trgobj=class
+@@ -2560,19 +2590,28 @@        trgobj=class
                        end
                      else if (y=t) and
                        (spillinfo[get_alias(x)].spilled) and
@@ -88,7 +139,7 @@ index 3895f682..f20a4475 100644
                          writeln('trgobj.spill_registers: Spill coalesce ',t,' to ',x);
  {$endif DEBUG_SPILLCOALESCE}
                          spill_temps[t]:=spillinfo[get_alias(x)].spilllocation;
-+                        spillinfo[t].locationowner:=spillinfo[get_alias(x)].locationowner;
++                        sharedinterferences:=spillinfo[get_alias(x)].interferences;
                          getnewspillloc:=false;
                          break;
                        end;
@@ -97,10 +148,14 @@ index 3895f682..f20a4475 100644
                if getnewspillloc then
 -                get_spill_temp(templist,spill_temps,t);
 +                get_spill_temp(templist,spill_temps,t)
-+              else if spillinfo[t].locationowner<>t then
-+                for j:=first_imaginary to maxreg-1 do
-+                  if spillinfo[t].interferences[0,j] then
-+                    spillinfo[spillinfo[t].locationowner].interferences[0,j]:=true;
++              else if assigned(sharedinterferences) then
++                begin
++                  for j:=first_imaginary to maxreg-1 do
++                    if interferences[0,j] then
++                      sharedinterferences[0,j]:=true;
++                  interferences:=sharedinterferences;
++                end;
++              spillinfo[t].interferences:=interferences;
  
  {$ifdef DEBUG_SPILLCOALESCE}
                writeln('trgobj.spill_registers: Spill temp: ',getsupreg(spill_temps[t].base),'+',spill_temps[t].offset);

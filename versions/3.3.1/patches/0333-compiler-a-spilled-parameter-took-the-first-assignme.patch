@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 06:57:34 -0400
+Subject: [PATCH] compiler: a spilled parameter took the first assignment of a
+ variable with it
+
+If a parameter on the stack does not get a register, spill_registers removes the instruction that loads it.  It did so at
+the allocation of each register that is coalesced with the parameter's, and removed the first instruction of a variable
+that is assigned the parameter later.  The variable had the parameter's value from the start.  Only the first instruction
+of the parameter's own register is removed now.
+---
+ compiler/rgobj.pas            |  5 +-
+ tests/test/opt/tspillload1.pp | 86 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 90 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test/opt/tspillload1.pp
+
+diff --git a/compiler/rgobj.pas b/compiler/rgobj.pas
+index c9538a34..675adf2a 100644
+--- a/compiler/rgobj.pas
++++ b/compiler/rgobj.pas
+@@ -2642,8 +2642,11 @@        trgobj=class
+                         if supregset_in(regs_to_spill_set,supreg) then
+                           begin
+                             { Remove loading of the register from its initial memory location
+-                              (e.g. load of a stack parameter to the register). }
++                              (e.g. load of a stack parameter to the register).  The first
++                              instruction of a register that is coalesced with it writes
++                              another value and must stay }
+                             if (ratype=ra_alloc) and
++                               (getsupreg(reg)=supreg) and
+                                (ri_has_initial_loc in reginfo[supreg].flags) and
+                                (instr<>nil) then
+                               begin
+diff --git a/tests/test/opt/tspillload1.pp b/tests/test/opt/tspillload1.pp
+new file mode 100644
+index 00000000..768f9639
+--- /dev/null
++++ b/tests/test/opt/tspillload1.pp
+@@ -0,0 +1,86 @@
++{ %OPT=-O2 }
++{ A parameter on the stack that is used once stays there.  A variable that was
++  coalesced with the parameter's register lost its first assignment then, because
++  that was taken for the load of the parameter. }
++program tspillload1;
++
++{$mode objfpc}
++
++type
++  TPair = record
++    A: Int64;
++    B: LongWord;
++  end;
++  PPair = ^TPair;
++
++var
++  Sum: Int64;
++  Pair: TPair;
++
++procedure Show(V: Int64); noinline;
++begin
++  Sum := Sum * 10 + V;
++end;
++
++procedure Touch(var X: LongWord); noinline;
++begin
++  X := X xor 5;
++end;
++
++procedure Test(A, B: LongInt; P: PPair; D1, D2, D3: LongInt; L: LongWord; Q: Int64); noinline;
++var
++  Q0, Q1, Q2, Q3: Int64;
++  L0, L1, L2, M: LongWord;
++  S0, S1: LongInt;
++begin
++  M := L xor LongWord(A);
++  Touch(M);
++  Q0 := -1;
++  Q1 := L;
++  Q2 := -1;
++  Q3 := L;
++  L0 := P^.B;
++  L1 := L;
++  L2 := P^.B;
++  S0 := A;
++  S1 := B;
++  if (L0 and 1) = 0 then
++  begin
++    Q3 := Q3 + Q3;
++    Q1 := Q;
++  end;
++  Q2 := P^.A;
++  if A = B then
++    if (L0 and 1) = 0 then
++    begin
++      Q0 := L;
++      if L1 > L2 then
++        Q3 := S1;
++    end;
++  Show(Q1);
++  Show(Q3);
++  Show(Q2);
++  Show(S0);
++  Show(Q1);
++  Show(Q0);
++end;
++
++begin
++  Pair.A := 1;
++  Pair.B := 3;
++  Test(2, 1, @Pair, 0, 0, 0, 4, 7);
++  if Sum <> 441239 then
++  begin
++    WriteLn(Sum);
++    Halt(1);
++  end;
++  Sum := 0;
++  Pair.B := 2;
++  Test(2, 1, @Pair, 0, 0, 0, 4, 7);
++  if Sum <> 781269 then
++  begin
++    WriteLn(Sum);
++    Halt(2);
++  end;
++  WriteLn('ok');
++end.

@@ -466,11 +466,18 @@ only. `tests/test/opt/tloopstore3.pp` and three checks in the `optvalue` row cov
 
 0331, `spill_registers` in `compiler/rgobj.pas`: from `-O3` on, a variable that does not get a register may use the place
 in memory of another such variable that it is copied from or to, if the two are never needed at the same time. Only these
-two were compared, and not a third one that was in that place already. Two copies of a parameter could so share a place,
+two were compared, and not a third one that was in that place already, nor any when a parameter on the stack went back
+to its own place. Two copies of a parameter could so share a place,
 and one changed when the other was written (issue #206). The new variable is now compared with all that are in the place.
 Wrong values were seen on i386, and on x86_64 in 4 of 25,200 random functions with 15 to 30 variables. Upstream's `main`
 and 3.2.4 have the same code; no wrong value was found with 3.2.4. The fix changes nothing in the run-time library for
 x86_64 Linux at `-O4`. `tests/test/opt/tspillshare1.pp` and two checks in the `optvalue` row cover it.
+
+0333, the same procedure: from `-O2` on, the load of a parameter on the stack is removed if the parameter does not get a
+register. A variable that is assigned this parameter later can share its register by then, and the variable's own first
+instruction was removed as well, so it had the parameter's value from the start (issue #209). It was seen on x86_64 in one
+of about 30,000 random functions. Upstream's `main` has the same code, 3.2.4 does not. `tests/test/opt/tspillload1.pp` (at
+`-O2`) and a check in the `optvalue` row cover it.
 
 ## Peephole rules and 64-bit operations that random programs found wrong
 
