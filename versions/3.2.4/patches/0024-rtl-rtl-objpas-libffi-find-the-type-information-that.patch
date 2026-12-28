@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 14:25:37 -0400
+Subject: [PATCH] rtl, rtl-objpas, libffi: find the type information that
+ 32-bit ARM and MIPS align
+
+RecInitData looked for its data at the next multiple of 4, where the compiler aligns it to 8. The Rtti unit took a
+record with one string for a record without managed fields. The unit also aligned the parameter types of a method type
+to 8, where they follow directly, and read other memory: calls of methods and method pointers made at run time failed.
+
+ffi.manager aligns the fields of a record the same way as the compiler. On MIPS the address of a result comes before
+Self. On m68k Linux libffi puts the address of a record in a1.
+---
+ packages/libffi/src/ffi.manager.pp  | 49 +++++++++++++++++++++++++----
+ packages/rtl-objpas/src/inc/rtti.pp |  2 +-
+ rtl/objpas/typinfo.pp               |  2 +-
+ 3 files changed, 45 insertions(+), 8 deletions(-)
+
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 69f84b5d..07ad3d2f 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -28,6 +28,9 @@ implementation
+   are left to libffi. }
+ 
+ const
++  { on MIPS the address of the result is always in the first register, also in a method }
++  ResultIsFirst = {$ifdef CPUMIPS}True{$else}False{$endif};
++
+   { a record can be in registers up to this size: eight doubles on powerpc64 }
+   MaxLeaves = 64;
+ 
+@@ -238,6 +241,18 @@ function ElementSize(aTypeInfo: PTypeInfo): SizeInt;
+ end;
+ {$endif}
+ 
++{ as in the Rtti unit }
++function AlignToPtr(aPtr: Pointer): Pointer; inline;
++begin
++{$if defined(CPUM68K)}
++  Result := AlignTypeData(aPtr);
++{$elseif defined(FPC_REQUIRES_PROPER_ALIGNMENT)}
++  Result := Align(aPtr, SizeOf(Pointer));
++{$else}
++  Result := aPtr;
++{$endif}
++end;
++
+ { the alignment that a field of a record gives the record: field2recordalignment of the compiler's symtable.pas }
+ function FieldAlignment(aOffset, aAlignment: SizeInt): SizeInt;
+ begin
+@@ -279,7 +294,7 @@ function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt)
+     tkObject: begin
+       if aTypeInfo^.Kind = tkObject then
+         aLeaves.Opaque := True;
+-      field := PManagedField(AlignTypeData(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
++      field := PManagedField(AlignToPtr(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
+       for i := 0 to td^.TotalFieldCount - 1 do begin
+         if Assigned(field^.TypeRef) then begin
+           alignment := FieldAlignment(field^.FldOffset, AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset));
+@@ -565,6 +580,11 @@ function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
+   leaves: TLeaves;
+ {$endif}
+ begin
++{$if defined(CPUM68K) and defined(LINUX)}
++  { a C function gets the address of a record in a1, where libffi puts that of a structure }
++  if (aTypeInfo^.Kind = tkRecord) and (aCallConv in [ccCdecl, ccCppdecl]) then
++    Exit(False);
++{$endif}
+   if IsManaged(aTypeInfo) then
+     Exit(True);
+   Result := False;
+@@ -696,7 +716,7 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+   Result := @aggregate^.FFIType;
+ end;
+ 
+-{$if defined(CPUI386) and not defined(WIN32)}
++{$if (defined(CPUI386) and not defined(WIN32)) or (defined(CPUM68K) and defined(LINUX))}
+ { the type of a result in memory }
+ function NewAddressResult(var aData: TFFIData): pffi_type;
+ var
+@@ -707,7 +727,8 @@ function NewAddressResult(var aData: TFFIData): pffi_type;
+   aData.Aggregates := aggregate;
+   aggregate^.Elements[0] := @ffi_type_pointer;
+   aggregate^.Elements[1] := Nil;
+-  aggregate^.FFIType.size := SizeOf(Pointer);
++  { on m68k, 8 bytes are returned in registers }
++  aggregate^.FFIType.size := {$ifdef CPUM68K}3 * {$endif}SizeOf(Pointer);
+   aggregate^.FFIType.alignment := SizeOf(Pointer);
+   aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
+   aggregate^.FFIType.elements := @aggregate^.Elements[0];
+@@ -787,7 +808,7 @@ function ValueType(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+ end;
+ 
+ procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallConv);
+-{$if defined(CPUI386) and not defined(WIN32)}
++{$if (defined(CPUI386) and not defined(WIN32)) or (defined(CPUM68K) and defined(LINUX))}
+ var
+   leaves: TLeaves;
+ {$endif}
+@@ -818,6 +839,22 @@ procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallC
+     Exit;
+   end;
+ {$endif}
++{$if defined(CPUM68K) and defined(LINUX)}
++  if (aTypeInfo^.Kind = tkRecord) and (aCallConv in [ccCdecl, ccCppdecl]) then begin
++    aData.ResultKind := rkValue;
++    GetLeaves(aTypeInfo, leaves);
++    if (leaves.Count = 1) and not leaves.Opaque and
++        ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) then begin
++      { like the number }
++      aData.ResultType := leaves.Items[0].FFIType;
++      Exit;
++    end;
++    if IsManaged(aTypeInfo) then begin
++      aData.ResultType := NewAddressResult(aData);
++      Exit;
++    end;
++  end;
++{$endif}
+ {$ifdef EXTENDED_RESULTS}
+   if aTypeInfo^.Kind = tkFloat then
+     case GetTypeData(aTypeInfo)^.FloatType of
+@@ -965,7 +1002,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+     count := 0;
+ 
+     { the order is Self/Vmt (if any), Result param (if any), other params }
+-    if fcfStatic in aFlags then
++    if ResultIsFirst or (fcfStatic in aFlags) then
+       AddResult;
+     for i := 0 to High(aArgInfos) do begin
+       aData.Arguments[i].Index := -1;
+@@ -1003,7 +1040,7 @@ procedure CreateCIF(constref aArgInfos: array of TFunctionCallParameterInfo; con
+             Add(argtype, aArgValues[i]);
+         end;
+       end;
+-      if (i = 0) and not (fcfStatic in aFlags) then
++      if (i = 0) and not ResultIsFirst and not (fcfStatic in aFlags) then
+         AddResult;
+     end;
+ 
+diff --git a/packages/rtl-objpas/src/inc/rtti.pp b/packages/rtl-objpas/src/inc/rtti.pp
+index 86b88188..4d7404f6 100644
+--- a/packages/rtl-objpas/src/inc/rtti.pp
++++ b/packages/rtl-objpas/src/inc/rtti.pp
+@@ -3691,7 +3691,7 @@   TParamInfo = record
+   if FTypeData^.ParamCount > 0 then begin
+     context := TRttiContext.Create;
+     try
+-      paramtypes := PPPTypeInfo(AlignTypeData(ptr));
++      paramtypes := PPPTypeInfo(AlignToPtr(ptr));
+       visible := 0;
+       for i := 0 to FTypeData^.ParamCount - 1 do begin
+         obj := context.GetByHandle(infos[i].Handle);
+diff --git a/rtl/objpas/typinfo.pp b/rtl/objpas/typinfo.pp
+index 12bf77c8..5d823a5d 100644
+--- a/rtl/objpas/typinfo.pp
++++ b/rtl/objpas/typinfo.pp
+@@ -3250,7 +3250,7 @@ function TTypeData.GetParentInfo: PTypeInfo;
+ {$ifndef VER3_0}
+ function TTypeData.GetRecInitData: PRecInitData;
+ begin
+-  Result := PRecInitData(aligntoptr(PTypeData(RecInitInfo+2+PByte(RecInitInfo+1)^)));
++  Result := PRecInitData(aligntypedata(PTypeData(RecInitInfo+2+PByte(RecInitInfo+1)^)));
+ end;
+ {$endif}
+ 

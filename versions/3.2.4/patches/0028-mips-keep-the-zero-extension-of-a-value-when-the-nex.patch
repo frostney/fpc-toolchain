@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 16:53:20 -0400
+Subject: [PATCH] mips: keep the zero extension of a value when the next store
+ writes another register
+
+The optimizer removes the andi before a store that needs only the low bits. Without parentheses around the two sizes,
+the byte store was accepted whatever register it writes, and then stored the source of the andi.
+---
+ compiler/mips/aoptcpu.pas | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/mips/aoptcpu.pas b/compiler/mips/aoptcpu.pas
+index f1d9349f..c9739efc 100644
+--- a/compiler/mips/aoptcpu.pas
++++ b/compiler/mips/aoptcpu.pas
+@@ -498,8 +498,8 @@       TCpuAsmOptimizer = class(TAsmOptimizer)
+                   { Remove zero extension if register is used only for byte/word memory store }
+                   else if (taicpu(p).oper[2]^.typ=top_const) and
+                     GetNextInstruction(p,next) and
+-                    ((taicpu(p).oper[2]^.val=255) and MatchInstruction(next,A_SB)) or
+-                    ((taicpu(p).oper[2]^.val=65535) and MatchInstruction(next,A_SH)) and
++                    (((taicpu(p).oper[2]^.val=255) and MatchInstruction(next,A_SB)) or
++                     ((taicpu(p).oper[2]^.val=65535) and MatchInstruction(next,A_SH))) and
+                     (taicpu(next).oper[0]^.typ=top_reg) and
+                     (taicpu(next).oper[0]^.reg=taicpu(p).oper[0]^.reg) and
+                     assigned(FindRegDealloc(taicpu(p).oper[0]^.reg,tai(next.next))) then

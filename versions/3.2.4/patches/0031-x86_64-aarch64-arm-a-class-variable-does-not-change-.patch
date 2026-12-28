@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 17:30:36 -0400
+Subject: [PATCH] x86_64, aarch64, arm: a class variable does not change how a
+ record is passed
+
+A class variable is in the symbol list of its record, but not in its memory. The code that decides how a record is passed
+took it for a field at offset -1. On x86_64 the record went to memory instead of registers, on AArch64 a record of equal
+floating-point numbers was no longer one, and with the old ABI of ARM, which arm-linux does not use, a small record
+was returned in memory.
+---
+ compiler/aarch64/cpupara.pas | 3 ++-
+ compiler/arm/cpupara.pas     | 3 ++-
+ compiler/x86_64/cpupara.pas  | 3 ++-
+ 3 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
+index 3ac4fa50..c94ab73f 100644
+--- a/compiler/aarch64/cpupara.pas
++++ b/compiler/aarch64/cpupara.pas
+@@ -150,7 +150,8 @@        tcpuparamanager = class(tparamanager)
+               for i:=0 to tabstractrecorddef(p).symtable.symlist.count-1 do
+                 begin
+                   sym:=tsym(tabstractrecorddef(p).symtable.symlist[i]);
+-                  if sym.typ<>fieldvarsym then
++                  if (sym.typ<>fieldvarsym) or
++                     (sp_static in sym.symoptions) then
+                     continue;
+                   if not is_hfa_internal(tfieldvarsym(sym).vardef,basedef,elecount) then
+                     exit
+diff --git a/compiler/arm/cpupara.pas b/compiler/arm/cpupara.pas
+index 9abd74ff..f00a6979 100644
+--- a/compiler/arm/cpupara.pas
++++ b/compiler/arm/cpupara.pas
+@@ -273,7 +273,8 @@        tcpuparamanager = class(tparamanager)
+                   for i:=0 to trecorddef(def).symtable.SymList.count-1 do
+                     begin
+                       sym:=tsym(trecorddef(def).symtable.SymList[i]);
+-                      if sym.typ<>fieldvarsym then
++                      if (sym.typ<>fieldvarsym) or
++                         (sp_static in sym.symoptions) then
+                         continue;
+                       { bitfield -> ignore }
+                       if (trecordsymtable(trecorddef(def).symtable).usefieldalignment=bit_alignment) and
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index 4cae454c..1be6b201 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -757,7 +757,8 @@                     classes[3].def := classes[2].def;
+         (* Merge the fields of the structure.  *)
+         for i:=0 to tabstractrecorddef(def).symtable.symlist.count-1 do
+           begin
+-            if tsym(tabstractrecorddef(def).symtable.symlist[i]).typ<>fieldvarsym then
++            if (tsym(tabstractrecorddef(def).symtable.symlist[i]).typ<>fieldvarsym) or
++               (sp_static in tsym(tabstractrecorddef(def).symtable.symlist[i]).symoptions) then
+               continue;
+             vs:=tfieldvarsym(tabstractrecorddef(def).symtable.symlist[i]);
+             checkalignment:=true;

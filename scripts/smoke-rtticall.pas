@@ -61,6 +61,8 @@ type
   TRecSet = record A: TSet8; end;
   TRecLoose = packed record A: Byte; B: LongInt; end;
   TRecLoose16 = packed record A: Byte; B: Int64; C: array[0..6] of Byte; end;
+  TRecTail = packed record A: Byte; B: Double; end;
+  TRecAround = record A: TRecTail; B: Int64; end;
   TArrDouble = array[0..1] of Double;
   TRecDates = record A: TDateTime; B: Double; end; { AArch64 does not treat it like a record of two Doubles }
   TRecDatesThree = record A: TDateTime; B, C: Double; end;
@@ -690,6 +692,7 @@ begin
   specialize TSweep<TRecExtendedLoose>.Test('packed record of an Extended and a number', Loose, OtherLoose);
   specialize TSweep<TRecLoose>.Test('packed record of 5 bytes', TRecLoose((@Bytes[0])^), TRecLoose((@Bytes[64])^));
   specialize TSweep<TRecLoose16>.Test('packed record of 16 bytes', TRecLoose16((@Bytes[0])^), TRecLoose16((@Bytes[64])^));
+  specialize TSweep<TRecAround>.Test('record with a packed record in it', TRecAround((@Bytes[0])^), TRecAround((@Bytes[64])^));
   specialize TSweep<TRecShort>.Test('record of a short string', TRecShort((@Bytes[6])^), TRecShort((@Bytes[5])^));
   specialize TSweep<TRecSet>.Test('record of a set of 8 bytes', TRecSet((@Bytes[0])^), TRecSet((@Bytes[64])^));
   specialize TSweep<TRecNestedVar>.Test('record of a pointer to a nested routine', TRecNestedVar((@Bytes[0])^),

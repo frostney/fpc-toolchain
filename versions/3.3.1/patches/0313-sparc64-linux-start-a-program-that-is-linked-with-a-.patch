@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 14:25:14 -0400
+Subject: [PATCH] sparc64-linux: start a program that is linked with a shared
+ library
+
+_dynamic_start in si_prc.inc was empty, so a program that uses a shared library but not the C library ran into the code
+behind it and hung. Store the exit procedure of the dynamic linker and go to the normal start, as other processors do.
+---
+ rtl/linux/sparc64/si_prc.inc | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/rtl/linux/sparc64/si_prc.inc b/rtl/linux/sparc64/si_prc.inc
+index ed6e8136..21dd9a3a 100644
+--- a/rtl/linux/sparc64/si_prc.inc
++++ b/rtl/linux/sparc64/si_prc.inc
+@@ -80,6 +80,21 @@ procedure _FPC_proc_start; assembler; nostackframe; public name '_start';
+ 
+ procedure _FPC_dynamic_proc_start; assembler; nostackframe; public name '_dynamic_start';
+   asm
++{$ifdef FPC_PIC}
++    sethi %hi(_GLOBAL_OFFSET_TABLE_-8),%l7
++    or %l7,%lo(_GLOBAL_OFFSET_TABLE_-4),%l7
++    call FPC_GETGOT
++    nop
++{$endif FPC_PIC}
++    { the dynamic linker passes the procedure to call at exit in %g1 }
++    sethi %hi(dlexitproc),%o0
++    or	%o0,%lo(dlexitproc),%o0
++{$ifdef FPC_PIC}
++    ldx	[%o0+%l7],%o0
++{$endif FPC_PIC}
++    stx	%g1, [%o0]
++    ba	_FPC_proc_start
++    nop
+   end;
+ 
+ 

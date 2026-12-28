@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 22:37:41 -0400
+Subject: [PATCH] aarch64: copy a parameter on the macOS stack with the
+ alignment it has there
+
+macOS packs the parameters on the stack, so a packed record behind a Byte
+starts at an odd offset. The parameter kept the alignment of its type for the
+copy, which then used pairs of registers and stopped the compiler with internal
+error 2014121702. As in main.
+---
+ compiler/aarch64/cpupara.pas | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
+index c94ab73f..3eef5502 100644
+--- a/compiler/aarch64/cpupara.pas
++++ b/compiler/aarch64/cpupara.pas
+@@ -631,7 +631,11 @@        tcpuparamanager = class(tparamanager)
+                     case we're on Darwin and have allocated a non-variadic argument
+                     < 8 bytes previously }
+                   if target_info.abi=abi_aarch64_darwin then
+-                    curstackoffset:=align(curstackoffset,paraloc^.def.alignment);
++                    begin
++                      curstackoffset:=align(curstackoffset,paraloc^.def.alignment);
++                      if firstparaloc then
++                        result.alignment:=newalignment(result.alignment,curstackoffset);
++                    end;
+ 
+                   { on Darwin, non-variadic arguments take up their actual size
+                     on the stack; on other platforms, they take up a multiple of

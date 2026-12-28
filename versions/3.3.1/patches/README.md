@@ -1025,7 +1025,7 @@ A result type given to `CreateCallbackProc` or `CreateCallbackMethod` also takes
 on 64-bit Windows the first one or the one after `Self`, on i386 the last one. `Invoke` no longer writes behind a
 record that is smaller than the register it is returned in.
 
-The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 64 types through `Invoke` and
+The smoke row `<target>:rtticall` (`SMOKE_RTTICALL`) passes and returns values of 65 types through `Invoke` and
 `CreateImplementation`, and a record and numbers through `CreateCallbackProc`. It counts the references of strings
 afterwards and uses indexed properties and a `TVirtualInterface`.
 
@@ -1176,8 +1176,8 @@ The smoke rows `<target>:fficall`, `<target>:fficdecl` and `<target>:ffiprop` (`
 `libffi` for its other targets. On i386 the rules for small records on Windows, FreeBSD, OpenBSD and macOS are taken
 from the compiler's source and were not run. By hand, the three programs ran without a wrong value with `libffi` 3.4.6
 on x86_64, i386 and AArch64 Linux and on 64-bit Windows. On i386 only `fficdecl` tests `ffi.manager`: the `Rtti` unit
-makes the calls of the other two itself. Issue #172 has the values that are still wrong on 32-bit ARM, MIPS, PowerPC
-and SPARC64.
+makes the calls of the other two itself. 0311, 0312, 0315, 0318 and 0319 corrected what was left on 32-bit ARM, MIPS,
+PowerPC and SPARC64 (issue #172).
 
 ## Records with floating-point values on RISC-V and LoongArch
 
@@ -1225,6 +1225,174 @@ before are compiled again where their source is found, and are refused otherwise
 
 The smoke row `<target>:variantrec` (`SMOKE_VARIANTREC`) uses such records in loops at `-O3`, and as parameters and
 results. `smoke.sh` compiles the program a second time, when it uses the stored unit.
+
+## Arguments and results of C functions on other processors
+
+0311 (issue #174): on five processors some values were not where the C compilers put them, in calls and in callbacks.
+
+| processor | before | the C ABI |
+|---|---|---|
+| PowerPC, PowerPC64 (big-endian), SPARC64 | a number smaller than its place on the stack was at the start of it | at the end |
+| PowerPC64 (big-endian) | a record smaller than 8 bytes on the stack was at the start of its place | at the end |
+| PowerPC | `Int64` and `Double` on the stack were at any multiple of 4, and a `Double` there used up integer registers | at a multiple of 8, and it uses none |
+| MIPS | every record of 8 bytes was at a multiple of 8 | only one with a field that needs it |
+| m68k Linux, `cdecl` results | a record of 8 bytes or of one `Double` was in memory, and one of a `Single` in `d0` | in `d0` and `d1`, or in `fp0` |
+
+A record of 8 bytes with a part of 3, 5, 6 or 7 bytes, such as a record of three bytes, stays in memory on m68k, as gcc
+uses registers only when each record and array inside has 1, 2, 4 or 8 bytes.
+
+On m68k, `a_loadfpu_ref_cgpara` pushed a `Double` by decrementing the register that its address is based on. For a
+variable directly below the frame pointer that was the frame pointer itself, so the routine went on with a wrong one and
+crashed. It uses a register of its own now. This had nothing to do with C functions.
+
+A generated test with 578 calls between Pascal and gcc in both directions, with integers, floating-point numbers and
+small records, had 214 wrong on PowerPC64 and 76 on MIPS, and crashed on PowerPC and m68k. It has none wrong now, at
+`-O-` to `-O3`. The smoke row `<target>:cargs` (`SMOKE_CARGS`) needs no C compiler: it calls functions through types that
+have the same places in another form.
+
+## Type information on 32-bit ARM and MIPS
+
+0312 (issue #172): on these processors the compiler aligns the data that follows a type's name to 8 bytes, as it can
+hold an `Int64` or a `Double`, and lists of addresses to 4. The units read two of them with the other alignment, so the
+result depended on the length of the names:
+
+- `TTypeData.RecInitData` of the `TypInfo` unit, which has the managed fields of a record. `IsManaged` was `False` for
+  some records with a string or a dynamic array;
+- the parameter types of a method type in the `Rtti` unit. `GetParameters`, `Invoke` and `CreateImplementation` used
+  whatever was behind them.
+
+`ffi.manager` had the first fault, too, for the fields of a record. On MIPS it passes the address of a result in front
+of `Self` now, as the compiler does, and on m68k Linux it returns small records of `cdecl` functions as 0311 does. The
+smoke row `<target>:rttialign` (`SMOKE_RTTIALIGN`) reads both kinds of type information for names of several lengths.
+
+## SPARC64 programs with a shared library
+
+0313 (issue #175): `_dynamic_start` in `rtl/linux/sparc64/si_prc.inc` is where a program starts that uses a shared
+library but not the C library. It was empty, so the processor ran on into the code behind it and the program hung. It
+stores the exit routine that the dynamic linker passes in `%g1` and goes to the normal start, as on other processors. A
+build has no dynamic linker for its cross targets, so the smoke row `<target>:dynstart` (`SMOKE_DYNSTART`) reads the code
+of the routine and looks for that store. A program that uses `libffi` was run by hand.
+
+## Elements and parts of fields in small records
+
+0314 (issues #176 and #191): from `-O2` the compiler keeps a small local variable in a register. An element of an array
+can be used there when its index is constant and it has the size of the register, so `tvecnode.pass_typecheck` in
+`compiler/nmem.pas` let such an array stay in a register. The check did not ask whether the array is a field of a
+record. That field is only a part of the record's register, and `compiler/ncgmem.pas` copies it to memory first. A
+value written to the element went to that copy and was lost, without a message:
+
+- in a record with an array of one integer, pointer or class reference of the register's size, also nested or beside
+  other fields. `Double` was affected on 64-bit processors and `Single` on 32-bit ones;
+- an `array[0..0] of LongInt` on MIPS, m68k and PowerPC stopped the compiler with internal error 200310095, since the
+  code took the upper register of a pair that is not there.
+
+The same happened to a part of any other field that belongs into no integer register: of an object, a short string or a
+record of three bytes. On PowerPC and big-endian PowerPC64 the record could have other fields, too, also in 3.2.4 (its
+patch 0032); on the others only an object as the one field was affected. `tcgsubscriptnode` in `compiler/ncgmem.pas`
+makes the copy.
+
+Such a record stays in memory now, as in 3.2.4 for arrays. An array that is a variable of its own can still be in a
+register, unless it is bitpacked.
+
+From `-O3`, `_optimize_record_writes` in `compiler/optloop.pas` keeps the fields of a local record in registers of their
+own during a `while` or `repeat` loop. It did so with small arrays, objects, short strings and records of three bytes as
+well, and what the loop wrote to a part of them was lost. It leaves out these fields now. The same went for a field that
+the loop uses through a typecast to such a type, as in `LongRec(R.I).Bytes[0] := 1`: the type check does not run again
+for the new registers. `make_not_regable` now marks a field that has to stay in memory. A character of such a string,
+`TShort(R.I)[1]`, stopped the compiler with an access violation.
+
+The smoke row `<target>:elemreg` (`SMOKE_ELEMREG`) writes and reads arrays of eight types at `-O3`, alone, in records
+and in loops, and parts of the other fields in variables, parameters, results and loops.
+
+## The C ABI of SPARC64
+
+0315 (issue #177): the SPARC V9 ABI gives each argument one or more places of 8 bytes, and the place decides the
+register. The first six places have an integer register, and the first sixteen a floating-point register for a `Double`
+or two for a `Single` each. The compiler counted both kinds of registers separately, so these values were elsewhere:
+
+- a `Double` or `Single` after the sixth argument was on the stack, not in `%d12` to `%d30`;
+- a record with floating-point fields was in integer registers. Now each such field is in the floating-point register of
+  its place. The ABI does not do this for fields in arrays, in a variant part and in packed records;
+- a record whose size is no multiple of 8 was at the end of its place, not at the start. This includes one that starts
+  with a floating-point number and ends in the middle of a place, as with `{$packrecords 2}`;
+- the address of a result larger than 32 bytes was at a fixed place on the stack, not the first argument;
+- a `Double` as a variable argument was in a floating-point register, not in an integer register;
+- a record aligned to 16 bytes could start at any place. It starts at one with an even number now.
+
+A `Single` can now be in the second half of the register of a `Double`. `trgcpu.add_edge` in
+`compiler/sparcgen/rgcpu.pas` tells the register allocator that the two exclude each other. The Pascal convention
+changes with `cdecl`, since the compiler uses one set of rules for both. Compile units again that pass such values.
+
+One case stays different from gcc: a record of one number that `align` makes larger, as an argument after the sixth
+place. gcc reads it from memory. clang and the text of the ABI use the floating-point register, and so does Free Pascal.
+
+A generated test with 786 calls between Pascal and gcc in both directions did not get to its end before. It has no wrong
+value now, at `-O-` to `-O3`. The smoke row `cargs` has one case or more for each point of the list.
+
+## Floating-point fields of packed records on SPARC64 and MIPS
+
+0316 (issue #178): a field of a packed record can be at any address, and these processors stop the program at a
+floating-point load or store that is not aligned. `a_loadfpu_ref_reg` and `a_loadfpu_reg_ref` go through an aligned copy
+in that case, as the loads and stores of integers do. The change is in code that 32-bit SPARC uses as well, for
+addresses that are no multiple of 4; no row checks that processor. The smoke row `cargs` writes and reads such a record.
+
+## Byte and word stores on MIPS
+
+0317 (issue #182): `TCpuAsmOptimizer.PeepHoleOptPass1Cpu` in `compiler/mips/aoptcpu.pas` removes an `andi` that cuts a
+value to 8 or 16 bits when the next instruction stores only these bits. A missing pair of parentheses left out, for
+bytes, the test that the store writes the register of the `andi`. From `-O2`, the store of another variable then wrote
+the value that was to be cut. The smoke row `<target>:zeroext` (`SMOKE_ZEROEXT`) stores two such values one after the
+other. It fails without the patch on MIPS; SPARC64 and PowerPC64 pass it either way and are there as big-endian
+controls.
+
+## Packed and nested records in C functions
+
+0318 (issue #183): in C a packed record has the alignment of its packing. On ARM and MIPS the compiler started one whose
+first field needs a multiple of 8 at an even register, in `cdecl` and `cppdecl` routines too. `is_aligned_to_8` in
+`compiler/paramgr.pas` decides it for these conventions now, from the fields and the packing of each record inside; the
+others are as before. On big-endian PowerPC64 and on m68k, a record of an empty record and one `Double` or `Single` is
+passed or returned like the number, since the C compilers ignore the empty record. RISC-V and LoongArch had that
+already.
+
+A record that is aligned to 16 bytes (`end align 16`) starts at a multiple of 16 in the parameter area of PowerPC64, and
+on the stack of RISC-V and LoongArch. For a routine with `varargs`, the last two started every value of more than 8
+bytes in a register with an even number. The ABIs say this only for an alignment of 16, so C read a record of two
+`Int64` from the wrong registers. `get_def_param_align` in `compiler/paramgr.pas` gives the alignment. For such a record
+on their stack, RISC-V and LoongArch routines keep the stack pointer at a multiple of 16, as their ABIs ask for.
+
+A record of one `Double` or `Single` that `align 16` makes larger is still passed like the number on RISC-V and
+LoongArch. On big-endian PowerPC64 it is in integer registers, and so is such a result on m68k. `end align N` makes the
+size of the record a multiple of N, as in C, for each packing: `packed record A: Byte; B: LongInt; end align 4` grows
+from 5 to 8 bytes.
+
+A generated test with 818 calls between Pascal and gcc in both directions had 18 wrong on ARM, 20 on MIPS, 37 on
+PowerPC64 and 6 on m68k. One with 498 calls and other records had 36 wrong on PowerPC64, and 6 each on RISC-V and
+LoongArch, which are only the records aligned to 16. Both have none wrong now. A third one with 642 calls and records
+that `align` makes larger had 8 wrong on RISC-V and 8 on LoongArch, 138 on PowerPC64, and crashed on m68k and SPARC64.
+It has none wrong now, but for 29 on SPARC64 that are the [case named above](#the-c-abi-of-sparc64). The smoke row
+`cargs` has these cases.
+
+## What 0307 and 0312 left
+
+0319 (issue #172): the type information of `type TMoney = type Currency` has its kind of floating-point type at the
+place of a record of its own, as for the other types, so `FloatType` is right on processors that need aligned data. The
+methods and properties of a record without field information are found there, too. `ExtendedFieldCount` of the
+`TypInfo` unit read 4 bytes, but the compiler stores the number of fields in 2, so on x86_64, i386 and m68k a record
+without fields had the number of its methods in the upper half (issue #187).
+
+In `ffi.manager`, on MIPS a dynamic array is passed by address, and a floating-point number behind an empty record in
+integer registers, as the compiler and gcc do. On SPARC64 it passes an empty record by address, and a number in an array
+as an integer, as 0315 does.
+
+On ARM and MIPS the unit passes a packed record to a `cdecl` routine at a multiple of 4, as 0318 does. The type
+information does not say that a record is packed. The unit sees it only where a record that could need a multiple of 8
+has a size that is none, or a field that is not aligned. It looks at each record inside on its own, so an `Int64` beside
+a packed record keeps its alignment. These cases can still be passed at the wrong place:
+
+- a packed record without these signs, such as one of a single `Double`, to a `cdecl` routine on ARM and MIPS;
+- a record with `align 16`, on every processor where its place depends on that. The type information does not have it;
+- on SPARC64, a record with floating-point fields in front of its variant part, which the unit takes for one of
+  integers.
 
 ## Updating the series
 

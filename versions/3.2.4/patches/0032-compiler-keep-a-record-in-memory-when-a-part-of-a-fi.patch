@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 19:46:04 -0400
+Subject: [PATCH] compiler: keep a record in memory when a part of a field in
+ it is written
+
+A record of up to the size of a register is kept in one. To reach a part of a
+field that does not belong into an integer register, such as a record of three
+bytes, an object or a short string, the code generator copies the record to
+memory. What is written there was lost: the copy is not loaded back.
+
+Keep such a record in memory, as it is done for floating-point fields.
+---
+ compiler/nmem.pas | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/nmem.pas b/compiler/nmem.pas
+index a2582b25..f810f64d 100644
+--- a/compiler/nmem.pas
++++ b/compiler/nmem.pas
+@@ -839,9 +839,13 @@           (tsubscriptnode(left).left.resultdef.typ=recorddef) and
+         resultdef:=vs.vardef;
+ 
+         // don't put records from which we load float fields
+-        // in integer registers
++        // in integer registers. The same goes for other fields that do not
++        // belong into a register, such as objects and records of 3 bytes:
++        // tcgsubscriptnode copies the record to memory to get at them, and
++        // what is written to the copy would be lost
+         if (left.resultdef.typ=recorddef) and
+-           (resultdef.typ=floatdef) then
++           ((resultdef.typ=floatdef) or
++            not tstoreddef(resultdef).is_intregable) then
+           make_not_regable(left,[ra_addr_regable]);
+       end;
+ 

@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 14:25:15 -0400
+Subject: [PATCH] powerpc, powerpc64, mips, sparc64, m68k: pass values as the C
+ compilers do
+
+A number, or a record, that is smaller than its place on the stack stood at the wrong end of it on 32-bit and 64-bit
+big-endian PowerPC and on SPARC64, for C functions and callbacks alike. On 32-bit PowerPC, 64-bit integers and Doubles
+on the stack had no alignment to 8 bytes, and a Double on the stack used up the integer registers for the parameters
+behind it. MIPS aligned every record of 8 bytes to 8 bytes; only one with a field that needs it is.
+
+On m68k Linux, a cdecl function returns a record of 8 bytes in d0 and d1, and a record of one Single or Double in fp0,
+where the caller passed an address. A Double directly below the frame pointer, or below the address in another
+register, was pushed by decrementing that register itself, so the program crashed later; use a register of its own.
+---
+ compiler/m68k/cgcpu.pas        |  8 +++--
+ compiler/m68k/cpupara.pas      | 61 +++++++++++++++++++++++++++++++---
+ compiler/mips/cpupara.pas      |  5 ++-
+ compiler/powerpc/cpupara.pas   | 13 +++++++-
+ compiler/powerpc64/cpupara.pas |  7 ++++
+ compiler/sparc64/cpupara.pas   |  6 ++--
+ 6 files changed, 89 insertions(+), 11 deletions(-)
+
+diff --git a/compiler/m68k/cgcpu.pas b/compiler/m68k/cgcpu.pas
+index a5197c01..ad1b6d5f 100644
+--- a/compiler/m68k/cgcpu.pas
++++ b/compiler/m68k/cgcpu.pas
+@@ -1132,7 +1132,7 @@      tcg64f68k = class(tcg64f32)
+     procedure tcg68k.a_loadfpu_ref_cgpara(list : TAsmList; size : tcgsize;const ref : treference;const cgpara : TCGPara);
+       var
+         href, href2 : treference;
+-        freg : tregister;
++        freg, hreg : tregister;
+       begin
+         if current_settings.fputype = fpu_soft then
+           case cgpara.location^.loc of
+@@ -1160,9 +1160,13 @@      tcg64f68k = class(tcg64f32)
+               case size of
+                 OS_F64:
+                   begin
++                    { the register is decremented below, so it must not be one
++                      that holds something else, such as the frame pointer }
+                     href2:=ref;
+                     inc(href2.offset,8);
+-                    fixref(list,href2,true);
++                    hreg:=getaddressregister(list);
++                    a_loadaddr_ref_reg(list,href2,hreg);
++                    reference_reset_base(href2,hreg,0,ctempposinvalid,ref.alignment,ref.volatility);
+                     href2.direction := dir_dec;
+                     cg.a_load_ref_ref(list,OS_32,OS_32,href2,href);
+                     cg.a_load_ref_ref(list,OS_32,OS_32,href2,href);
+diff --git a/compiler/m68k/cpupara.pas b/compiler/m68k/cpupara.pas
+index 6b0aadaf..bf0f9458 100644
+--- a/compiler/m68k/cpupara.pas
++++ b/compiler/m68k/cpupara.pas
+@@ -71,6 +71,7 @@        tcpuparamanager = class(tparamanager)
+        systems,
+        cpuinfo,
+        defutil,
++       symtable,
+        cutils,
+        hlcgobj;
+ 
+@@ -184,18 +185,54 @@        tcpuparamanager = class(tparamanager)
+         end;
+       end;
+ 
++    { Whether the C compilers for Linux keep a value in registers: a record or
++      array has 1, 2, 4 or 8 bytes, and so does each record and array in it. An
++      empty record inside does not count. }
++    function has_register_mode(def:tdef):boolean;
++      var
++        i : longint;
++        fielddef : tdef;
++      begin
++        result:=true;
++        if not(def.typ in [recorddef,arraydef]) then
++          exit;
++        if not(def.size in [1,2,4,8]) then
++          exit(false);
++        if def.typ=arraydef then
++          exit(has_register_mode(tarraydef(def).elementdef));
++        for i:=0 to trecorddef(def).symtable.symlist.count-1 do
++          if (tsym(trecorddef(def).symtable.symlist[i]).typ=fieldvarsym) and
++             not(sp_static in tsym(trecorddef(def).symtable.symlist[i]).symoptions) then
++            begin
++              fielddef:=tfieldvarsym(trecorddef(def).symtable.symlist[i]).vardef;
++              if (fielddef.size<>0) and
++                 not has_register_mode(fielddef) then
++                exit(false);
++            end;
++      end;
++
++
+     function tcpuparamanager.ret_in_param(def:tdef;pd:tabstractprocdef):boolean;
++      var
++        registerresult : boolean;
+       begin
+         if handle_common_ret_in_param(def,pd,result) then
+           exit;
+ 
+         case def.typ of
+           recorddef:
+-            if def.size in [1,2,4] then
+-              begin
+-                result:=false;
+-                exit;
+-              end;
++            begin
++              if (target_info.system=system_m68k_linux) and
++                 (pd.proccalloption in [pocall_cdecl,pocall_cppdecl]) then
++                registerresult:=has_register_mode(def)
++              else
++                registerresult:=def.size in [1,2,4];
++              if registerresult then
++                begin
++                  result:=false;
++                  exit;
++                end;
++            end;
+         end;
+         result:=inherited ret_in_param(def,pd);
+       end;
+@@ -222,10 +259,24 @@        tcpuparamanager = class(tparamanager)
+         paraloc    : pcgparalocation;
+         retcgsize  : tcgsize;
+         retregtype : tregistertype;
++        fielddef   : tdef;
+       begin
+         if set_common_funcretloc_info(p,forcetempdef,retcgsize,result) then
+           exit;
+ 
++        { the C compilers for Linux return a record of one floating-point number
++          like the number }
++        if (target_info.system=system_m68k_linux) and
++           (p.proccalloption in [pocall_cdecl,pocall_cppdecl]) and
++           (result.def.typ=recorddef) and
++           tabstractrecordsymtable(trecorddef(result.def).symtable).has_single_field(fielddef) and
++           (fielddef.typ=floatdef) then
++          begin
++            result.def:=fielddef;
++            retcgsize:=def_cgsize(fielddef);
++            result.size:=retcgsize;
++          end;
++
+         { always use the whole 32 bit register when returning values }
+         if (side=calleeside) and
+            (result.intsize>0) and
+diff --git a/compiler/mips/cpupara.pas b/compiler/mips/cpupara.pas
+index 03c129a2..f156af91 100644
+--- a/compiler/mips/cpupara.pas
++++ b/compiler/mips/cpupara.pas
+@@ -315,7 +315,10 @@         result:=(def.typ=recorddef) or
+                   paralen := tcgsize2size[paracgsize];
+               end;
+ 
+-            if (paracgsize in [OS_64, OS_S64, OS_F64]) or (paradef.alignment = 8) then
++            { a record or method pointer of 8 bytes is aligned like its fields }
++            if ((paracgsize in [OS_64, OS_S64, OS_F64]) and
++                (paradef.typ in [orddef, floatdef])) or
++               (paradef.alignment = 8) then
+               alignment := 8
+             else
+               alignment := 4;
+diff --git a/compiler/powerpc/cpupara.pas b/compiler/powerpc/cpupara.pas
+index 1edfaafa..5e52cf22 100644
+--- a/compiler/powerpc/cpupara.pas
++++ b/compiler/powerpc/cpupara.pas
+@@ -600,16 +600,27 @@                          (paradef.typ = recorddef) and
+                              tcpuprocinfo(current_procinfo).needs_frame_pointer := true;
+                          end;
+ 
++                       { SysV: a 64 bit value is at a multiple of 8 }
++                       if (target_info.abi=abi_powerpc_sysv) and
++                          (is_64bit(paradef) or
++                           ((paradef.typ=floatdef) and
++                            (paralen=8))) then
++                         stack_offset:=align(stack_offset,8);
++
+                        if not((target_info.system in systems_aix) and
+                               (paradef.typ=recorddef)) and
+-                          (target_info.abi in [abi_powerpc_aix,abi_powerpc_darwin]) and
++                          { SysV promotes such values to a word, too }
+                           (hp.paraloc[side].intsize < 3) then
+                          paraloc^.reference.offset:=stack_offset+(4-paralen)
+                        else
+                          paraloc^.reference.offset:=stack_offset;
+ 
+                        inc(stack_offset,align(paralen,4));
++                       { SysV: a floating-point number on the stack leaves the
++                         integer registers to the parameters behind it }
+                        while (paralen > 0) and
++                             ((loc<>LOC_FPUREGISTER) or
++                              (target_info.abi<>abi_powerpc_sysv)) and
+                              (nextintreg < RS_R11) do
+                           begin
+                             inc(nextintreg);
+diff --git a/compiler/powerpc64/cpupara.pas b/compiler/powerpc64/cpupara.pas
+index ed1f666a..a44fc4b7 100644
+--- a/compiler/powerpc64/cpupara.pas
++++ b/compiler/powerpc64/cpupara.pas
+@@ -764,6 +764,13 @@     if (paradef.typ = recorddef) then begin
+           tcpuprocinfo(current_procinfo).needs_frame_pointer := true;
+       end;
+       paraloc^.reference.offset := stack_offset;
++      { a value that is not left aligned in a register is at the end of its
++        doubleword in memory }
++      if (target_info.endian=endian_big) and
++         not tailpadding and
++         not paraaligned and
++         (paralen<8) then
++        inc(paraloc^.reference.offset,8-paralen);
+ 
+       { align temp contents to next register size }
+       if not paraaligned then
+diff --git a/compiler/sparc64/cpupara.pas b/compiler/sparc64/cpupara.pas
+index 453e88e4..551b6dc7 100644
+--- a/compiler/sparc64/cpupara.pas
++++ b/compiler/sparc64/cpupara.pas
+@@ -277,10 +277,12 @@ implementation
+                   paraloc^.reference.index:=NR_FRAME_POINTER_REG;
+                 inc(paraloc^.reference.offset,STACK_BIAS);
+ 
++                { a value is at the end of its 8 bytes, but the types that are
++                  left aligned in a register are at their start }
+                 if (target_info.endian=endian_big) and
+                    (paralen<tcgsize2size[OS_INT]) and
+-                   (paradef.typ<>recorddef) then
+-                  inc(paraloc^.reference.offset,4-paralen);
++                   not(paradef.typ in [setdef,recorddef,arraydef,objectdef]) then
++                  inc(paraloc^.reference.offset,tcgsize2size[OS_INT]-paralen);
+ 
+                 { Parameters are aligned to 8 byte boundaries }
+                 inc(cur_stack_offset,align(paralen,8));
