@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 22:37:42 -0400
+Subject: [PATCH] compiler: count the strings in the copy of a cdecl routine's
+ array parameter
+
+On AArch64, the caller makes the copy of a value parameter that is passed by
+address, but for an array in a cdecl routine the routine does. The code that
+counts and releases the strings in such a parameter still took the copy for an
+address, so it used the first string as one and crashed. As in main.
+---
+ compiler/hlcgobj.pas | 2 ++
+ compiler/ncgutil.pas | 1 +
+ 2 files changed, 3 insertions(+)
+
+diff --git a/compiler/hlcgobj.pas b/compiler/hlcgobj.pas
+index 45d526d6..41af803a 100644
+--- a/compiler/hlcgobj.pas
++++ b/compiler/hlcgobj.pas
+@@ -4832,6 +4832,7 @@ implementation
+             location_get_data_ref(list,tparavarsym(p).vardef,tparavarsym(p).localloc,href,
+               is_open_array(tparavarsym(p).vardef) or
+               ((target_info.system in systems_caller_copy_addr_value_para) and
++               not(vo_has_local_copy in tparavarsym(p).varoptions) and
+                paramanager.push_addr_param(vs_value,tparavarsym(p).vardef,current_procinfo.procdef.proccalloption)),
+               sizeof(pint));
+             if is_open_array(tparavarsym(p).vardef) then
+@@ -4896,6 +4897,7 @@ implementation
+                      location_get_data_ref(list,tparavarsym(p).vardef,tparavarsym(p).initialloc,href,
+                        is_open_array(tparavarsym(p).vardef) or
+                        ((target_info.system in systems_caller_copy_addr_value_para) and
++                        not(vo_has_local_copy in tparavarsym(p).varoptions) and
+                         paramanager.push_addr_param(vs_value,tparavarsym(p).vardef,current_procinfo.procdef.proccalloption)),
+                        sizeof(pint));
+                      if is_open_array(tparavarsym(p).vardef) then
+diff --git a/compiler/ncgutil.pas b/compiler/ncgutil.pas
+index 5d8fd70d..50e59e0a 100644
+--- a/compiler/ncgutil.pas
++++ b/compiler/ncgutil.pas
+@@ -517,6 +517,7 @@ implementation
+                      hlcg.location_get_data_ref(list,tparavarsym(p).vardef,tparavarsym(p).initialloc,href,
+                        is_open_array(tparavarsym(p).vardef) or
+                        ((target_info.system in systems_caller_copy_addr_value_para) and
++                        not(vo_has_local_copy in tparavarsym(p).varoptions) and
+                         paramanager.push_addr_param(vs_value,tparavarsym(p).vardef,current_procinfo.procdef.proccalloption)),
+                         sizeof(pint));
+                      if is_open_array(tparavarsym(p).vardef) then

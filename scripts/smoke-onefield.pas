@@ -32,6 +32,8 @@ type
   TArrText = record A: array[0..0] of string; end;
   TDynamic = record A: array of Double; end;
   TPlainArr = array[0..0] of Double;
+  TPlainText = array[0..0] of string;
+  TLoose = packed record A: Byte; B: Int64; C: array[0..6] of Byte; end;
   { 8 bytes that are no number, and the same with 4 bytes }
   TShort7 = record A: string[7]; end;
   TShort3 = record A: string[3]; end;
@@ -108,6 +110,42 @@ begin
   end;
 end;
 
+procedure PassLoose(A, B, C, D, E, F, G, H: Int64; Small: Byte; Loose: TLoose; Last: Byte); cdecl;
+begin
+  if (Small <> 7) or (Loose.A <> 1) or (Loose.B <> 2) or (Loose.C[6] <> 3) or (Last <> 8) then
+  begin
+    Inc(Failures);
+    WriteLn('packed record on the stack: wrong');
+  end;
+end;
+
+function PassText(Text: TPlainText; const Other: TPlainText): TPlainText; cdecl;
+begin
+  Result[0] := Text[0] + Other[0];
+  Text[0] := '';
+end;
+
+{ with local variables, whose alignment the compiler knows }
+procedure TestOthers;
+var
+  Loose: TLoose;
+  Text, Other: TPlainText;
+begin
+  Loose.A := 1;
+  Loose.B := 2;
+  Loose.C[6] := 3;
+  PassLoose(1, 2, 3, 4, 5, 6, 7, 8, 7, Loose, 8);
+  Text[0] := 'on';
+  UniqueString(Text[0]);
+  Other[0] := 'e';
+  Other := PassText(Text, Other);
+  if (Other[0] <> 'one') or (Text[0] <> 'on') then
+  begin
+    Inc(Failures);
+    WriteLn('array of a string, cdecl: wrong');
+  end;
+end;
+
 begin
   specialize TTest<TDouble>.Test('Double');
   specialize TTest<TSingle>.Test('Single');
@@ -139,6 +177,7 @@ begin
   specialize TTest<TRecObject8>.Test('object of 8 bytes');
   specialize TTest<TRecObject4>.Test('object of 4 bytes');
   specialize TTest<TMethodPointer>.Test('method pointer');
+  TestOthers;
   if Failures <> 0 then
     Halt(1);
   WriteLn('onefield ok, ', Tests, ' types');
