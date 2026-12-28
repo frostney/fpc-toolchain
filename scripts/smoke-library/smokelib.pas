@@ -7,6 +7,20 @@ uses
   {$ifdef unix}cthreads,{$endif}
   smokelibunit;
 
+{$if defined(linux) and defined(cpux86_64)}
+{ smokectls.c: thread variables of C code in a Pascal library }
+{$L smokectls.o}
+function smoke_c_variables: LongInt; cdecl; external;
+
+function SmokeCVariables: LongInt; cdecl;
+begin
+  Result := smoke_c_variables;
+end;
+
+exports
+  SmokeCVariables;
+{$endif}
+
 exports
   SmokeWork,
   SmokeWatchFinalization,
@@ -27,6 +41,7 @@ exports
   SmokeLoop,
   SmokeOverflow,
   SmokeThreadOverflow,
-  SmokeDescend;
+  SmokeDescend,
+  SmokeStackChecking;
 
 end.

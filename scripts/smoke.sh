@@ -25,6 +25,8 @@
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
 # checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
+# On a host its build lists in SMOKE_CRECORD, the row <host>:crecord (selectable with --targets) builds a Pascal program
+# with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -659,11 +661,13 @@ PAS
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# a shared library in a host that is not a Pascal program (patches 0204-0222 and 0297, issues #117-#119, #129 and #155):
+# a shared library in a host that is not a Pascal program (patches 0204-0222, 0297 and 0320, issues #117-#119, #129,
+# #155 and #189):
 # smoke-library/host.c, built with the host's C compiler, loads, calls and unloads smoke-library/smokelib.pas, also
 # from threads of its own, and checks what its first lines list. The library is built with -O1, with -O2, with -O2 and
-# stack checking, with -O4 and line information and, on Linux, with -O4 and the GNU assembler. Runs on the hosts listed in SMOKE_LIBRARY, and fails
-# where there is no C compiler; --targets selects it by its row name, <host>:library.
+# stack checking, with -O4 and line information and, on Linux, with -O4 and the GNU assembler, and with -s, which leaves
+# the link to a script. Runs on the hosts listed in SMOKE_LIBRARY, and fails where there is no C compiler; --targets
+# selects it by its row name, <host>:library.
 lr="$hostcpu-$hostos:library"
 lrhosts=$(sed -n 's/^SMOKE_LIBRARY=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
@@ -674,16 +678,19 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
   cc=$(command -v cc || command -v clang || command -v gcc || true)
   if [ -z "$cc" ]; then
     c=FAIL; l=-; r=-; detail='no C compiler for host.c'
-  elif ! (cd "$d" && "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl -rdynamic) > host.log 2>&1); then
+  elif ! (cd "$d" && { [ "$hostos" != linux ] || "$cc" -O2 -fPIC -c smokectls.c > host.log 2>&1; } &&
+            "$cc" -O1 -o host host.c -lpthread $([ "$hostos" = linux ] && echo -ldl -rdynamic) >> host.log 2>&1); then
     c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 error "$d/host.log" | cut -c1-120)"
   else
-    ways='O1 O2 O2stack O4lines'; [ "$hostos" != linux ] || ways+=' O4gas'
+    ways='O1 O2 O2stack O4lines'; [ "$hostos" != linux ] || ways+=' O4gas O2script'
     for w in $ways; do
-      case $w in O1) wo=(-O1) ;; O2) wo=(-O2) ;; O2stack) wo=(-O2 -Ct) ;; O4lines) wo=(-O4 -g -gl) ;; O4gas) wo=(-O4 -Aas) ;; esac
+      case $w in O1) wo=(-O1) ;; O2) wo=(-O2) ;; O2stack) wo=(-O2 -Ct) ;; O4lines) wo=(-O4 -g -gl) ;;
+        O4gas) wo=(-O4 -Aas) ;; O2script) wo=(-O2 -s) ;; esac
       mkdir -p "$d/$w"
       # $fpc is a command and its options: split it on purpose
       # shellcheck disable=SC2086
-      if ! (cd "$d" && limit 300 $fpc "${wo[@]}" -FU"$d/$w" -FE"$d/$w" smokelib.pas > "$w.log" 2>&1); then
+      if ! (cd "$d" && limit 300 $fpc "${wo[@]}" -FU"$d/$w" -FE"$d/$w" smokelib.pas > "$w.log" 2>&1 &&
+            { [ "$w" != O2script ] || { cp smokectls.o "$w/" && cd "$w" && sh ./ppas.sh >> "../$w.log" 2>&1; }; }); then
         c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
       fi
       lib=$(ls "$d/$w/libsmokelib.so" "$d/$w/libsmokelib.dylib" 2>/dev/null | head -n 1)
@@ -691,6 +698,59 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
         r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
       fi
       detail="library ok ($ways)"
+    done
+    if [ "$r" = ok ] && [ "$hostcpu-$hostos" = x86_64-linux ]; then
+      # a library that exports a thread variable leaves them all to the C library, however it is linked
+      for w in export exportscript; do
+        wo=(); [ "$w" = export ] || wo=(-s)
+        mkdir -p "$d/$w"
+        # shellcheck disable=SC2086
+        if ! (cd "$d" && limit 300 $fpc -O2 "${wo[@]}" -FU"$d/$w" -FE"$d/$w" smokeexport.pas && cd "$w" &&
+              { [ "$w" = export ] || sh ./ppas.sh; } &&
+              "$cc" -o export ../export.c -L. -lsmokeexport -lpthread -Wl,-rpath,"$d/$w" &&
+              limit 120 ./export) > "$d/$w.log" 2>&1 ||
+           ! grep -q 'Warning: .*exports a thread variable' "$d/$w.log" || ! grep -q '^export ok' "$d/$w.log"; then
+          r=FAIL; detail="$w: $(tail -n 1 "$d/$w.log" | cut -c1-120)"; break
+        fi
+      done
+      # what a debugger finds the caller of a thread's first use with
+      LC_ALL=C objdump -d "$d/O4lines/libsmokelib.so" > "$d/code.txt" 2>&1
+      LC_ALL=C readelf --debug-dump=frames-interp -W "$d/O4lines/libsmokelib.so" > "$d/frames.txt" 2> /dev/null
+      txt=$(awk -f "$d/frames.awk" "$d/code.txt" "$d/frames.txt") || { r=FAIL; detail="frame information: $txt"; }
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# records by value between C and Pascal (issue #197): smoke-crecord/crecord.c, built with the host's C compiler, and
+# smoke-crecord/crecord.pas call each other with 25 types of records, in registers and on the stack. Runs with -O1 and
+# -O2 on the hosts listed in SMOKE_CRECORD, and fails where there is no C compiler; --targets selects it by its row
+# name, <host>:crecord.
+cr="$hostcpu-$hostos:crecord"
+crhosts=$(sed -n 's/^SMOKE_CRECORD=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$crhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$cr,"*) true ;; *) false ;; esac; }; then
+  d=$out/crecord; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-crecord/* "$d/"
+  t=$cr; c=ok; l=ok; r=ok; detail=
+  cc=$(command -v cc || command -v clang || command -v gcc || true)
+  if [ -z "$cc" ]; then
+    c=FAIL; l=-; r=-; detail='no C compiler for crecord.c'
+  elif ! (cd "$d" && "$cc" -O1 -c -o crecordc.o crecord.c > cc.log 2>&1); then
+    c=FAIL; l=-; r=-; detail="crecord.c: $(grep -m1 error "$d/cc.log" | cut -c1-120)"
+  else
+    for w in O1 O2; do
+      mkdir -p "$d/$w"
+      # $fpc is a command and its options: split it on purpose
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && limit 300 $fpc "-$w" -Fo"$d" -FU"$d/$w" -FE"$d/$w" crecord.pas > "$w.log" 2>&1); then
+        c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+      fi
+      if ! { txt=$(limit 60 "$d/$w/crecord" 2>&1) && grep -q "crecord ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+      fi
+      detail="crecord ok (O1 O2)"
     done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
