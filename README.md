@@ -77,8 +77,8 @@ Counts include the host itself. Every host ships the GNU binutils its targets ne
 `fpc -iW` prints the build, for example `3.2.4-rc2+1`. Its release tag uses `-b` instead of `+`: `3.2.4-rc2-b1`. `fpc -iV` stays `3.2.4`, so unit paths and `$fpcversion` behave as usual. A tag builds and releases only its own version. When 3.2.4 final ships, its builds restart at `3.2.4-b1`.
 
 FPC 3.3.1+18 changes the [compiled unit format](versions/3.3.1/patches/README.md#custom-attributes), and 3.3.1+21
-[changes it again](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names). The builds after 3.3.1+22 and
-after 3.2.4-rc2+4 have [another format, too](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit).
+[changes it again](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names). 3.3.1+23 and the builds after
+3.2.4-rc2+4 have [another format, too](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit).
 Rebuild your project and dependencies in a clean unit output directory when switching formats.
 
 Every published release tag has passed the action test on every runner, so pin `uses:` to a release tag's full commit SHA rather than a moving branch.
