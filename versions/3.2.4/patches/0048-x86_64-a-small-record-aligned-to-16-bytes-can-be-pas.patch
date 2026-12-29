@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:47:26 -0400
+Subject: [PATCH] x86_64: a small record aligned to 16 bytes can be passed and
+ returned
+
+The second half of such a record has only padding, and the ABI has no register for
+it. A function that returned one stopped the compiler with internal error
+2010060302, and a parameter could with 200410104, because the compiler kept the
+record in two registers.
+---
+ compiler/symdef.pas         | 47 +++++++++++++++++++++++++++++++++++++
+ compiler/x86_64/cpupara.pas |  4 ++++
+ 2 files changed, 51 insertions(+)
+
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 9c7527e7..5872f6be 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -2202,6 +2202,48 @@ implementation
+       end;
+ 
+ 
++{$ifdef x86_64}
++   { returns the offset behind the last byte of a value that a field uses; the
++     bytes after it are padding }
++   function end_of_fields(def : tdef) : asizeint;
++     var
++       i : longint;
++       sym : tsym;
++       fieldend : asizeint;
++     begin
++       result:=def.size;
++       case def.typ of
++         recorddef:
++           begin
++             result:=0;
++             for i:=0 to trecorddef(def).symtable.symlist.count-1 do
++               begin
++                 sym:=tsym(trecorddef(def).symtable.symlist[i]);
++                 if (sym.typ<>fieldvarsym) or
++                    (sp_static in sym.symoptions) then
++                   continue;
++                 fieldend:=end_of_fields(tfieldvarsym(sym).vardef);
++                 if not tabstractrecordsymtable(trecorddef(def).symtable).is_packed then
++                   inc(fieldend,tfieldvarsym(sym).fieldoffset)
++                 else if is_ordinal(tfieldvarsym(sym).vardef) then
++                   fieldend:=(tfieldvarsym(sym).fieldoffset+tfieldvarsym(sym).vardef.packedbitsize+7) div 8
++                 else
++                   inc(fieldend,tfieldvarsym(sym).fieldoffset div 8);
++                 result:=max(result,fieldend);
++               end;
++           end;
++         arraydef:
++           if not is_special_array(def) and
++              not is_packed_array(def) and
++              (tarraydef(def).elecount>0) then
++             result:=(tarraydef(def).elecount-1)*tarraydef(def).elesize+end_of_fields(tarraydef(def).elementdef);
++         else
++           ;
++       end;
++     end;
++{$endif x86_64}
++
++
+    function tstoreddef.is_intregable : boolean;
+      var
+        recsize,temp: longint;
+@@ -2234,6 +2276,11 @@ implementation
+                  (not trecorddef(self).contains_float_field) or
+                   (recsize <= sizeof(aint))
+                  ) and
++{$ifdef x86_64}
++                { the ABI has no register for eight bytes of padding }
++                ((recsize<=sizeof(aint)) or
++                 (end_of_fields(self)>sizeof(aint))) and
++{$endif x86_64}
+                  not needs_inittable;
+ {$endif llvm}
+             end;
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index 1be6b201..1c03a87c 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -1481,6 +1481,10 @@             numclasses:=classify_argument(p.proccalloption,result.def,nil,vs_val
+             { We can't use a for-loop here because the treatment of the SSEUP class requires skipping over i's }
+             while i < numclasses do
+               begin
++                { padding behind the fields of a record is in no register }
++                if (i>0) and
++                   (classes[i].typ=X86_64_NO_CLASS) then
++                  break;
+                 paraloc:=result.add_location;
+                 paraloc^.def:=classes[i].def;
+                 case classes[i].typ of
