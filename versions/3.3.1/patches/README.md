@@ -1650,6 +1650,39 @@ A generated program stores and reads each pair of the eight integer types up to 
 wrong on MIPS from `-O2` on and 12 on SPARC64, now none at `-O-` to `-O3` and `-Os`. The smoke row `copysize` has one
 number of each kind.
 
+## Generics in expressions, in mode Delphi
+
+0336 (issue #215): `Name<Type>` was read as a generic only where the name was the whole left operand of a comparison's
+`<`, and nothing but calls and members came after the arguments. `N + TMath.Same<LongInt>(1)`, `-TBox<Word>.Size` and
+`TMath.Same<LongInt>(1) + N` gave an internal error, a syntax error, or no code at all without a message. Now `factor`
+in `compiler/pexpr.pas` reads the type arguments directly behind the name, and then what follows them.
+
+The `<` can also be a comparison, as in `TMath.Over < 41`, when something that is not generic has the same name. Then
+the compiler reads the right operand of the `<`. If that is a type and a `>` or a comma follows, it goes on with the
+generic. Otherwise it gives the operand to the comparison.
+
+As before, a constant from a unit that comes later in `uses` hides a generic with the same name. If something that is
+not generic has the name too, `TMath.Over<Word>(1)` works, but `TBox<Word>=` and `TBox<Word>>` without a space are read
+as a comparison with `>=` or a shift.
+
+Another type with the name of a generic, as `TItem = TOther` with a `TItem<T>` in a used unit, made the compiler search
+the generic under the name `TOther` in expressions. It also forgot names that only a generic has when a class with a
+generic member went out of scope, so `TItem<Word>` could stop working later in the same program. Both are fixed, in
+`pexpr.pas` and `pgenutil.pas`.
+
+A generic method that a `with` statement finds, as in `with M do N := Inst<LongInt>(2)`, ran with the `Self` of the
+method around it instead of `M`, or with none, and there was no message. Now it gets `M`, also when an anonymous
+function inside the statement calls the method. In modes other than Delphi, `TMath.Same<LongInt>(1)` without
+`specialize` is now an error everywhere. It gave no code in some places.
+
+0337 (issue #216): the name of a generic routine without its type arguments, used as a value, stopped the compiler with
+`EListError` and no line number. `tloadnode.pass_typecheck` in `compiler/nld.pas` took the first routine of a symbol
+that has none. Now it reports the error that 3.2.4 has.
+
+Of 73 expressions with generics, 15 compiled and ran right before, now 72. The last one is `@TMath.Same<LongInt>`, the
+address of a generic routine, which the compiler does not support in any mode. The smoke row `genexpr` has 92 checks of
+this kind.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
