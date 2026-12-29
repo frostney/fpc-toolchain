@@ -35,6 +35,8 @@
 # thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB.
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
+# On a host its build lists in SMOKE_GENHEADER, the row <host>:genheader (selectable with --targets) compiles a unit
+# with a generic function and a program that uses it (smoke-genheader/) into 60 directories, and runs the program.
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
 # build's SMOKE_<NAME> (the keys of its toolchain.conf, versions/<version>/toolchain.conf here): it is built with the
 # options of its `{ %OPT=... }` first line, if it has one, wherever the hello world links, and run wherever the hello
@@ -891,6 +893,39 @@ if case ",$fihosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
     detail="$detail${detail:+, }$w: $(tail -n 1 "$d/$w.check" | cut -d ' ' -f 1-4)"
   done
   if [ "$r" = ok ]; then detail="frameinfo ok ($detail wrong)"; fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# a unit with a generic function that has a generic function reference in its header, compiled in the same run as a
+# program that uses it (smoke-genheader/, patch 0344, issue #231). The compiler read a type that it had freed, and only
+# what the memory held by then decided whether that showed. The length of the output directory's name moves that memory,
+# so the row compiles the program into directories with names of 1 to 60 characters. Without the patch, some of them
+# fail. Runs on the hosts listed in SMOKE_GENHEADER; --targets selects it by its row name, <host>:genheader
+gh="$hostcpu-$hostos:genheader"
+ghhosts=$(sed -n 's/^SMOKE_GENHEADER=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$ghhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$gh,"*) true ;; *) false ;; esac; }; then
+  d=$out/genheader; rm -rf "$d"; mkdir -p "$d"
+  t=$gh; c=ok; l=ok; r=ok; detail=; failed=0; first=
+  for n in {1..60}; do
+    # no unit of an earlier compile may be found, so each directory goes once the compiler is done with it
+    o=$d/$(printf "%0${n}d" 0); mkdir "$o"
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2086
+    if ! (cd "$here/smoke-genheader" &&
+          limit 300 $fpc -FE"$o" -FU"$o" -o"$o/genheader" genheader.pas > "$d/$n.log" 2>&1); then
+      failed=$((failed + 1)); first=${first:-$n}
+    elif [ "$n" = 60 ]; then
+      # the program must also end without an error (pipefail)
+      detail=$(limit 120 "$o/genheader" 2>&1 | tail -n 1) && [ "$detail" = 'genheader ok' ] || r=FAIL
+    fi
+    rm -rf "$o"
+  done
+  if [ "$failed" != 0 ]; then
+    c=FAIL; l=-; r=-
+    detail="$failed of 60 compiles failed: $(grep -m1 -iE 'error|fatal|exception' "$d/$first.log" | cut -c1-120)"
+  fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
