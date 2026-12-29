@@ -1779,6 +1779,16 @@ letters, digits and underscores. A method with a parameter or result of a type i
 class or record failed too, because the source had `^TOuter.TInner`, which Pascal does not have. The smoke row `intfinfo`
 checks all of these. 3.2.4 does not write such source.
 
+## Doubles made from singles on x86
+
+0346 (issue #238): from `-O2`, `OptPass1_V_Cvtss2sd` in `compiler/x86/aoptx86.pas` removes a conversion of a single to a
+double and back, `cvtss2sd a,b` and `cvtsd2ss b,a`. With AVX it also makes a copy of the two when the second single goes
+to another register. It did not check whether the double in `b` is used later. Such a use read the number that was in
+the register before. The pair now stays when the double is still used. Whether a program is hit depends on the registers
+its variables get, so the smoke row `<target>:keepvalue` (`SMOKE_KEEPVALUE`) has a routine that was found with random
+programs. The run-time library and the packages have no such pair, neither for x86_64 nor for i386, which has these
+instructions only with `-CfSSE2` or later. 3.2.4 does not have the optimization.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

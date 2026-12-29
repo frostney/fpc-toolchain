@@ -277,6 +277,7 @@ Notes:
   macOS and aarch64 Windows, at `-O2`), `rttialign` (32-bit ARM, MIPS,
   SPARC64, big-endian PowerPC64, m68k and x86_64 Linux), `dynstart` (SPARC64 Linux), `zeroext` (MIPS, SPARC64 and
   big-endian PowerPC64 Linux, at `-O2`), `elemreg` (eighteen targets of Linux, macOS, Windows and WASI, at `-O3`),
+  `keepvalue` (x86_64 Linux, macOS and Windows, at `-O2`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -339,7 +340,8 @@ Notes:
   `Currency` types, the properties of a class and the methods of a record without fields (patches 0312 and 0319, issues
   #172 and #187). `dynstart` checks that a program that starts through a dynamic linker stores the linker's exit routine
   (patch 0313, issue #175). `elemreg` writes to the elements of small arrays, alone, in records and in loops, and to
-  parts of objects, short strings and records of three bytes (patch 0314, issues #176 and #191). `zeroext` stores
+  parts of objects, short strings and records of three bytes (patch 0314, issues #176 and #191). `keepvalue` uses a
+  double after it became the single again that it was made from (patch 0346, issue #238). `zeroext` stores
   numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`,
   passes and returns packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's
   patches 0037, 0041 and 0042, issues #196, #210 and #212).
