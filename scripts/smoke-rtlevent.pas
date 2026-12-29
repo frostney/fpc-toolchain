@@ -52,7 +52,8 @@ begin
     Result := '';
 end;
 
-{ the operation of a wait in futex, -1 for any other call }
+{ The operation, if the call is a wait in futex. The number of the call is not checked, since it differs between
+  processors. -1 when the second argument is no such operation }
 function FutexOperation(const Call: string): LongInt;
 var
   Parts: TStringArray;
