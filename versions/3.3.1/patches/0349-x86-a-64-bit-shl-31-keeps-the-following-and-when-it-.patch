@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 17:41:33 -0400
+Subject: [PATCH] x86: a 64 bit "shl 31" keeps the following "and" when it is
+ needed
+
+The peephole optimizer removes an "and" that only clears bits which a
+"shl" before it has cleared already. It computed the mask of these bits
+as -(Int64(1 shl n)), where 1 shl 31 is a negative LongInt. So
+(q shl 31) and $80000000 lost its "and" and kept the upper bits, and
+(q shl 31) and not 7 got a constant that a 64 bit "and" does not have.
+Now the shift is done in 64 bits. The mask of a 64 bit "and" is reduced
+only to a constant that is a sign-extended 32 bit number.
+---
+ compiler/x86/aoptx86.pas | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index fa4a6b2c..bab15002 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -8853,7 +8853,7 @@ unit aoptx86;
+                        is guaranteed to be set to zero at this point }
+                      mask := 0
+                    else
+-                     mask := -(Int64(1 shl taicpu(p).oper[0]^.val));
++                     mask := -(Int64(1) shl taicpu(p).oper[0]^.val);
+                  end;
+             end;
+ 
+@@ -8906,9 +8906,14 @@ unit aoptx86;
+                 { Even if the mask doesn't allow for its removal, we might be
+                   able to optimise the mask for the "shl/and" version, which
+                   may permit other peephole optimisations }
+-{$ifdef DEBUG_AOPTCPU}
+                 mask := taicpu(hp1).oper[0]^.val and mask;
+-                if taicpu(hp1).oper[0]^.val <> mask then
++                if (taicpu(hp1).oper[0]^.val <> mask)
++{$ifdef x86_64}
++                  { "and" has a constant of 32 bits, which is sign-extended }
++                  and ((taicpu(hp1).opsize <> S_Q) or
++                    ((mask >= low(longint)) and (mask <= high(longint))))
++{$endif x86_64}
++                  then
+                   begin
+                     DebugMsg(
+                       SPeepholeOptimization +
+@@ -8917,10 +8922,6 @@ unit aoptx86;
+                       'based on previous instruction (ShlAnd2ShlAnd)', hp1);
+                     taicpu(hp1).oper[0]^.val := mask;
+                   end;
+-{$else DEBUG_AOPTCPU}
+-                { If debugging is off, just set the operand even if it's the same }
+-                taicpu(hp1).oper[0]^.val := taicpu(hp1).oper[0]^.val and mask;
+-{$endif DEBUG_AOPTCPU}
+               end;
+           end;
+         {
