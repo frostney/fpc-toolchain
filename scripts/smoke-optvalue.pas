@@ -20,6 +20,10 @@
   29, patch 0247).
   On ARM, Currency times 2 did not compile, and an integer added to a Currency was scaled twice (check 30, patches 0294
   and 0295).
+  A copy of a parameter changed with the parameter (check 31, seen on i386), and a variable with another one (check 32,
+  seen on x86_64), because the two shared a place in memory (patch 0331, issue 206). On x86_64 a variable lost its
+  first value and had that of a parameter on the stack (check 33, patch 0333, issue 209).
+  On ARM macOS a change to a small parameter on the stack changed the next one (checks 34 and 35, patch 0334, issue 213).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -516,6 +520,160 @@ begin
 end;
 
 var
+  Shown: Int64;
+  Mask: LongWord = 7;
+
+procedure Show(AValue: Int64); noinline;
+begin
+  Shown := Shown * 100 + AValue;
+end;
+
+function KeepCopy(A: LongInt; P: Int64; W: Word): Int64; noinline;
+var
+  L: Int64;
+begin
+  L := P;
+  if A <> A then
+  begin
+  end
+  else
+  begin
+    P := P;
+    W := W;
+  end;
+  if A < 0 then
+  begin
+    Show(P);
+    W := W and Word(A);
+  end;
+  P := P + P;
+  W := W;
+  Show(P);
+  Result := L;
+end;
+
+function SmallNumber(A: LongInt; out AValue: LongWord): Boolean; noinline;
+begin
+  AValue := LongWord(A * 3 + 1);
+  Result := (A and 1) = 0;
+end;
+
+function ManyValues(P0, P1: LongWord; P2: QWord; P3: LongInt; P4: Int64; P5, P6: LongInt; P7: PtrUInt; P8, P9: Int64;
+  P10, P11: LongWord): Int64; noinline;
+var
+  L3, L9: LongWord;
+  L7, L8: Int64;
+  L12: LongInt;
+begin
+  L7 := Int64(P7);
+  L8 := Int64(P5);
+  L9 := LongWord(P7);
+  L12 := P6;
+  if SmallNumber(LongInt(P1), L3) then
+    P4 := L3;
+  if P3 <> 5 then
+  begin
+    P0 := P0 xor Mask;
+    P0 := L3;
+    Show(L8);
+  end;
+  if P9 <= L8 then
+    L9 := P11;
+  Show(L7);
+  Show(L12);
+  Result := P6;
+end;
+
+type
+  TCounted = record
+    Amount: Int64;
+    Mask: LongWord;
+  end;
+  PCounted = ^TCounted;
+
+procedure Touch(var X: LongWord); noinline;
+begin
+  X := X xor 5;
+end;
+
+procedure OwnFirstValue(A, B: LongInt; P: PCounted; D1, D2, D3: LongInt; L: LongWord; Q: Int64); noinline;
+var
+  Q0, Q1, Q2, Q3: Int64;
+  L0, L1, L2, M: LongWord;
+  S0, S1: LongInt;
+begin
+  M := L xor LongWord(A);
+  Touch(M);
+  Q0 := -1;
+  Q1 := L;
+  Q2 := -1;
+  Q3 := L;
+  L0 := P^.Mask;
+  L1 := L;
+  L2 := P^.Mask;
+  S0 := A;
+  S1 := B;
+  if (L0 and 1) = 0 then
+  begin
+    Q3 := Q3 + Q3;
+    Q1 := Q;
+  end;
+  Q2 := P^.Amount;
+  if A = B then
+    if (L0 and 1) = 0 then
+    begin
+      Q0 := L;
+      if L1 > L2 then
+        Q3 := S1;
+    end;
+  Show(Q1);
+  Show(Q3);
+  Show(Q2);
+  Show(S0);
+  Show(Q1);
+  Show(Q0);
+end;
+
+procedure SmallParameters(P0, P1, P2, P3, P4, P5, P6, P7: Int64; A, B: LongInt); noinline;
+var
+  L0, L1, L2, L3, L4, L5: Int64;
+begin
+  L0 := P0 + 1;
+  L1 := P1 + 1;
+  L2 := P2 + 1;
+  L3 := P3 + 1;
+  L4 := P4 + 1;
+  L5 := P5 + 1;
+  A := A - 9;
+  Show(0);
+  Show(P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7);
+  Show(P0 * P1 - P2 * P3 + P4 * P5 - P6 * P7);
+  Show(L0 + L1 + L2 + L3 + L4 + L5);
+  Show(L0 * L1 - L2 * L3 + L4 * L5);
+  Check(A, -7, 34);
+  Check(B, 7, 35);
+end;
+
+procedure SharedPlaces;
+var
+  Counted: TCounted;
+begin
+  Shown := 0;
+  Show(KeepCopy(1, 5, 3));
+  Check(Shown, 1005, 31);
+  Shown := 0;
+  ManyValues(1, 2, 3, 4, 5, 21, 22, 23, 24, 11, 26, 27);
+  Check(Shown, 212322, 32);
+  Shown := 0;
+  Counted.Amount := 1;
+  Counted.Mask := 3;
+  OwnFirstValue(2, 1, @Counted, 0, 0, 0, 4, 7);
+  Check(Shown div 100000000, 404, 33);
+  Shown := 0;
+  SmallParameters(1, 2, 3, 4, 5, 6, 7, 8, 2, 7);
+end;
+
+var
   Items: array[0..3] of LongInt;
   Dyn: TDyn;
   A, B, C: TNode;
@@ -553,5 +711,6 @@ begin
   CountDown;
   RaisedAfterLoop;
   UpstreamFixes;
+  SharedPlaces;
   WriteLn('optvalue ok');
 end.

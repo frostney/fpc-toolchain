@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 06:10:01 -0400
+Subject: [PATCH] x86: the register for a constant of a CMOV must be free in
+ both blocks
+
+TCMOVTracking puts a constant that a CMOV needs into a free register.  The register was checked for the first block of
+MOVs only and then used for the same constant in the second block, which could write to it in between.  A register that was
+reserved for the second block was not checked for the first one, although the constant is loaded before both.
+---
+ compiler/x86/aoptx86.pas      | 41 ++++++++++++++++++++-----
+ tests/test/opt/tcmovconst2.pp | 56 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 90 insertions(+), 7 deletions(-)
+ create mode 100644 tests/test/opt/tcmovconst2.pp
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index d5cb4331..2e5978f1 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -367,6 +367,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+         fState: TCMovTrackingState;
+ 
++        function RegInBlock(Reg: TRegister; Start, Stop: tai): Boolean;
+         function TryCMOVConst(p, BlockStart, start, stop: tai; var Count: LongInt): Boolean;
+         function InitialiseBlock(BlockStart, OneBeforeBlock: tai; out BlockStop: tai; out EndJump: tai): Boolean;
+ {$ifdef x86_64}
+@@ -15517,6 +15518,21 @@       TJumpTrackingItem = class(TLinkedListItem)
+           EvaluateBranchingType;
+       end;
+ 
++    { Returns True if an instruction from Start up to, but not including, Stop
++      reads or writes Reg }
++    function TCMOVTracking.RegInBlock(Reg: TRegister; Start, Stop: tai): Boolean;
++      begin
++        Result := True;
++        while Assigned(Start) and (Start <> Stop) do
++          begin
++            if (Start.typ = ait_instruction) and
++              fOptimizer.RegInInstruction(Reg, Start) then
++              Exit;
++            fOptimizer.GetNextInstruction(Start, Start);
++          end;
++        Result := False;
++      end;
++
+     { Tries to convert a mov const,%reg instruction into a CMOV by reserving a
+       new register to store the constant }
+     function TCMOVTracking.TryCMOVConst(p, BlockStart, start, stop: tai; var Count: LongInt): Boolean;
+@@ -15566,6 +15582,11 @@       TJumpTrackingItem = class(TLinkedListItem)
+         for X := 0 to ConstCount - 1 do
+           if ConstVals[X] = CurrentVal then
+             begin
++              { The register was only checked for the block that reserved it }
++              if (BlockStart = fSecondMovBlock) and
++                RegInBlock(ConstRegs[X], BlockStart, stop) then
++                Exit;
++
+               ConstRegs[ConstCount] := ConstRegs[X];
+               ConstSizes[ConstCount] := RegSize;
+               ConstVals[ConstCount] := CurrentVal;
+@@ -15577,14 +15598,20 @@       TJumpTrackingItem = class(TLinkedListItem)
+               Exit;
+             end;
+ 
+-        ANewReg := fOptimizer.GetIntRegisterBetween(R_SUBWHOLE, RegisterTracking, start, stop, True);
+-        if ANewReg = NR_NO then
+-          { No free registers }
+-          Exit;
++        repeat
++          ANewReg := fOptimizer.GetIntRegisterBetween(R_SUBWHOLE, RegisterTracking, start, stop, True);
++          if ANewReg = NR_NO then
++            { No free registers }
++            Exit;
++
++          { Reserve the register so subsequent TryCMOVConst calls don't all end
++            up vying for the same register }
++          fOptimizer.IncludeRegInUsedRegs(ANewReg, RegisterTracking);
+ 
+-        { Reserve the register so subsequent TryCMOVConst calls don't all end
+-          up vying for the same register }
+-        fOptimizer.IncludeRegInUsedRegs(ANewReg, RegisterTracking);
++          { The constant is always loaded at fInsertionPoint, so the first block
++            must leave a register of the second block alone too }
++        until (BlockStart <> fSecondMovBlock) or
++          not RegInBlock(ANewReg, fInsertionPoint, fFirstMovBlockStop);
+ 
+         ConstRegs[ConstCount] := ANewReg;
+         ConstSizes[ConstCount] := RegSize;
+diff --git a/tests/test/opt/tcmovconst2.pp b/tests/test/opt/tcmovconst2.pp
+new file mode 100644
+index 00000000..789c379f
+--- /dev/null
++++ b/tests/test/opt/tcmovconst2.pp
+@@ -0,0 +1,56 @@
++{ %OPT=-O2 }
++{ x86: the register that holds a constant for the CMOVs of the first block was
++  used for the same constant in the second block, although the second block
++  writes another value to it in between. }
++program tcmovconst2;
++
++{$mode objfpc}
++
++procedure Touch(var X: LongWord); noinline;
++begin
++  X := X xor 5;
++end;
++
++var
++  Seen: Int64;
++
++procedure Show(V: Int64); noinline;
++begin
++  Seen := V;
++end;
++
++procedure Test(A: LongInt; G: LongWord); noinline;
++var
++  Q0, Q2, Q3: Int64;
++  L0, L1, L2, M: LongWord;
++  S0: LongInt;
++begin
++  M := G;
++  Touch(M);
++  Q3 := 3;
++  L0 := LongWord(A);
++  S0 := A;
++  L1 := 5;
++  L2 := 5;
++  if A = 1 then
++    Q0 := LongWord(0)
++  else
++  begin
++    Q2 := L0;
++    Q3 := LongWord(0);
++    L0 := G;
++    Q0 := M;
++    L2 := M;
++  end;
++  Show(Q3);
++end;
++
++begin
++  Test(7, 9);
++  if Seen <> 0 then
++    Halt(1);
++  Test(1, 9);
++  if Seen <> 3 then
++    Halt(2);
++  WriteLn('ok');
++end.

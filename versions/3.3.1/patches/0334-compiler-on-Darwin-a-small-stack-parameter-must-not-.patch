@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 07:26:45 -0400
+Subject: [PATCH] compiler: on Darwin a small stack parameter must not be
+ spilled to its own place
+
+On AArch64 the register allocator stores whole registers of 64 bits.  set_para_regvar_initial_location let a parameter
+of less than 8 bytes stay in its place on the stack, as it compared that place with the size of the parameter's register
+only.  Darwin puts the next parameter directly after a small one, so an assignment to the first one changed the next.
+---
+ compiler/ncgutil.pas          |  9 +++++
+ tests/test/opt/tsmallpara1.pp | 67 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 76 insertions(+)
+ create mode 100644 tests/test/opt/tsmallpara1.pp
+
+diff --git a/compiler/ncgutil.pas b/compiler/ncgutil.pas
+index 5a42ad1b..03445dbb 100644
+--- a/compiler/ncgutil.pas
++++ b/compiler/ncgutil.pas
+@@ -653,6 +653,15 @@ implementation
+               }
+               if (paraloc<>nil) and (regsize>tcgsize2size[paraloc^.Size]) then
+                 break;
++{$ifdef aarch64}
++              { The whole register is 64 bits there, whatever the size of the
++                parameter.  On Darwin the next parameter can start directly after
++                a smaller one }
++              if (target_info.abi=abi_aarch64_darwin) and
++                 (regtype=R_INTREGISTER) and
++                 (paraloc<>nil) and (tcgsize2size[paraloc^.Size]<8) then
++                break;
++{$endif aarch64}
+ {$endif x86}
+               cg.rg[regtype].set_reg_initial_location(reg,loc.reference);
+               dec(size,regsize);
+diff --git a/tests/test/opt/tsmallpara1.pp b/tests/test/opt/tsmallpara1.pp
+new file mode 100644
+index 00000000..fab00fc7
+--- /dev/null
++++ b/tests/test/opt/tsmallpara1.pp
+@@ -0,0 +1,67 @@
++{ %OPT=-O2 }
++{ On Darwin a small parameter on the stack has only its own size there.  A
++  change to one that got no register was stored with 8 bytes, over the next
++  parameter. }
++program tsmallpara1;
++
++{$mode objfpc}
++
++var
++  Sum: Int64;
++
++procedure Add(V: Int64); noinline;
++begin
++  Sum := Sum + V;
++end;
++
++procedure Ints(P0, P1, P2, P3, P4, P5, P6, P7: Int64; A, B: LongInt); noinline;
++var
++  L0, L1, L2, L3, L4, L5: Int64;
++begin
++  L0 := P0 + 1;
++  L1 := P1 + 1;
++  L2 := P2 + 1;
++  L3 := P3 + 1;
++  L4 := P4 + 1;
++  L5 := P5 + 1;
++  A := A - 9;
++  Add(0);
++  Add(P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7);
++  Add(P0 * P1 - P2 * P3 + P4 * P5 - P6 * P7);
++  Add(L0 + L1 + L2 + L3 + L4 + L5);
++  Add(L0 * L1 - L2 * L3 + L4 * L5);
++  if A <> -7 then
++    Halt(1);
++  if B <> 7 then
++    Halt(2);
++end;
++
++procedure Bytes(P0, P1, P2, P3, P4, P5, P6, P7: Int64; A, B: Byte; C: Word); noinline;
++var
++  L0, L1, L2, L3, L4, L5: Int64;
++begin
++  L0 := P0 + 1;
++  L1 := P1 + 1;
++  L2 := P2 + 1;
++  L3 := P3 + 1;
++  L4 := P4 + 1;
++  L5 := P5 + 1;
++  A := A + 9;
++  Add(0);
++  Add(P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7);
++  Add(P0 * P1 - P2 * P3 + P4 * P5 - P6 * P7);
++  Add(L0 + L1 + L2 + L3 + L4 + L5);
++  Add(L0 * L1 - L2 * L3 + L4 * L5);
++  if A <> 11 then
++    Halt(3);
++  if B <> 7 then
++    Halt(4);
++  if C <> 1000 then
++    Halt(5);
++end;
++
++begin
++  Ints(1, 2, 3, 4, 5, 6, 7, 8, 2, 7);
++  Bytes(1, 2, 3, 4, 5, 6, 7, 8, 2, 7, 1000);
++  WriteLn('ok');
++end.
