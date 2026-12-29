@@ -264,8 +264,8 @@ Notes:
   Win32), `autounit` (all six hosts), `mul32to64` (aarch64 Linux, macOS and Windows, arm Linux, i386 Linux and Win32,
   at `-O3`), `strength`, `constprop`, `optvalue` and `peephole` (all six hosts, i386 Linux and Win32, arm Linux, at
   `-O3`), `relro` (x86_64, arm and aarch64 Linux, with `-Cg`), `hostthread` (all six hosts and Win32), `atomic` (all
-  six hosts and Win32), `a64calls` (aarch64 Linux and Windows, at `-O2`), `cpuname` (aarch64 Linux, macOS and Windows,
-  with `-Cparmv8.1-a-lse`), `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`), `bigframe` (x86_64 and
+  six hosts and Win32), `rtlevent` (x86_64 and aarch64 Linux), `a64calls` (aarch64 Linux and Windows, at
+  `-O2`), `cpuname` (aarch64 Linux, macOS and Windows, with `-Cparmv8.1-a-lse`), `stackcheck` (x86_64 and aarch64 Linux and macOS, with `-Ct`), `bigframe` (x86_64 and
   aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), `keepxmm` (x86_64 Windows, at
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
@@ -310,7 +310,8 @@ Notes:
   operating system can use the RTL after it (patches 0215 and 0218, issue #118).
   `stackcheck` checks that a program with `-Ct` reports that its main thread's stack is full (patch 0222, issue #135).
   `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
-  two threads (patch 0223, issue #131).
+  two threads (patch 0223, issue #131). `rtlevent` checks that a wait for an RTL event with a timeout sleeps on the
+  monotonic clock (patch 0347, issue #208).
   `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
   `safecall` functions as a C program declares them (patches 0224 and 0225, issues #132 and #133). `cpuname` checks that
   a `-` before a processor feature takes it away (patch 0226, issue #134).
