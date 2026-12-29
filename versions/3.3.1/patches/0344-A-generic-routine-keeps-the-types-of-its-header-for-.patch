@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:54:42 -0400
+Subject: [PATCH] A generic routine keeps the types of its header for other
+ modules
+
+The types in the header of a generic routine can belong to its local symbol
+table, for example a specialization of a generic function reference with the
+routine's own type parameter. free_localsymtables freed that table when its unit
+was finished, and a program that was compiled in the same run then read the freed
+types. Depending on what the memory held by then, the compiler crashed or
+reported an error that is not there.
+---
+ compiler/pmodules.pas | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/pmodules.pas b/compiler/pmodules.pas
+index 2593a229..7bb9dd7f 100644
+--- a/compiler/pmodules.pas
++++ b/compiler/pmodules.pas
+@@ -875,9 +875,12 @@ implementation
+             if def.typ=procdef then
+               begin
+                 pd:=tprocdef(def);
++                { the types in the header of a generic routine can belong to its
++                  localst, and other modules still use them }
+                 if assigned(pd.localst) and
+                    (pd.localst.symtabletype<>staticsymtable) and
+-                   not(po_inline in pd.procoptions) then
++                   not(po_inline in pd.procoptions) and
++                   not(df_generic in pd.defoptions) then
+                   begin
+                     free_localsymtables(pd.localst);
+                     pd.localst.free;

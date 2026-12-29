@@ -392,6 +392,9 @@ Notes:
   The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
+  The host row `<host>:genheader`, on the hosts a build lists in `SMOKE_GENHEADER` (3.3.1: x86_64 and aarch64 Linux and
+  macOS), compiles a unit with a generic function and a program that uses it into 60 directories. The row fails when
+  one of the compiles does (3.3.1's patch 0344, issue #231).
   3.2.4 has `inlexit` (patch 0003), which also checks that a constructor whose `NewInstance` returns nil returns nil,
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),

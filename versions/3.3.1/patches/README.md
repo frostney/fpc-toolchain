@@ -1755,6 +1755,16 @@ Two such records still differ from gcc. On 64-bit RISC-V, a record of one `Doubl
 in a floating-point register with gcc. On SPARC64, a record of a `Double` with `align 16` behind the sixth argument is
 in other registers.
 
+## Types in the header of a generic routine
+
+0344 (issue #231): the types in the header of a generic routine can belong to its local symbol table. One is
+`specialize TGet<T>` in `generic function Make<T>: specialize TGet<T>`, with `TGet` a `reference to function`.
+`free_localsymtables` in `compiler/pmodules.pas` freed that table when the unit was finished, and a program compiled in
+the same run then read the freed type. What the memory held by then decided whether the compiler crashed, reported a
+false error or worked. The table of a generic routine now stays, as that of an inline routine does. The smoke row
+`genheader` compiles such a program into 60 directories with names of different lengths, which moves the memory. 3.2.4
+has no function references.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
