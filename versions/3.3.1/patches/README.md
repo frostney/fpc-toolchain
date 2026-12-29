@@ -1594,6 +1594,42 @@ a packed record keeps its alignment. These cases can still be passed at the wron
 - on SPARC64, a record with floating-point fields in front of its variant part, which the unit takes for one of
   integers.
 
+## Calls that leave the stack as it was on m68k
+
+0327 (issue #204): the caller of a C function removes the arguments from the stack. On i386 the called function removes
+the address of a result in memory itself, so `tcgcallnode.pass_generate_code` in `compiler/ncgcal.pas` counted 4 bytes
+less. On m68k no called function does that, neither one of gcc nor one of Free Pascal, and on Linux the address of a
+record is in a register. Each `cdecl` call with a result in memory left 4 bytes of its arguments on the stack, and a
+loop of a few million crashed. Now the caller removes all of them. The smoke row `cargs` compares the stack pointer
+before and after such calls.
+
+## Calls of the Rtti unit on SPARC64
+
+0328 (issue #172): `ffi.manager` describes a call to `libffi`, and on SPARC64 these values arrived wrong or the program
+crashed:
+
+- packed records with floating-point numbers. The compiler passes them in integer registers. `libffi` also rounds the
+  size of such a record up, so a result was written behind its end. The unit sees that a record is packed only where a
+  field is not aligned, or the size is not a multiple of the largest alignment of its fields;
+- small sets, which are at the start of their register, like a record;
+- Variants, which are in three registers;
+- records with floating-point numbers in a call whose result nobody asks for, as of a property's setter. `libffi` does
+  not load the registers then, so the unit asks for the result;
+- records of 9 to 16 bytes in a callback, as one of the last arguments in registers. `libffi` reads the wrong registers
+  there, so the unit takes each half as an argument of its own.
+
+The programs of the smoke rows `fficall`, `fficdecl` and `ffiprop` now run without a wrong value on SPARC64, MIPS,
+PowerPC, 32-bit ARM, AArch64, 64-bit RISC-V and LoongArch Linux at `-O2`, and on the first three also at `-O-`, `-O1`
+and `-O3`, with `libffi` 3.4.6 under QEMU. A generated program passes 18 types of records behind 0 to 17 numbers, in
+calls and callbacks. Of its 8,100 checks 6 fail on SPARC64, all of the first case below. A build has no `libffi` for
+these targets, so there is no smoke row for them. These limits are left:
+
+- on SPARC64, a callback gets a `Single` behind a `LongInt` in the same 8 bytes wrong if they are the last ones in
+  registers;
+- on SPARC64, a packed record without these signs, such as one of a single `Double`, still arrives wrong;
+- on m68k, `libffi` has no calls with Free Pascal's own convention `register`. `cdecl` works;
+- on MIPS, PowerPC and SPARC64 the `Rtti` unit has no `TVirtualInterface`, as upstream.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

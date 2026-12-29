@@ -16,6 +16,9 @@ program rttiprop;
 {$ifndef CPUWASM32}
   {$define Callbacks} { wasm32 cannot make a routine at run time, but has the thunks of TVirtualInterface }
 {$endif}
+{$if defined(CPUMIPS) or defined(CPUPOWERPC) or defined(CPUPOWERPC64) or defined(CPUSPARC64)}
+  {$define NoVirtual} { the Rtti unit has no TVirtualInterface there }
+{$endif}
 {$if not (defined(WIN64) and (FPC_FULLVERSION < 30301))}
   {$define Exceptions} { 3.2.4 has no unwind information for such a routine on 64-bit Windows }
 {$endif}
@@ -185,7 +188,8 @@ const
     9223372036854775795, 9223372036854775787);
 
   { of 7 amounts and two more properties, a virtual interface, 12 types of properties, and functions made at run time }
-  ExpectedChecks = 7 * 9 + 2 + 46 {$ifdef Extended_Rtti} + 12 * 46 + 7 {$endif} {$ifdef Exceptions} + 2 {$endif}
+  ExpectedChecks = 7 * 9 + 2 {$ifdef Extended_Rtti} + 12 * 46 {$endif}
+    {$ifndef NoVirtual} + 46 {$ifdef Extended_Rtti} + 7 {$endif} {$ifdef Exceptions} + 2 {$endif} {$endif}
     {$ifdef Callbacks} + 15 + 23 {$ifdef Extended_Rtti} + 8 {$endif} {$ifdef Exceptions} + 2 {$endif} {$endif};
 
 var
@@ -953,7 +957,9 @@ begin
   TestProperties;
 {$endif}
   TestMoney;
+{$ifndef NoVirtual}
   TestVirtualInterface;
+{$endif}
 {$ifdef Callbacks}
   TestImplementation;
   TestOtherTypes;
