@@ -1630,6 +1630,26 @@ these targets, so there is no smoke row for them. These limits are left:
 - on m68k, `libffi` has no calls with Free Pascal's own convention `register`. `cdecl` works;
 - on MIPS, PowerPC and SPARC64 the `Rtti` unit has no `TVirtualInterface`, as upstream.
 
+## Numbers at an odd address on MIPS and SPARC64
+
+0329 (issue #212): these processors stop a program at a load or store that is not aligned, so the compiler takes a field
+at an odd address, as in a packed record, apart into bytes.
+
+- On MIPS, `TCg64MPSel.a_load64_reg_ref` in `compiler/mips/cgcpu.pas` shifted the two registers of a 64-bit number to
+  store it. From `-O2` on they can be the registers of a variable, which then had a wrong value after the store. Now the
+  compiler shifts copies.
+- On SPARC64, a signed 32-bit number was put together with an upper half of 0, and the step to 64 bits takes the
+  register as it is. A negative number read as an `Int64` was 2^32 too large. Now
+  `TCGSparc64.a_load_ref_reg_unaligned` in `compiler/sparc64/cgcpu.pas` extends the sign.
+- On both and on 32-bit SPARC, `a_load_reg_ref` stores with the size of the field. It passed the size of the value on
+  too. By the source, storing a 32-bit value in a 16-bit field would then have written 4 bytes on MIPS, storing a
+  16-bit value in a 32-bit field only 2, and for a value of one byte the routine would have called itself without end.
+  No program is known that did any of this.
+
+A generated program stores and reads each pair of the eight integer types up to 64 bits, 1,536 checks: before, 320 were
+wrong on MIPS from `-O2` on and 12 on SPARC64, now none at `-O-` to `-O3` and `-Os`. The smoke row `copysize` has one
+number of each kind.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
