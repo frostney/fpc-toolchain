@@ -1,0 +1,1830 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 12:50:05 -0400
+Subject: [PATCH] Delphi mode: a generic with its type arguments can be
+ anywhere in an expression
+
+"Name<Type>" was read as a generic only where the name was the whole left operand of the "<" of a comparison. So
+"N+TMath.Same<LongInt>(1)", "-TBox<Word>.Size" and "TMath.Same<LongInt>(1)+N" gave an internal error, a syntax error or
+no code at all, without a message. The same happened to the comparison "TMath.Over<41" if TMath also has a generic Over.
+
+Read the type arguments, and what follows them, in "factor". If there is also something non-generic with that name, the
+"<" can still be that of a comparison: read its right operand, look at what follows, and hand the operand to the
+comparison if it is one.
+
+In "with M do Inst<LongInt>(2)", the generic method ran with the Self of the current method, or with none. Keep what the
+with statement names, also when an anonymous function in it calls the method.
+
+If a type that is not generic has the name of a generic of another unit, search the generic under that name, not under
+the name of what the type stands for.
+
+A name that only a generic has was forgotten when any class with a generic member went out of scope, because its list in
+"genericdummysyms" was empty. Give each generic an entry.
+---
+ compiler/nutils.pas      |   3 +
+ compiler/pexpr.pas       | 994 ++++++++++++++++++++++-----------------
+ compiler/pgenutil.pas    |  26 +-
+ tests/test/tgenexpr1.pp  | 422 +++++++++++++++++
+ tests/test/tgenexpr4.pp  |  21 +
+ tests/test/tgenexpr5.pp  |  30 ++
+ tests/test/ugenexpr1a.pp |  18 +
+ tests/test/ugenexpr1b.pp |  34 ++
+ 8 files changed, 1110 insertions(+), 438 deletions(-)
+ create mode 100644 tests/test/tgenexpr1.pp
+ create mode 100644 tests/test/tgenexpr4.pp
+ create mode 100644 tests/test/tgenexpr5.pp
+ create mode 100644 tests/test/ugenexpr1a.pp
+ create mode 100644 tests/test/ugenexpr1b.pp
+
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index afaa5086..6f88d8cd 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -1199,6 +1199,9 @@ implementation
+               { with "overload" the call can go to a routine of a parent; the
+                 static method of an object that is no class method has a Self }
+               result:=false;
++              { the generic routines are not in the list of the name they share }
++              if sp_generic_dummy in sym.symoptions then
++                exit(true);
+               for i:=0 to tprocsym(sym).procdeflist.count-1 do
+                 if not tprocdef(tprocsym(sym).procdeflist[i]).no_self_node or
+                    (po_overload in tprocdef(tprocsym(sym).procdeflist[i]).procoptions) then
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index fc0ec42b..e2c8936a 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -36,7 +36,9 @@ interface
+         ef_accept_equal,
+         ef_type_only,
+         ef_had_specialize,
+-        ef_check_attr_suffix
++        ef_check_attr_suffix,
++        { the name is not that of a generic, although a "<" follows }
++        ef_no_generic
+       );
+       texprflags = set of texprflag;
+ 
+@@ -313,6 +315,44 @@ implementation
+        end;
+ 
+ 
++    { A "<" behind the name of a generic whose right operand was read, but was not
++      a type argument: it is a comparison. The next sub_expr on the level of
++      comparisons takes them, the first one first. }
++    type
++      plessthan = ^tlessthan;
++      tlessthan = record
++        right : tnode;
++        filepos : tfileposinfo;
++        next : plessthan;
++      end;
++
++    var
++      lessthans : plessthan = nil;
++
++    procedure add_lessthan(right:tnode;const filepos:tfileposinfo);
++      var
++        p : plessthan;
++      begin
++        { those that are already there follow in the source: a < b < c }
++        new(p);
++        p^.right:=right;
++        p^.filepos:=filepos;
++        p^.next:=lessthans;
++        lessthans:=p;
++      end;
++
++    function take_lessthan(out filepos:tfileposinfo):tnode;
++      var
++        p : plessthan;
++      begin
++        p:=lessthans;
++        lessthans:=p^.next;
++        result:=p^.right;
++        filepos:=p^.filepos;
++        dispose(p);
++      end;
++
++
+      function statement_syssym(l : tinlinenumber) : tnode;
+       var
+         p1,p2,paras  : tnode;
+@@ -675,7 +715,7 @@ implementation
+               got_addrn:=true;
+               p1:=factor(true,[]);
+               { inside parentheses a full expression is allowed, see also tests\webtbs\tb27517.pp }
+-              if current_scanner.token<>_RKLAMMER then
++              if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                 p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+               p1:=caddrnode.create(p1);
+               got_addrn:=false;
+@@ -690,7 +730,7 @@ implementation
+               got_addrn:=true;
+               p1:=factor(true,[]);
+               { inside parentheses a full expression is allowed, see also tests\webtbs\tb27517.pp }
+-              if current_scanner.token<>_RKLAMMER then
++              if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                 p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+               p1:=geninlinenode(in_faraddr_x,false,p1);
+               got_addrn:=false;
+@@ -707,7 +747,7 @@ implementation
+               got_addrn:=true;
+               p1:=factor(true,[]);
+               { inside parentheses a full expression is allowed, see also tests\webtbs\tb27517.pp }
+-              if current_scanner.token<>_RKLAMMER then
++              if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                 p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+               p1:=caddrnode.create(p1);
+               include(taddrnode(p1).addrnodeflags,anf_ofs);
+@@ -724,7 +764,7 @@ implementation
+               got_addrn:=true;
+               p1:=factor(true,[]);
+               { inside parentheses a full expression is allowed, see also tests\webtbs\tb27517.pp }
+-              if current_scanner.token<>_RKLAMMER then
++              if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                 p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+               p1:=geninlinenode(in_seg_x,false,p1);
+               got_addrn:=false;
+@@ -1005,7 +1045,7 @@ implementation
+               else
+                 { getaddr: do not turn a procedure into a call }
+                 p1:=factor(true,[]);
+-              if current_scanner.token<>_RKLAMMER then
++              if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                 begin
+                   { e.g. inline specialization TBird<Boolean> }
+                   p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+@@ -3193,6 +3233,16 @@ implementation
+   {$maxfpuregisters 0}
+ 
+ 
++    function with_instance(sym:tsym;st:tsymtable):tnode;
++    { what a with statement names, if sym is a member that was found in it }
++      begin
++        if (st.symtabletype=withsymtable) and (sym.owner.symtabletype in [objectsymtable,recordsymtable]) then
++          result:=load_with_node(twithsymtable(st),sym)
++        else
++          result:=nil;
++      end;
++
++
+     function factor_handle_sym(srsym:tsym;srsymtable:tsymtable;var again:boolean;getaddr:boolean;unit_found:boolean;flags:texprflags;var spezcontext:tspecializationcontext):tnode;
+       var
+         hdef : tdef;
+@@ -3352,10 +3402,9 @@ implementation
+               result:=nil;
+               if (m_delphi in current_settings.modeswitches) and
+                   (sp_generic_dummy in srsym.symoptions) and
++                  not (ef_no_generic in flags) and
+                   (current_scanner.token in [_LT,_LSHARPBRACKET]) then
+-                begin
+-                  result:=cspecializenode.create(nil,getaddr,srsym,unit_found)
+-                end
++                result:=cspecializenode.create(with_instance(srsym,srsymtable),getaddr,srsym,unit_found)
+               { check if it's a method/class method }
+               else if is_member_read(srsym,srsymtable,result,hdef) then
+                 begin
+@@ -3583,6 +3632,441 @@ implementation
+       end;
+ 
+ 
++    function istypenode(n:tnode):boolean;inline;
++    { Checks whether the given node is a type node or a VMT node containing a
++      typenode. This is used in the code for inline specializations }
++      begin
++        result:=assigned(n) and
++                  (
++                    (n.nodetype=typen) or
++                    (
++                      (n.nodetype=loadvmtaddrn) and
++                      (tloadvmtaddrnode(n).left.nodetype=typen)
++                    )
++                  );
++      end;
++
++    function gettypedef(n:tnode):tdef;inline;
++    { This returns the typedef that belongs to the given typenode or
++      loadvmtaddrnode. n must not be Nil! }
++      begin
++        if n.nodetype=typen then
++          result:=ttypenode(n).typedef
++        else
++          result:=ttypenode(tloadvmtaddrnode(n).left).typedef;
++      end;
++
++    function gettypedef(sym:tsym):tdef;inline;
++      begin
++        result:=nil;
++        case sym.typ of
++          typesym:
++            result:=ttypesym(sym).typedef;
++          procsym:
++            if not (sp_generic_dummy in sym.symoptions) or (tprocsym(sym).procdeflist.count>0) then
++              result:=tdef(tprocsym(sym).procdeflist[0]);
++          else
++            { a field, for example, that has the name of a nested generic type }
++            ;
++        end;
++      end;
++
++    function getgenericsym(n:tnode;out srsym:tsym):boolean;
++      var
++        srsymtable : tsymtable;
++      begin
++        srsym:=nil;
++        case n.nodetype of
++          { the name in the source, which can be an alias with the name of a generic }
++          typen:
++            srsym:=ttypenode(n).typesym;
++          loadvmtaddrn:
++            srsym:=ttypenode(tloadvmtaddrnode(n).left).typesym;
++          loadn:
++            if not searchsym_with_symoption(tloadnode(n).symtableentry.Name,srsym,srsymtable,sp_generic_dummy) then
++              srsym:=nil;
++          calln:
++            srsym:=tcallnode(n).symtableprocentry;
++          specializen:
++            srsym:=tspecializenode(n).sym;
++          { TODO : handle const nodes }
++          else
++            ;
++        end;
++        result:=assigned(srsym);
++      end;
++
++    function struct_of_generic(n:tspecializenode;p:tnode):tabstractrecorddef;
++    { the class, object or record in which the member n of p is searched }
++      begin
++        result:=tabstractrecorddef(n.inheriteddef);
++        if not assigned(result) then
++          case p.resultdef.typ of
++            objectdef,
++            recorddef:
++              result:=tabstractrecorddef(p.resultdef);
++            classrefdef:
++              result:=tabstractrecorddef(tclassrefdef(p.resultdef).pointeddef);
++            else
++              internalerror(2015092703);
++          end;
++        if not (result.typ in [recorddef,objectdef]) then
++          internalerror(2018092101);
++      end;
++
++
++    function generate_inline_specialization(gendef:tdef;n:tnode;filepos:tfileposinfo;parseddef:tdef;gensym:tsym;p2:tnode):tnode;
++      var
++        again,
++        getaddr,
++        unitspecific : boolean;
++        pload : tnode;
++        spezcontext : tspecializationcontext;
++        orggensym : tsym;
++        structdef,
++        inheriteddef : tabstractrecorddef;
++        callflags : tcallnodeflags;
++      begin
++        if not assigned(gensym) then
++          internalerror(2025103101);
++
++        if n.nodetype=specializen then
++          begin
++            getaddr:=tspecializenode(n).getaddr;
++            pload:=tspecializenode(n).left;
++            inheriteddef:=tabstractrecorddef(tspecializenode(n).inheriteddef);
++            unitspecific:=tspecializenode(n).unit_specific;
++            tspecializenode(n).left:=nil;
++          end
++        else
++          begin
++            getaddr:=false;
++            pload:=nil;
++            inheriteddef:=nil;
++            unitspecific:=false;
++          end;
++
++        if assigned(parseddef) and assigned(gensym) and assigned(p2) then
++          gendef:=generate_specialization_phase1(spezcontext,gendef,unitspecific,parseddef,gensym.realname,gensym.owner,p2.fileinfo)
++        else
++          gendef:=generate_specialization_phase1(spezcontext,gendef,unitspecific,gensym.realname,gensym.owner);
++        orggensym:=gensym;
++        case gendef.typ of
++          errordef:
++            begin
++              spezcontext.free;
++              spezcontext:=nil;
++              gensym:=generrorsym;
++            end;
++          objectdef,
++          recorddef,
++          procvardef,
++          arraydef:
++            begin
++              gendef:=generate_specialization_phase2(spezcontext,tstoreddef(gendef),false,'');
++              spezcontext.free;
++              spezcontext:=nil;
++              if gendef.typ=errordef then
++                gensym:=generrorsym
++              else
++                gensym:=gendef.typesym;
++            end;
++          procdef:
++            begin
++              if not (block_type in [bt_body,bt_except]) then
++                begin
++                  message(parser_e_illegal_expression);
++                  gensym:=generrorsym;
++                end
++              else
++                begin
++                  gensym:=tprocdef(gendef).procsym;
++                end;
++            end;
++          else
++            internalerror(2015092702);
++        end;
++        { the generic parameters are parsed and the specialization is done,
++          NameOf uses the generic name }
++        nameof_record_sym(orggensym);
++
++        { in case of a class or a record the specialized generic
++          is always a classrefdef }
++        again:=false;
++
++        { the error was reported, there is no member to read }
++        if gensym.typ=errorsym then
++          begin
++            pload.free;
++            pload:=nil;
++          end;
++
++        if assigned(pload) then
++          begin
++            result:=pload;
++            typecheckpass(result);
++            structdef:=struct_of_generic(tspecializenode(n),result);
++            if assigned(inheriteddef) then
++              begin
++                callflags:=[cnf_inherited];
++                include(current_procinfo.flags,pi_has_inherited);
++              end
++            else
++              callflags:=[];
++            do_member_read(structdef,getaddr,gensym,result,again,callflags,spezcontext);
++            spezcontext:=nil;
++          end
++        else
++          begin
++            if gensym.typ=procsym then
++              begin
++                result:=nil;
++                { check if it's a method/class method }
++                if is_member_read(gensym,gensym.owner,result,parseddef) then
++                  begin
++                    { if we are accessing a owner procsym from the nested }
++                    { class we need to call it as a class member }
++                    if (gensym.owner.symtabletype in [ObjectSymtable,recordsymtable]) and
++                        assigned(current_structdef) and (current_structdef<>parseddef) and is_owned_by(current_structdef,parseddef) then
++                      result:=cloadvmtaddrnode.create(ctypenode.create(parseddef));
++                    { not srsymtable.symtabletype since that can be }
++                    { withsymtable as well                          }
++                    if (gensym.owner.symtabletype in [ObjectSymtable,recordsymtable]) then
++                      begin
++                        do_member_read(tabstractrecorddef(parseddef),getaddr,gensym,result,again,[],spezcontext);
++                        spezcontext:=nil;
++                      end
++                    else
++                      { no procsyms in records (yet) }
++                      internalerror(2015092704);
++                  end
++                else
++                  begin
++                    { regular procedure/function call }
++                    do_proc_call(gensym,gensym.owner,nil,
++                                 (getaddr and not(current_scanner.token in [_CARET,_POINT,_LECKKLAMMER])),
++                                 again,result,[],spezcontext);
++                    spezcontext:=nil;
++                  end;
++                end
++              else
++                { handle potential typecasts, etc }
++                result:=handle_factor_typenode(gendef,nameof_active,again,nil,false);
++          end;
++
++        { parse postfix operators, NameOf does not need an instance }
++        if postfixoperators(result,again,nameof_active) then
++          if assigned(result) then
++            result.fileinfo:=filepos
++          else
++            result:=cerrornode.create;
++
++        spezcontext.free;
++        spezcontext := nil;
++      end;
++
++    function maybe_handle_specialization(var p1,p2:tnode;filepos:tfileposinfo):boolean;
++      var
++        gensym : tsym;
++        parseddef,
++        gendef : tdef;
++        ptmp : tnode;
++      begin
++        result:=false;
++        { we need to decide whether we have an inline specialization
++          (type nodes to the left and right of "<", mode Delphi and
++          ">" or "," following) or a normal "<" comparison }
++        { TODO : p1 could be a non type if e.g. a variable with the
++                 same name is defined in the same unit where the
++                 generic is defined (though "same unit" is not
++                 necessarily needed) }
++        if getgenericsym(p1,gensym) and
++           istypenode(p2) and
++            (m_delphi in current_settings.modeswitches) and
++            (current_scanner.token in [_GT,_RSHARPBRACKET,_COMMA]) then
++          begin
++            { this is an inline specialization }
++
++            { retrieve the defs of two nodes }
++            if p1.nodetype=specializen then
++              gendef:=gettypedef(tspecializenode(p1).sym)
++            else
++              gendef:=nil;
++            parseddef:=gettypedef(p2);
++
++            { check the hints for parseddef }
++            check_hints(parseddef.typesym,parseddef.typesym.symoptions,parseddef.typesym.deprecatedmsg,p1.fileinfo);
++
++            ptmp:=generate_inline_specialization(gendef,p1,filepos,parseddef,gensym,p2);
++
++            { we don't need these nodes anymore }
++            p1.free;
++            p2.free;
++            p2 := nil;
++
++            p1:=ptmp;
++
++            result:=true;
++          end;
++      end;
++
++
++    function specialize_operand(p1:tnode;flags:texprflags):tnode;
++    { The name of a generic of mode Delphi was read and a "<" follows. Reads the
++      type arguments and what follows them. If the name is also that of a
++      non-generic routine, variable etc., this can be a comparison. Then the
++      result is the non-generic symbol. }
++
++      function has_nongeneric_overload(sym:tsym):boolean;
++      { a routine of the same name that is not generic. It can also be in an
++        ancestor or in another unit than the generic. The generics themselves
++        have names of their own. }
++
++        function is_routine(sym:tsym):boolean;
++          begin
++            result:=assigned(sym) and (sym.typ=procsym) and (tprocsym(sym).procdeflist.count>0);
++          end;
++
++        var
++          struct : tobjectdef;
++          item : psymtablestackitem;
++        begin
++          result:=is_routine(sym);
++          if result then
++            exit;
++          case sym.owner.symtabletype of
++            objectsymtable:
++              begin
++                struct:=tobjectdef(sym.owner.defowner).childof;
++                while assigned(struct) and not result do
++                  begin
++                    result:=is_routine(tsym(struct.symtable.find(sym.name)));
++                    struct:=struct.childof;
++                  end;
++              end;
++            recordsymtable:
++              ;
++            else
++              begin
++                item:=symtablestack.stack;
++                while assigned(item) and not result do
++                  begin
++                    result:=not (item^.symtable.symtabletype in [objectsymtable,recordsymtable,withsymtable]) and
++                      is_routine(tsym(item^.symtable.find(sym.name)));
++                    item:=item^.next;
++                  end;
++              end;
++          end;
++        end;
++
++      function nongeneric_sym(sym:tsym):tsym;
++      { the non-generic symbol with the name of the generic, if a "<" can follow
++        it, else nil. A type can not be compared. }
++        var
++          list : tfpobjectlist;
++          dummysym : tsym;
++          i : longint;
++        begin
++          { the generic type and the other symbol are both in the list of the module }
++          if (sym.typ=typesym) and not (sym.owner.symtabletype in [objectsymtable,recordsymtable]) then
++            begin
++              list:=tfpobjectlist(current_module.genericdummysyms.find(sym.name));
++              dummysym:=sym;
++              sym:=nil;
++              if assigned(list) then
++                for i:=0 to list.count-1 do
++                  if tgenericdummyentry(list[i]).dummysym=dummysym then
++                    sym:=tgenericdummyentry(list[i]).resolvedsym;
++            end;
++          if not assigned(sym) or
++              (sym.typ in [typesym,errorsym]) or
++              ((sym.typ=procsym) and not has_nongeneric_overload(sym)) then
++            sym:=nil;
++          result:=sym;
++        end;
++
++      function load_nongeneric(n:tspecializenode;sym:tsym):tnode;
++        var
++          again : boolean;
++          callflags : tcallnodeflags;
++          spezcontext : tspecializationcontext;
++        begin
++          check_hints(sym,sym.symoptions,sym.deprecatedmsg,n.fileinfo);
++          again:=false;
++          spezcontext:=nil;
++          if assigned(n.left) then
++            begin
++              result:=n.left;
++              n.left:=nil;
++              typecheckpass(result);
++              callflags:=[];
++              if assigned(n.inheriteddef) then
++                begin
++                  include(callflags,cnf_inherited);
++                  include(current_procinfo.flags,pi_has_inherited);
++                end;
++              do_member_read(struct_of_generic(n,result),n.getaddr,sym,result,again,callflags,spezcontext);
++            end
++          else
++            result:=factor_handle_sym(sym,sym.owner,again,n.getaddr,n.unit_specific,flags+[ef_no_generic],spezcontext);
++          { the operand behind the "<" was read before }
++          result.fileinfo:=n.fileinfo;
++        end;
++
++      var
++        gensym,
++        othersym : tsym;
++        gendef : tdef;
++        p2 : tnode;
++        filepos : tfileposinfo;
++      begin
++        result:=p1;
++        filepos:=current_tokenpos;
++        gendef:=nil;
++        othersym:=nil;
++        if p1.nodetype=specializen then
++          begin
++            gensym:=tspecializenode(p1).sym;
++            gendef:=gettypedef(gensym);
++            othersym:=nongeneric_sym(gensym);
++          end
++        else if istypenode(p1) then
++          getgenericsym(p1,gensym)
++        else
++          gensym:=nil;
++        if assigned(gensym) and not assigned(othersym) then
++          begin
++            { other modes need "specialize" }
++            if not (m_delphi in current_settings.modeswitches) then
++              begin
++                Message(parser_e_illegal_expression);
++                p1.free;
++                result:=cerrornode.create;
++                exit;
++              end;
++            result:=generate_inline_specialization(gendef,p1,filepos,nil,gensym,nil);
++            result.fileinfo:=filepos;
++            p1.free;
++            exit;
++          end;
++        { like a comparison: read the operand behind the "<" }
++        consume(current_scanner.token);
++        p2:=sub_expr(succ(opcompare),flags+[ef_accept_equal],nil);
++        if maybe_handle_specialization(result,p2,filepos) then
++          begin
++            result.fileinfo:=filepos;
++            exit;
++          end;
++        { it is a comparison }
++        add_lessthan(p2,filepos);
++        if p1.nodetype=specializen then
++          begin
++            result:=load_nongeneric(tspecializenode(p1),othersym);
++            p1.free;
++          end;
++      end;
++
++
+     function factor(getaddr:boolean;flags:texprflags) : tnode;
+ 
+          {---------------------------------------------
+@@ -3822,7 +4306,7 @@ implementation
+                  end;
+ 
+                { check hints, but only if it isn't a potential generic symbol;
+-                 that is checked in sub_expr if it isn't a generic }
++                 that is checked in load_nongeneric if it isn't a generic }
+                if assigned(srsym) and
+                    not (
+                      (srsym.typ=typesym) and
+@@ -3999,6 +4483,7 @@ implementation
+          mightbegeneric,
+          useself,
+          dopostfix,
++         maybegeneric,
+          again,
+          updatefpos,
+          nodechanged  : boolean;
+@@ -4008,6 +4493,7 @@ implementation
+         { can't keep a copy of p1 and compare pointers afterwards, because
+           p1 may be freed and reallocated in the same place!  }
+         dopostfix:=true;
++        maybegeneric:=false;
+         updatefpos:=false;
+         p1:=nil;
+         filepos:=current_tokenpos;
+@@ -4041,7 +4527,7 @@ implementation
+              dopostfix:=false
+            else
+              if (m_delphi in current_settings.modeswitches) and
+-                 (block_type in inline_specialization_block_types) and
++                 (block_type in inline_specialization_block_types+[bt_const]) and
+                  (current_scanner.token in [_LT,_LSHARPBRACKET]) then
+                begin
+                  idstr:='';
+@@ -4059,8 +4545,9 @@ implementation
+                      ;
+                  end;
+                  { if this is the case then the postfix handling is done in
+-                   sub_expr if necessary }
+-                 dopostfix:=not could_be_generic(idstr);
++                   specialize_operand if necessary }
++                 maybegeneric:=could_be_generic(idstr);
++                 dopostfix:=not maybegeneric;
+                end;
+            { TP7 ugliness: @proc^ is parsed as (@proc)^, but @notproc^ is parsed
+              as @(notproc^) }
+@@ -4474,7 +4961,7 @@ implementation
+                   begin
+                     p1:=factor(true,[]);
+                     { inside parentheses a full expression is allowed, see also tests\webtbs\tb27517.pp }
+-                    if current_scanner.token<>_RKLAMMER then
++                    if (current_scanner.token<>_RKLAMMER) or assigned(lessthans) then
+                       p1:=sub_expr(opcompare,[ef_accept_equal],p1);
+                     consume(_RKLAMMER);
+                   end
+@@ -4697,6 +5184,16 @@ implementation
+         if assigned(p1) and
+            updatefpos then
+           p1.fileinfo:=filepos;
++
++        { a generic of mode Delphi with its type arguments, and a generic
++          method of its result }
++        while maybegeneric or (p1.nodetype=specializen) do
++          begin
++            maybegeneric:=false;
++            p1:=specialize_operand(p1,flags);
++            if not assigned(p1.resultdef) then
++              do_typecheckpass(p1);
++          end;
+         factor:=p1;
+       end;
+   {$maxfpuregisters default}
+@@ -4727,290 +5224,20 @@ implementation
+      level, or any higher level. Replaces the old term, simple_expr and
+      simpl2_expr.}
+ 
+-      function istypenode(n:tnode):boolean;inline;
+-      { Checks whether the given node is a type node or a VMT node containing a
+-        typenode. This is used in the code for inline specializations in the
+-        _LT branch below }
+-        begin
+-          result:=assigned(n) and
+-                    (
+-                      (n.nodetype=typen) or
+-                      (
+-                        (n.nodetype=loadvmtaddrn) and
+-                        (tloadvmtaddrnode(n).left.nodetype=typen)
+-                      )
+-                    );
+-        end;
+-
+-      function gettypedef(n:tnode):tdef;inline;
+-      { This returns the typedef that belongs to the given typenode or
+-        loadvmtaddrnode. n must not be Nil! }
+-        begin
+-          if n.nodetype=typen then
+-            result:=ttypenode(n).typedef
+-          else
+-            result:=ttypenode(tloadvmtaddrnode(n).left).typedef;
+-        end;
+-
+-      function gettypedef(sym:tsym):tdef;inline;
+-        begin
+-          result:=nil;
+-          case sym.typ of
+-            typesym:
+-              result:=ttypesym(sym).typedef;
+-            procsym:
+-              if not (sp_generic_dummy in sym.symoptions) or (tprocsym(sym).procdeflist.count>0) then
+-                result:=tdef(tprocsym(sym).procdeflist[0]);
+-            else
+-              internalerror(2015092701);
+-          end;
+-        end;
+-
+-      function getgenericsym(n:tnode;out srsym:tsym):boolean;
+-        var
+-          srsymtable : tsymtable;
+-        begin
+-          srsym:=nil;
+-          case n.nodetype of
+-            typen:
+-              srsym:=ttypenode(n).typedef.typesym;
+-            loadvmtaddrn:
+-              srsym:=ttypenode(tloadvmtaddrnode(n).left).typedef.typesym;
+-            loadn:
+-              if not searchsym_with_symoption(tloadnode(n).symtableentry.Name,srsym,srsymtable,sp_generic_dummy) then
+-                srsym:=nil;
+-            calln:
+-              srsym:=tcallnode(n).symtableprocentry;
+-            specializen:
+-              srsym:=tspecializenode(n).sym;
+-            { TODO : handle const nodes }
+-            else
+-              ;
+-          end;
+-          result:=assigned(srsym);
+-        end;
+-
+-      function generate_inline_specialization(gendef:tdef;n:tnode;filepos:tfileposinfo;parseddef:tdef;gensym:tsym;p2:tnode):tnode;
+-        var
+-          again,
+-          getaddr,
+-          unitspecific : boolean;
+-          pload : tnode;
+-          spezcontext : tspecializationcontext;
+-          orggensym : tsym;
+-          structdef,
+-          inheriteddef : tabstractrecorddef;
+-          callflags : tcallnodeflags;
+-        begin
+-          if not assigned(gensym) then
+-            internalerror(2025103101);
+-
+-          if n.nodetype=specializen then
+-            begin
+-              getaddr:=tspecializenode(n).getaddr;
+-              pload:=tspecializenode(n).left;
+-              inheriteddef:=tabstractrecorddef(tspecializenode(n).inheriteddef);
+-              unitspecific:=tspecializenode(n).unit_specific;
+-              tspecializenode(n).left:=nil;
+-            end
+-          else
+-            begin
+-              getaddr:=false;
+-              pload:=nil;
+-              inheriteddef:=nil;
+-              unitspecific:=false;
+-            end;
+-
+-          if assigned(parseddef) and assigned(gensym) and assigned(p2) then
+-            gendef:=generate_specialization_phase1(spezcontext,gendef,unitspecific,parseddef,gensym.realname,gensym.owner,p2.fileinfo)
+-          else
+-            gendef:=generate_specialization_phase1(spezcontext,gendef,unitspecific,gensym.realname,gensym.owner);
+-          orggensym:=gensym;
+-          case gendef.typ of
+-            errordef:
+-              begin
+-                spezcontext.free;
+-                spezcontext:=nil;
+-                gensym:=generrorsym;
+-              end;
+-            objectdef,
+-            recorddef,
+-            procvardef,
+-            arraydef:
+-              begin
+-                gendef:=generate_specialization_phase2(spezcontext,tstoreddef(gendef),false,'');
+-                spezcontext.free;
+-                spezcontext:=nil;
+-                if gendef.typ=errordef then
+-                  gensym:=generrorsym
+-                else
+-                  gensym:=gendef.typesym;
+-              end;
+-            procdef:
+-              begin
+-                if not (block_type in [bt_body,bt_except]) then
+-                  begin
+-                    message(parser_e_illegal_expression);
+-                    gensym:=generrorsym;
+-                  end
+-                else
+-                  begin
+-                    gensym:=tprocdef(gendef).procsym;
+-                  end;
+-              end;
+-            else
+-              internalerror(2015092702);
+-          end;
+-          { the generic parameters are parsed and the specialization is done,
+-            NameOf uses the generic name }
+-          nameof_record_sym(orggensym);
+-
+-          { in case of a class or a record the specialized generic
+-            is always a classrefdef }
+-          again:=false;
+-
+-          if assigned(pload) then
+-            begin
+-              result:=pload;
+-              typecheckpass(result);
+-              structdef:=inheriteddef;
+-              if not assigned(structdef) then
+-                case result.resultdef.typ of
+-                  objectdef,
+-                  recorddef:
+-                    begin
+-                      structdef:=tabstractrecorddef(result.resultdef);
+-                    end;
+-                  classrefdef:
+-                    begin
+-                      structdef:=tabstractrecorddef(tclassrefdef(result.resultdef).pointeddef);
+-                    end;
+-                  else
+-                    internalerror(2015092703);
+-                end;
+-              if not (structdef.typ in [recorddef,objectdef]) then
+-                internalerror(2018092101);
+-              if assigned(inheriteddef) then
+-                begin
+-                  callflags:=[cnf_inherited];
+-                  include(current_procinfo.flags,pi_has_inherited);
+-                end
+-              else
+-                callflags:=[];
+-              do_member_read(structdef,getaddr,gensym,result,again,callflags,spezcontext);
+-              spezcontext:=nil;
+-            end
+-          else
+-            begin
+-              if gensym.typ=procsym then
+-                begin
+-                  result:=nil;
+-                  { check if it's a method/class method }
+-                  if is_member_read(gensym,gensym.owner,result,parseddef) then
+-                    begin
+-                      { if we are accessing a owner procsym from the nested }
+-                      { class we need to call it as a class member }
+-                      if (gensym.owner.symtabletype in [ObjectSymtable,recordsymtable]) and
+-                          assigned(current_structdef) and (current_structdef<>parseddef) and is_owned_by(current_structdef,parseddef) then
+-                        result:=cloadvmtaddrnode.create(ctypenode.create(parseddef));
+-                      { not srsymtable.symtabletype since that can be }
+-                      { withsymtable as well                          }
+-                      if (gensym.owner.symtabletype in [ObjectSymtable,recordsymtable]) then
+-                        begin
+-                          do_member_read(tabstractrecorddef(parseddef),getaddr,gensym,result,again,[],spezcontext);
+-                          spezcontext:=nil;
+-                        end
+-                      else
+-                        { no procsyms in records (yet) }
+-                        internalerror(2015092704);
+-                    end
+-                  else
+-                    begin
+-                      { regular procedure/function call }
+-                      do_proc_call(gensym,gensym.owner,nil,
+-                                   (getaddr and not(current_scanner.token in [_CARET,_POINT,_LECKKLAMMER])),
+-                                   again,result,[],spezcontext);
+-                      spezcontext:=nil;
+-                    end;
+-                  end
+-                else
+-                  { handle potential typecasts, etc }
+-                  result:=handle_factor_typenode(gendef,nameof_active,again,nil,false);
+-            end;
+-
+-          { parse postfix operators, NameOf does not need an instance }
+-          if postfixoperators(result,again,nameof_active) then
+-            if assigned(result) then
+-              result.fileinfo:=filepos
+-            else
+-              result:=cerrornode.create;
+-
+-          spezcontext.free;
+-          spezcontext := nil;
+-        end;
+-
+-      function maybe_handle_specialization(var p1,p2:tnode;filepos:tfileposinfo):boolean;
+-        var
+-          gensym : tsym;
+-          parseddef,
+-          gendef : tdef;
+-          ptmp : tnode;
+-        begin
+-          result:=false;
+-          { we need to decide whether we have an inline specialization
+-            (type nodes to the left and right of "<", mode Delphi and
+-            ">" or "," following) or a normal "<" comparison }
+-          { TODO : p1 could be a non type if e.g. a variable with the
+-                   same name is defined in the same unit where the
+-                   generic is defined (though "same unit" is not
+-                   necessarily needed) }
+-          if getgenericsym(p1,gensym) and
+-             { Attention: when nested specializations are supported
+-                          p2 could be a loadn if a "<" follows }
+-             istypenode(p2) and
+-              (m_delphi in current_settings.modeswitches) and
+-              { TODO : add _LT, _LSHARPBRACKET for nested specializations }
+-              (current_scanner.token in [_GT,_RSHARPBRACKET,_COMMA]) then
+-            begin
+-              { this is an inline specialization }
+-
+-              { retrieve the defs of two nodes }
+-              if p1.nodetype=specializen then
+-                gendef:=gettypedef(tspecializenode(p1).sym)
+-              else
+-                gendef:=nil;
+-              parseddef:=gettypedef(p2);
+-
+-              { check the hints for parseddef }
+-              check_hints(parseddef.typesym,parseddef.typesym.symoptions,parseddef.typesym.deprecatedmsg,p1.fileinfo);
+-
+-              ptmp:=generate_inline_specialization(gendef,p1,filepos,parseddef,gensym,p2);
+-
+-              { we don't need these nodes anymore }
+-              p1.free;
+-              p2.free;
+-              p2 := nil;
+-
+-              p1:=ptmp;
+-
+-              result:=true;
+-            end;
+-        end;
+-
+-      label
+-        SubExprStart;
+       var
+-        p1,p2,ptmp : tnode;
++        p1,p2   : tnode;
+         oldt    : Ttoken;
+-        negate  : boolean;
++        negate,
++        readahead : boolean;
+         filepos : tfileposinfo;
+         gendef : tdef;
+-        gensym : tsym;
+-        genlist : tfpobjectlist;
+-        dummyagain : boolean;
+-        dummyspezctxt : tspecializationcontext;
+       begin
+-        SubExprStart:
++        { a "<" where no comparison can be, as in "selector(name < 1)" }
++        while (pred_level=opcompare) and (factornode=nil) and assigned(lessthans) do
++          begin
++            take_lessthan(filepos).free;
++            MessagePos(filepos,parser_e_illegal_expression);
++          end;
+         if pred_level=highest_precedence then
+           begin
+             if factornode=nil then
+@@ -5023,7 +5250,9 @@ implementation
+         repeat
+           { "not" is only a prefix operator, so a "not" directly behind an
+             operand can only be the start of "not in" }
+-          if ((pred_level=opcompare) and
++          readahead:=(pred_level=opcompare) and assigned(lessthans);
++          if readahead or
++             ((pred_level=opcompare) and
+               (current_scanner.token=_OP_NOT) and
+               (m_reordered_operators in current_settings.modeswitches)) or
+              ((current_scanner.token in [NOTOKEN..last_operator]) and
+@@ -5031,7 +5260,13 @@ implementation
+               ((current_scanner.token<>_EQ) or (ef_accept_equal in flags))) then
+            begin
+              filepos:=current_tokenpos;
+-             if current_scanner.token=_OP_NOT then
++             if readahead then
++               begin
++                 { specialize_operand has read the "<" and its right operand }
++                 oldt:=_LT;
++                 negate:=false;
++               end
++             else if current_scanner.token=_OP_NOT then
+                begin
+                  { "a not in b" is a short form for "not (a in b)" }
+                  consume(_OP_NOT);
+@@ -5049,7 +5284,9 @@ implementation
+                    (m_reordered_operators in current_settings.modeswitches) and
+                    try_to_consume(_OP_NOT);
+                end;
+-             if pred_level=highest_precedence then
++             if readahead then
++               p2:=take_lessthan(filepos)
++             else if pred_level=highest_precedence then
+                p2:=factor(false,[])
+              else
+                p2:=sub_expr(succ(pred_level),flags+[ef_accept_equal],nil);
+@@ -5067,95 +5304,45 @@ implementation
+                _GT :
+                  p1:=caddnode.create(gtn,p1,p2);
+                _LT :
++                 { a generic that "factor" did not recognize by its name }
++                 if not readahead and maybe_handle_specialization(p1,p2,filepos) then
++                   while p1.nodetype=specializen do
++                     p1:=specialize_operand(p1,flags)
++                 else
+                  begin
+-                   if maybe_handle_specialization(p1,p2,filepos) then
+-                     begin
+-                       { with p1 now set we are in reality directly behind the
+-                         call to "factor" thus we need to call down to that
+-                         again }
+-                       { This is disabled until specializations on the right
+-                         hand side work as well, because
+-                         "not working expressions" is better than "half working
+-                         expressions" }
+-                       {factornode:=p1;
+-                       goto SubExprStart;}
+-                     end
+-                   else
+-                     begin
+-                       { this is a normal "<" comparison }
+-
+-                       { potential generic types that are followed by a "<": }
+-
+-                       if p1.nodetype=specializen then
+-                         begin
+-                           genlist:=tfpobjectlist(current_module.genericdummysyms.find(tspecializenode(p1).sym.name));
+-                           if assigned(genlist) and (genlist.count>0) then
+-                             begin
+-                               gensym:=tgenericdummyentry(genlist.last).resolvedsym;
+-                               check_hints(gensym,gensym.symoptions,gensym.deprecatedmsg,p1.fileinfo);
+-
+-                               dummyagain:=false;
+-                               dummyspezctxt:=nil;
+-
+-                               ptmp:=factor_handle_sym(gensym,
+-                                                       gensym.owner,
+-                                                       dummyagain,
+-                                                       tspecializenode(p1).getaddr,
+-                                                       false,
+-                                                       flags,
+-                                                       dummyspezctxt);
+-
+-                               if dummyagain then
+-                                 internalerror(2022012201);
+-
+-                               p1.free;
+-                               p1:=ptmp;
+-                             end
+-                           else
+-                             begin
+-                               identifier_not_found(tspecializenode(p1).sym.realname);
+-                               p1.free;
+-                               p1:=cerrornode.create;
+-                             end;
+-                         end;
+-
+-                       { a) might not have their resultdef set }
+-                       if not assigned(p1.resultdef) then
+-                         do_typecheckpass(p1);
+-
+-                       { b) are not checked whether they are an undefined def,
+-                            but not a generic parameter }
+-                       if (p1.nodetype=typen) and
+-                           (ttypenode(p1).typedef.typ=undefineddef) and
+-                           assigned(ttypenode(p1).typedef.typesym) and
+-                           not (sp_generic_para in ttypenode(p1).typedef.typesym.symoptions) then
+-                         begin
+-                           identifier_not_found(ttypenode(p1).typedef.typesym.RealName);
+-                           p1.Free;
+-                           p1:=cerrornode.create;
+-                         end;
++                   { a) might not have their resultdef set }
++                   if not assigned(p1.resultdef) then
++                     do_typecheckpass(p1);
+ 
+-                       { c) don't have their hints checked }
+-                       if istypenode(p1) then
+-                         begin
+-                           gendef:=gettypedef(p1);
+-                           if gendef.typ in [objectdef,recorddef,arraydef,procvardef] then
+-                             check_hints(gendef.typesym,gendef.typesym.symoptions,gendef.typesym.deprecatedmsg);
+-                         end;
++                   { b) are not checked whether they are an undefined def,
++                        but not a generic parameter }
++                   if (p1.nodetype=typen) and
++                       (ttypenode(p1).typedef.typ=undefineddef) and
++                       assigned(ttypenode(p1).typedef.typesym) and
++                       not (sp_generic_para in ttypenode(p1).typedef.typesym.symoptions) then
++                     begin
++                       identifier_not_found(ttypenode(p1).typedef.typesym.RealName);
++                       p1.Free;
++                       p1:=cerrornode.create;
++                     end;
+ 
+-                       { Note: the second part of the expression will be needed
+-                               for nested specializations }
+-                       if istypenode(p2) {and
+-                           not (current_scanner.token in [_LT, _LSHARPBRACKET])} then
+-                         begin
+-                           gendef:=gettypedef(p2);
+-                           if gendef.typ in [objectdef,recorddef,arraydef,procvardef] then
+-                             check_hints(gendef.typesym,gendef.typesym.symoptions,gendef.typesym.deprecatedmsg);
+-                         end;
++                   { c) don't have their hints checked }
++                   if istypenode(p1) then
++                     begin
++                       gendef:=gettypedef(p1);
++                       if gendef.typ in [objectdef,recorddef,arraydef,procvardef] then
++                         check_hints(gendef.typesym,gendef.typesym.symoptions,gendef.typesym.deprecatedmsg);
++                     end;
+ 
+-                       { create the comparison node for "<" }
+-                       p1:=caddnode.create(ltn,p1,p2)
++                   if istypenode(p2) then
++                     begin
++                       gendef:=gettypedef(p2);
++                       if gendef.typ in [objectdef,recorddef,arraydef,procvardef] then
++                         check_hints(gendef.typesym,gendef.typesym.symoptions,gendef.typesym.deprecatedmsg);
+                      end;
++
++                   { create the comparison node for "<" }
++                   p1:=caddnode.create(ltn,p1,p2)
+                  end;
+                _GTE :
+                  p1:=caddnode.create(gten,p1,p2);
+@@ -5168,32 +5355,6 @@ implementation
+                _OP_AS,
+                _OP_IS :
+                  begin
+-                   if (m_delphi in current_settings.modeswitches) and
+-                       (current_scanner.token in [_LT, _LSHARPBRACKET]) and
+-                       getgenericsym(p2,gensym) then
+-                     begin
+-                       { for now we're handling this as a generic declaration;
+-                         there could be cases though (because of operator
+-                         overloading) where this is the wrong decision... }
+-                       if gensym.typ=typesym then
+-                         gendef:=ttypesym(gensym).typedef
+-                       else
+-                         if gensym.typ=procsym then
+-                           gendef:=tdef(tprocsym(gensym).procdeflist[0])
+-                         else
+-                           internalerror(2015072401);
+-
+-                       ptmp:=generate_inline_specialization(gendef,p2,filepos,nil,gensym,nil);
+-
+-                       { we don't need the old p2 anymore }
+-                       p2.Free;
+-
+-                       p2:=ptmp;
+-
+-                       { here we don't need to call back down to "factor", thus
+-                         no "goto" }
+-                     end;
+-
+                    { now generate the "is" or "as" node }
+                    case oldt of
+                      _OP_AS:
+@@ -5262,27 +5423,6 @@ implementation
+           else
+            break;
+         until false;
+-        if (p1.nodetype=specializen) and
+-            (current_scanner.token=_LSHARPBRACKET) and
+-            (m_delphi in current_settings.modeswitches) then
+-          begin
+-            filepos:=current_tokenpos;
+-            consume(current_scanner.token);
+-            p2:=factor(false,[]);
+-            if maybe_handle_specialization(p1,p2,filepos) then
+-              begin
+-                { with p1 now set we are in reality directly behind the
+-                  call to "factor" thus we need to call down to that
+-                  again }
+-                { This is disabled until specializations on the right
+-                  hand side work as well, because
+-                  "not working expressions" is better than "half working
+-                  expressions" }
+-                {factornode:=p1;
+-                goto SubExprStart;}
+-              end else
+-                message(parser_e_illegal_expression);
+-          end;
+         sub_expr:=p1;
+       end;
+ 
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index ee7515a2..87259da7 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -2835,13 +2835,12 @@ uses
+             else
+               { dummy symbol is already not so dummy anymore }
+               srsym:=nil;
+-            if assigned(srsym) then
+-              begin
+-                entry:=tgenericdummyentry.create;
+-                entry.resolvedsym:=srsym;
+-                entry.dummysym:=sym;
+-                list.add(entry);
+-              end;
++            { also without a non-generic symbol: a list without entries is
++              deleted when any symtable with a generic is popped }
++            entry:=tgenericdummyentry.create;
++            entry.resolvedsym:=srsym;
++            entry.dummysym:=sym;
++            list.add(entry);
+           end;
+       end;
+ 
+@@ -2849,12 +2848,17 @@ uses
+     function resolve_generic_dummysym(const name:tidstring):tsym;
+       var
+         list : tfpobjectlist;
++        i : longint;
+       begin
++        result:=nil;
+         list:=tfpobjectlist(current_module.genericdummysyms.find(name));
+-        if assigned(list) and (list.count>0) then
+-          result:=tgenericdummyentry(list.last).resolvedsym
+-        else
+-          result:=nil;
++        if assigned(list) then
++          for i:=list.count-1 downto 0 do
++            begin
++              result:=tgenericdummyentry(list[i]).resolvedsym;
++              if assigned(result) then
++                exit;
++            end;
+       end;
+ 
+ 
+diff --git a/tests/test/tgenexpr1.pp b/tests/test/tgenexpr1.pp
+new file mode 100644
+index 00000000..a34851f8
+--- /dev/null
++++ b/tests/test/tgenexpr1.pp
+@@ -0,0 +1,422 @@
++{ generics with their type arguments at every place of an expression }
++{$mode delphi}
++{$if FPC_FULLVERSION >= 30300}
++{$define ANONYMOUS}
++{$modeswitch anonymousfunctions}{$modeswitch functionreferences}
++{$endif}
++program tgenexpr1;
++
++uses
++  ugenexpr1a, ugenexpr1b;
++
++type
++  TPair = record
++    X: LongInt;
++    class operator Add(const A, B: TPair): TPair;
++  end;
++
++  TBox<T> = class
++    F: T;
++    class var Shared: LongInt;
++    class function Size: LongInt; static;
++  end;
++
++  { a class and a generic with one name }
++  TPlain = class
++  end;
++
++  TPlain<T> = class
++    F: T;
++    class function Size: LongInt; static;
++  end;
++
++  TMath = class
++    class function Same<T>(A: T): T; static;
++    class function Second<A, B>(X: A; Y: B): B; static;
++    class function Over<T>(A: T): T; overload; static;
++    class function Over: LongInt; overload; static;
++    class function Make<T>: TMath; static;
++    class function Pack<T>(A: T): TPlain<T>; static;
++    function Inst<T>(A: T): T;
++    function Own: LongInt;
++  end;
++
++  TSum = class
++    Start: LongInt;
++    function Plus<T>(A: T): LongInt; overload;
++    function Plus: LongInt; overload;
++  end;
++
++  { its methods use another object, not their own }
++  TUser = class(TSum)
++    Other: TSum;
++    procedure Use;
++  end;
++
++  { the overloads that are not generic need parameters }
++  TWide = class
++    function Wide(A: LongInt): LongInt; overload;
++    function Wide<T>(A: T): LongInt; overload;
++    procedure Use;
++  end;
++
++  TWideRec = record
++    function Wide(A: LongInt): LongInt; overload;
++    function Wide<T>(A: T): LongInt; overload;
++    procedure Use;
++  end;
++
++  { a field and a generic with one name }
++  TBag = class
++    Item: LongInt;
++  type
++    Item<T> = class
++      class function Size: LongInt; static;
++    end;
++  end;
++
++  { another type with the name of a generic of a unit }
++  Kind = TUser;
++
++  { a nested type with the name of a generic }
++  TOuter = class
++  type
++    TBox = class
++    end;
++    procedure Use(O: TObject);
++  end;
++
++{$ifdef ANONYMOUS}
++  TProc = reference to procedure;
++{$endif}
++
++const
++  { the type that is not generic is found first }
++  ConstSize = SizeOf(Kind<LongInt>) + 1;
++  Meta: TClass = Kind<LongInt>;
++
++var
++  Checks, Failures: LongInt;
++
++class operator TPair.Add(const A, B: TPair): TPair;
++begin
++  Result.X := A.X + B.X;
++end;
++
++class function TBox<T>.Size: LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++class function TPlain<T>.Size: LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++class function TMath.Same<T>(A: T): T;
++begin
++  Result := A;
++end;
++
++class function TMath.Second<A, B>(X: A; Y: B): B;
++begin
++  Result := Y;
++end;
++
++class function TMath.Over<T>(A: T): T;
++begin
++  Result := A;
++end;
++
++class function TMath.Over: LongInt;
++begin
++  Result := 40;
++end;
++
++class function TMath.Make<T>: TMath;
++begin
++  Result := TMath.Create;
++end;
++
++class function TMath.Pack<T>(A: T): TPlain<T>;
++begin
++  Result := TPlain<T>.Create;
++  Result.F := A;
++end;
++
++function TMath.Inst<T>(A: T): T;
++begin
++  Result := A;
++end;
++
++function TMath.Own: LongInt;
++begin
++  Result := 1 + Inst<LongInt>(2) * Same<LongInt>(3);
++end;
++
++function First<T>(A: T): T; overload;
++begin
++  Result := A;
++end;
++
++function First: LongInt; overload;
++begin
++  Result := 30;
++end;
++
++procedure Equal(Got, Want: LongInt);
++begin
++  Inc(Checks);
++  if Got = Want then
++    Exit;
++  Inc(Failures);
++  WriteLn('wrong: check ', Checks, ' got ', Got, ' instead of ', Want);
++end;
++
++procedure Holds(Right: Boolean);
++begin
++  Equal(Ord(Right), 1);
++end;
++
++function TSum.Plus<T>(A: T): LongInt;
++begin
++  Result := Start + SizeOf(T);
++end;
++
++function TSum.Plus: LongInt;
++begin
++  Result := Start;
++end;
++
++procedure TUser.Use;
++begin
++  { 63: the object of a with statement }
++  with Other do
++  begin
++    Equal(Plus<Word>(1), 12);
++    Equal(1 + Plus<Word>(1), 13);
++    Equal(Plus<Word>(1) + 1, 13);
++    Holds(Plus < 11);
++    Holds(not (1 + Plus < 11));
++  end;
++end;
++
++function TWide.Wide(A: LongInt): LongInt;
++begin
++  Result := 100 + A;
++end;
++
++function TWide.Wide<T>(A: T): LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++procedure TWide.Use;
++begin
++  Equal(Wide<Word>(1), 2);
++  Equal(1 + Wide<Word>(1) * 2, 5);
++  Equal(Wide(1), 101);
++end;
++
++function TWideRec.Wide(A: LongInt): LongInt;
++begin
++  Result := 100 + A;
++end;
++
++function TWideRec.Wide<T>(A: T): LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++procedure TWideRec.Use;
++begin
++  Equal(Wide<Word>(1), 2);
++  Equal(1 + Wide<Word>(1) * 2, 5);
++  Equal(Wide(1), 101);
++end;
++
++class function TBag.Item<T>.Size: LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++procedure TOuter.Use(O: TObject);
++begin
++  Equal(TBox<Word>.Size, 2);
++  Equal(1 + TBox<Word>.Size, 3);
++  Holds(O is TBox<Word>);
++end;
++
++function First(A: LongInt; B: LongInt = SizeOf(Kind<LongInt>)): LongInt; overload;
++begin
++  Result := A + B;
++end;
++
++{$ifdef ANONYMOUS}
++function Later: TProc;
++var
++  M: TSum;
++begin
++  M := TSum.Create;
++  M.Start := 10;
++  with M do
++    Result := procedure
++      begin
++        Equal(Plus<Word>(1), 12);
++        Equal(1 + Plus<Word>(1), 13);
++        Holds(Plus < 11);
++      end;
++end;
++{$endif}
++
++procedure Test;
++var
++  N, I, Sum: LongInt;
++  M: TMath;
++  O: TObject;
++  S: string;
++  P: TPair;
++  U: TUser;
++  W: TWide;
++  R: TWideRec;
++  B: TBag;
++  Q: TOuter;
++{$ifdef ANONYMOUS}
++  Proc: TProc;
++{$endif}
++begin
++  N := 2;
++  M := TMath.Create;
++  O := TPlain<LongInt>.Create;
++  { 1: methods }
++  Equal(TMath.Same<LongInt>(1), 1);
++  Equal(N + TMath.Same<LongInt>(1), 3);
++  Equal(TMath.Same<LongInt>(1) + N, 3);
++  Equal(TMath.Same<LongInt>(4) - TMath.Same<LongInt>(1) * TMath.Same<LongInt>(3), 1);
++  Equal(-TMath.Same<LongInt>(4), -4);
++  Equal(N + TMath.Same<LongInt>(1) shl 1, 4);
++  Equal(TMath.Same<LongInt>(7) div N mod 2, 1);
++  Equal(N + TMath.Second<string, LongInt>('x', 5), 7);
++  Equal(TMath.Second<string, LongInt>('x', 5) + N, 7);
++  Equal(N + M.Inst<LongInt>(1), 3);
++  { 11: }
++  Equal(M.Inst<LongInt>(1) + N, 3);
++  Equal(M.Own, 7);
++  Holds(not TMath.Same<Boolean>(False));
++  Holds(N = TMath.Same<LongInt>(2));
++  Holds(TMath.Same<LongInt>(2) = N);
++  Holds(N < TMath.Same<LongInt>(3));
++  Holds(TMath.Same<LongInt>(1) < N);
++  Holds(TMath.Same<LongInt>(2) < TMath.Same<LongInt>(3));
++  Holds((N > 1) and TMath.Same<Boolean>(True));
++  Holds(TMath.Same<LongInt>(7) in [6..8]);
++  { 21: }
++  Holds(TMath.Same<TBox<Word>>(nil) = nil);
++  S := 'a';
++  S := S + TMath.Same<string>('b') + 'c';
++  Holds(S = 'abc');
++  P.X := 3;
++  P := P + TMath.Same<TPair>(P);
++  Equal(P.X, 6);
++  { 24: a method with the name of a generic one }
++  Equal(TMath.Over<LongInt>(5) + N, 7);
++  Equal(N + TMath.Over<LongInt>(5), 7);
++  Equal(TMath.Over + N, 42);
++  Holds(TMath.Over < 41);
++  Holds(N + TMath.Over < 43);
++  Holds(not (N + TMath.Over < 42));
++  Holds(N + TMath.Over < 40 + TMath.Over);
++  Holds((TMath.Over < 41) and (N < 3));
++  { 32: classes }
++  Equal(TBox<Word>.Size + N, 4);
++  Equal(N + TBox<Word>.Size, 4);
++  Equal(TBox<Word>.Size * TBox<Int64>.Size + N, 18);
++  Equal(N + TPlain<Word>.Size, 4);
++  Equal(N + TBox<TBox<Word>>.Size, 2 + SizeOf(Pointer));
++  TBox<Word>.Shared := 3;
++  Equal(N + TBox<Word>.Shared, 5);
++  Holds((O is TPlain<LongInt>) and (N < 3));
++  Holds((O is TPlain) < True);
++  Equal(N + (O as TPlain<LongInt>).F, 2);
++  { 41: what a generic gives has a generic, too }
++  Equal(TMath.Make<Word>().Inst<LongInt>(4), 4);
++  Equal(N + TMath.Make<Word>().Inst<LongInt>(4) * N, 10);
++  Equal(TMath.Make<Word>.Make<Byte>().Inst<LongInt>(4) + N, 6);
++  Holds(N + TMath.Make<Word>.Over < 43);
++  Equal(N + (M as TMath).Inst<LongInt>(4), 6);
++  Equal(N + TMath.Pack<LongInt>(4).F, 6);
++  Equal(TMath.Pack<LongInt>(4).F + N, 6);
++  { 48: routines of this program }
++  Equal(N + First<LongInt>(1), 3);
++  Equal(First<LongInt>(1) + N, 3);
++  Holds(First < 31);
++  Holds(not (N + First < 32));
++  Holds(First<LongInt>(3) < First);
++  { 53: a variable and a routine of a unit and generics of another unit }
++  Equal(Count + 1, 6);
++  Holds(Count < 6);
++  Holds(not (1 + Count < 6));
++  Equal(1 + Count<Word>.Size, 3);
++  Equal(Count<Word>.Size + 1, 3);
++  Holds(Pick < 41);
++  Holds(not (1 + Pick < 41));
++  Equal(1 + Pick<LongInt>(3) * 2, 7);
++  { 61: statements }
++  Sum := 0;
++  for I := TMath.Same<LongInt>(1) + 1 to 1 + TMath.Same<LongInt>(3) do
++    Sum := Sum + I;
++  Equal(Sum, 9);
++  case TMath.Same<LongInt>(3) + N of
++    5: Inc(Sum);
++  end;
++  if N < TMath.Same<LongInt>(3) then
++    Inc(Sum);
++  TMath.Same<LongInt>(7);
++  Equal(Sum, 11);
++  U := TUser.Create;
++  U.Start := 1000;
++  U.Other := TSum.Create;
++  U.Other.Start := 10;
++  U.Use;
++  { 68: more than one comparison }
++  Holds(First < Pick < True = False);
++  Holds(Pick < First < True);
++  Holds(First < 31 < False = False);
++  Holds((First < Pick) = (Count < 6));
++  { 72: methods whose other overloads need parameters }
++  W := TWide.Create;
++  W.Use;
++  R.Use;
++  { 78: a field with the name of a generic }
++  B := TBag.Create;
++  B.Item := 4;
++  Holds(B.Item < 5);
++  Holds(not (1 + B.Item < 5));
++  Equal(1 + TBag.Item<Word>.Size, 3);
++  { 81: a type with the name of a generic }
++  Equal(1 + Kind<Word>.Size, 3);
++  Equal(Kind<Word>.Size + 1, 3);
++  Holds(not (O is Kind));
++  { 84: constants }
++  Equal(ConstSize, SizeOf(Pointer) + 1);
++  Holds(Meta = Kind<LongInt>);
++  Equal(First(1), 1 + SizeOf(Pointer));
++  Q := TOuter.Create;
++  Q.Use(TBox<Word>.Create);
++{$ifdef ANONYMOUS}
++  { 90: the object of a with statement in an anonymous function }
++  Proc := Later();
++  Proc();
++{$else}
++  Inc(Checks, 3);
++{$endif}
++end;
++
++begin
++  Test;
++  if (Failures > 0) or (Checks <> 92) then
++  begin
++    WriteLn(Failures, ' of ', Checks, ' wrong');
++    Halt(1);
++  end;
++end.
+diff --git a/tests/test/tgenexpr4.pp b/tests/test/tgenexpr4.pp
+new file mode 100644
+index 00000000..9dfc0e1a
+--- /dev/null
++++ b/tests/test/tgenexpr4.pp
+@@ -0,0 +1,21 @@
++{ %FAIL }
++
++{ only mode Delphi has generics with type arguments and without "specialize" }
++program tgenexpr4;
++
++{$mode objfpc}
++
++type
++  TMath = class
++    generic class function Same<T>(A: T): T;
++  end;
++
++generic class function TMath.Same<T>(A: T): T;
++begin
++  Result := A;
++end;
++
++begin
++  if TMath.Same<LongInt>(1) = 1 then
++    Halt(1);
++end.
+diff --git a/tests/test/tgenexpr5.pp b/tests/test/tgenexpr5.pp
+new file mode 100644
+index 00000000..db139895
+--- /dev/null
++++ b/tests/test/tgenexpr5.pp
+@@ -0,0 +1,30 @@
++{ declarations with a generic when another type has its name }
++program tgenexpr5;
++
++{$mode delphi}
++
++uses
++  ugenexpr1b;
++
++type
++  TOther = class
++  end;
++
++  Kind = TOther;
++  TWords = Kind<Word>;
++
++var
++  A: Kind<Word>;
++  B: array[0..1] of Kind<Int64>;
++
++function Same(V: Kind<Word>): Boolean;
++begin
++  Result := V = A;
++end;
++
++begin
++  A := TWords.Create;
++  B[1] := Kind<Int64>.Create;
++  if not Same(A) or (A.Size <> 2) or (B[1].Size <> 8) or (TWords.Size <> 2) then
++    Halt(1);
++end.
+diff --git a/tests/test/ugenexpr1a.pp b/tests/test/ugenexpr1a.pp
+new file mode 100644
+index 00000000..2d778297
+--- /dev/null
++++ b/tests/test/ugenexpr1a.pp
+@@ -0,0 +1,18 @@
++{$mode delphi}
++unit ugenexpr1a;
++
++interface
++
++var
++  Count: LongInt = 5;
++
++function Pick: LongInt; overload;
++
++implementation
++
++function Pick: LongInt;
++begin
++  Result := 40;
++end;
++
++end.
+diff --git a/tests/test/ugenexpr1b.pp b/tests/test/ugenexpr1b.pp
+new file mode 100644
+index 00000000..1e543f7a
+--- /dev/null
++++ b/tests/test/ugenexpr1b.pp
+@@ -0,0 +1,34 @@
++{$mode delphi}
++unit ugenexpr1b;
++
++interface
++
++type
++  Count<T> = class
++    class function Size: LongInt; static;
++  end;
++
++  Kind<T> = class
++    class function Size: LongInt; static;
++  end;
++
++function Pick<T>(A: T): T; overload;
++
++implementation
++
++class function Count<T>.Size: LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++class function Kind<T>.Size: LongInt;
++begin
++  Result := SizeOf(T);
++end;
++
++function Pick<T>(A: T): T;
++begin
++  Result := A;
++end;
++
++end.
