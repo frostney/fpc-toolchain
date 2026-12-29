@@ -1773,8 +1773,10 @@ routine for each method, which `Rtti` calls. It asked an interface without a par
 internal error 200306067. Only a CORBA interface can have none, and Free Pascal's own test `tthunkcl4` has one. It wrote
 the source also for a generic itself, which is not a type, and named a specialization `IBox<system.LongInt>`, which the
 scanner cannot read there. The source now has the name of its symbol. A name with 46, 60 or 62 characters became
-garbage, because the length byte was taken for a character. The smoke row `intfinfo` checks all of these. 3.2.4 does not
-write such source.
+garbage, because the length byte was taken for a character. Two types whose names differ only in punctuation could give
+one identifier, so an identifier now has the unique id of the type. A method with a parameter or result of a type in a
+class or record failed too, because the source had `^TOuter.TInner`, which Pascal does not have. The smoke row `intfinfo`
+checks all of these. 3.2.4 does not write such source.
 
 ## Updating the series
 

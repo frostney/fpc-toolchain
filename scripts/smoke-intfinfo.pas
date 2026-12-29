@@ -1,7 +1,8 @@
 { smoke-intfinfo.pas: interfaces with type information. For WebAssembly, the compiler writes a class for each of them,
   whose methods hand their arguments to a callback, and a routine for each method, which the unit Rtti calls. It stopped
   with internal error 200306067 at an interface without a parent, which only a CORBA interface can be (issue #223), and
-  with errors at a generic interface and at one whose name has 46 characters (issue #232). }
+  with errors at a generic interface, at a parameter of a type in a class and at a name of 46 characters (issue
+  #232). }
 {$mode objfpc}
 {$interfaces corba}
 {$M+}
@@ -26,9 +27,39 @@ type
   IIntPair = specialize IPair<LongInt, LongInt>;
   IIntBox = specialize IBox<LongInt>;
 
-  TIntBox = class(TInterfacedObject, IIntBox)
+  { the names of the two classes differ only in a dot }
+  TOuter = class
+  type
+    TInner = class
+    end;
+    TPair = record
+      First, Second: LongInt;
+    end;
+  end;
+
+  TOuter_TInner = class
+  end;
+
+  IInnerBox = specialize IBox<TOuter.TInner>;
+  IOtherBox = specialize IBox<TOuter_TInner>;
+
+{$interfaces com}
+  IManyKinds = interface
+    ['{3C1D8E1B-52B0-4F0C-9C32-6E3C2C5F9A06}']
+    function Swap(const A: TOuter.TPair): TOuter.TPair;
+    function Sum(const A: array of LongInt): LongInt;
+    function CountOf(const A: array of const): LongInt;
+    procedure Clear(var A; Size: LongInt);
+  end;
+{$interfaces corba}
+
+  TIntBox = class(TInterfacedObject, IIntBox, IManyKinds)
   public
     function Add(const A, B: LongInt): LongInt;
+    function Swap(const A: TOuter.TPair): TOuter.TPair;
+    function Sum(const A: array of LongInt): LongInt;
+    function CountOf(const A: array of const): LongInt;
+    procedure Clear(var A; Size: LongInt);
   end;
 
   THolder = class
@@ -63,8 +94,35 @@ begin
   Result := A * 100 + B;
 end;
 
+function TIntBox.Swap(const A: TOuter.TPair): TOuter.TPair;
+begin
+  Result.First := A.Second;
+  Result.Second := A.First;
+end;
+
+function TIntBox.Sum(const A: array of LongInt): LongInt;
+var
+  Item: LongInt;
+begin
+  Result := 0;
+  for Item in A do
+    Inc(Result, Item);
+end;
+
+function TIntBox.CountOf(const A: array of const): LongInt;
+begin
+  Result := Length(A);
+end;
+
+procedure TIntBox.Clear(var A; Size: LongInt);
+begin
+  FillChar(A, Size, 0);
+end;
+
 procedure CheckInvoke;
 var
+  Kinds: IManyKinds;
+  Pair: TOuter.TPair;
   Context: TRttiContext;
   Method: TRttiMethod;
   Box: IIntBox;
@@ -77,6 +135,13 @@ begin
     Method := Context.GetType(TypeInfo(IIntBox)).GetMethod('Add');
     Check('Add through Rtti', Method.Invoke(Instance, [TValue.specialize From<LongInt>(12),
       TValue.specialize From<LongInt>(34)]).AsInteger, 1234);
+    Kinds := TIntBox.Create;
+    TValue.Make(@Kinds, TypeInfo(IManyKinds), Instance);
+    Pair.First := 12;
+    Pair.Second := 34;
+    Method := Context.GetType(TypeInfo(IManyKinds)).GetMethod('Swap');
+    Pair := Method.Invoke(Instance, [TValue.specialize From<TOuter.TPair>(Pair)]).specialize AsType<TOuter.TPair>;
+    Check('Swap through Rtti', Pair.First * 100 + Pair.Second, 3412);
   finally
     Context.Free;
   end;
@@ -132,6 +197,8 @@ begin
   Check('kind of IFirst', Ord(PTypeInfo(TypeInfo(IFirst))^.Kind), Ord(tkInterfaceRaw));
   Check('kind of ISecond', Ord(PTypeInfo(TypeInfo(ISecond))^.Kind), Ord(tkInterfaceRaw));
   Check('kind of IIntPair', Ord(PTypeInfo(TypeInfo(IIntPair))^.Kind), Ord(tkInterfaceRaw));
+  Check('kind of IInnerBox', Ord(PTypeInfo(TypeInfo(IInnerBox))^.Kind), Ord(tkInterface));
+  Check('kind of IOtherBox', Ord(PTypeInfo(TypeInfo(IOtherBox))^.Kind), Ord(tkInterface));
   CheckInvoke;
   CheckCalls;
   if not Failed then

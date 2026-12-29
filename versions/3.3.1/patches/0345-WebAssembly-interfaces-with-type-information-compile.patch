@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Tue, 29 Dec 2026 07:20:30 -0400
-Subject: [PATCH] WebAssembly: interfaces with type information compile without
- a parent and as generics
+Subject: [PATCH] WebAssembly: interfaces with type information compile in more
+ cases
 
 The compiler writes a hidden class for each interface with type information, and a
 routine for each of its methods. It asked an interface without a parent for its
@@ -10,16 +10,18 @@ parent, which ended in internal error 200306067. Only a CORBA interface can have
 none. For a generic interface it wrote both also for the generic itself, and for a
 specialization it used the pretty name, which the scanner cannot read. It made an
 identifier of the name from the length byte on, so a name with a length of 46, 60 or
-62 characters became garbage.
+62 characters became garbage, and the names of two types could give the same
+identifier, which now has the unique id of the type. It wrote ^ before the name of a
+type in a class or record, which the language does not have.
 ---
- compiler/symcreat.pas | 75 ++++++++++++++++++++++++-------------------
- 1 file changed, 42 insertions(+), 33 deletions(-)
+ compiler/symcreat.pas | 119 ++++++++++++++++++++++++------------------
+ 1 file changed, 68 insertions(+), 51 deletions(-)
 
 diff --git a/compiler/symcreat.pas b/compiler/symcreat.pas
-index d2684ab4..6311a65e 100644
+index d2684ab4..e9689da7 100644
 --- a/compiler/symcreat.pas
 +++ b/compiler/symcreat.pas
-@@ -1225,7 +1225,30 @@ implementation
+@@ -1225,24 +1225,64 @@ implementation
       Result:=str_parse_method(str,false);
    end;
  
@@ -34,24 +36,52 @@ index d2684ab4..6311a65e 100644
 +        result:=objdef.fullownerhierarchyname(false,false)+objdef.typesym.realname;
 +    end;
 +
-+  { turns the pretty name of a type into a part of an identifier }
-+  function type_name_to_identifier(const n : string) : string;
++  { a part of an identifier for a type: its unique id, because the names of two
++    types can be the same without their punctuation, and the start of its name }
++  function type_to_identifier(objdef : tobjectdef) : string;
 +
 +    var
 +      i : integer;
 +
 +    begin
-+      result:=n;
++      result:=objdef.unique_id_str+'_'+copy(objdef.GetTypeName,1,60);
 +      for i:=1 to length(result) do
 +        if result[i] in ['.','<','>',','] then
 +          result[i]:='_';
++    end;
++
++  { source of the type name, a pointer to def. The type that it points to gets a
++    name of its own, because ^ takes only the name of a type or of a unit and a
++    type, not that of an array or of a type in a class or a record }
++  function pointer_type_source(def : tdef; const name : string) : ansistring;
++
++    var
++      isarray : boolean;
++      target : ansistring;
++
++    begin
++      target:=get_method_paramtype(def,true,isarray);
++      { an untyped parameter }
++      if not isarray and (target[1]<>'^') then
++        exit('  '+name+' = '+target+';'#10);
++      if target[1]='^' then
++        delete(target,1,1);
++      result:='  '+name+'a = '+target+';'#10'  '+name+' = ^'+name+'a;'#10;
 +    end;
 +
 +  procedure implement_invoke_helper(objdef : tobjectdef;pd: tprocdef; idx : integer);
  
      var
        sarg,str : ansistring;
-@@ -1239,10 +1262,7 @@ implementation
+-      pt, pn,d : shortstring;
++      pn,d : shortstring;
+       sym : tsym;
+       aArg,argcount,i : integer;
+-      isarray,haveresult : boolean;
++      haveresult : boolean;
+       para : tparavarsym;
+       hasopenarray, washigh: Boolean;
+ 
      begin
        str:='procedure __invoke_helper__';
        pn:=pd.procsym.realname;
@@ -59,11 +89,37 @@ index d2684ab4..6311a65e 100644
 -      for I:=1 to length(str) do
 -        if str[i]='.' then
 -          str[i]:='_';
-+      str:=str+type_name_to_identifier(objdef.GetTypeName)+'__'+pn+'_'+tostr(idx);
++      str:=str+type_to_identifier(objdef)+'__'+pn+'_'+tostr(idx);
        str:=str+'(Instance : Pointer; Args : PPointer);'#10;
        argCount:=0;
        for i:=0 to pd.paras.Count-1 do
-@@ -1277,7 +1297,7 @@ implementation
+@@ -1253,31 +1293,19 @@ implementation
+           inc(argCount);
+           if argCount=1 then
+             str:=str+'Type'#10;
+-          pt:=get_method_paramtype(para.vardef,true,isArray);
+-          if isArray then
+-            begin
+-            str:=str+'  tpa'+tostr(argcount)+' = '+pt+';'#10;
+-            pt:='^tpa'+tostr(argcount);
+-            end;
+-          str:=str+'  tp'+tostr(argcount)+' = '+pt+';'#10;
++          str:=str+pointer_type_source(para.vardef,'tp'+tostr(argcount));
+         end;
+       haveresult:=pd.returndef<>voidtype;
+       if haveresult then
+         begin
+         if argCount=0 then
+           str:=str+'Type'#10;
+-        pt:=get_method_paramtype(pd.returndef ,true,isArray);
+-        if isArray then
+-          begin
+-          str:=str+'  tra'+tostr(argcount)+' = '+pt+';'#10;
+-          pt:='^tra';
+-          end;
+-        str:=str+'  tr = '+pt+';'#10;
++        str:=str+pointer_type_source(pd.returndef,'tr');
+         end;
        str:=str+'begin'#10'  ';
        if haveResult then
          str:=str+'TR(args[0])^:=';
@@ -72,7 +128,7 @@ index d2684ab4..6311a65e 100644
        argCount:=0;
        for i:=0 to pd.paras.Count-1 do
          begin
-@@ -1300,7 +1320,6 @@ implementation
+@@ -1300,7 +1328,6 @@ implementation
        i   : longint;
        def : tdef;
        pd  : tprocdef;
@@ -80,7 +136,7 @@ index d2684ab4..6311a65e 100644
      begin
        for i:=0 to st.deflist.count-1 do
          begin
-@@ -1401,11 +1420,11 @@ implementation
+@@ -1401,11 +1428,11 @@ implementation
                implement_call_no_parameters(pd);
              tsk_invoke_helper:
                begin
@@ -96,14 +152,17 @@ index d2684ab4..6311a65e 100644
                end;
            end;
          end;
-@@ -1506,20 +1525,8 @@ implementation
+@@ -1504,22 +1531,10 @@ implementation
+       Result:='('+Result+')';
+   end;
  
-   function generate_thunkclass_name(acount: Integer; objdef : tobjectdef) : shortstring;
- 
+-  function generate_thunkclass_name(acount: Integer; objdef : tobjectdef) : shortstring;
+-
 -  var
 -    cn : shortstring;
 -    i : integer;
--
++  function generate_thunkclass_name(objdef : tobjectdef) : shortstring;
+ 
    begin
 -    cn:=ObjDef.GetTypeName;
 -    for i:=0 to Length(cn) do
@@ -114,11 +173,11 @@ index d2684ab4..6311a65e 100644
 -        cn[i]:='_';
 -      end;
 -    result:='_t_hidden'+tostr(acount)+cn;
-+    result:='_t_hidden'+tostr(acount)+type_name_to_identifier(objdef.GetTypeName);
++    result:='_t_hidden'+type_to_identifier(objdef);
    end;
  
    function get_thunkclass_interface_vmtoffset(objdef : tobjectdef) : integer;
-@@ -1557,14 +1564,11 @@ implementation
+@@ -1557,14 +1572,11 @@ implementation
    function getparent_interface_def(odef : tobjectdef) : tobjectdef;
  
    begin
@@ -138,7 +197,7 @@ index d2684ab4..6311a65e 100644
    end;
  
    procedure implement_interface_thunkclass_decl(cn : shortstring; objdef : tobjectdef);
-@@ -1584,7 +1588,7 @@ implementation
+@@ -1584,7 +1596,7 @@ implementation
        parentname:='TInterfaceThunk'
      else
        parentname:=odef.hiddenclassdef.GetTypeName;
@@ -147,7 +206,7 @@ index d2684ab4..6311a65e 100644
      str:=str+' protected '#10;
      Intfdef:=objdef;
      Repeat
-@@ -1818,6 +1822,9 @@ implementation
+@@ -1818,12 +1830,15 @@ implementation
        def:=tdef(st.deflist[i]);
        if (def.typ<>objectdef) then
          continue;
@@ -157,7 +216,14 @@ index d2684ab4..6311a65e 100644
        if not (objdef.objecttype in objecttypes_with_thunk) then
          continue;
        if not (oo_can_have_published in objdef.objectoptions) then
-@@ -1834,6 +1841,8 @@ implementation
+         continue;
+       // need to add here extended rtti check when it is available
+-      cn:=generate_thunkclass_name(i,objdef);
++      cn:=generate_thunkclass_name(objdef);
+       if gen_intf then
+         implement_interface_thunkclass_decl(cn,objdef);
+       if gen_impl then
+@@ -1834,6 +1849,8 @@ implementation
      for i:=0 to st.deflist.count-1 do
        begin
        def:=tdef(st.deflist[i]);
