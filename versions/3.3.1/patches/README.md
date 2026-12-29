@@ -1530,6 +1530,48 @@ itself still gets the layout of `libffi`.
 In random tests with 28 types of records, 246 to 282 of 600 calls between Pascal and clang were wrong. None is wrong
 now, directly or through `Rtti`. The smoke row `<host>:crecord` calls C functions with 25 types.
 
+## Frame information on x86
+
+0325 (issue #194): `.debug_frame` tells a debugger where the caller's stack frame and registers are, at each instruction
+of a routine. On x86_64 and i386, a routine without a frame pointer pushes the registers that it has to keep and
+allocates its local variables after that. The compiler wrote the places as if the local variables came first, and it
+changed the rules of a routine's exit one instruction too early, or not at all. A routine that stores these registers
+in its frame, as those with a frame pointer on x86_64 and most on i386 Linux do, did not say where. On Windows, a
+`finally` block, which has the frame pointer of its routine, had the rules of a routine with a frame pointer of its own,
+and on 32-bit Windows a routine with more than 20 KB of local variables did not say where it keeps `edi` while it
+allocates them. So a debugger showed wrong registers for the callers, and at some instructions a wrong caller.
+
+The code of programs does not change. The object files of the RTL for x86_64 and i386 on Linux and Windows, and the
+assembler code of the RTL for x86_64 and i386 macOS, are the same with and without 0325, except for the frame
+information.
+
+A checker followed the stack pointer through a program with `SysUtils` and `Math` and compared it with the frame
+information, for the caller's stack frame and for each register that a routine pushes or stores in its frame:
+
+| system | wrong before | with 0325 | with 0325 and 0326 |
+|---|---:|---:|---:|
+| x86_64 Linux | 1,941 of 4,471 | 2 | 1 |
+| i386 Linux | 2,920 of 4,518 | 29 | 15 |
+| x86_64 Windows | 337 of 526 | 1 | 0 |
+| i386 Windows | 394 of 540 | 7 | 3 |
+
+These are left:
+
+- a routine in assembler that moves the stack pointer itself, such as the system calls on i386;
+- on 32-bit Windows, a `finally` block while it pushes the parameters of a call, which its rules do not count;
+- on 32-bit Windows, a routine without a frame pointer while it allocates more than 20 KB of local variables in a loop.
+
+On x86_64 Windows a routine also keeps `xmm6` to `xmm15`. `.debug_frame` does not say where; the tables of Windows do.
+
+0326 (issue #200): the optimizer can remove a stack frame, and its rules stayed. With `-O4`, a call at the end of a
+routine becomes a jump, and the instruction that aligned the stack for the call goes. An instruction that sets a frame
+pointer goes when nothing uses that pointer. Now the rules go with the instructions, and the code of programs does not
+change. With `-O4` and 0325 alone, 971 of the 4,471 routines on x86_64 Linux were wrong, and 4,795 of the 32,125 of
+GocciaScript's script loader. With 0326 it is the one in assembler, and none. The optimizer of 3.2.4 does not remove
+these instructions.
+
+The smoke row `<host>:frameinfo` does the same check with a smaller program for x86_64 and i386 Linux.
+
 ## What 0307 and 0312 left
 
 0319 (issue #172): the type information of `type TMoney = type Currency` has its kind of floating-point type at the

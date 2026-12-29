@@ -27,6 +27,8 @@
 # checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
 # On a host its build lists in SMOKE_CRECORD, the row <host>:crecord (selectable with --targets) builds a Pascal program
 # with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
+# On a host its build lists in SMOKE_FRAMEINFO, the row <host>:frameinfo (selectable with --targets) builds a program
+# with debug information (smoke-frameinfo/) and compares .debug_frame with what the code does to the stack (#194).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -753,6 +755,58 @@ if case ",$crhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       detail="crecord ok (O1 O2)"
     done
   fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the frame information of x86 Linux programs (.debug_frame, issues #194 and #200): smoke-frameinfo/frameinfo.pas is
+# built with -g, and check.awk follows the stack pointer through its routines, for x86_64 also through those of the
+# RTL, and compares the places of the caller's frame and registers with the frame information. The i386 program covers
+# the registers that such code saves with a mov; the i386 RTL has assembler routines without frame information. It is
+# left out when the i386 units are not installed, unless with --emulators. Runs with -O1, -O2 and -O4 on the hosts
+# listed in SMOKE_FRAMEINFO, and needs objdump and readelf, which come with the linker (binutils); --targets selects
+# it by its row name, <host>:frameinfo.
+fi="$hostcpu-$hostos:frameinfo"
+fihosts=$(sed -n 's/^SMOKE_FRAMEINFO=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$fihosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$fi,"*) true ;; *) false ;; esac; }; then
+  d=$out/frameinfo; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-frameinfo/* "$d/"
+  t=$fi; c=ok; l=ok; r=ok; detail=
+  # the archive of a host has only its own units; a run with --emulators is one with all targets, and needs i386
+  ways=(O1 O2 O4)
+  if [ -d "$units/i386-linux/rtl" ] || [ $emu = 1 ]; then ways+=(i386-O1 i386-O2 i386-O4); fi
+  for w in "${ways[@]}"; do
+    mkdir -p "$d/$w"
+    case $w in
+      i386-*) opts=(-Pi386 -Tlinux "-${w#i386-}")
+        check=(-v word=4 -v 'only=P$FRAMEINFO' -v routines=12 -v moves=10) ;;
+      *) opts=("-$w"); check=() ;;
+    esac
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2086
+    if ! (cd "$d" && limit 300 $fpc -g "${opts[@]}" -FU"$d/$w" -FE"$d/$w" frameinfo.pas > "$w.log" 2>&1); then
+      c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+    fi
+    if ! { txt=$(limit 60 "$d/$w/frameinfo" 2>&1) && grep -q "frameinfo ok" <<< "$txt"; }; then
+      r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+    fi
+    LC_ALL=C objdump -d --no-show-raw-insn "$d/$w/frameinfo" > "$d/$w.code" 2> "$d/$w.log"
+    LC_ALL=C readelf -W --debug-dump=frames-interp "$d/$w/frameinfo" > "$d/$w.frames" 2>> "$d/$w.log"
+    if ! awk "${check[@]}" -f "$d/check.awk" "$d/$w.code" "$d/$w.frames" > "$d/$w.check" 2>&1; then
+      r=FAIL; detail="$w: $(tail -n 1 "$d/$w.check" | cut -c1-120)"; break
+    fi
+    # the check must refuse frame information without its first rules, with an unknown CFA and with wrong places
+    for bad in 'first { first = 0; next } $1 == "LOC" { first = 1 } 1' '{ sub(/ [re]sp[+]/, " rax+") } 1' \
+      '/^0/ { sub(/ c-[0-9]+ /, " c-1 ") } 1'; do
+      LC_ALL=C awk "$bad" "$d/$w.frames" > "$d/$w.bad"
+      if awk "${check[@]}" -f "$d/check.awk" "$d/$w.code" "$d/$w.bad" > /dev/null 2>&1; then
+        r=FAIL; detail="$w: the check accepts wrong frame information"; break 2
+      fi
+    done
+    detail="$detail${detail:+, }$w: $(tail -n 1 "$d/$w.check" | cut -d ' ' -f 1-4)"
+  done
+  if [ "$r" = ok ]; then detail="frameinfo ok ($detail wrong)"; fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi

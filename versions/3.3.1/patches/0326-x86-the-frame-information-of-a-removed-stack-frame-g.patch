@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 04:54:04 -0400
+Subject: [PATCH] x86: the frame information of a removed stack frame goes too
+
+When a routine ends with a call, -O4 replaces the call and the return by a jump and removes the instruction that
+aligned the stack. When nothing uses the frame pointer, the optimizer also removes the instruction that sets it. The
+rules of these instructions in .debug_frame stayed, so a debugger looked for the caller in the wrong place. They are
+removed with the instructions. The code does not change.
+---
+ compiler/aasmdata.pas     |  7 +++++
+ compiler/cfidwarf.pas     | 26 ++++++++++++++++
+ compiler/i386/aoptcpu.pas |  2 ++
+ compiler/x86/aoptx86.pas  | 62 +++++++++++++++++++++++++++++++++++----
+ 4 files changed, 92 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/aasmdata.pas b/compiler/aasmdata.pas
+index 763960c4..12035981 100644
+--- a/compiler/aasmdata.pas
++++ b/compiler/aasmdata.pas
+@@ -184,6 +184,8 @@ interface
+           before it }
+         procedure cfa_remember_state(list:TAsmList);virtual;
+         procedure cfa_restore_state(list:TAsmList);virtual;
++        { removes the rules for the instruction before the frame information label l, which the optimizer removes }
++        procedure remove_rules(l:TAsmLabel);virtual;
+         function get_frame_start: TAsmLabel;virtual;
+         function get_cfa_list : TAsmList;virtual;
+       end;
+@@ -353,6 +355,11 @@ implementation
+       end;
+ 
+ 
++    procedure TAsmCFI.remove_rules(l:TAsmLabel);
++      begin
++      end;
++
++
+     function TAsmCFI.get_frame_start: TAsmLabel;
+       begin
+         Result:=nil;
+diff --git a/compiler/cfidwarf.pas b/compiler/cfidwarf.pas
+index 4cdbf2f6..79849bd8 100644
+--- a/compiler/cfidwarf.pas
++++ b/compiler/cfidwarf.pas
+@@ -105,6 +105,7 @@ interface
+         procedure cfa_def_cfa_offset(list:TAsmList;ofs:longint);override;
+         procedure cfa_remember_state(list:TAsmList);override;
+         procedure cfa_restore_state(list:TAsmList);override;
++        procedure remove_rules(l:TAsmLabel);override;
+       end;
+ 
+ 
+@@ -700,6 +701,31 @@ implementation
+       end;
+ 
+ 
++    procedure TDwarfAsmCFILowLevel.remove_rules(l:TAsmLabel);
++      var
++        hp,
++        next : tdwarfitem;
++      begin
++        { the label is in the routine whose code was generated last, or in one nested in it }
++        hp:=tdwarfitem(DwarfList.last);
++        while assigned(hp) and
++              not((hp.op in [DW_CFA_advance_loc1,DW_CFA_advance_loc4]) and (hp.oper[0].endsym=l)) do
++          hp:=tdwarfitem(hp.previous);
++        if not assigned(hp) then
++          exit;
++        { the label and the advance to it stay, as the next advance starts there }
++        hp:=tdwarfitem(hp.next);
++        while assigned(hp) and
++              not(hp.op in [DW_CFA_advance_loc1,DW_CFA_advance_loc4,DW_CFA_end_frame]) do
++          begin
++            next:=tdwarfitem(hp.next);
++            DwarfList.remove(hp);
++            hp.free;
++            hp:=next;
++          end;
++      end;
++
++
+ {****************************************************************************
+                              TDwarfAsmCFILowLevel
+ ****************************************************************************}
+diff --git a/compiler/i386/aoptcpu.pas b/compiler/i386/aoptcpu.pas
+index c4d2e999..3068b905 100644
+--- a/compiler/i386/aoptcpu.pas
++++ b/compiler/i386/aoptcpu.pas
+@@ -385,6 +385,8 @@ unit aoptcpu;
+                   Result:=PostPeepholeOptCmp(p);
+                 A_MOV:
+                   Result:=PostPeepholeOptMov(p);
++                A_PUSH:
++                  Result:=PostPeepholeOptPush(p);
+                 A_MOVZX:
+                   { if register vars are on, it's possible there is code like }
+                   {   "cmpl $3,%eax; movzbl 8(%ebp),%ebx; je .Lxxx"           }
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 1a520354..91cfbb08 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -190,6 +190,9 @@ unit aoptx86;
+         class function ShiftCountFits(const p: taicpu; const NewSize: topsize): Boolean; static;
+         class function IsShrMovZFoldable(shr_size, movz_size: topsize; Shift: TCGInt): Boolean; static;
+         procedure RemoveLastDeallocForFuncRes(p : tai);
++        { removes the frame information (rules for debuggers) directly after p: that of p, or of an instruction after it
++          that was removed }
++        procedure RemoveFrameInfo(p : tai);
+ 
+         function DoArithCombineOpt(var p : tai) : Boolean;
+         function DoMovCmpMemOpt(var p : tai; const hp1: tai) : Boolean;
+@@ -317,7 +320,7 @@ unit aoptx86;
+       cpuinfo,
+       procinfo,
+       paramgr,
+-      aasmbase,
++      aasmbase,aasmdata,aasmcfi,
+       aoptbase,aoptutils,
+       symconst,symsym,
+       cgx86,
+@@ -2520,6 +2523,32 @@ unit aoptx86;
+       end;
+ 
+ 
++    procedure TX86AsmOptimizer.RemoveFrameInfo(p : tai);
++      var
++        hp, next: tai;
++      begin
++        hp:=tai(p.next);
++        while assigned(hp) and (hp.typ in SkipInstr+[ait_seh_directive,ait_label,ait_cfi]) do
++          begin
++            next:=tai(hp.next);
++            if hp.typ=ait_label then
++              begin
++                { the rules of one instruction have one label }
++                if tai_label(hp).labsym.labeltype=alt_dbgframe then
++                  current_asmdata.asmcfi.remove_rules(tai_label(hp).labsym);
++                break;
++              end
++            else if hp.typ=ait_cfi then
++              begin
++                if tai_cfi_base(hp).cfityp=cfi_endproc then
++                  break;
++                RemoveInstruction(hp);
++              end;
++            hp:=next;
++          end;
++      end;
++
++
+     procedure TX86AsmOptimizer.RemoveLastDeallocForFuncRes(p: tai);
+ 
+       procedure DoRemoveLastDeallocForFuncRes( supreg: tsuperregister);
+@@ -18567,7 +18596,9 @@ unit aoptx86;
+                   hp7:=tai(hp7.next);
+               end;
+ 
+-            RemoveCurrentP(p, hp4);
++            { hp4 can be such a rule }
++            RemoveFrameInfo(p);
++            RemoveCurrentP(p);
+             RemoveInstruction(hp2);
+             RemoveInstruction(hp3);
+ 
+@@ -18587,12 +18618,31 @@ unit aoptx86;
+ 
+ 
+     function TX86AsmOptimizer.PostPeepholeOptPush(var p : tai) : Boolean;
+-{$ifdef x86_64}
+       var
+-        hp1, hp2, hp3, hp4, hp5: tai;
++        hp1: tai;
++{$ifdef x86_64}
++        hp2, hp3, hp4, hp5: tai;
+ {$endif x86_64}
+       begin
+         Result:=false;
++        { when nothing uses the frame pointer, the instruction after this push that sets it was removed, and its rule
++          has to go too }
++        if (current_procinfo.framepointer=NR_FRAME_POINTER_REG) and
++          MatchOpType(taicpu(p),top_reg) and
++          (taicpu(p).oper[0]^.reg=NR_FRAME_POINTER_REG) then
++          begin
++            { skip the rules of the push }
++            hp1:=tai(p.next);
++            while assigned(hp1) and
++              ((hp1.typ in SkipInstr+[ait_seh_directive]) or
++               ((hp1.typ=ait_cfi) and (tai_cfi_base(hp1).cfityp in [cfi_def_cfa_offset,cfi_offset]))) do
++              hp1:=tai(hp1.next);
++            if assigned(hp1) then
++              if (hp1.typ=ait_label) and (tai_label(hp1).labsym.labeltype=alt_dbgframe) then
++                RemoveFrameInfo(hp1)
++              else if (hp1.typ=ait_cfi) and (tai_cfi_base(hp1).cfityp=cfi_def_cfa_register) then
++                RemoveFrameInfo(tai(hp1.previous));
++          end;
+ {$ifdef x86_64}
+         hp5:=nil;
+         { replace
+@@ -18637,7 +18687,9 @@ unit aoptx86;
+             taicpu(hp1).opcode := A_JMP;
+             taicpu(hp1).is_jmp := true;
+             DebugMsg(SPeepholeOptimization + 'PushCallPushRet2Jmp done',p);
+-            RemoveCurrentP(p, hp4);
++            { hp4 can be such a rule }
++            RemoveFrameInfo(p);
++            RemoveCurrentP(p);
+             RemoveInstruction(hp2);
+             RemoveInstruction(hp3);
+             if Assigned(hp5) then

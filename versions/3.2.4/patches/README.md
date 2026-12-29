@@ -7,8 +7,8 @@ of an upstream commit as 3.3.1's 0296, and 0013 is the port of 0297. 0014 is an 
 and 0016 are the ports of 0298 and 0299, and 0017 is the part of 0302 that 3.2.4 needs: its unit has no indexed
 properties and does not write record properties. 0018 is the part of 0303 that it needs, as it has no anonymous
 functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 0307, 0310 to 0313 and 0315 to 0319. 0031,
-0033 to 0035 and 0037 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, and 0036 is the port of
-0321.
+0033 to 0035 and 0037 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, and 0036 and 0038
+are the ports of 0321 and 0325.
 
 | patch | upstream | why |
 |---|---|---|
@@ -49,6 +49,7 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 | 0035 | in 3.3.1's base | On AArch64, a `cdecl` routine that has an array of strings as a parameter did not count the strings in its copy of the array, so the program could end with runtime error 216 ([#195](https://github.com/frostney/fpc-toolchain/issues/195)). |
 | 0036 | none | On ARM macOS and iOS, C functions got wrong values for small records on the stack, unless they have only floating-point numbers of one type. The same happened in Pascal routines that C calls ([#197](https://github.com/frostney/fpc-toolchain/issues/197)). Compile units again that pass such records. |
 | 0037 | in 3.3.1's base | On AArch64 with `-Os`, a copy of a record of 40 to 64 bytes with 8-byte fields, or of 20 to 32 with 4-byte fields, wrote up to four times that much memory ([#196](https://github.com/frostney/fpc-toolchain/issues/196)). |
+| 0038 | none | On x86_64 and i386, the frame information of a program built with `-g` (`.debug_frame`) did not say where a routine keeps the registers that it saved, and debuggers could not read it on 64-bit systems ([#194](https://github.com/frostney/fpc-toolchain/issues/194)). The code does not change. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

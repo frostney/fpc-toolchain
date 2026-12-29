@@ -1,0 +1,507 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sun, 27 Dec 2026 22:18:16 -0400
+Subject: [PATCH] x86: the frame information has the right places of the saved
+ registers and the caller
+
+A routine without a frame pointer pushes the registers that it has to keep, but .debug_frame did not mention them, so
+a debugger looked for the return address in the wrong place. Neither did it say where a routine with a frame pointer
+stores them on x86_64, or any routine on i386 Linux, nor mention the exit of a routine. On Windows, the finally block
+of a routine, which has the frame pointer of that routine, had the rules of a routine with its own. On 64-bit systems
+no debugger could read .debug_frame: the reference to the common entry has 32 bits there too, not 64.
+---
+ compiler/cfidwarf.pas     |   4 +-
+ compiler/cgobj.pas        |   9 +++
+ compiler/i386/cgcpu.pas   |  13 ++++-
+ compiler/psub.pas         |   5 ++
+ compiler/x86/aoptx86.pas  |  16 +++++-
+ compiler/x86/cgx86.pas    | 116 ++++++++++++++++++++++++++++++++++++--
+ compiler/x86_64/cgcpu.pas |  42 ++++++++++++--
+ 7 files changed, 188 insertions(+), 17 deletions(-)
+
+diff --git a/compiler/cfidwarf.pas b/compiler/cfidwarf.pas
+index 961d2cd7..6420e603 100644
+--- a/compiler/cfidwarf.pas
++++ b/compiler/cfidwarf.pas
+@@ -367,7 +367,9 @@ implementation
+                   }
+                   list.concat(tai_const.create_rel_sym(aitconst_32bit,lenstartlabel,lenendlabel));
+                   list.concat(tai_label.create(lenstartlabel));
+-                  tc:=tai_const.create_sym(cielabel);
++                  { according to the dwarf (2 to 4) standard, this has 32 bits also on
++                    64-bit systems }
++                  tc:=tai_const.create_type_sym(aitconst_32bit,cielabel);
+                   { force label offset to secrel32 for windows systems }
+                   if (target_info.system in systems_windows+systems_wince) then
+                     tc.consttype:=aitconst_secrel32_symbol;
+diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
+index 17d42104..9fa75d8a 100644
+--- a/compiler/cgobj.pas
++++ b/compiler/cgobj.pas
+@@ -436,6 +436,10 @@        tcg = class
+              @param(usedinproc Registers which are used in the code of this routine)
+           }
+           procedure g_restore_registers(list:TAsmList);virtual;
++          {# Adds the frame information of the registers that g_save_registers has stored, for the code after it. Called
++             after the entry code is generated, as the frame information has to be in the order of the code.
++          }
++          procedure g_saved_registers_cfi(list:TAsmList);virtual;
+ 
+           procedure g_adjust_self_value(list:TAsmList;procdef: tprocdef;ioffset: tcgint);virtual;
+ 
+@@ -2741,6 +2745,11 @@ implementation
+       end;
+ 
+ 
++    procedure tcg.g_saved_registers_cfi(list:TAsmList);
++      begin
++      end;
++
++
+     procedure tcg.g_restore_registers(list:TAsmList);
+       var
+         href     : treference;
+diff --git a/compiler/i386/cgcpu.pas b/compiler/i386/cgcpu.pas
+index f68d0185..65fd4321 100644
+--- a/compiler/i386/cgcpu.pas
++++ b/compiler/i386/cgcpu.pas
+@@ -323,7 +323,15 @@       tcg64f386 = class(tcg64f32)
+                 if (not paramanager.use_fixed_stack) then
+                   internal_restore_regs(list,true);
+                 if (current_procinfo.procdef.proctypeoption=potype_exceptfilter) then
+-                  list.concat(Taicpu.op_reg(A_POP,tcgsize2opsize[OS_ADDR],NR_FRAME_POINTER_REG));
++                  begin
++                    list.concat(Taicpu.op_reg(A_POP,tcgsize2opsize[OS_ADDR],NR_FRAME_POINTER_REG));
++                    current_asmdata.asmcfi.cfa_restore(list,NR_FRAME_POINTER_REG);
++                  end;
++                { on macOS the rule is a line of its own in the assembler code, and one before a sole ret would hide it from the
++                  optimizer }
++                if (current_procinfo.final_localsize<>0) or
++                   (current_procinfo.procdef.proctypeoption=potype_exceptfilter) then
++                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,sizeof(pint));
+               end
+             else
+               begin
+@@ -331,6 +339,9 @@       tcg64f386 = class(tcg64f32)
+                   internal_restore_regs(list,not (pi_has_stack_allocs in current_procinfo.flags));
+                 generate_leave(list);
+               end;
++            { not between the loads and the release of the frame: on macOS the rules are lines of their own in
++              the assembler code, and the optimizer stops at them }
++            stored_registers_cfi(list,true);
+             list.concat(tai_regalloc.dealloc(current_procinfo.framepointer,nil));
+           end;
+ 
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index 6d04c694..0ba34da2 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -1673,6 +1673,11 @@ implementation
+             current_filepos:=entrypos;
+             gen_proc_entry_code(templist);
+             aktproccode.insertlistafter(headertai,templist);
++            if assigned(endprologue_ai) then
++              begin
++                cg.g_saved_registers_cfi(templist);
++                aktproccode.insertlistafter(endprologue_ai,templist);
++              end;
+ {$ifdef SUPPORT_SAFECALL}
+             { Set return value of safecall procedure if implicit try/finally blocks are disabled }
+             if not (cs_implicit_exceptions in current_settings.moduleswitches) and
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index de3bdaf9..622aab14 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -858,6 +858,16 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+ 
+ 
+     class function TX86AsmOptimizer.IsExitCode(p : tai) : boolean;
++
++      { frame information can stand between the instructions of the exit code }
++      function NextInExitCode(hp : tai; out next : tai) : boolean;
++        begin
++          next:=hp;
++          repeat
++            result:=GetNextInstruction(next,next);
++          until not(result) or (next.typ<>ait_cfi);
++        end;
++
+       var
+         hp2,hp3 : tai;
+       begin
+@@ -867,7 +877,7 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+         result:=assigned(p) and (p.typ=ait_instruction) and
+         ((taicpu(p).opcode = A_RET) or
+          ((taicpu(p).opcode=A_LEAVE) and
+-          GetNextInstruction(p,hp2) and
++          NextInExitCode(p,hp2) and
+           MatchInstruction(hp2,A_RET,[S_NO])
+          ) or
+          ((((taicpu(p).opcode=A_MOV) and
+@@ -880,11 +890,11 @@       TX86AsmOptimizer = class(TAsmOptimizer)
+            (taicpu(p).oper[1]^.reg=NR_STACK_POINTER_REG)
+            )
+           ) and
+-          GetNextInstruction(p,hp2) and
++          NextInExitCode(p,hp2) and
+           MatchInstruction(hp2,A_POP,[reg2opsize(current_procinfo.framepointer)]) and
+           MatchOpType(taicpu(hp2),top_reg) and
+           (taicpu(hp2).oper[0]^.reg=current_procinfo.framepointer) and
+-          GetNextInstruction(hp2,hp3) and
++          NextInExitCode(hp2,hp3) and
+           MatchInstruction(hp3,A_RET,[S_NO])
+          )
+         );
+diff --git a/compiler/x86/cgx86.pas b/compiler/x86/cgx86.pas
+index 424f3f44..6b0a778b 100644
+--- a/compiler/x86/cgx86.pas
++++ b/compiler/x86/cgx86.pas
+@@ -124,6 +124,7 @@       tcgx86 = class(tcg)
+         procedure g_proc_entry(list : TAsmList;localsize : longint;nostackframe:boolean);override;
+         procedure g_save_registers(list: TAsmList); override;
+         procedure g_restore_registers(list: TAsmList); override;
++        procedure g_saved_registers_cfi(list: TAsmList); override;
+ 
+         procedure g_overflowcheck(list: TAsmList; const l:tlocation;def:tdef);override;
+ 
+@@ -150,6 +151,7 @@       tcgx86 = class(tcg)
+         procedure floatstoreops(t : tcgsize;var op : tasmop;var s : topsize);
+ 
+         procedure internal_restore_regs(list: TAsmList; use_pop: boolean);
++        procedure stored_registers_cfi(list: TAsmList; restored: boolean);
+ 
+         procedure make_simple_ref(list:TAsmList;var ref: treference;isdirect:boolean);
+       end;
+@@ -3056,6 +3058,9 @@       tcgx86 = class(tcg)
+                       without creating an unbalanced "pop edi" in epilogue }
+                     a_reg_alloc(list,NR_EDI);
+                     list.concat(Taicpu.op_reg(A_PUSH,S_L,NR_EDI));
++                    { without a frame pointer, no rule can follow the stack pointer through the loop }
++                    if current_procinfo.framepointer<>NR_STACK_POINTER_REG then
++                      current_asmdata.asmcfi.cfa_offset(list,NR_EDI,-3*sizeof(pint));
+                     list.concat(Taicpu.op_const_reg(A_MOV,S_L,localsize div winstackpagesize,NR_EDI));
+                     a_label(list,again);
+                     decrease_sp(winstackpagesize-4);
+@@ -3068,6 +3073,8 @@       tcgx86 = class(tcg)
+                     decrease_sp(localsize mod winstackpagesize-4);
+                     reference_reset_base(href,NR_ESP,localsize-4,ctempposinvalid,4,[]);
+                     list.concat(Taicpu.op_ref_reg(A_MOV,S_L,href,NR_EDI));
++                    if current_procinfo.framepointer<>NR_STACK_POINTER_REG then
++                      current_asmdata.asmcfi.cfa_restore(list,NR_EDI);
+                     a_reg_dealloc(list,NR_EDI);
+                  end
+              end
+@@ -3120,6 +3127,8 @@       tcgx86 = class(tcg)
+       var
+         stackmisalignment: longint;
+         regsize: longint;
++        { size of the return address and, below it, of a pushed frame pointer }
++        returnsize: longint;
+ {$ifdef i8086}
+         dgroup: treference;
+         fardataseg: treference;
+@@ -3130,6 +3139,7 @@       tcgx86 = class(tcg)
+           r: longint;
+           usedregs: tcpuregisterset;
+           regs_to_save_int: tcpuregisterarray;
++          hreg: TRegister;
+         begin
+           regsize:=0;
+           usedregs:=rg[R_INTREGISTER].used_in_proc-paramanager.get_volatile_registers_int(current_procinfo.procdef.proccalloption);
+@@ -3138,11 +3148,23 @@       tcgx86 = class(tcg)
+             if regs_to_save_int[r] in usedregs then
+               begin
+                 inc(regsize,sizeof(aint));
+-                list.concat(Taicpu.Op_reg(A_PUSH,tcgsize2opsize[OS_ADDR],newreg(R_INTREGISTER,regs_to_save_int[r],R_SUBWHOLE)));
++                hreg:=newreg(R_INTREGISTER,regs_to_save_int[r],R_SUBWHOLE);
++                list.concat(Taicpu.Op_reg(A_PUSH,tcgsize2opsize[OS_ADDR],hreg));
++                if (current_procinfo.framepointer<>NR_STACK_POINTER_REG) and
++                   (current_procinfo.procdef.proctypeoption<>potype_exceptfilter) then
++                  current_asmdata.asmcfi.cfa_offset(list,hreg,-(regsize+sizeof(pint)*2+localsize))
++                else
++                  begin
++                    { the space for local variables is allocated later }
++                    current_asmdata.asmcfi.cfa_def_cfa_offset(list,regsize+returnsize);
++                    current_asmdata.asmcfi.cfa_offset(list,hreg,-(regsize+returnsize));
++                  end;
+               end;
+         end;
+ 
+       begin
++        regsize:=0;
++        returnsize:=sizeof(pint);
+         stackmisalignment:=0;
+ {$ifdef i8086}
+         { Win16 callback/exported proc prologue support.
+@@ -3293,10 +3315,16 @@       tcgx86 = class(tcg)
+                 { Return address and FP are both on stack }
+                 current_asmdata.asmcfi.cfa_def_cfa_offset(list,2*sizeof(pint));
+                 current_asmdata.asmcfi.cfa_offset(list,NR_FRAME_POINTER_REG,-(2*sizeof(pint)));
++                returnsize:=2*sizeof(pint);
+                 if current_procinfo.procdef.proctypeoption<>potype_exceptfilter then
+-                  list.concat(Taicpu.op_reg_reg(A_MOV,tcgsize2opsize[OS_ADDR],NR_STACK_POINTER_REG,NR_FRAME_POINTER_REG))
++                  begin
++                    list.concat(Taicpu.op_reg_reg(A_MOV,tcgsize2opsize[OS_ADDR],NR_STACK_POINTER_REG,NR_FRAME_POINTER_REG));
++                    current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_FRAME_POINTER_REG);
++                  end
+                 else
+                   begin
++                    { the frame pointer is the one of the parent procedure, so the frame information uses the stack
++                      pointer }
+                     push_regs;
+                     gen_load_frame_for_exceptfilter(list);
+                     { Need only as much stack space as necessary to do the calls.
+@@ -3305,7 +3333,6 @@       tcgx86 = class(tcg)
+                       maxpushedparasize is already aligned at least on x86_64. }
+                     localsize:=current_procinfo.maxpushedparasize;
+                   end;
+-                current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_FRAME_POINTER_REG);
+               end;
+ 
+             { allocate stackframe space }
+@@ -3318,8 +3345,9 @@       tcgx86 = class(tcg)
+                 if target_info.stackalign>sizeof(pint) then
+                   localsize := align(localsize+stackmisalignment,target_info.stackalign)-stackmisalignment;
+                 g_stackpointer_alloc(list,localsize);
+-                if current_procinfo.framepointer=NR_STACK_POINTER_REG then
+-                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,localsize+sizeof(pint));
++                if (current_procinfo.framepointer=NR_STACK_POINTER_REG) or
++                   (current_procinfo.procdef.proctypeoption=potype_exceptfilter) then
++                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,regsize+localsize+returnsize);
+                 current_procinfo.final_localsize:=localsize;
+               end
+ {$ifdef i8086}
+@@ -3404,6 +3432,48 @@       tcgx86 = class(tcg)
+       end;
+ 
+ 
++    procedure tcgx86.g_saved_registers_cfi(list: TAsmList);
++      begin
++        stored_registers_cfi(list,false);
++      end;
++
++
++    { frame information of the general registers that a routine stores in its frame, instead of pushing them }
++    procedure tcgx86.stored_registers_cfi(list: TAsmList; restored: boolean);
++      var
++        regs_to_save_int: tcpuregisterarray;
++        hreg: tregister;
++        offset, r: longint;
++      begin
++        if not(pi_has_saved_regs in current_procinfo.flags) then
++          exit;
++        regs_to_save_int:=paramanager.get_saved_registers_int(current_procinfo.procdef.proccalloption);
++        { the caller's frame starts above the return address and, in a routine with a frame pointer, the caller's frame
++          pointer }
++        offset:=current_procinfo.save_regs_ref.offset-sizeof(pint);
++        if current_procinfo.framepointer=NR_STACK_POINTER_REG then
++          dec(offset,current_procinfo.final_localsize)
++        else
++          dec(offset,sizeof(pint));
++        for r:=low(regs_to_save_int) to high(regs_to_save_int) do
++          if regs_to_save_int[r] in rg[R_INTREGISTER].used_in_proc then
++            begin
++              { the frame pointer that an assembler block changes is stored too, but the entry code has pushed the
++                caller's }
++              if (regs_to_save_int[r]<>RS_FRAME_POINTER_REG) or
++                 (current_procinfo.framepointer=NR_STACK_POINTER_REG) then
++                begin
++                  hreg:=newreg(R_INTREGISTER,regs_to_save_int[r],R_SUBWHOLE);
++                  if restored then
++                    current_asmdata.asmcfi.cfa_restore(list,hreg)
++                  else
++                    current_asmdata.asmcfi.cfa_offset(list,hreg,offset);
++                end;
++              inc(offset,sizeof(aint));
++            end;
++      end;
++
++
+     procedure tcgx86.internal_restore_regs(list: TAsmList; use_pop: boolean);
+       var
+         r: longint;
+@@ -3411,10 +3481,27 @@       tcgx86 = class(tcg)
+         href: treference;
+         usedregs: tcpuregisterset;
+         regs_to_save_int: tcpuregisterarray;
++        { size of what the pops take from the stack before the return address, when the frame information depends on it }
++        pushed: longint;
+       begin
+         href:=current_procinfo.save_regs_ref;
+         usedregs:=rg[R_INTREGISTER].used_in_proc-paramanager.get_volatile_registers_int(current_procinfo.procdef.proccalloption);
+         regs_to_save_int:=paramanager.get_saved_registers_int(current_procinfo.procdef.proccalloption);
++        pushed:=0;
++        if use_pop and
++           ((current_procinfo.framepointer=NR_STACK_POINTER_REG) or
++            (current_procinfo.procdef.proctypeoption=potype_exceptfilter)) then
++          begin
++            for r:=low(regs_to_save_int) to high(regs_to_save_int) do
++              if regs_to_save_int[r] in usedregs then
++                inc(pushed,sizeof(aint));
++            { the frame pointer is popped after the registers }
++            if current_procinfo.procdef.proctypeoption=potype_exceptfilter then
++              inc(pushed,sizeof(pint));
++            { the space for local variables is gone }
++            if (pushed<>0) and (current_procinfo.final_localsize<>0) then
++              current_asmdata.asmcfi.cfa_def_cfa_offset(list,pushed+sizeof(pint));
++          end;
+         for r:=high(regs_to_save_int) downto low(regs_to_save_int) do
+           if regs_to_save_int[r] in usedregs then
+             begin
+@@ -3428,6 +3515,12 @@       tcgx86 = class(tcg)
+                   a_load_ref_reg(list,OS_ADDR,OS_ADDR,href,hreg);
+                   inc(href.offset,sizeof(aint));
+                 end;
++              current_asmdata.asmcfi.cfa_restore(list,hreg);
++              if pushed<>0 then
++                begin
++                  dec(pushed,sizeof(aint));
++                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,pushed+sizeof(pint));
++                end;
+             end;
+       end;
+ 
+@@ -3435,15 +3528,26 @@       tcgx86 = class(tcg)
+     procedure tcgx86.generate_leave(list: TAsmList);
+       begin
+         if UseLeave then
+-          list.concat(taicpu.op_none(A_LEAVE,S_NO))
++          begin
++            list.concat(taicpu.op_none(A_LEAVE,S_NO));
++            current_asmdata.asmcfi.cfa_restore(list,NR_FRAME_POINTER_REG);
++            current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_STACK_POINTER_REG);
++            current_asmdata.asmcfi.cfa_def_cfa_offset(list,sizeof(pint));
++          end
+         else
+           begin
+ {$if defined(x86_64)}
+             list.Concat(taicpu.op_reg_reg(A_MOV,S_Q,NR_RBP,NR_RSP));
++            current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_RSP);
+             list.Concat(taicpu.op_reg(A_POP,S_Q,NR_RBP));
++            current_asmdata.asmcfi.cfa_restore(list,NR_RBP);
++            current_asmdata.asmcfi.cfa_def_cfa_offset(list,8);
+ {$elseif defined(i386)}
+             list.Concat(taicpu.op_reg_reg(A_MOV,S_L,NR_EBP,NR_ESP));
++            current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_ESP);
+             list.Concat(taicpu.op_reg(A_POP,S_L,NR_EBP));
++            current_asmdata.asmcfi.cfa_restore(list,NR_EBP);
++            current_asmdata.asmcfi.cfa_def_cfa_offset(list,4);
+ {$elseif defined(i8086)}
+             list.Concat(taicpu.op_reg_reg(A_MOV,S_W,NR_BP,NR_SP));
+             list.Concat(taicpu.op_reg(A_POP,S_W,NR_BP));
+diff --git a/compiler/x86_64/cgcpu.pas b/compiler/x86_64/cgcpu.pas
+index ad229010..355b750e 100644
+--- a/compiler/x86_64/cgcpu.pas
++++ b/compiler/x86_64/cgcpu.pas
+@@ -148,10 +148,13 @@       tcgx86_64 = class(tcgx86)
+         r: integer;
+         href: treference;
+         templist: TAsmList;
++        regsize: longint;
+         frame_offset: longint;
+         suppress_endprologue: boolean;
+         stackmisalignment: longint;
+         xmmsize: longint;
++        { size of the return address and, below it, of a pushed frame pointer }
++        returnsize: longint;
+         regs_to_save_int,
+         regs_to_save_mm: tcpuregisterarray;
+ 
+@@ -169,17 +172,25 @@       tcgx86_64 = class(tcgx86)
+         var
+           r: longint;
+           usedregs: tcpuregisterset;
++          hreg: TRegister;
+         begin
+           usedregs:=rg[R_INTREGISTER].used_in_proc-paramanager.get_volatile_registers_int(current_procinfo.procdef.proccalloption);
+           for r := low(regs_to_save_int) to high(regs_to_save_int) do
+             if regs_to_save_int[r] in usedregs then
+               begin
++                inc(regsize,sizeof(pint));
+                 inc(stackmisalignment,sizeof(pint));
+-                push_one_reg(newreg(R_INTREGISTER,regs_to_save_int[r],R_SUBWHOLE));
++                hreg:=newreg(R_INTREGISTER,regs_to_save_int[r],R_SUBWHOLE);
++                push_one_reg(hreg);
++                { the space for local variables is allocated later }
++                current_asmdata.asmcfi.cfa_def_cfa_offset(list,regsize+returnsize);
++                current_asmdata.asmcfi.cfa_offset(list,hreg,-(regsize+returnsize));
+               end;
+         end;
+ 
+       begin
++        regsize:=0;
++        returnsize:=sizeof(pint);
+         regs_to_save_int:=paramanager.get_saved_registers_int(current_procinfo.procdef.proccalloption);
+         regs_to_save_mm:=paramanager.get_saved_registers_mm(current_procinfo.procdef.proccalloption);
+         hitem:=list.last;
+@@ -207,10 +218,16 @@       tcgx86_64 = class(tcgx86)
+                 { Return address and FP are both on stack }
+                 current_asmdata.asmcfi.cfa_def_cfa_offset(list,2*sizeof(pint));
+                 current_asmdata.asmcfi.cfa_offset(list,NR_FRAME_POINTER_REG,-(2*sizeof(pint)));
++                returnsize:=2*sizeof(pint);
+                 if current_procinfo.procdef.proctypeoption<>potype_exceptfilter then
+-                  list.concat(Taicpu.op_reg_reg(A_MOV,tcgsize2opsize[OS_ADDR],NR_STACK_POINTER_REG,NR_FRAME_POINTER_REG))
++                  begin
++                    list.concat(Taicpu.op_reg_reg(A_MOV,tcgsize2opsize[OS_ADDR],NR_STACK_POINTER_REG,NR_FRAME_POINTER_REG));
++                    current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_FRAME_POINTER_REG);
++                  end
+                 else
+                   begin
++                    { the frame pointer is the one of the parent procedure, so the frame information uses the stack
++                      pointer }
+                     push_regs;
+                     gen_load_frame_for_exceptfilter(list);
+                     { Need only as much stack space as necessary to do the calls.
+@@ -219,7 +236,6 @@       tcgx86_64 = class(tcgx86)
+                       maxpushedparasize is already aligned at least on x86_64. }
+                     localsize:=current_procinfo.maxpushedparasize;
+                   end;
+-                current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_FRAME_POINTER_REG);
+                 {
+                   TODO: current framepointer handling is not compatible with Win64 at all:
+                   Win64 expects FP to point to the top or into the middle of local area.
+@@ -247,8 +263,8 @@       tcgx86_64 = class(tcgx86)
+                 if target_info.stackalign>sizeof(pint) then
+                   localsize := align(localsize+stackmisalignment,target_info.stackalign)-stackmisalignment;
+                 g_stackpointer_alloc(list,localsize);
+-                if current_procinfo.framepointer=NR_STACK_POINTER_REG then
+-                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,localsize+sizeof(pint));
++                if use_push then
++                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,regsize+localsize+returnsize);
+                 current_procinfo.final_localsize:=localsize;
+                 if (target_info.system=system_x86_64_win64) then
+                   begin
+@@ -373,7 +389,15 @@       tcgx86_64 = class(tcgx86)
+                 internal_restore_regs(list,true);
+ 
+                 if (current_procinfo.procdef.proctypeoption=potype_exceptfilter) then
+-                  list.concat(Taicpu.op_reg(A_POP,tcgsize2opsize[OS_ADDR],NR_FRAME_POINTER_REG));
++                  begin
++                    list.concat(Taicpu.op_reg(A_POP,tcgsize2opsize[OS_ADDR],NR_FRAME_POINTER_REG));
++                    current_asmdata.asmcfi.cfa_restore(list,NR_FRAME_POINTER_REG);
++                  end;
++                { on macOS the rule is a line of its own in the assembler code, and one before a sole ret would hide it from the
++                  optimizer }
++                if (current_procinfo.final_localsize<>0) or
++                   (current_procinfo.procdef.proctypeoption=potype_exceptfilter) then
++                  current_asmdata.asmcfi.cfa_def_cfa_offset(list,sizeof(pint));
+               end
+             else if (target_info.system=system_x86_64_win64) then
+               begin
+@@ -383,10 +407,16 @@       tcgx86_64 = class(tcgx86)
+                   Neither 'leave' nor even 'mov %FPREG,%rsp' are allowed. }
+                 reference_reset_base(href,current_procinfo.framepointer,0,ctempposinvalid,sizeof(pint),[]);
+                 list.concat(Taicpu.op_ref_reg(A_LEA,tcgsize2opsize[OS_ADDR],href,NR_STACK_POINTER_REG));
++                current_asmdata.asmcfi.cfa_def_cfa_register(list,NR_STACK_POINTER_REG);
+                 list.concat(Taicpu.op_reg(A_POP,tcgsize2opsize[OS_ADDR],current_procinfo.framepointer));
++                current_asmdata.asmcfi.cfa_restore(list,current_procinfo.framepointer);
++                current_asmdata.asmcfi.cfa_def_cfa_offset(list,sizeof(pint));
+               end
+             else
+               generate_leave(list);
++            { not between the loads and the release of the frame: on macOS the rules are lines of their own in
++              the assembler code, and the optimizer stops at them }
++            stored_registers_cfi(list,true);
+             list.concat(tai_regalloc.dealloc(current_procinfo.framepointer,nil));
+           end;
+ 
