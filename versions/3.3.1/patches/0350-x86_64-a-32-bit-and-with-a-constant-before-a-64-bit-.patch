@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 18:15:00 -0400
+Subject: [PATCH] x86_64: a 32 bit "and" with a constant before a 64 bit one
+ keeps its effect
+
+OptPass1AND joins two "and" with constants. It took the constant of a
+32 bit "and" as sign-extended although that instruction clears bits 32 to
+63, and the constant of a shorter one as if it cleared the bits above its
+size. So qword(longword(q) and $fffffff8) and qword(-16) kept the upper
+half of q.
+The rule for "and" and "cmp" with the same power of two counted the bits
+of the lower half of the constant only. The 64 bit constant -2147483648
+is not a power of two.
+---
+ compiler/x86/aoptx86.pas | 33 +++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index bab15002..d074bde7 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -17499,6 +17499,26 @@ unit aoptx86;
+           end;
+         end;
+ 
++      { the bits of a register of the size "size" that the instruction "ai", an
++        AND with a constant, leaves as they are }
++      function AndMask(ai: taicpu; size: topsize): TCgInt;
++        begin
++          result:=ai.oper[0]^.val;
++          if ai.opsize=size then
++            exit;
++          case ai.opsize of
++            { it does not change the bits above its own }
++            S_B: result:=result or not(TCgInt($ff));
++            S_W: result:=result or not(TCgInt($ffff));
++{$ifdef x86_64}
++            { it clears bits 32..63 }
++            S_L: result:=result and $ffffffff;
++{$endif x86_64}
++            else
++              ;
++          end;
++        end;
++
+       begin
+         Result:=false;
+ 
+@@ -17520,7 +17540,11 @@ unit aoptx86;
+                       (getsupreg(taicpu(p).oper[1]^.reg) = getsupreg(taicpu(hp1).oper[1]^.reg)) and
+                       { the second register must contain the first one, so compare their subreg types }
+                       (getsubreg(taicpu(p).oper[1]^.reg)<=getsubreg(taicpu(hp1).oper[1]^.reg)) and
+-                      (abs(taicpu(p).oper[0]^.val and taicpu(hp1).oper[0]^.val)<$80000000) then
++                      (
++                        (taicpu(p).opsize=taicpu(hp1).opsize) or
++                        (getsubreg(taicpu(p).oper[1]^.reg)<>R_SUBH)
++                      ) and
++                      (abs(AndMask(taicpu(p),taicpu(hp1).opsize) and taicpu(hp1).oper[0]^.val)<$80000000) then
+                       { change
+                           and const1, reg
+                           and const2, reg
+@@ -17528,7 +17552,7 @@ unit aoptx86;
+                           and (const1 and const2), reg
+                       }
+                       begin
+-                        taicpu(hp1).loadConst(0, taicpu(p).oper[0]^.val and taicpu(hp1).oper[0]^.val);
++                        taicpu(hp1).loadConst(0, AndMask(taicpu(p),taicpu(hp1).opsize) and taicpu(hp1).oper[0]^.val);
+                         DebugMsg(SPeepholeOptimization + 'AndAnd2And done',hp1);
+                         RemoveCurrentP(p, hp1);
+                         Result:=true;
+@@ -17537,6 +17561,11 @@ unit aoptx86;
+ 
+                   A_CMP:
+                     if (PopCnt(DWord(taicpu(p).oper[0]^.val)) = 1) and { Only 1 bit set }
++{$ifdef x86_64}
++                      { The constant of a 64-bit AND is sign-extended, so that
++                        -2147483648 sets bits 31..63 }
++                      ((taicpu(p).opsize <> S_Q) or (taicpu(p).oper[0]^.val > 0)) and
++{$endif x86_64}
+                       MatchOperand(taicpu(hp1).oper[0]^, taicpu(p).oper[0]^.val) and
+                       MatchOperand(taicpu(hp1).oper[1]^, taicpu(p).oper[1]^.reg) and
+                       { Just check that the condition on the next instruction is compatible }

@@ -1826,6 +1826,19 @@ away after a 64-bit shift by 33 to 62 and after a 32-bit one by 31. 32-bit shift
 run-time library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where such a 32-bit `and` goes away.
 The smoke row is `<target>:shland` (`SMOKE_SHLAND`). 3.2.4 does not have this optimization.
 
+## `and` with a constant before another `and` or a comparison on x86_64
+
+0350 (issue #244) corrects two rules of the peephole optimizer (`OptPass1AND`). One joins two `and` with constants. A
+32-bit `and` also clears the upper half of the register, but the rule took its constant as sign-extended when a 64-bit
+`and` followed. From `-O2` on, `QWord(LongWord(Q) and $FFFFFFF8) and QWord(-16)` then kept the upper half of `Q`. The
+rule had no regard for the size of a 16-bit or 8-bit `and` either, but no program is known where that went wrong. The
+other rule turns `and` and `cmp` with the same power of two into `and` and `test`. It counted the bits of the lower half
+of the constant only, so it took the 64-bit constant -2147483648, which has bits 31 to 63 set, for a power of two. From
+`-O1` on, one of these bits was then enough for "equal". A test of 44,000 expressions with two operations and constants
+around the limits of the sizes had 51 wrong results at `-O2` and one at `-O1` without the patch, and none with it. The
+smoke row is `<target>:andconst` (`SMOKE_ANDCONST`). 3.2.4 has the first rule, too. No program is known that it compiles
+wrongly, so it is left as it is.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
