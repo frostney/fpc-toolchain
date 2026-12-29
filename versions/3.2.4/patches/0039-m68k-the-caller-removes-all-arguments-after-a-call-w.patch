@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 05:49:52 -0400
+Subject: [PATCH] m68k: the caller removes all arguments after a call with a
+ result in memory
+
+After a call of a C function the caller removes the arguments from the stack. It counted 4 bytes less when the result
+is in memory, for the address of the result, which the called function removes on i386. On m68k no called function
+removes it, neither one compiled by gcc nor one compiled by this compiler, and on Linux the address of a record is in a
+register. Each such call left 4 bytes of its arguments on the stack, so a long loop of them crashed.
+---
+ compiler/ncgcal.pas | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/ncgcal.pas b/compiler/ncgcal.pas
+index 6b02c575..af32b261 100644
+--- a/compiler/ncgcal.pas
++++ b/compiler/ncgcal.pas
+@@ -1181,11 +1181,16 @@ implementation
+                was pushed by para. Except for safecall functions with
+                safecall-exceptions enabled. In that case the funcret is always
+                returned as a para which is considered a normal para on the
+-               c-side, so the funcret has to be pop'ed normally. }
++               c-side, so the funcret has to be pop'ed normally.
++               On m68k no called routine removes it, whether it was compiled
++               by this compiler or by gcc. On Linux the address of a record
++               is in a register there, and not a part of pop_size. }
++{$ifndef m68k}
+              if not ((procdefinition.proccalloption=pocall_safecall) and
+                      (tf_safecall_exceptions in target_info.flags)) and
+                 paramanager.ret_in_param(procdefinition.returndef,procdefinition) then
+                dec(pop_size,sizeof(pint));
++{$endif m68k}
+              { Remove parameters/alignment from the stack }
+              pop_parasize(pop_size);
+            end

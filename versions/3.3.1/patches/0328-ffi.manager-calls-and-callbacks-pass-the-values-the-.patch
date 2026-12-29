@@ -1,0 +1,318 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 05:49:52 -0400
+Subject: [PATCH] ffi.manager: calls and callbacks pass the values the compiler
+ does on SPARC64
+
+The unit now describes these arguments and results to libffi as the compiler passes them:
+
+- a packed record with floating-point numbers, where the type information shows that it is packed, is in integer
+  registers, and libffi no longer writes behind its end;
+- a small set is at the start of its register, like a record;
+- a Variant is in three registers;
+- a floating-point number in a structure is loaded into its register also when the caller does not want the result;
+- a callback gets each half of a record of 9 to 16 bytes separately, since libffi took wrong registers when the record
+  was one of the last arguments in registers.
+---
+ packages/libffi/src/ffi.manager.pp | 164 ++++++++++++++++++++++++++---
+ 1 file changed, 152 insertions(+), 12 deletions(-)
+
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 82557d13..df61a0be 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -91,6 +91,10 @@ type
+     Indirect: Boolean;
+     { a Variant that a callback clears }
+     Clear: Boolean;
++{$ifdef CPUSPARC64}
++    { the count of numbers it is passed as, if that is not one value of its type }
++    Parts: SizeInt;
++{$endif}
+   end;
+ 
+   TFFIResultKind = (
+@@ -304,11 +308,31 @@ var
+   i, elsize, alignment: SizeInt;
+ {$ifdef CPUSPARC64}
+   first: SizeInt;
++  ispacked: Boolean;
+ {$endif}
+   scalar: pffi_type;
++
++{$ifdef CPUSPARC64}
++  { the compiler, like C, passes a floating-point number in an array or in a packed record in an integer register }
++  procedure UseIntegers;
++  var
++    leaf: SizeInt;
++  begin
++    for leaf := first to aLeaves.Count - 1 do
++      if aLeaves.Items[leaf].FFIType = @ffi_type_float then
++        aLeaves.Items[leaf].FFIType := @ffi_type_uint32
++      else if aLeaves.Items[leaf].FFIType = @ffi_type_double then
++        aLeaves.Items[leaf].FFIType := @ffi_type_uint64;
++  end;
++{$endif}
++
+ begin
+   Result := 1;
+   td := GetTypeData(aTypeInfo);
++{$ifdef CPUSPARC64}
++  first := aLeaves.Count;
++  ispacked := False;
++{$endif}
+   case aTypeInfo^.Kind of
+     tkRecord,
+     tkObject: begin
+@@ -317,7 +341,12 @@ begin
+       field := PManagedField(AlignToPtr(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
+       for i := 0 to td^.TotalFieldCount - 1 do begin
+         if Assigned(field^.TypeRef) then begin
+-          alignment := FieldAlignment(field^.FldOffset, AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset));
++          alignment := AddLeaves(aLeaves, field^.TypeRef, aOffset + field^.FldOffset);
++{$ifdef CPUSPARC64}
++          if field^.FldOffset mod alignment <> 0 then
++            ispacked := True;
++{$endif}
++          alignment := FieldAlignment(field^.FldOffset, alignment);
+           if alignment > Result then
+             Result := alignment;
+         end else begin
+@@ -326,12 +355,14 @@ begin
+         end;
+         Inc(field);
+       end;
++{$ifdef CPUSPARC64}
++      { the type information does not say that a record is packed, but its size and its fields can show it }
++      if ispacked or (TypeSize(aTypeInfo) mod Result <> 0) then
++        UseIntegers;
++{$endif}
+     end;
+     tkArray:
+       if td^.ArrayData.ElCount > 0 then begin
+-{$ifdef CPUSPARC64}
+-        first := aLeaves.Count;
+-{$endif}
+         elsize := td^.ArrayData.Size div td^.ArrayData.ElCount;
+         if elsize > 0 then
+           for i := 0 to td^.ArrayData.ElCount - 1 do begin
+@@ -341,12 +372,7 @@ begin
+               Break;
+           end;
+ {$ifdef CPUSPARC64}
+-        { the compiler, like C, passes a floating-point number in an array in an integer register }
+-        for i := first to aLeaves.Count - 1 do
+-          if aLeaves.Items[i].FFIType = @ffi_type_float then
+-            aLeaves.Items[i].FFIType := @ffi_type_uint32
+-          else if aLeaves.Items[i].FFIType = @ffi_type_double then
+-            aLeaves.Items[i].FFIType := @ffi_type_uint64;
++        UseIntegers;
+ {$endif}
+       end;
+     tkMethod: begin
+@@ -725,12 +751,64 @@ begin
+ {$endif}
+ end;
+ 
++{$ifdef CPUSPARC64}
++{ whether each 4 bytes of a half of a record belong to a floating-point number }
++procedure FindFloats(const aLeaves: TLeaves; aHalf: SizeInt; out aFirst, aSecond: Boolean);
++var
++  i: SizeInt;
++begin
++  aFirst := False;
++  aSecond := False;
++  { the fields of a variant part and those of a packed record are in integer registers }
++  if not (aLeaves.Opaque or aLeaves.Overlaps or aLeaves.Unaligned) then
++    for i := 0 to aLeaves.Count - 1 do
++      with aLeaves.Items[i] do
++        if Offset div 8 = aHalf then
++          if FFIType = @ffi_type_double then begin
++            aFirst := True;
++            aSecond := True;
++          end else if FFIType = @ffi_type_float then
++            if Offset mod 8 = 0 then
++              aFirst := True
++            else
++              aSecond := True;
++end;
++
++{ the type of one half of a record in a callback }
++function HalfType(var aData: TFFIData; const aLeaves: TLeaves; aHalf: SizeInt): pffi_type;
++var
++  first, second: Boolean;
++  aggregate: PFFIAggregate;
++begin
++  FindFloats(aLeaves, aHalf, first, second);
++  if first and second then
++    Exit(@ffi_type_double);
++  if not (first or second) then
++    Exit(@ffi_type_uint64);
++  New(aggregate);
++  aggregate^.Next := aData.Aggregates;
++  aData.Aggregates := aggregate;
++  aggregate^.Elements[0] := @ffi_type_uint32;
++  aggregate^.Elements[1] := @ffi_type_uint32;
++  aggregate^.Elements[2] := Nil;
++  aggregate^.Elements[Ord(second)] := @ffi_type_float;
++  aggregate^.FFIType.size := 8;
++  aggregate^.FFIType.alignment := 4;
++  aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
++  aggregate^.FFIType.elements := @aggregate^.Elements[0];
++  Result := @aggregate^.FFIType;
++end;
++{$endif}
++
+ { a type of the size of a record, array or set that is passed or returned as a value }
+ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+ var
+   aggregate: PFFIAggregate;
+   leaves: TLeaves;
+   count, offset, size, i: SizeInt;
++{$ifdef CPUSPARC64}
++  first, second: Boolean;
++{$endif}
+ 
+   procedure Add(aType: pffi_type);
+   begin
+@@ -768,6 +846,13 @@ begin
+       ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) and
+       (leaves.Items[0].FFIType^.size = size) then
+     Exit(leaves.Items[0].FFIType);
++{$elseif defined(CPUSPARC64)}
++  { in a callback, libffi does not find a structure with floating-point numbers in the last of their registers }
++  if size = 8 then begin
++    FindFloats(leaves, 0, first, second);
++    if first and second then
++      Exit(@ffi_type_double);
++  end;
+ {$endif}
+   New(aggregate);
+   aggregate^.Next := aData.Aggregates;
+@@ -778,6 +863,11 @@ begin
+   aggregate^.FFIType.size := size;
+   aggregate^.FFIType._type := _FFI_TYPE_STRUCT;
+   aggregate^.FFIType.alignment := leaves.Alignment;
++{$ifdef CPUSPARC64}
++  { libffi rounds the size of a structure up to its alignment: a packed record has none }
++  if size mod leaves.Alignment <> 0 then
++    aggregate^.FFIType.alignment := 1;
++{$endif}
+ {$if defined(CPUARM) or defined(CPUMIPS)}
+   { C passes a packed record at a multiple of 4 }
+   if aData.IsC and (leaves.Alignment = 8) and (CAlignment(aTypeInfo) < 8) then
+@@ -1042,6 +1132,10 @@ var
+   i, count: SizeInt;
+   argtype: pffi_type;
+   value: Pointer;
++{$ifdef CPUSPARC64}
++  leaves: TLeaves;
++  part: SizeInt;
++{$endif}
+ {$ifdef CPUMIPS}
+   afteremptyrecord: Boolean;
+ {$endif}
+@@ -1132,8 +1226,8 @@ begin
+   try
+     SetResult(aData, aResultType, aCallConv);
+     SetLength(aData.Arguments, Length(aArgInfos));
+-    SetLength(aData.Types, Length(aArgInfos) + 1);
+-    SetLength(aData.Values, Length(aArgInfos) + 1);
++    SetLength(aData.Types, {$ifdef CPUSPARC64}3 * {$endif}Length(aArgInfos) + 1);
++    SetLength(aData.Values, Length(aData.Types));
+     count := 0;
+ {$ifdef CPUMIPS}
+     afteremptyrecord := False;
+@@ -1146,10 +1240,18 @@ begin
+       aData.Arguments[i].Index := -1;
+       aData.Arguments[i].Indirect := False;
+       aData.Arguments[i].Clear := False;
++{$ifdef CPUSPARC64}
++      aData.Arguments[i].Parts := 0;
++{$endif}
+       if i <> aData.ResultArgument then begin
+         aData.Arguments[i].Indirect := PassedByAddress(aArgInfos[i].ParamType, aArgInfos[i].ParamFlags, aCallConv);
+         if aData.Arguments[i].Indirect then
+           argtype := @ffi_type_pointer
++{$ifdef CPUSPARC64}
++        { the compiler passes a small set like a record, at the start of its register }
++        else if Assigned(aArgInfos[i].ParamType) and (aArgInfos[i].ParamType^.Kind = tkSet) then
++          argtype := NewAggregate(aData, aArgInfos[i].ParamType)
++{$endif}
+         else if Assigned(aArgInfos[i].ParamType) then
+           argtype := ValueType(aData, aArgInfos[i].ParamType)
+         else
+@@ -1177,6 +1279,24 @@ begin
+ {$if defined(CPUAARCH64) and defined(DARWIN)}
+           if not aData.Arguments[i].Indirect then
+             UseDoubleWords(argtype, aArgInfos[i].ParamType, value);
++{$endif}
++{$ifdef CPUSPARC64}
++          if not aData.Arguments[i].Indirect and (aArgInfos[i].ParamType^.Kind = tkVariant) then begin
++            { it is in three registers, where libffi would pass the address of a structure }
++            aData.Arguments[i].Parts := 3;
++            for part := 0 to 2 do
++              if Assigned(value) then
++                Add(@ffi_type_uint64, PInt64(value) + part)
++              else
++                Add(@ffi_type_uint64, Nil);
++          end else if aIsCallback and (argtype^._type = _FFI_TYPE_STRUCT) and (argtype^.size > 8) and
++              (argtype^.size <= 16) then begin
++            { libffi loses the second half when only the first one is in a register }
++            aData.Arguments[i].Parts := 2;
++            GetLeaves(aArgInfos[i].ParamType, leaves);
++            for part := 0 to 1 do
++              Add(HalfType(aData, leaves, part), Nil);
++          end else
+ {$endif}
+           if Length(aArgValues) = 0 then
+             Add(argtype, Nil)
+@@ -1267,7 +1387,12 @@ begin
+         buffer := @float;
+ {$endif}
+       else
++{$ifdef CPUSPARC64}
++        { without a buffer, libffi does not load the floating-point registers for structures }
++        buffer := @ordinal;
++{$else}
+         buffer := Nil;
++{$endif}
+     end;
+     ffi_call(@ffidata.CIF, ffi_fn(aCodeAddress), buffer, @ffidata.Values[0]);
+     case ffidata.ResultKind of
+@@ -1348,6 +1473,10 @@ var
+   i, count: SizeInt;
+   resptr: Pointer;
+   number: Int64;
++{$ifdef CPUSPARC64}
++  parts: array of array[0..2] of Int64;
++  part: SizeInt;
++{$endif}
+ {$ifdef EXTENDED_RESULTS}
+   comp: System.Comp;
+ {$endif}
+@@ -1380,6 +1509,10 @@ begin
+ 
+   { the handler gets the result apart from the other arguments }
+   SetLength(args, Length(fFFIData.Arguments));
++{$ifdef CPUSPARC64}
++  parts := Nil;
++  SetLength(parts, Length(fFFIData.Arguments));
++{$endif}
+   count := 0;
+   for i := 0 to High(fFFIData.Arguments) do begin
+     if i = fFFIData.ResultArgument then
+@@ -1389,6 +1522,13 @@ begin
+       args[count] := @number
+     else if fFFIData.Arguments[i].Indirect then
+       args[count] := PPointer(Argument(fFFIData.Arguments[i].Index))^
++{$ifdef CPUSPARC64}
++    else if fFFIData.Arguments[i].Parts > 0 then begin
++      for part := 0 to fFFIData.Arguments[i].Parts - 1 do
++        parts[i][part] := PInt64(Argument(fFFIData.Arguments[i].Index + part))^;
++      args[count] := @parts[i];
++    end
++{$endif}
+     else
+       args[count] := Argument(fFFIData.Arguments[i].Index);
+     Inc(count);

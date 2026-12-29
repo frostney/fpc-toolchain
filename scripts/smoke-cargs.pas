@@ -241,6 +241,24 @@ begin
   Result := Ord(Last = 5) + 2 * Ord(Other = 11) + 4 * Ord(A = 10);
 end;
 
+function GiveLarge(A: LongInt): TLarge; cdecl;
+begin
+  Result.A[0] := A;
+  Result.A[2] := A + 2;
+end;
+
+{ nothing may be left on the stack by a call whose result is in memory }
+function StackLeft: PtrInt;
+var
+  Before: PtrUInt;
+  Large: TLarge;
+begin
+  Before := PtrUInt(SPtr);
+  Large := GiveLarge(1);
+  Large := GiveLarge(Large.A[2]);
+  Result := PtrInt(Before - PtrUInt(SPtr)) + Large.A[0] - 3;
+end;
+
 procedure CheckProcessor;
 var
   Two: TTwoNumbers;
@@ -249,6 +267,7 @@ var
 begin
   Large := TLargeResult(@GiveColor)(5);
   Check('a result with three bytes in it', Ord((Large.A[0] shr 8 = $050607) and (Large.A[1] = 8)), 1);
+  Check('bytes left on the stack by calls with a result in memory', StackLeft, 0);
   Color := GiveColor(5);
   Check('a result with three bytes in Pascal', Ord((Color.A.C = 7) and (Color.B = 8)), 1);
   Check('a result of two numbers', TInt64Result(@GiveTwo)(5), 5 * Int64(4294967296) + 6);
