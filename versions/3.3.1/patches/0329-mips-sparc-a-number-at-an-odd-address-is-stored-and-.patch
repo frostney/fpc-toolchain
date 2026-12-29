@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 07:18:25 -0400
+Subject: [PATCH] mips, sparc: a number at an odd address is stored and read
+ with its value
+
+Storing a 64-bit number byte by byte shifted the registers of the variable itself on MIPS; shift copies. On SPARC64, a
+signed 32-bit number was put together from its parts with an upper half of 0; extend the sign. On both, store with the
+size of the field and not of the value: with the size of the value, a larger value would write past the field on MIPS,
+and a smaller one would write only a part of it, or make the routine call itself without end.
+---
+ compiler/mips/cgcpu.pas       | 10 +++++++++-
+ compiler/sparc64/cgcpu.pas    |  7 +++++++
+ compiler/sparcgen/cgsparc.pas |  3 ++-
+ 3 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
+index 93ff96a5..640baa37 100644
+--- a/compiler/mips/cgcpu.pas
++++ b/compiler/mips/cgcpu.pas
+@@ -485,7 +485,8 @@ begin
+   if (ref.alignment<>0) and
+      (ref.alignment<tcgsize2size[tosize]) then
+     begin
+-      a_load_reg_ref_unaligned(list,FromSize,ToSize,reg,ref);
++      { the register has the value with the size to store }
++      a_load_reg_ref_unaligned(list,ToSize,ToSize,reg,ref);
+       exit;
+     end;
+   case tosize of
+@@ -1769,6 +1770,13 @@ begin
+   tcgmips(cg).make_simple_ref(list,tmpref);
+   if (ref.alignment <4) then
+     begin
++      { shift copies: the registers can be those of a variable }
++      tmpreg:=cg.getintregister(list,OS_32);
++      cg.a_load_reg_reg(list,OS_32,OS_32,reg.reglo,tmpreg);
++      reg.reglo:=tmpreg;
++      tmpreg:=cg.getintregister(list,OS_32);
++      cg.a_load_reg_reg(list,OS_32,OS_32,reg.reghi,tmpreg);
++      reg.reghi:=tmpreg;
+       if target_info.endian = endian_big then
+         begin
+           inc(tmpref.offset,7);
+diff --git a/compiler/sparc64/cgcpu.pas b/compiler/sparc64/cgcpu.pas
+index 1f3d3d24..11ca3b87 100644
+--- a/compiler/sparc64/cgcpu.pas
++++ b/compiler/sparc64/cgcpu.pas
+@@ -137,6 +137,13 @@ interface
+             a_op_const_reg_reg(list,OP_SHL,OS_64,32,hreg1,register);
+             a_op_reg_reg_reg(list,OP_OR,OS_64,hreg2,register,register);
+           end
++        else if fromsize=OS_S32 then
++          begin
++            { the parts give a register with an upper half of 0, but it is a
++              signed value }
++            inherited a_load_ref_reg_unaligned(list,OS_32,OS_32,ref,register);
++            a_load_reg_reg(list,OS_32,OS_S32,register,register);
++          end
+        else
+          inherited;
+       end;
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index 46fe97a7..e7a933c4 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -419,7 +419,8 @@ implementation
+         if (ref.alignment<>0) and
+            (ref.alignment<tcgsize2size[tosize]) then
+           begin
+-            a_load_reg_ref_unaligned(list,FromSize,ToSize,reg,ref);
++            { the register has the value with the size to store }
++            a_load_reg_ref_unaligned(list,ToSize,ToSize,reg,ref);
+           end
+         else
+           begin

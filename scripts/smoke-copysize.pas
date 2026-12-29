@@ -1,7 +1,10 @@
-{ %OPT=-Os }
+{ %OPT=-O2 -Os }
 { smoke-copysize.pas: the smoke row <target>:copysize (SMOKE_COPYSIZE in toolchain.conf). Copies records of many sizes
   and alignments and checks the value and the memory before and behind it. On AArch64, 3.2.4 copied some of them in a
-  loop that wrote four times their size (issue #196). Prints "copysize ok". }
+  loop that wrote four times their size (issue #196). Passes packed records at odd addresses by value and returns them,
+  too: on MIPS, SPARC and SPARC64, 3.2.4 stopped there. Stores a 64-bit number at an odd address, which destroyed the
+  stored variable on MIPS, and reads a negative LongInt from one, which lost its sign on SPARC64 (issue #212). Prints
+  "copysize ok". }
 {$mode objfpc}
 program CopySize;
 
@@ -50,8 +53,90 @@ begin
 end;
 
 type
+  { packed records that start at an odd address }
+  generic TOddCopy<T> = class
+  private type
+    TOdd = packed record
+      Before: Byte;
+      Value: T;
+      After: Byte;
+    end;
+    class function Same(AValue: T): T; static;
+  public
+    class procedure Check; static;
+  end;
+
+class function TOddCopy.Same(AValue: T): T;
+begin
+  Result := AValue;
+end;
+
+class procedure TOddCopy.Check;
+var
+  Source, Dest: TOdd;
+  I: LongInt;
+begin
+  for I := 0 to SizeOf(Source) - 1 do
+    PByte(@Source)[I] := 1 + I;
+  FillChar(Dest, SizeOf(Dest), 255);
+  Dest.Value := Same(Source.Value);
+  Source.Before := 255;
+  Source.After := 255;
+  if CompareByte(Source, Dest, SizeOf(Dest)) <> 0 then begin
+    Inc(Bad);
+    WriteLn('a record of ', SizeOf(T), ' bytes at an odd address is wrong');
+  end;
+end;
+
+type
+  TOddQWord = packed record
+    Before: Byte;
+    Value: QWord;
+  end;
+  TOddLongInt = packed record
+    Before: Byte;
+    Value: LongInt;
+  end;
+
+procedure Expect(AValue, AExpected: Int64; const AName: string);
+begin
+  if AValue <> AExpected then begin
+    Inc(Bad);
+    WriteLn(AName, ': ', AValue, ' instead of ', AExpected);
+  end;
+end;
+
+procedure StoreOdd(out ADest: TOddQWord; ANumber: QWord);
+var
+  Number: QWord;
+begin
+  Number := ANumber + 1;
+  ADest.Value := Number;
+  Expect(Number, $0123456789ABCDEF, 'a variable after it is stored at an odd address');
+end;
+
+function ReadOdd(const ASource: TOddLongInt): Int64;
+begin
+  Result := ASource.Value;
+end;
+
+procedure CheckOddNumbers;
+var
+  Stored: TOddQWord;
+  Source: TOddLongInt;
+begin
+  StoreOdd(Stored, $0123456789ABCDEE);
+  Expect(Stored.Value, $0123456789ABCDEF, 'a QWord at an odd address');
+  Source.Value := -5;
+  Expect(ReadOdd(Source), -5, 'a LongInt at an odd address');
+end;
+
+type
   TBytes1 = record A: array[0..0] of Byte; end;
+  TBytes2 = record A: array[0..1] of Byte; end;
   TBytes3 = record A: array[0..2] of Byte; end;
+  TBytes4 = record A: array[0..3] of Byte; end;
+  TBytes7 = record A: array[0..6] of Byte; end;
   TBytes15 = record A: array[0..14] of Byte; end;
   TBytes16 = record A: array[0..15] of Byte; end;
   TBytes17 = record A: array[0..16] of Byte; end;
@@ -150,8 +235,20 @@ begin
   specialize TCopy<TQWords15>.Check;
   specialize TCopy<TQWords16>.Check;
   specialize TCopy<TQWords17>.Check;
+  specialize TOddCopy<TBytes1>.Check;
+  specialize TOddCopy<TBytes2>.Check;
+  specialize TOddCopy<TBytes3>.Check;
+  specialize TOddCopy<TBytes4>.Check;
+  specialize TOddCopy<TBytes7>.Check;
+  specialize TOddCopy<TBytes15>.Check;
+  specialize TOddCopy<TBytes16>.Check;
+  specialize TOddCopy<TBytes17>.Check;
+  specialize TOddCopy<TBytes31>.Check;
+  specialize TOddCopy<TBytes33>.Check;
+  specialize TOddCopy<TBytes40>.Check;
+  CheckOddNumbers;
   if Bad <> 0 then begin
-    WriteLn(Bad, ' wrong copies');
+    WriteLn(Bad, ' wrong values');
     Halt(1);
   end;
   WriteLn('copysize ok');

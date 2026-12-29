@@ -7,8 +7,8 @@ of an upstream commit as 3.3.1's 0296, and 0013 is the port of 0297. 0014 is an 
 and 0016 are the ports of 0298 and 0299, and 0017 is the part of 0302 that 3.2.4 needs: its unit has no indexed
 properties and does not write record properties. 0018 is the part of 0303 that it needs, as it has no anonymous
 functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 0307, 0310 to 0313 and 0315 to 0319. 0031,
-0033 to 0035 and 0037 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, 0036, 0038 and
-0039 are the ports of 0321, 0325 and 0327, and 0040 is from 0328 and 3.3.1's base.
+0033 to 0035, 0037 and 0041 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, 0036, 0038,
+0039 and 0042 are the ports of 0321, 0325, 0327 and 0329, and 0040 is from 0328 and 3.3.1's base.
 
 | patch | upstream | why |
 |---|---|---|
@@ -52,6 +52,8 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 | 0038 | none | On x86_64 and i386, the frame information of a program built with `-g` (`.debug_frame`) did not say where a routine keeps the registers that it saved, and debuggers could not read it on 64-bit systems ([#194](https://github.com/frostney/fpc-toolchain/issues/194)). The code does not change. |
 | 0039 | none | On m68k, each call of a `cdecl` function with a result in memory left 4 bytes on the stack, so a long loop of them crashed ([#204](https://github.com/frostney/fpc-toolchain/issues/204)). |
 | 0040 | none | `ffi.manager` passed packed records, small sets, Variants and records in callbacks on SPARC64 differently from the compiler, and on MIPS the address of a result other than a record or a method pointer before Self. The compiler for SPARC64 stopped with internal error 200408203 at an empty record as a parameter ([#172](https://github.com/frostney/fpc-toolchain/issues/172)). |
+| 0041 | in 3.3.1's base | On MIPS, SPARC and SPARC64, a program stopped at a packed record at an odd address that was passed by value, on MIPS at every 16-bit and 32-bit number at an odd address ([#210](https://github.com/frostney/fpc-toolchain/issues/210)). |
+| 0042 | none | From `-O2` on, storing a 64-bit variable at an odd address, as in a packed record, destroyed the variable on MIPS. On SPARC64 a negative 32-bit number read from there as a 64-bit one lost its sign ([#212](https://github.com/frostney/fpc-toolchain/issues/212)). |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
