@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 12:11:39 -0400
+Subject: [PATCH] linux: a library is linked with crtbeginS.o also without -Cg
+
+The compiler took GCC's start files for libraries, crtbeginS.o and crtendS.o,
+only with -Cg. Where a library does not turn that on by itself, as on AArch64,
+i386 and ARM, it was linked with crtbegin.o and crtend.o, which are for programs:
+
+- __dso_handle in crtbegin.o is 0, so a handler that the library gives to C's
+  atexit counted as the program's. It did not run when the library was unloaded,
+  and the program crashed at its end when it called the handler.
+- Older versions of GCC, such as 7.5, compile crtbegin.o without position
+  independent code. It then has addresses in .rodata, which made every such
+  library need text relocations. On AArch64 the RTL of 3.2.4 still needs some.
+
+A library now always gets the files for libraries. The code that the compiler
+generates and what a program is linked with do not change.
+---
+ compiler/systems/t_linux.pas | 14 ++++++------
+ tests/test/tlibatexit1.pp    | 32 ++++++++++++++++++++++++++++
+ tests/test/tlibatexit2.pp    | 41 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 81 insertions(+), 6 deletions(-)
+ create mode 100644 tests/test/tlibatexit1.pp
+ create mode 100644 tests/test/tlibatexit2.pp
+
+diff --git a/compiler/systems/t_linux.pas b/compiler/systems/t_linux.pas
+index 765fee06..d0f539ee 100644
+--- a/compiler/systems/t_linux.pas
++++ b/compiler/systems/t_linux.pas
+@@ -511,8 +511,10 @@ procedure TLinkerLinux.LoadPredefinedLibraryOrder;
+          else
+            Message1(exec_w_init_file_not_found,'crti.o');
+ 
+-         { then the crtbegin* }
+-         if cs_create_pic in current_settings.moduleswitches then
++         { then the crtbegin*; a library needs the S variant, whose code is
++           position independent and whose __dso_handle is the library's own,
++           also when it is compiled without PIC }
++         if isdll or (cs_create_pic in current_settings.moduleswitches) then
+            begin
+              if librarysearchpath.FindFile('crtbeginS.o',false,s) then
+                AddFileName(s)
+@@ -616,7 +618,7 @@ procedure TLinkerLinux.LoadPredefinedLibraryOrder;
+       { objects which must be at the end }
+       if linklibc and (libctype<>uclibc) then
+        begin
+-         if cs_create_pic in current_settings.moduleswitches then
++         if isdll or (cs_create_pic in current_settings.moduleswitches) then
+            begin
+              found1:=librarysearchpath.FindFile('crtendS.o',false,s1);
+              if not(found1) then
+@@ -915,8 +917,8 @@ procedure TInternalLinkerLinux.DefaultLinkScript;
+       { crti.o must come first }
+       if librarysearchpath.FindFile('crti.o',false,s) then
+         LinkScript.Concat('READOBJECT '+maybequoted(s));
+-      { then the crtbegin* }
+-      if cs_create_pic in current_settings.moduleswitches then
++      { then the crtbegin*, for a library always the S variant }
++      if IsSharedLibrary or (cs_create_pic in current_settings.moduleswitches) then
+         begin
+           if librarysearchpath.FindFile('crtbeginS.o',false,s) then
+             LinkScript.Concat('READOBJECT '+maybequoted(s));
+@@ -972,7 +974,7 @@ procedure TInternalLinkerLinux.DefaultLinkScript;
+   { objects which must be at the end }
+   if linklibc and (libctype<>uclibc) then
+     begin
+-      if cs_create_pic in current_settings.moduleswitches then
++      if IsSharedLibrary or (cs_create_pic in current_settings.moduleswitches) then
+         found1:=librarysearchpath.FindFile('crtendS.o',false,s1)
+       else
+         found1:=librarysearchpath.FindFile('crtend.o',false,s1);
+diff --git a/tests/test/tlibatexit1.pp b/tests/test/tlibatexit1.pp
+new file mode 100644
+index 00000000..d8b1e8bc
+--- /dev/null
++++ b/tests/test/tlibatexit1.pp
+@@ -0,0 +1,32 @@
++{ %target=linux }
++{ %skiptarget=$nosharedlib }
++{ %norun }
++
++{ library part of tlibatexit2: the C library calls Gone, which this library registers }
++library tlibatexit1;
++
++{$linklib c}
++
++type
++  TExitHandler = procedure; cdecl;
++
++function atexit(aHandler: TExitHandler): longint; cdecl; external 'c';
++
++var
++  calls: PLongint;
++
++procedure Gone; cdecl;
++begin
++  inc(calls^);
++end;
++
++function Setup(aCalls: PLongint): longint; cdecl;
++begin
++  calls:=aCalls;
++  Setup:=atexit(@Gone);
++end;
++
++exports
++  Setup;
++
++end.
+diff --git a/tests/test/tlibatexit2.pp b/tests/test/tlibatexit2.pp
+new file mode 100644
+index 00000000..a71a5fc0
+--- /dev/null
++++ b/tests/test/tlibatexit2.pp
+@@ -0,0 +1,41 @@
++{ %target=linux }
++{ %skiptarget=$nosharedlib }
++{ %needlibrary }
++{ %delfiles=tlibatexit1 }
++
++{ A handler that a library gives to C's atexit runs when the library is unloaded.
++  For that the library has to be linked with GCC's crtbeginS.o, also when it is
++  compiled without -Cg: with crtbegin.o the handler counted as the program's, and
++  was called at the end of the program, when the library was gone. }
++program tlibatexit2;
++
++{$mode objfpc}{$h+}
++
++uses
++  SysUtils, DynLibs;
++
++type
++  TSetup = function(aCalls: PLongint): longint; cdecl;
++
++var
++  lib: TLibHandle;
++  setup: TSetup;
++  calls: longint = 0;
++
++begin
++  lib:=LoadLibrary(ExtractFilePath(ParamStr(0))+'libtlibatexit1.so');
++  if lib=NilHandle then
++    halt(2);
++  setup:=TSetup(GetProcedureAddress(lib,'Setup'));
++  if not Assigned(setup) then
++    halt(3);
++  if setup(@calls)<>0 then
++    halt(4);
++  if calls<>0 then
++    halt(5);
++  if not UnloadLibrary(lib) then
++    halt(6);
++  writeln('calls after the library was unloaded: ',calls);
++  if calls<>1 then
++    halt(1);
++end.
