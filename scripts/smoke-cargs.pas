@@ -1,9 +1,9 @@
 { %OPT=-O2 }
-{ smoke-cargs.pas: the smoke row <target>:cargs (SMOKE_CARGS in toolchain.conf). The C ABIs of ARM, PowerPC, PowerPC64,
-  MIPS, SPARC64, m68k, RISC-V and LoongArch say where an argument is and which records are returned in registers. The
-  compiler did it another way, so a C function got wrong values (issues #174, #177 and #183). Calls each function
-  through a type that has the same registers and stack places in another form, so no C compiler is needed. Also uses a
-  packed record with numbers that are not aligned (issue #178). Prints "cargs ok". }
+{ smoke-cargs.pas: the smoke row <target>:cargs (SMOKE_CARGS in toolchain.conf). The C ABI of each processor says where
+  an argument is and which records are returned in registers. The compiler did it another way, so a C function got wrong
+  values (issues #174, #177, #183, #228 to #230). Calls each function through a type that has the same registers and
+  stack places in another form, so no C compiler is needed. Also uses a packed record with numbers that are not aligned
+  (issue #178). Prints "cargs ok". }
 {$mode objfpc}
 program cargs;
 
@@ -161,6 +161,17 @@ begin
   Result := Ord(A = 1) + 2 * Ord((B1 = 2) and (B2 = 3)) + 4 * Ord(C = 4) + 8 * Ord((D1 = 5) and (D2 = 6));
 end;
 
+{$if defined(cpuarm) and defined(fpc_abi_eabihf)}
+type
+  THoleCall = function(A, B, C, D, E, F, G, H: Double; I: Single; J: Double): LongInt; cdecl;
+
+{ eight numbers fill the registers; a Double starts at a multiple of 8 on the stack }
+function GetHole(A, B, C, D, E, F, G, H: Double; I, Hole: Single; J: Double): LongInt; cdecl;
+begin
+  Result := Ord((A = 1) and (H = 8)) + 2 * Ord(I = 9) + 4 * Ord(J = 10);
+end;
+{$endif}
+
 { a packed record has the alignment of a byte, whatever its fields are }
 function GetPacked(A, B1, B2, C: LongInt): LongInt; cdecl;
 begin
@@ -179,6 +190,9 @@ begin
   Check('a record of a packed record', TOuterCall(@GetPacked)(1, Outer, 4), 7);
   Check('a packed record of one number', TPackedCall(@GetPacked)(1, Number, 4), 7);
   Check('records of two numbers', TRecordCall(@GetRecord)(1, First, 4, Second), 15);
+{$if defined(cpuarm) and defined(fpc_abi_eabihf)}
+  Check('a Double behind a Single on the stack', THoleCall(@GetHole)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 7);
+{$endif}
 end;
 {$elseif defined(cpum68k)}
 type
@@ -504,6 +518,96 @@ begin
   Check('a Double aligned to 16 bytes', TOneAlignedCall(@GetDoubles)(OneAligned, 3), 3);
   Check('records as variable arguments', PassVariable(1, Numbers, Aligned), 7);
 end;
+{$elseif defined(cpuaarch64)}
+type
+  TOtherDouble = type Double;
+  TTwoSingles = record A, B: Single; end;
+  TVector = record case Byte of 0: (X, Y: Single); 1: (V: array[0..1] of Single); end;
+  TColor = record case Byte of 0: (R, G, B, A: Double); 1: (V: array[0..3] of Double); end;
+  TTwoNames = record A: Double; B: TOtherDouble; end;
+  TVectorCall = function(A: TVector; B: Single): LongInt; cdecl;
+  TVectorResult = function(A, B: Single): TVector; cdecl;
+  TColorCall = function(A: TColor; B: Double): LongInt; cdecl;
+  TNamesCall = function(A: TTwoNames; B: Double): LongInt; cdecl;
+
+function GetSingles(A, B, C: Single): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C = 3);
+end;
+
+function MakeSingles(A, B: Single): TTwoSingles; cdecl;
+begin
+  Result.A := B;
+  Result.B := A;
+end;
+
+function GetDoubles(A, B, C, D, E: Double): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C = 3) + 8 * Ord(D = 4) + 16 * Ord(E = 5);
+end;
+
+function GetThreeDoubles(A, B, C: Double): LongInt; cdecl;
+begin
+  Result := Ord(A = 1) + 2 * Ord(B = 2) + 4 * Ord(C = 3);
+end;
+
+{ up to four numbers of one kind are in floating-point registers, also when a variant part names them twice }
+procedure CheckProcessor;
+const
+  Vector: TVector = (X: 1; Y: 2);
+  Color: TColor = (R: 1; G: 2; B: 3; A: 4);
+  Names: TTwoNames = (A: 1; B: 2);
+var
+  Made: TVector;
+begin
+  Check('a vector with two names', TVectorCall(@GetSingles)(Vector, 3), 7);
+  Made := TVectorResult(@MakeSingles)(3, 4);
+  Check('a vector with two names as the result', Ord(Made.X = 4) + 2 * Ord(Made.Y = 3), 3);
+  Check('four Doubles with two names', TColorCall(@GetDoubles)(Color, 5), 31);
+  Check('a Double and another type of Double', TNamesCall(@GetThreeDoubles)(Names, 3), 7);
+end;
+{$elseif defined(cpux86_64) and not defined(win64) and (FPC_FULLVERSION >= 30300)}
+type
+  TOneAlignedCall = function(A: TAlignedDouble; B: Double): LongInt; cdecl;
+  TOneAlignedResult = function(A: Double): TAlignedDouble; cdecl;
+  TPaddedCall = function(A: TPadded; B: LongInt): LongInt; cdecl;
+  TBitPacked = bitpacked record A: 0..7; B: LongInt; end align 16;
+  TBitPackedResult = function(A: Int64): TBitPacked; cdecl;
+
+function GetDoubles(A, B: Double): LongInt; cdecl;
+begin
+  Result := Ord(A = 2) + 2 * Ord(B = 3);
+end;
+
+function GetDouble(A: Double): Double; cdecl;
+begin
+  Result := A + 1;
+end;
+
+function GetNumbers(A, B: LongInt): LongInt; cdecl;
+begin
+  Result := Ord(A = 2) + 2 * Ord(B = 3);
+end;
+
+function GetNumber(A: Int64): Int64; cdecl;
+begin
+  Result := A + 1;
+end;
+
+{ padding behind a number takes no register }
+procedure CheckProcessor;
+const
+  OneAligned: TAlignedDouble = (A: 2);
+  Padded: TPadded = (A: 2);
+var
+  Bits: TBitPacked;
+begin
+  Bits := TBitPackedResult(@GetNumber)(8 * 5 + 2);
+  Check('a bit-packed record aligned to 16 bytes as the result', Bits.A + 10 * Bits.B, 53);
+  Check('a Double aligned to 16 bytes', TOneAlignedCall(@GetDoubles)(OneAligned, 3), 3);
+  Check('a Double aligned to 16 bytes as the result', Trunc(TOneAlignedResult(@GetDouble)(2).A), 3);
+  Check('a number aligned to 16 bytes', TPaddedCall(@GetNumbers)(Padded, 3), 3);
+end;
 {$else}
 procedure CheckProcessor;
 begin
@@ -516,10 +620,12 @@ var
   Small: TPacked;
 
 begin
+{$if not (defined(cpuaarch64) and defined(darwin))} { there each number takes only its own size on the stack }
   Check('small numbers on the stack, read', TWideCall(@Narrow)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 200, -300,
     -70000), 15);
   Check('small numbers on the stack, passed', TNarrowCall(@Wide)(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 200,
     -300, -70000), 15);
+{$endif}
   Check('a record of one byte', FirstByte(OneByte, 1), 201);
   FillPacked(Small, 2);
   Check('a packed record', Ord((Small.B = 2) and (Small.C = 3)), 1);
