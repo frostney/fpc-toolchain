@@ -18,7 +18,7 @@ type in a class or record, which the language does not have.
  1 file changed, 68 insertions(+), 51 deletions(-)
 
 diff --git a/compiler/symcreat.pas b/compiler/symcreat.pas
-index d2684ab4..e9689da7 100644
+index d2684ab4..00bf034e 100644
 --- a/compiler/symcreat.pas
 +++ b/compiler/symcreat.pas
 @@ -1225,24 +1225,64 @@ implementation
@@ -46,7 +46,7 @@ index d2684ab4..e9689da7 100644
 +    begin
 +      result:=objdef.unique_id_str+'_'+copy(objdef.GetTypeName,1,60);
 +      for i:=1 to length(result) do
-+        if result[i] in ['.','<','>',','] then
++        if not (result[i] in ['0'..'9','A'..'Z','a'..'z']) then
 +          result[i]:='_';
 +    end;
 +

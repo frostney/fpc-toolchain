@@ -43,6 +43,9 @@ type
   IInnerBox = specialize IBox<TOuter.TInner>;
   IOtherBox = specialize IBox<TOuter_TInner>;
 
+  IMinusOne = specialize IValue<-1>;
+  ITwoWords = specialize IText<'two words'>;
+
 {$interfaces com}
   IManyKinds = interface
     ['{3C1D8E1B-52B0-4F0C-9C32-6E3C2C5F9A06}']
@@ -199,6 +202,8 @@ begin
   Check('kind of IIntPair', Ord(PTypeInfo(TypeInfo(IIntPair))^.Kind), Ord(tkInterfaceRaw));
   Check('kind of IInnerBox', Ord(PTypeInfo(TypeInfo(IInnerBox))^.Kind), Ord(tkInterface));
   Check('kind of IOtherBox', Ord(PTypeInfo(TypeInfo(IOtherBox))^.Kind), Ord(tkInterface));
+  Check('kind of IMinusOne', Ord(PTypeInfo(TypeInfo(IMinusOne))^.Kind), Ord(tkInterfaceRaw));
+  Check('kind of ITwoWords', Ord(PTypeInfo(TypeInfo(ITwoWords))^.Kind), Ord(tkInterfaceRaw));
   CheckInvoke;
   CheckCalls;
   if not Failed then
