@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:54 -0400
+Subject: [PATCH] riscv: temporary values are below the saved floating point
+ registers
+
+A routine with a frame pointer put its first temporary value where it saves
+f8, f9 and f18 to f27, so it wrote over its caller's values.
+---
+ compiler/riscv32/cpupi.pas | 8 +++++++-
+ compiler/riscv64/cpupi.pas | 8 +++++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/riscv32/cpupi.pas b/compiler/riscv32/cpupi.pas
+index 9e3eecfe..a0518e8a 100644
+--- a/compiler/riscv32/cpupi.pas
++++ b/compiler/riscv32/cpupi.pas
+@@ -82,7 +82,13 @@ unit cpupi;
+           end;
+ 
+         if tg.direction = -1 then
+-          tg.setfirsttemp(-(1+12)*4)
++          { room for the registers that tcgrv.g_proc_entry saves below the
++            frame pointer: x1, x8, x9 and x18 to x27, and f8, f9 and f18 to
++            f27, which always take 8 bytes }
++          if current_settings.fputype=fpu_fd then
++            tg.setfirsttemp(-((1+12)*4+12*8))
++          else
++            tg.setfirsttemp(-(1+12)*4)
+         else
+           tg.setfirsttemp(maxpushedparasize);
+       end;
+diff --git a/compiler/riscv64/cpupi.pas b/compiler/riscv64/cpupi.pas
+index ee87050b..d85e7d26 100644
+--- a/compiler/riscv64/cpupi.pas
++++ b/compiler/riscv64/cpupi.pas
+@@ -75,7 +75,13 @@ implementation
+           end;
+ 
+         if tg.direction = -1 then
+-          tg.setfirsttemp(-(1+12)*8)
++          { room for the registers that tcgrv.g_proc_entry saves below the
++            frame pointer: x1, x8, x9 and x18 to x27, and f8, f9 and f18 to
++            f27, which always take 8 bytes }
++          if current_settings.fputype=fpu_fd then
++            tg.setfirsttemp(-((1+12)*8+12*8))
++          else
++            tg.setfirsttemp(-(1+12)*8)
+         else
+           tg.setfirsttemp(maxpushedparasize);
+       end;

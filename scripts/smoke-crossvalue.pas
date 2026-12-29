@@ -1,0 +1,216 @@
+{ %OPT=-O4 }
+{ smoke-crossvalue.pas: the smoke row <target>:crossvalue (SMOKE_CROSSVALUE in toolchain.conf). Programs that a
+  generator had written gave other results with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k: the optimizer
+  removed or moved an instruction that was still needed, a number kept bits that its type does not have, or a routine
+  wrote over the registers it had saved (issue #239). Each routine here is the shortest one that was found for a fault.
+  Prints "crossvalue ok", or each wrong value and exits with 1. }
+{$mode objfpc}{$Q-,R-}
+program crossvalue;
+
+type
+  PAddress = ^Pointer;
+
+var
+  Failures: LongInt;
+  Sink: Double;
+  Rounded: Single;
+
+procedure CheckInt(const What: string; Got, Wanted: Int64);
+begin
+  if Got = Wanted then
+    Exit;
+  Inc(Failures);
+  WriteLn('wrong: ', What, ' is ', Got, ', not ', Wanted);
+end;
+
+procedure CheckNumber(const What: string; Got, Wanted: Double);
+begin
+  if Got = Wanted then
+    Exit;
+  Inc(Failures);
+  WriteLn('wrong: ', What, ' is ', Got, ', not ', Wanted);
+end;
+
+procedure CheckSingle(Got: Single; Wanted: Double);
+begin
+  CheckNumber('a single from a double', Got, Wanted);
+end;
+
+{ SPARC64: a product of two signed numbers kept bits above its 32 }
+procedure SignedProduct(K: LongInt);
+var
+  A, B: LongInt;
+begin
+  A := LongInt(K * 13152 + 58);
+  B := 66 * A;
+  if K > 5 then
+    Inc(K);
+  CheckInt('a product', B, -1971449356);
+  CheckInt('a parameter', K, 62053);
+end;
+
+{ SPARC64: a negative number became a longword with a sign }
+procedure ToLongWord(K: LongInt);
+var
+  Small: ShortInt;
+  Middle: SmallInt;
+  Large: LongWord;
+begin
+  Small := ShortInt(K * 73088 + 701);
+  Large := LongWord(K * 4197 + 629);
+  Large := LongWord(Small);
+  CheckInt('a longword from a shortint', Large, 4294967229);
+  Middle := SmallInt(K * 3 - 1);
+  Large := LongWord(Middle);
+  CheckInt('a longword from a smallint', Large, 4294941915);
+end;
+
+{ PowerPC64: a negated longword kept the bits above its 32 }
+procedure NegatedLongWord(K: LongInt);
+var
+  C: LongWord;
+begin
+  C := LongWord(K * 39776 + 133);
+  C := LongWord(0 - C);
+  if K = 0 then
+    Sink := K;
+  CheckInt('a negated longword', C, 3410786459);
+end;
+
+{ SPARC: a single was moved to a register that is the second half of a double in use }
+procedure HalfOfDouble(B: Double);
+var
+  S0, S3, S5: Single;
+  D6: Double;
+begin
+  S0 := B - Single(5.75);
+  S3 := B + Single(8.0);
+  S5 := B - Single(9.75);
+  D6 := B * Double(8.125);
+  S0 := S3 / (Abs(S5) + Single(1));
+  D6 := Double(0.5);
+  CheckSingle(S0, 0.5625);
+end;
+
+{ MIPS: only one of two equal operands was replaced }
+procedure EqualOperands(A: Single; K: LongInt);
+var
+  I, L: LongInt;
+  Q: Int64;
+  W: Word;
+  S: Single;
+begin
+  S := A * Single(0.25);
+  L := LongInt(K * 63157 + 55);
+  Q := Int64(K * 62736 + 939);
+  W := Word(K * 46078 + 962);
+  L := Trunc(S);
+  for I := 1 to 3 do
+  begin
+  end;
+  W := Word(W - W);
+  CheckInt('a number', Q, -408912309);
+  CheckInt('a number minus itself', W, 0);
+end;
+
+{ PowerPC: a double was stored as a single without rounding }
+procedure RoundedStore(A, B: Double);
+begin
+  Rounded := A / B;
+  CheckNumber('a rounded single', Rounded, 5592405.0 / 8388608.0 + 1.0 / 16777216.0);
+end;
+
+{ PowerPC: internal error 2019050941 }
+procedure TwoShifts(K: LongInt);
+var
+  A, B: LongInt;
+begin
+  B := LongInt(K * 23086 + 5);
+  A := LongInt(LongInt(B shr 3) shr 4);
+  CheckInt('two shifts', A, 33553530);
+end;
+
+procedure TwoLongShifts(K: LongInt);
+var
+  A, B: LongInt;
+begin
+  B := LongInt(K * 23086 + 5);
+  A := LongInt(LongInt(B shr 24) shr 23);
+  if A <> 0 then
+    CheckInt('two long shifts', 1, 0);
+end;
+
+{ RISC-V: a routine kept numbers in the place where it had saved registers of its caller }
+function Pass(X: Double): Double;
+begin
+  Sink := X;
+  Result := X;
+end;
+
+function ManyNumbers(X: Double): Double;
+var
+  A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P: Double;
+begin
+  A := X + 1; B := X + 2; C := X + 3; D := X + 4; E := X + 5; F := X + 6; G := X + 7; H := X + 8;
+  I := X + 9; J := X + 10; K := X + 11; L := X + 12; M := X + 13; N := X + 14; O := X + 15; P := X + 16;
+  Result := Pass(X);
+  Result := Result + A + 2 * B + 3 * C + 4 * D + 5 * E + 6 * F + 7 * G + 8 * H;
+  Result := Pass(Result);
+  Result := Result + 9 * I + 10 * J + 11 * K + 12 * L + 13 * M + 14 * N + 15 * O + 16 * P;
+end;
+
+procedure SavedRegisters(X: Double);
+var
+  A, B, C, D, E, F, G, H, I, J, K, L: Double;
+begin
+  A := X * 2; B := X * 3; C := X * 4; D := X * 5; E := X * 6; F := X * 7;
+  G := X * 8; H := X * 9; I := X * 10; J := X * 11; K := X * 12; L := X * 13;
+  CheckNumber('a sum', ManyNumbers(X), 1633);
+  CheckNumber('a number kept over a call', A + B + C + D + E + F + G + H + I + J + K + L, 90);
+end;
+
+{ m68k: Trunc and Round of a number that the optimizer knows gave code that did not assemble }
+procedure ConstantTrunc(K: LongInt);
+var
+  A, B: LongInt;
+  S: Single;
+begin
+  S := Single(3.75);
+  S := Abs(-S);
+  A := Trunc(S);
+  B := Round(S);
+  if A <> K then
+    CheckInt('Trunc of a known number', 1, 0);
+  if B <> K + 1 then
+    CheckInt('Round of a known number', 1, 0);
+end;
+
+{ MIPS: a pointer stored at its own address }
+procedure OwnAddress(P: Pointer);
+var
+  Q: PAddress;
+begin
+  Q := PAddress(P);
+  Q^ := Q;
+end;
+
+var
+  Place: Pointer;
+begin
+  SignedProduct(62052);
+  ToLongWord(-73996);
+  NegatedLongWord(22229);
+  HalfOfDouble(-1.25);
+  EqualOperands(-2.25, -6518);
+  RoundedStore(2.0, 3.0);
+  TwoShifts(-5);
+  TwoLongShifts(-5);
+  SavedRegisters(1.0);
+  ConstantTrunc(3);
+  Place := nil;
+  OwnAddress(@Place);
+  CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
+  if Failures > 0 then
+    Halt(1);
+  WriteLn('crossvalue ok');
+end.

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:53 -0400
+Subject: [PATCH] m68k: trunc and round of a constant give a 32 bit constant
+
+tm68ktypeconvnode.typecheck_int_to_int gives these functions a 32 bit result
+when it is converted to 32 bits. Their value for a constant kept the type
+int64, so the code used two registers and did not assemble.
+---
+ compiler/m68k/n68kinl.pas | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/m68k/n68kinl.pas b/compiler/m68k/n68kinl.pas
+index 2d7a3988..286d4b10 100644
+--- a/compiler/m68k/n68kinl.pas
++++ b/compiler/m68k/n68kinl.pas
+@@ -41,6 +41,7 @@ interface
+         function first_frac_real: tnode; override;
+         function first_round_real: tnode; override;
+         function first_trunc_real: tnode; override;
++        function simplify(forinline : boolean) : tnode; override;
+ 
+         procedure second_length; override;
+         procedure second_abs_real; override;
+@@ -69,7 +70,7 @@ implementation
+       globtype,verbose,globals,cutils,
+       cpuinfo,defutil,symdef,aasmbase,aasmdata,aasmcpu,aasmtai,
+       cgbase,cgutils,pass_1,pass_2,symconst,
+-      ncnv,ncgutil,cgobj,cgcpu,hlcgobj;
++      compinnr,defcmp,ncnv,ncgutil,cgobj,cgcpu,hlcgobj;
+ 
+ {*****************************************************************************
+                               t68kinlinenode
+@@ -207,6 +208,19 @@ implementation
+       end;
+ 
+ 
++    function t68kinlinenode.simplify(forinline : boolean) : tnode;
++      begin
++        result:=inherited simplify(forinline);
++        { tm68ktypeconvnode.typecheck_int_to_int gives trunc and round a 32 bit
++          result, but their constant values are of the type int64 }
++        if assigned(result) and
++           (inlinenumber in [in_trunc_real,in_round_real]) and
++           assigned(resultdef) and
++           not equal_defs(result.resultdef,resultdef) then
++          inserttypeconv_internal(result,resultdef);
++      end;
++
++
+     function t68kinlinenode.first_trunc_real : tnode;
+       begin
+         if (FPUM68K_HAS_FINTRZ in fpu_capabilities[current_settings.fputype]) and

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:53 -0400
+Subject: [PATCH] powerpc: two right shifts after each other compile
+
+The optimizer had no case for srwi after srwi and stopped with internal error
+2019050941. It now joins them.
+---
+ compiler/powerpc/aoptcpu.pas | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/compiler/powerpc/aoptcpu.pas b/compiler/powerpc/aoptcpu.pas
+index 90b29175..315daa3d 100644
+--- a/compiler/powerpc/aoptcpu.pas
++++ b/compiler/powerpc/aoptcpu.pas
+@@ -288,6 +288,22 @@ Implementation
+                           taicpu(p).loadconst(2,(32-taicpu(p).oper[2]^.val) and 31);
+                           result := true;
+                         end;
++                      A_SRWI:
++                        begin
++                          l1 := taicpu(p).oper[2]^.val+taicpu(next1).oper[2]^.val;
++                          if (l1 <= 31) then
++                            taicpu(p).loadconst(2,l1)
++                          else
++                            begin
++                              { no bit is left }
++                              taicpu(p).opcode := A_LI;
++                              taicpu(p).ops := 2;
++                              taicpu(p).loadconst(1,0);
++                            end;
++                          asml.remove(next1);
++                          next1.free;
++                          result := true;
++                        end;
+                       else
+                         internalerror(2019050941);
+                     end;

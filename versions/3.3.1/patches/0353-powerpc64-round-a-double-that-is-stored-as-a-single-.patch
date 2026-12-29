@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:54 -0400
+Subject: [PATCH] powerpc64: round a double that is stored as a single, cut a
+ negated longword
+
+stfs does not round, it drops the lower bits, so frsp has to come first on all
+processors. OP_NEG of a type smaller than 64 bits left the bits above it.
+---
+ compiler/powerpc64/cgcpu.pas | 2 +-
+ compiler/ppcgen/cgppc.pas    | 8 +++-----
+ 2 files changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/powerpc64/cgcpu.pas b/compiler/powerpc64/cgcpu.pas
+index d3c663ba..ede7e139 100644
+--- a/compiler/powerpc64/cgcpu.pas
++++ b/compiler/powerpc64/cgcpu.pas
+@@ -819,7 +819,7 @@ begin
+     OP_NEG, OP_NOT:
+       begin
+         list.concat(taicpu.op_reg_reg(op_reg_reg_opcg2asmop64[op], dst, src1));
+-        if (op = OP_NOT) and not (size in [OS_64, OS_S64]) then
++        if not (size in [OS_64, OS_S64]) then
+           { zero/sign extend result again, fromsize is not important here }
+           a_load_reg_reg(list, OS_S64, size, dst, dst)
+       end;
+diff --git a/compiler/ppcgen/cgppc.pas b/compiler/ppcgen/cgppc.pas
+index c09c961b..37cc20f7 100644
+--- a/compiler/ppcgen/cgppc.pas
++++ b/compiler/ppcgen/cgppc.pas
+@@ -611,11 +611,9 @@ unit cgppc;
+          fixref(list,ref2);
+          op := fpustoreinstr[tosize,ref2.index <> NR_NO,false];
+ 
+-         { some PPCs have a bug whereby storing a double to memory  }
+-         { as single corrupts the value -> convert double to single }
+-         { first (bug confirmed on some G4s, but not on G5s)        }
+-         if (tosize < fromsize) and
+-            (current_settings.cputype < cpu_PPC970) then
++         { stfs does not round: it drops the lower bits of a double }
++         { -> convert double to single first                         }
++         if tosize < fromsize then
+            begin
+              reg2:=getfpuregister(list,tosize);
+              a_loadfpu_reg_reg(list,fromsize,tosize,reg,reg2);

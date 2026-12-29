@@ -1812,7 +1812,7 @@ had the same fault. x86_64 names the registers and is not affected, on Linux, ma
 and the packages for i386 are the same with and without the patch, because they keep numbers in the FPU registers. The
 usual path of the thread variable lookup in the run-time library uses no SSE register. So the smoke row
 `<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that overwrites them. `<target>:ssemove`
-(`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the same code.
+(`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the fix as its patch 0052.
 
 ## A shift to the left and `and` on x86_64
 
@@ -1824,6 +1824,27 @@ number that a 64-bit `and` cannot take, and the program did not compile, as with
 computed in 64 bits, and the constant changes only when the new one fits. 32-bit shifts were right. In the run-time
 library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where a superfluous 32-bit `and` goes away.
 The smoke row is `<target>:shland` (`SMOKE_SHLAND`). 3.2.4 does not have this optimization.
+
+## Wrong numbers with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k
+
+0350 to 0355 (issue #239) come from a comparison of programs that a generator had written, at `-O2` and `-O4` and
+without optimization:
+
+- 0350, m68k: at `-O4`, `Trunc` of a number that the optimizer knows gave code that did not assemble. The function has a
+  32-bit result there, but the known value kept 64 bits.
+- 0351, MIPS: `W - W` was not 0. The peephole optimizer replaced only one of two equal operands. The same rule lost the
+  value of a pointer that is stored at its own address.
+- 0352, 32-bit PowerPC: two right shifts after each other, as in `(B shr 3) shr 4`, stopped the compiler with internal
+  error 2019050941.
+- 0353, PowerPC64: a `Double` stored as a `Single` was cut instead of rounded, also without optimization, because `stfs`
+  does not round. A negated `LongWord` kept bits above its 32.
+- 0354, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
+- 0355, SPARC64: the product of two `LongInt` values and `LongWord(S)` of a negative `ShortInt` or `SmallInt` kept bits
+  above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into a register that is half of a `Double` still
+  in use.
+
+The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. 3.2.4 has 0351, 0353 and 0355 as
+its patches 0049 to 0051, and does not have the other faults.
 
 ## Updating the series
 

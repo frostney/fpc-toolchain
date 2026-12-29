@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:54 -0400
+Subject: [PATCH] sparc: cut products and sign extended values to 32 bits, keep
+ doubles whole
+
+On SPARC64, a signed product and the conversion of a negative shortint or
+smallint to a longword kept bits above the 32. On both, the optimizer moved a
+single early into a register that is half of a double which is still used.
+---
+ compiler/sparc64/cgcpu.pas    |  8 +++++---
+ compiler/sparcgen/aoptcpu.pas |  3 +++
+ compiler/sparcgen/cgsparc.pas | 11 ++++++++---
+ 3 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/sparc64/cgcpu.pas b/compiler/sparc64/cgcpu.pas
+index 43b11229..240ee50d 100644
+--- a/compiler/sparc64/cgcpu.pas
++++ b/compiler/sparc64/cgcpu.pas
+@@ -69,9 +69,11 @@       TCGSparc64=class(TCGSparcGen)
+          if (tcgsize2size[fromsize] > tcgsize2size[tosize]) or
+             ((tcgsize2size[fromsize] = tcgsize2size[tosize]) and
+              (fromsize <> tosize)) or
+-            { needs to mask out the sign in the top 16 bits }
+-            ((fromsize = OS_S8) and
+-             (tosize = OS_16)) then
++            { needs to mask out the sign in the upper bits }
++            (((fromsize = OS_S8) and
++              (tosize in [OS_16,OS_32])) or
++             ((fromsize = OS_S16) and
++              (tosize = OS_32))) then
+            case tosize of
+              OS_8 :
+                list.concat(taicpu.op_reg_const_reg(A_AND,reg1,$ff,reg2));
+diff --git a/compiler/sparcgen/aoptcpu.pas b/compiler/sparcgen/aoptcpu.pas
+index 5547d740..5e8310b1 100644
+--- a/compiler/sparcgen/aoptcpu.pas
++++ b/compiler/sparcgen/aoptcpu.pas
+@@ -191,6 +191,9 @@       TCpuAsmOptimizer = class(TAsmOptimizer)
+          MatchOperand(taicpu(next).oper[0]^,taicpu(p).oper[2]^.reg) and
+          { the destination register of mov cannot be used between p and next }
+          (not RegUsedBetween(taicpu(next).oper[1]^.reg,p,next)) and
++         { %f1 is also the second half of the double in %f0 }
++         ((getregtype(taicpu(next).oper[1]^.reg)<>R_FPUREGISTER) or
++          not RegUsedBetween(newreg(R_FPUREGISTER,getsupreg(taicpu(next).oper[1]^.reg) xor 1,R_SUBFS),p,next)) and
+          { This is necessary so 'mov  %reg1,%y' is not folded. Compiler should
+            probably generate A_WRY opcode for this, not A_MOV. }
+          (getregtype(taicpu(next).oper[1]^.reg)<>R_SPECIALREGISTER) then
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index c1ea2a53..7cf48bf9 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -491,8 +491,13 @@         if paraloc.def.typ=recorddef then
+                  InternalError(2002122101);
+              end;
+              handle_load_store(list,false,op,reg,ref);
+-             if (fromsize=OS_S8) and
+-                (tosize=OS_16) then
++             if ((fromsize=OS_S8) and
++                 (tosize=OS_16))
++{$ifdef SPARC64}
++                or ((fromsize in [OS_S8,OS_S16]) and
++                    (tosize=OS_32))
++{$endif SPARC64}
++                then
+                a_load_reg_reg(list,fromsize,tosize,reg,reg);
+            end;
+       end;
+@@ -676,7 +681,7 @@         if paraloc.def.typ=recorddef then
+ 
+     procedure TCGSparcGen.maybeadjustresult(list: TAsmList; op: TOpCg; size: tcgsize; dst: tregister);
+       const
+-        overflowops = [OP_MUL,OP_SHL,OP_ADD,OP_SUB,OP_NOT,OP_NEG];
++        overflowops = [OP_MUL,OP_IMUL,OP_SHL,OP_ADD,OP_SUB,OP_NOT,OP_NEG];
+       begin
+         if (op in overflowops) and
+            (size in [OS_8,OS_S8,OS_16,OS_S16{$ifdef SPARC64},OS_32,OS_S32{$endif SPARC64}]) then
