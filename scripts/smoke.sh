@@ -771,9 +771,9 @@ fi
 
 # the thread variables of a library for 32-bit ARM Linux: smoke-tlslib/tlshost.pas loads smoke-tlslib/tlslib.pas under
 # QEMU and calls it in two threads. The library is built without and with -Cg. Both need the C library of the target
-# (Ubuntu's package libc6-dev-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the
-# build lists it in SMOKE_TLSLIB, and fails without the C library or QEMU; --targets selects it by its row name,
-# arm-linux:tlslib.
+# and GCC's libgcc_s, which the C library loads as a thread ends (Ubuntu's packages libc6-dev-armel-cross and
+# libgcc-s1-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the build lists it
+# in SMOKE_TLSLIB, and fails without these packages or QEMU; --targets selects it by its row name, arm-linux:tlslib.
 tl=arm-linux:tlslib
 tltargets=$(sed -n 's/^SMOKE_TLSLIB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
@@ -783,8 +783,8 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   cp "$here"/smoke-tlslib/* "$here"/smoke-tlspic/* "$d/"
   c=ok; l=ok; r=ok; detail=; sys=/usr/arm-linux-gnueabi
   q=$(command -v qemu-arm-static || command -v qemu-arm || true)
-  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
-    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ] || [ ! -e "$sys/lib/libgcc_s.so.1" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross, libgcc-s1-armel-cross)"
   else
     for w in plain pic; do
       wo=(); [ $w = plain ] || wo=(-Cg)
