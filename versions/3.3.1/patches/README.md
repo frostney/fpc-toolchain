@@ -1692,6 +1692,23 @@ at the end of the program, when the library was gone, and the program crashed. W
 library also had text relocations. `compiler/systems/t_linux.pas` now takes the files for libraries whenever it links a
 library. The generated code and programs stay the same. The smoke row `<host>:libexit` (`SMOKE_LIBEXIT`) checks it.
 
+## Thread variables of ARM libraries and `-Cg` programs
+
+0339 (issue #220): two mistakes on 32-bit ARM Linux. A library that has thread variables crashed when it was loaded. The
+compiler gave each access a TLS descriptor for the variable, and GNU ld (2.42) loses the offset of such a descriptor
+when its symbol is global but not exported, as a library's thread variables are. It does the same with C code of
+`-mtls-dialect=gnu2`. `compiler/arm/narmld.pas` now asks for the descriptor of a local symbol, `FPC$TLSBASE`, which each
+unit with such an access defines in its own thread variables, and adds the distance to the variable, a constant that the
+linker knows. That is four instructions more for each access in libraries, in code of `-Cg`, and in the run-time library
+and the packages, which are built for programs and libraries alike and have 597 such accesses. The older way,
+`__tls_get_addr`, would not do: a program without the C library has no such routine.
+
+The second mistake: with `-Cg`, `compiler/arm/cgcpu.pas` took the constant with the place of a thread variable for the
+offset of a GOT entry, so a program ended with runtime error 216. 3.2.4 has neither: it keeps no thread variables in TLS
+sections on ARM. The smoke rows `arm-linux:tlslib` and `<target>:tlspic` check the two.
+
+A library of Thumb code (`-CIthumb`) that has thread variables still does not link.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 19:45:29 -0400
+Subject: [PATCH] arm linux: a library finds its thread variables
+
+GNU ld loses the offset in the TLS descriptor of a global symbol that a library does not export. Thread variables of a
+library are such symbols, so it ended with a segmentation fault as it was loaded, or used one place for all of them
+with -z now. The descriptor is now that of a local symbol of the unit, and the distance to the variable is added.
+
+With -Cg the constant of a thread variable was also taken for the place of a GOT entry, so a program ended with
+runtime error 216.
+---
+ compiler/arm/aasmcpu.pas |  3 +-
+ compiler/arm/cgcpu.pas   | 11 ++++++-
+ compiler/arm/narmld.pas  | 45 ++++++++++++++++++++++++++--
+ compiler/cgbase.pas      |  1 +
+ tests/test/ttlslib1.pp   | 27 +++++++++++++++++
+ tests/test/ttlslib2.pp   | 65 ++++++++++++++++++++++++++++++++++++++++
+ tests/test/ttlspic1.pp   | 31 +++++++++++++++++++
+ tests/test/uttlslib1.pp  | 25 ++++++++++++++++
+ 8 files changed, 203 insertions(+), 5 deletions(-)
+ create mode 100644 tests/test/ttlslib1.pp
+ create mode 100644 tests/test/ttlslib2.pp
+ create mode 100644 tests/test/ttlspic1.pp
+ create mode 100644 tests/test/uttlslib1.pp
+
+diff --git a/compiler/arm/aasmcpu.pas b/compiler/arm/aasmcpu.pas
+index c4c2f8f5..52cb1b68 100644
+--- a/compiler/arm/aasmcpu.pas
++++ b/compiler/arm/aasmcpu.pas
+@@ -1228,7 +1228,8 @@ implementation
+                                           hp2:=tai(curdata.first);
+                                           while assigned(hp2) do
+                                             begin
+-                                              if (hp2.typ=ait_const) and (tai_const(hp2).sym=tai_const(hp).sym)
++                                              if (hp2.typ=ait_const) and (tai_const(hp2).sym=tai_const(hp).sym) and
++                                                (tai_const(hp2).consttype=tai_const(hp).consttype)
+                                                 and (tai_const(hp2).value=tai_const(hp).value) and (tai(hp2.previous).typ=ait_label) and
+                                                 { gottpoff and tlsgd symbols are PC relative, so we cannot reuse them }
+                                                 (not(tai_const(hp2).consttype in [aitconst_gottpoff,aitconst_tlsgd,aitconst_tlsdesc])) then
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 0fc2db16..0dcf1900 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -2567,6 +2567,13 @@ unit cgcpu;
+               current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_tlsgd,ref.symbol,ref.relsymbol,ref.offset))
+             else if ref.refaddr=addr_tlsdesc then
+               current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_tlsdesc,ref.symbol,ref.relsymbol,ref.offset))
++            else if ref.refaddr=addr_dtpoff then
++              begin
++                if assigned(ref.relsymbol) or (ref.offset<>0) then
++                  Internalerror(2026122901);
++
++                current_procinfo.aktlocaldata.concat(tai_const.Create_type_sym(aitconst_dtpoff,ref.symbol));
++              end
+             else if ref.refaddr=addr_tpoff then
+               begin
+                 if assigned(ref.relsymbol) or (ref.offset<>0) then
+@@ -2612,7 +2619,9 @@ unit cgcpu;
+ 
+             if (cs_create_pic in current_settings.moduleswitches) and
+                (tf_pic_uses_got in target_info.flags) and
+-               assigned(ref.symbol) then
++               assigned(ref.symbol) and
++               { the constant of these is not the place of a GOT entry }
++               not(ref.refaddr in [addr_gottpoff,addr_tpoff,addr_tlsgd,addr_tlsdesc,addr_dtpoff]) then
+               begin
+                 {$ifdef EXTDEBUG}
+                 if not (pi_needs_got in current_procinfo.flags) then
+diff --git a/compiler/arm/narmld.pas b/compiler/arm/narmld.pas
+index 458ea7d0..c1432a84 100644
+--- a/compiler/arm/narmld.pas
++++ b/compiler/arm/narmld.pas
+@@ -41,7 +41,7 @@ implementation
+     uses
+       globals,verbose,
+       cgbase,cgobj,cgutils,
+-      aasmdata,aasmcpu,
++      aasmtai,aasmdata,aasmcpu,
+       systems,
+       symcpu,symdef,
+       nld,
+@@ -53,12 +53,35 @@ implementation
+                             TARMLOADNODE
+ *****************************************************************************}
+ 
++    { A place in the unit's own part of the thread-local storage, whose distance from every thread variable of the
++      program or library is a constant. GNU ld (2.42) writes the right offset into the TLS descriptor of a local symbol,
++      but none into that of a global symbol that a library does not export, as its thread variables are }
++    function local_tls_symbol: tasmsymbol;
++      const
++        symname = 'FPC$TLSBASE';
++      var
++        list: tasmlist;
++      begin
++        result:=current_asmdata.GetAsmSymbol(symname);
++        if assigned(result) then
++          exit;
++        result:=current_asmdata.DefineAsmSymbol(symname,AB_LOCAL,AT_TLS,voidpointertype);
++        list:=current_asmdata.asmlists[al_threadvars];
++        new_section(list,sec_threadvar,symname,sizeof(pint));
++        list.concat(tai_symbol.Create(result,0));
++      end;
++
++
+     procedure tarmloadnode.generate_threadvar_access(gvs: tstaticvarsym);
+       var
+         href: treference;
+         hregister : tregister;
+         handled: boolean;
+         l : TAsmLabel;
++{$ifndef use_tls_dialect_gnu}
++        hreg2: tregister;
++        tlsbase: tasmsymbol;
++{$endif not use_tls_dialect_gnu}
+       begin
+         handled:=false;
+         if tf_section_threadvars in target_info.flags then
+@@ -94,8 +117,9 @@ implementation
+                           Glauber de Oliveira Costa, Alexandre Oliva: Speeding Up Thread-Local Storage Access in DynamicLibraries in the ARM platform, 2006.
+                           Link: https://www.fsfla.org/~lxoliva/writeups/TLS/paper-lk2006.pdf
+                       }
++                      tlsbase:=local_tls_symbol;
+                       current_asmdata.getjumplabel(l);
+-                      reference_reset_symbol(href,current_asmdata.RefAsmSymbol(gvs.mangledname,AT_TLS),0,sizeof(AInt),[]);
++                      reference_reset_symbol(href,tlsbase,0,sizeof(AInt),[]);
+                       href.refaddr:=addr_tlsdesc;
+                       href.relsymbol:=l;
+                       hregister:=cg.getaddressregister(current_asmdata.CurrAsmList);
+@@ -105,19 +129,34 @@ implementation
+ 
+                       { we have to go the ugly way so we can set addr_tlscall }
+                       cg.allocallcpuregisters(current_asmdata.CurrAsmList);
+-                      cg.a_call_name(current_asmdata.CurrAsmList,gvs.mangledname,false);
++                      cg.a_call_name(current_asmdata.CurrAsmList,tlsbase.name,false);
+                       with taicpu(current_asmdata.CurrAsmList.Last) do
+                         begin
+                           if opcode<>A_BL then
+                             Internalerror(2019092902);
+                           oper[0]^.ref^.refaddr:=addr_tlscall;
+                         end;
++                      { a_call_name made it a function }
++                      tlsbase.typ:=AT_TLS;
+                       cg.deallocallcpuregisters(current_asmdata.CurrAsmList);
+ 
+                       cg.getcpuregister(current_asmdata.CurrAsmList,NR_R0);
+                       cg.ungetcpuregister(current_asmdata.CurrAsmList,NR_R0);
+                       hregister:=cg.getaddressregister(current_asmdata.CurrAsmList);
+                       cg.a_load_reg_reg(current_asmdata.CurrAsmList,OS_ADDR,OS_ADDR,NR_R0,hregister);
++
++                      { from the place of tlsbase to that of the variable }
++                      hreg2:=cg.getaddressregister(current_asmdata.CurrAsmList);
++                      reference_reset_symbol(href,tlsbase,0,sizeof(AInt),[]);
++                      href.refaddr:=addr_dtpoff;
++                      cg.a_loadaddr_ref_reg(current_asmdata.CurrAsmList,href,hreg2);
++                      cg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_SUB,OS_ADDR,hreg2,hregister);
++                      hreg2:=cg.getaddressregister(current_asmdata.CurrAsmList);
++                      reference_reset_symbol(href,current_asmdata.RefAsmSymbol(gvs.mangledname,AT_TLS),0,sizeof(AInt),[]);
++                      href.refaddr:=addr_dtpoff;
++                      cg.a_loadaddr_ref_reg(current_asmdata.CurrAsmList,href,hreg2);
++                      cg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_ADD,OS_ADDR,hreg2,hregister);
++
+                       reference_reset(location.reference,location.reference.alignment,location.reference.volatility);
+                       location.reference.base:=current_procinfo.tlsoffset;
+                       include(current_procinfo.flags,pi_needs_tls);
+diff --git a/compiler/cgbase.pas b/compiler/cgbase.pas
+index 4daa4e83..e1de7c1e 100644
+--- a/compiler/cgbase.pas
++++ b/compiler/cgbase.pas
+@@ -156,6 +156,7 @@ interface
+          ,addr_tlsgd
+          ,addr_tlsdesc
+          ,addr_tlscall
++         ,addr_dtpoff
+          {$ENDIF}
+          {$IFDEF i386}
+          ,addr_ntpoff
+diff --git a/tests/test/ttlslib1.pp b/tests/test/ttlslib1.pp
+new file mode 100644
+index 00000000..de13de97
+--- /dev/null
++++ b/tests/test/ttlslib1.pp
+@@ -0,0 +1,27 @@
++{ %target=linux }
++{ %skiptarget=$nosharedlib }
++{ %norun }
++
++{ library part of ttlslib2: thread variables that the library does not export, in two units }
++library ttlslib1;
++
++uses
++  uttlslib1;
++
++threadvar
++  A: longint;
++  B: double;
++  C: array[0..9] of byte;
++
++function Next: longint; cdecl;
++begin
++  inc(A);
++  B:=B+1;
++  inc(C[3],2);
++  Next:=A+trunc(B)+C[3]+NextOfUnit;
++end;
++
++exports
++  Next;
++
++end.
+diff --git a/tests/test/ttlslib2.pp b/tests/test/ttlslib2.pp
+new file mode 100644
+index 00000000..4577c836
+--- /dev/null
++++ b/tests/test/ttlslib2.pp
+@@ -0,0 +1,65 @@
++{ %target=linux }
++{ %skiptarget=$nosharedlib }
++{ %needlibrary }
++{ %delfiles=ttlslib1 }
++
++{ A library that has thread variables can be loaded, and each thread has its own
++  copy of each of them. On ARM the library crashed as it was loaded, because GNU
++  ld wrote a wrong TLS descriptor for a symbol that the library does not export. }
++program ttlslib2;
++
++{$mode objfpc}{$h+}
++
++uses
++  cthreads, SysUtils, DynLibs;
++
++type
++  TNext = function: longint; cdecl;
++
++var
++  Next: TNext;
++  Failures: longint;
++
++procedure Check(const aWhere: string; aFirst: longint);
++var
++  i, got: longint;
++begin
++  for i:=aFirst to aFirst+2 do
++    begin
++      got:=Next();
++      if got<>1114*i then
++        begin
++          writeln(aWhere,', call ',i,': ',got,' instead of ',1114*i);
++          InterlockedIncrement(Failures);
++        end;
++    end;
++end;
++
++function InThread(p: pointer): ptrint;
++begin
++  Check('thread',1);
++  InThread:=0;
++end;
++
++var
++  h: TLibHandle;
++  id: TThreadID;
++  dir: string;
++begin
++  dir:=ExtractFilePath(ParamStr(0));
++  if dir='' then
++    dir:='./';
++  h:=LoadLibrary(dir+'libttlslib1.so');
++  if h=NilHandle then
++    begin
++      writeln(GetLoadErrorStr);
++      halt(1);
++    end;
++  Pointer(Next):=GetProcAddress(h,'Next');
++  Check('main',1);
++  BeginThread(@InThread,nil,id);
++  WaitForThreadTerminate(id,0);
++  Check('main again',4);
++  if Failures<>0 then
++    halt(2);
++end.
+diff --git a/tests/test/ttlspic1.pp b/tests/test/ttlspic1.pp
+new file mode 100644
+index 00000000..f5f9a985
+--- /dev/null
++++ b/tests/test/ttlspic1.pp
+@@ -0,0 +1,31 @@
++{ %target=linux }
++{ %opt=-Cg }
++
++{ Thread variables of a program that is compiled with -Cg. On ARM the constant with
++  the place of such a variable was taken for the place of a GOT entry, and the
++  program ended with runtime error 216. }
++program ttlspic1;
++
++uses
++  uttlslib1;
++
++threadvar
++  A: longint;
++  B: double;
++  C: array[0..9] of byte;
++
++function Next: longint;
++begin
++  inc(A);
++  B:=B+1;
++  inc(C[3],2);
++  Next:=A+trunc(B)+C[3]+NextOfUnit;
++end;
++
++var
++  i: longint;
++begin
++  for i:=1 to 3 do
++    if Next<>1114*i then
++      halt(i);
++end.
+diff --git a/tests/test/uttlslib1.pp b/tests/test/uttlslib1.pp
+new file mode 100644
+index 00000000..e621fd51
+--- /dev/null
++++ b/tests/test/uttlslib1.pp
+@@ -0,0 +1,25 @@
++{ thread variables of a second unit for ttlslib1 and ttlspic1 }
++unit uttlslib1;
++
++interface
++
++threadvar
++  U: longint;
++  V: array[0..3] of longint;
++
++function NextOfUnit: longint;
++
++implementation
++
++threadvar
++  W: longint;
++
++function NextOfUnit: longint;
++begin
++  inc(U,10);
++  inc(V[2],100);
++  inc(W,1000);
++  NextOfUnit:=U+V[2]+W;
++end;
++
++end.

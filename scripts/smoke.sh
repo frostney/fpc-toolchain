@@ -31,6 +31,8 @@
 # with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
 # On a host its build lists in SMOKE_FRAMEINFO, the row <host>:frameinfo (selectable with --targets) builds a program
 # with debug information (smoke-frameinfo/) and compares .debug_frame with what the code does to the stack (#194).
+# With --emulators on Linux, the row arm-linux:tlslib (selectable with --targets) loads a library for 32-bit ARM that has
+# thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB.
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -765,6 +767,46 @@ if case ",$lehosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the thread variables of a library for 32-bit ARM Linux: smoke-tlslib/tlshost.pas loads smoke-tlslib/tlslib.pas under
+# QEMU and calls it in two threads. The library is built without and with -Cg. Both need the C library of the target
+# and GCC's libgcc_s, which the C library loads as a thread ends (Ubuntu's packages libc6-dev-armel-cross and
+# libgcc-s1-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the build lists it
+# in SMOKE_TLSLIB, and fails without these packages or QEMU; --targets selects it by its row name, arm-linux:tlslib.
+tl=arm-linux:tlslib
+tltargets=$(sed -n 's/^SMOKE_TLSLIB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
+   case ",$tltargets," in *,arm-linux,*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$tl,"*) true ;; *) false ;; esac; }; then
+  d=$out/tlslib; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-tlslib/* "$here"/smoke-tlspic/* "$d/"
+  c=ok; l=ok; r=ok; detail=; sys=/usr/arm-linux-gnueabi
+  q=$(command -v qemu-arm-static || command -v qemu-arm || true)
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ] || [ ! -e "$sys/lib/libgcc_s.so.1" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross, libgcc-s1-armel-cross)"
+  else
+    for w in plain pic; do
+      wo=(); [ $w = plain ] || wo=(-Cg)
+      mkdir -p "$d/$w"
+      # shellcheck disable=SC2086
+      for s in tlslib tlshost; do
+        (cd "$d" && limit 300 $fpc -Parm -Tlinux -O2 ${wo[@]+"${wo[@]}"} "-XR$sys" "-Fl$sys/lib" \
+          -FU"$d/$w" -FE"$d/$w" $s.pas \
+          > "$w-$s.log" 2>&1) || { c=FAIL; break; }
+      done
+      if [ $c = FAIL ]; then
+        l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w-$s.log" | cut -c1-120)"; break
+      fi
+      if ! { txt=$(limit 120 "$q" -L "$sys" "$d/$w/tlshost" "$d/$w/libtlslib.so" 2>&1) &&
+             grep -q "tlslib ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(head -n 1 <<< "$txt" | cut -c1-120)"; break
+      fi
+      detail='tlslib ok (plain pic)'
+    done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$tl" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
 fi
 
 # records by value between C and Pascal (issue #197): smoke-crecord/crecord.c, built with the host's C compiler, and

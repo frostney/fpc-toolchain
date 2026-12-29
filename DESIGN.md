@@ -274,8 +274,8 @@ Notes:
   PowerPC, 32-bit ARM, MIPS, SPARC64, m68k, 64-bit RISC-V and LoongArch Linux, at `-O2`), `rttialign` (32-bit ARM, MIPS,
   SPARC64, big-endian PowerPC64, m68k and x86_64 Linux), `dynstart` (SPARC64 Linux), `zeroext` (MIPS, SPARC64 and
   big-endian PowerPC64 Linux, at `-O2`), `elemreg` (eighteen targets of Linux, macOS, Windows and WASI, at `-O3`),
-  `classvar` (x86_64, aarch64, arm and i386 Linux), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS,
-  whose SDK has `libffi`).
+  `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`), and `fficall`,
+  `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -342,7 +342,7 @@ Notes:
   patches 0037, 0041 and 0042, issues #196, #210 and #212).
   `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
   operators (3.2.4's patches 0031 and 0033, issues #185
-  and #192).
+  and #192). `tlspic` counts in the thread variables of a program and a unit (patch 0339, issue #220).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -371,6 +371,11 @@ Notes:
   stand-in for the `crtbegin.o` of GCC 7.5 in front on the library path, which the compiler must not take. The row fails
   when the handler does not run as the library is unloaded or, with 3.3.1, when the library has text relocations
   (3.3.1's patch 0338, 3.2.4's patch 0044, issue #219). Without the patch it fails on aarch64.
+  The row `arm-linux:tlslib`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_TLSLIB` (3.3.1
+  only), builds a library that has thread variables and a program that loads it (`scripts/smoke-tlslib/`), without and
+  with `-Cg`, and runs them under QEMU. The row fails when the library cannot be loaded or a variable has a wrong value
+  in one of two threads (3.3.1's patch 0339, issue #220). It needs the C library and `libgcc_s` of the target, Ubuntu's
+  packages `libc6-dev-armel-cross` and `libgcc-s1-armel-cross`, and fails without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with
