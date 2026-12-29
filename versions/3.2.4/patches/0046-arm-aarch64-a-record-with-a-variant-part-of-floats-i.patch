@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:25:31 -0400
+Subject: [PATCH] arm, aarch64: a record with a variant part of floats is in
+ float registers
+
+The compiler added up the numbers of all fields to find out whether a record is a
+homogeneous floating-point aggregate, also of the fields of a variant part, which
+share memory. A record that can be used as X and Y or as an array of two
+Singles then looked too large, and was passed and returned in integer registers.
+A record of a Double and a TDateTime or another "type Double" was too, because
+the types were compared and not their kind.
+
+The number of elements now comes from the end of the last field, and the kind of
+the numbers counts. ffi.manager describes such records to libffi in the same way.
+---
+ compiler/aarch64/cpupara.pas       | 28 +++++++++++++++--
+ packages/libffi/src/ffi.manager.pp | 50 ++++++++++++++++++------------
+ 2 files changed, 56 insertions(+), 22 deletions(-)
+
+diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
+index 7f9a9917..8168cb3e 100644
+--- a/compiler/aarch64/cpupara.pas
++++ b/compiler/aarch64/cpupara.pas
+@@ -111,6 +111,8 @@        tcpuparamanager = class(tparamanager)
+         i: longint;
+         sym: tsym;
+         tmpelecount: longint;
++        fieldstart,
++        fieldsend: asizeint;
+       begin
+         result:=false;
+         case p.typ of
+@@ -140,22 +142,42 @@        tcpuparamanager = class(tparamanager)
+             begin
+               if not assigned(basedef) then
+                 basedef:=p
+-              else if basedef<>p then
++              else if tfloatdef(basedef).floattype<>tfloatdef(p).floattype then
+                 exit;
+               inc(elecount);
+               result:=true;
+             end;
+           recorddef:
+             begin
++              { fields of a variant part share memory, so the number of elements
++                comes from the end of the last field and not from their sum. No
++                field may leave a hole before it or have one in it. }
++              fieldsend:=0;
+               for i:=0 to tabstractrecorddef(p).symtable.symlist.count-1 do
+                 begin
+                   sym:=tsym(tabstractrecorddef(p).symtable.symlist[i]);
+                   if (sym.typ<>fieldvarsym) or
+                      (sp_static in sym.symoptions) then
+                     continue;
+-                  if not is_hfa_internal(tfieldvarsym(sym).vardef,basedef,elecount) then
+-                    exit
++                  tmpelecount:=0;
++                  if not is_hfa_internal(tfieldvarsym(sym).vardef,basedef,tmpelecount) then
++                    exit;
++                  if tmpelecount=0 then
++                    continue;
++                  fieldstart:=tfieldvarsym(sym).fieldoffset;
++                  if tabstractrecordsymtable(tabstractrecorddef(p).symtable).is_packed then
++                    begin
++                      if fieldstart mod 8<>0 then
++                        exit;
++                      fieldstart:=fieldstart div 8;
++                    end;
++                  if (fieldstart>fieldsend) or
++                     (tfieldvarsym(sym).vardef.size<>tmpelecount*basedef.size) then
++                    exit;
++                  fieldsend:=max(fieldsend,fieldstart+tmpelecount*basedef.size);
+                 end;
++              if fieldsend>0 then
++                inc(elecount,fieldsend div basedef.size);
+               result:=true;
+             end;
+           else
+diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
+index 1b23d79a..aa2684b4 100644
+--- a/packages/libffi/src/ffi.manager.pp
++++ b/packages/libffi/src/ffi.manager.pp
+@@ -512,20 +512,26 @@ function InMemory(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
+ end;
+ {$endif}
+ 
+-{ whether a record or array has one to four floating-point numbers of the same type and nothing else: is_hfa of the
+-  compiler's armpara.pas }
+-function IsHomogeneous(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
++{ the number of floating-point numbers of a record or array that has one to four of the same size and nothing else, or
++  0: is_hfa of the compiler. The fields of a variant part share memory. }
++function HomogeneousCount(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): SizeInt;
+ var
+-  i: SizeInt;
++  i, size, reached: SizeInt;
+ begin
+-  if aLeaves.Opaque or not (aLeaves.Count in [1..4]) then
+-    Exit(False);
+-  for i := 0 to aLeaves.Count - 1 do
+-    { TDateTime and Double are not the same type }
+-    if (aLeaves.Items[i].TypeInfo <> aLeaves.Items[0].TypeInfo) or
+-        ((aLeaves.Items[i].FFIType <> @ffi_type_float) and (aLeaves.Items[i].FFIType <> @ffi_type_double)) then
+-      Exit(False);
+-  Result := TypeSize(aTypeInfo) = aLeaves.Count * SizeInt(aLeaves.Items[0].FFIType^.size);
++  Result := 0;
++  if aLeaves.Opaque or (aLeaves.Count = 0) or
++      ((aLeaves.Items[0].FFIType <> @ffi_type_float) and (aLeaves.Items[0].FFIType <> @ffi_type_double)) then
++    Exit;
++  size := aLeaves.Items[0].FFIType^.size;
++  reached := 0;
++  for i := 0 to aLeaves.Count - 1 do begin
++    if (aLeaves.Items[i].FFIType <> aLeaves.Items[0].FFIType) or (aLeaves.Items[i].Offset > reached) then
++      Exit;
++    if aLeaves.Items[i].Offset + size > reached then
++      reached := aLeaves.Items[i].Offset + size;
++  end;
++  if (reached = TypeSize(aTypeInfo)) and (reached <= 4 * size) then
++    Result := reached div size;
+ end;
+ 
+ { push_addr_param }
+@@ -572,7 +578,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+         Result := isconst or iscdecl;
+         if not Result then begin
+           GetLeaves(aTypeInfo, leaves);
+-          Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
++          Result := (size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0);
+         end;
+       end;
+ {$elseif defined(CPUI386)}
+@@ -610,7 +616,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+ {$if defined(WIN64)}
+ {$ifdef CPUAARCH64}
+       GetLeaves(aTypeInfo, leaves);
+-      Result := isconst or ((size > 16) and not IsHomogeneous(aTypeInfo, leaves));
++      Result := isconst or ((size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0));
+ {$else}
+       Result := isconst or not (size in [1, 2, 4, 8]);
+ {$endif}
+@@ -640,7 +646,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+ {$elseif defined(CPUAARCH64)}
+       { libffi would pass the address of the value itself, not of a copy }
+       GetLeaves(aTypeInfo, leaves);
+-      Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
++      Result := (size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0);
+ {$endif}
+     end;
+   end;
+@@ -720,7 +726,7 @@ function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
+       Result := size > 4;
+ {$ifdef CPUARMHF}
+       GetLeaves(aTypeInfo, leaves);
+-      Result := Result and not IsHomogeneous(aTypeInfo, leaves);
++      Result := Result and (HomogeneousCount(aTypeInfo, leaves) = 0);
+ {$endif}
+ {$elseif defined(CPURISCV64) or defined(CPULOONGARCH64)}
+       Result := size > 16;
+@@ -860,12 +866,18 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+     while count * 8 < size do
+       AddEightbyte;
+ {$elseif defined(CPUAARCH64)}
+-  if IsHomogeneous(aTypeInfo, leaves) then
+-    for i := 0 to leaves.Count - 1 do
+-      Add(leaves.Items[i].FFIType)
++  if HomogeneousCount(aTypeInfo, leaves) > 0 then
++    for i := 1 to HomogeneousCount(aTypeInfo, leaves) do
++      Add(leaves.Items[0].FFIType)
+   else
+     Add(@ffi_type_uint8);
+ {$else}
++{$ifdef CPUARMHF}
++  if HomogeneousCount(aTypeInfo, leaves) > 0 then
++    for i := 1 to HomogeneousCount(aTypeInfo, leaves) do
++      Add(leaves.Items[0].FFIType)
++  else
++{$endif}
+   if leaves.Opaque or leaves.Unaligned or leaves.Overlaps then
+     AddBytes(size)
+   else

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:25:31 -0400
+Subject: [PATCH] arm linux: arguments behind the float registers are where the
+ hard-float ABI says
+
+With -CaEABIHF, a Double on the stack starts at a multiple of 8, and a record is
+not split between registers and the stack once a floating-point parameter is on
+the stack.
+---
+ compiler/arm/cpupara.pas | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/arm/cpupara.pas b/compiler/arm/cpupara.pas
+index f00a6979..db9036a6 100644
+--- a/compiler/arm/cpupara.pas
++++ b/compiler/arm/cpupara.pas
+@@ -335,7 +335,7 @@        tcpuparamanager = class(tparamanager)
+         paracgsize   : tcgsize;
+         paralen : longint;
+         i : integer;
+-        firstparaloc: boolean;
++        firstparaloc, vfponstack: boolean;
+ 
+       procedure assignintreg;
+         begin
+@@ -365,6 +365,7 @@        tcpuparamanager = class(tparamanager)
+         nextfloatreg:=curfloatreg;
+         nextmmreg:=curmmreg;
+         stack_offset:=cur_stack_offset;
++        vfponstack:=false;
+ 
+         for i:=0 to paras.count-1 do
+           begin
+@@ -470,6 +471,16 @@        tcpuparamanager = class(tparamanager)
+                             else if nextintreg>RS_R3 then
+                               stack_offset:=align(stack_offset,8);
+                           end;
++                        { a parameter is not split between registers and the stack once
++                          the stack has a floating point parameter }
++                        if vfponstack and
++                           firstparaloc and
++                           ((RS_R3-nextintreg+1)*4<paralen) then
++                          begin
++                            nextintreg:=RS_R3+1;
++                            if is_aligned_to_8(paradef,p.proccalloption) then
++                              stack_offset:=align(stack_offset,8);
++                          end;
+                         { this is not abi compliant
+                           why? (FK) }
+                         if nextintreg<=RS_R3 then
+@@ -554,10 +565,19 @@        tcpuparamanager = class(tparamanager)
+                             even if there is a single precision register still
+                             free}
+                             sparesinglereg := NR_NO;
+-                            { LOC_REFERENCE always contains everything that's left }
++                            vfponstack:=true;
++                            { align stack for eabi }
++                            if (target_info.abi in [abi_eabi,abi_eabihf]) and
++                               firstparaloc and
++                               is_aligned_to_8(paradef,p.proccalloption) then
++                              begin
++                                stack_offset:=align(stack_offset,8);
++                                hp.paraloc[side].Alignment:=8;
++                              end;
++                            { only floating point numbers get here; they stay
++                              numbers, as the caller stores them from an mm
++                              register }
+                             paraloc^.loc:=LOC_REFERENCE;
+-                            paraloc^.size:=int_cgsize(paralen);
+-                            paraloc^.def:=carraydef.getreusable_no_free(u8inttype,paralen);
+                             if (side=callerside) then
+                               paraloc^.reference.index:=NR_STACK_POINTER_REG;
+                             paraloc^.reference.offset:=stack_offset;

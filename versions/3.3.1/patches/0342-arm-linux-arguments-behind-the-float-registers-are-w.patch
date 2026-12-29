@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:25:30 -0400
+Subject: [PATCH] arm linux: arguments behind the float registers are where the
+ hard-float ABI says
+
+With -CaEABIHF, a Double on the stack starts at a multiple of 8, a record is not
+split between registers and the stack once a floating-point parameter is on the
+stack, and a Double variable that is passed on the stack no longer ends in
+internal error 2009112902 at -O- and -O1. A record of Singles is only in registers
+that follow each other, and a later Single uses a register that a Double skipped.
+---
+ compiler/arm/cpupara.pas | 153 ++++++++++++++++++++-------------------
+ 1 file changed, 80 insertions(+), 73 deletions(-)
+
+diff --git a/compiler/arm/cpupara.pas b/compiler/arm/cpupara.pas
+index 5473df09..312d84b4 100644
+--- a/compiler/arm/cpupara.pas
++++ b/compiler/arm/cpupara.pas
+@@ -33,6 +33,9 @@ unit cpupara;
+        symconst,symtype,symdef,parabase,paramgr,armpara;
+ 
+     type
++       { the VFP registers S0 to S15 that have parameters; D0 is S0 and S1 }
++       tarmsingles = set of 0..15;
++
+        tcpuparamanager = class(tarmgenparamanager)
+           function get_volatile_registers_int(calloption : tproccalloption):tcpuregisterset;override;
+           function get_volatile_registers_fpu(calloption : tproccalloption):tcpuregisterset;override;
+@@ -48,10 +51,9 @@ unit cpupara;
+           function usemmpararegs(calloption: tproccalloption; variadic: boolean): boolean;
+           function getparaloc(calloption : tproccalloption; p : tdef; isvariadic: boolean) : tcgloc;
+           procedure init_values(p: tabstractprocdef; side: tcallercallee; var curintreg,
+-            curfloatreg, curmmreg: tsuperregister; var cur_stack_offset: aword;
+-            var sparesinglereg: tregister);
++            curfloatreg: tsuperregister; var usedsingles: tarmsingles; var cur_stack_offset: aword);
+           function create_paraloc_info_intern(p : tabstractprocdef; side: tcallercallee; paras: tparalist;
+-            var curintreg, curfloatreg, curmmreg: tsuperregister; var cur_stack_offset: aword; var sparesinglereg: tregister; isvariadic: boolean):longint;
++            var curintreg, curfloatreg: tsuperregister; var usedsingles: tarmsingles; var cur_stack_offset: aword; isvariadic: boolean):longint;
+           procedure paradeftointparaloc(paradef: tdef; paracgsize: tcgsize; out paralocdef: tdef; out paralocsize: tcgsize);
+        end;
+ 
+@@ -328,25 +330,24 @@ unit cpupara;
+ 
+ 
+     procedure tcpuparamanager.init_values(p : tabstractprocdef; side: tcallercallee;
+-      var curintreg, curfloatreg, curmmreg: tsuperregister; var cur_stack_offset: aword; var sparesinglereg: tregister);
++      var curintreg, curfloatreg: tsuperregister; var usedsingles: tarmsingles; var cur_stack_offset: aword);
+       begin
+         curintreg:=RS_R0;
+         curfloatreg:=RS_F0;
+-        curmmreg:=RS_D0;
++        usedsingles:=[];
+ 
+         if (side=calleeside) and (GenerateThumbCode or (pi_estimatestacksize in current_procinfo.flags)) then
+           cur_stack_offset:=(p as tcpuprocdef).total_stackframe_size
+         else
+           cur_stack_offset:=0;
+-        sparesinglereg := NR_NO;
+       end;
+ 
+ 
+     function tcpuparamanager.create_paraloc_info_intern(p : tabstractprocdef; side: tcallercallee; paras: tparalist;
+-        var curintreg, curfloatreg, curmmreg: tsuperregister; var cur_stack_offset: aword; var sparesinglereg: tregister; isvariadic: boolean):longint;
++        var curintreg, curfloatreg: tsuperregister; var usedsingles: tarmsingles; var cur_stack_offset: aword; isvariadic: boolean):longint;
+ 
+       var
+-        nextintreg,nextfloatreg,nextmmreg : tsuperregister;
++        nextintreg,nextfloatreg : tsuperregister;
+         paradef,
+         hfabasedef : tdef;
+         paraloc : pcgparalocation;
+@@ -356,8 +357,8 @@ unit cpupara;
+         hfabasesize  : tcgsize;
+         paracgsize   : tcgsize;
+         paralen : longint;
+-        i : integer;
+-        firstparaloc: boolean;
++        i, mmsingle : integer;
++        firstparaloc, vfponstack: boolean;
+ 
+       procedure assignintreg;
+         begin
+@@ -381,28 +382,30 @@ unit cpupara;
+         end;
+ 
+ 
+-      procedure updatemmregs(paradef, basedef: tdef);
++      { Reserves the first free VFP registers that follow each other for count
++        numbers. Returns the first one, counted in singles, or -1. Once a
++        parameter is on the stack, no later one is in these registers. }
++      function assignmmregs(count: longint; basesize: asizeint): integer;
+         var
+-          regsavailable,
+-          regsneeded: longint;
+-          basesize: asizeint;
++          needed: tarmsingles;
++          regs, first: integer;
+         begin
+-          basesize:=basedef.size;
+-          regsneeded:=paradef.size div basesize;
+-          regsavailable:=ord(RS_D7)-ord(nextmmreg)+1;
+-          case basesize of
+-            4:
+-              regsavailable:=regsavailable*2+ord(sparesinglereg<>NR_NO);
+-            8:
+-              ;
+-            else
+-              internalerror(2019022301);
+-          end;
+-          if regsavailable<regsneeded then
++          if not(basesize in [4,8]) then
++            internalerror(2019022301);
++          regs:=basesize div 4;
++          first:=0;
++          while first+count*regs<=16 do
+             begin
+-              nextmmreg:=succ(RS_D7);
+-              sparesinglereg:=NR_NO;
++              needed:=[first..first+count*regs-1];
++              if usedsingles*needed=[] then
++                begin
++                  usedsingles:=usedsingles+needed;
++                  exit(first);
++                end;
++              inc(first,regs);
+             end;
++          usedsingles:=[low(tarmsingles)..high(tarmsingles)];
++          result:=-1;
+         end;
+ 
+ 
+@@ -410,8 +413,8 @@ unit cpupara;
+         result:=0;
+         nextintreg:=curintreg;
+         nextfloatreg:=curfloatreg;
+-        nextmmreg:=curmmreg;
+         stack_offset:=cur_stack_offset;
++        vfponstack:=false;
+ 
+         for i:=0 to paras.count-1 do
+           begin
+@@ -479,9 +482,11 @@ unit cpupara;
+              if (loc=LOC_MMREGISTER) and
+                 is_hfa(paradef,hfabasedef) then
+                begin
+-                 updatemmregs(paradef,hfabasedef);
++                 mmsingle:=assignmmregs(paradef.size div hfabasedef.size,hfabasedef.size);
+                  hfabasesize:=def_cgsize(hfabasedef);
+                end
++             else if loc=LOC_MMREGISTER then
++               internalerror(2026122901)
+              else
+                begin
+                  hfabasedef:=nil;
+@@ -519,6 +524,16 @@ unit cpupara;
+                           else if nextintreg>RS_R3 then
+                             stack_offset:=align(stack_offset,8);
+                         end;
++                      { a parameter is not split between registers and the stack once
++                        the stack has a floating point parameter }
++                      if vfponstack and
++                         firstparaloc and
++                         ((RS_R3-nextintreg+1)*4<paralen) then
++                        begin
++                          nextintreg:=RS_R3+1;
++                          if is_aligned_to_8(paradef,p.proccalloption) then
++                            stack_offset:=align(stack_offset,8);
++                        end;
+                       if nextintreg<=RS_R3 then
+                         begin
+                           paradeftointparaloc(paradef,paracgsize,paraloc^.def,paraloc^.size);
+@@ -570,38 +585,24 @@ unit cpupara;
+                     end;
+                   LOC_MMREGISTER:
+                     begin
+-                      if assigned(hfabasedef) then
+-                        begin
+-                          paraloc^.def:=hfabasedef;
+-                          paraloc^.size:=hfabasesize;
+-                        end
+-                      else
+-                        begin
+-                          paraloc^.size:=paracgsize;
+-                          paraloc^.def:=paradef;
+-                        end;
+-                      if (nextmmreg<=RS_D7) or
+-                         ((paraloc^.size=OS_F32) and
+-                          (sparesinglereg<>NR_NO)) then
++                      paraloc^.def:=hfabasedef;
++                      paraloc^.size:=hfabasesize;
++                      if mmsingle>=0 then
+                         begin
+                           paraloc^.loc:=LOC_MMREGISTER;
+-                          case paraloc^.size of
++                          case hfabasesize of
+                             OS_F32:
+-                              if sparesinglereg = NR_NO then
+-                                begin
+-                                  paraloc^.register:=newreg(R_MMREGISTER,nextmmreg,R_SUBFS);
+-                                  sparesinglereg:=newreg(R_MMREGISTER,nextmmreg-RS_S0+RS_S1,R_SUBFS);
+-                                  inc(nextmmreg);
+-                                end
+-                              else
+-                                begin
+-                                  paraloc^.register:=sparesinglereg;
+-                                  sparesinglereg := NR_NO;
+-                                end;
++                              begin
++                                if odd(mmsingle) then
++                                  paraloc^.register:=newreg(R_MMREGISTER,RS_S1+mmsingle div 2,R_SUBFS)
++                                else
++                                  paraloc^.register:=newreg(R_MMREGISTER,RS_S0+mmsingle div 2,R_SUBFS);
++                                inc(mmsingle);
++                              end;
+                             OS_F64:
+                               begin
+-                                paraloc^.register:=newreg(R_MMREGISTER,nextmmreg,R_SUBFD);
+-                                inc(nextmmreg);
++                                paraloc^.register:=newreg(R_MMREGISTER,RS_D0+mmsingle div 2,R_SUBFD);
++                                inc(mmsingle,2);
+                               end;
+                             else
+                               internalerror(2012031601);
+@@ -609,14 +610,21 @@ unit cpupara;
+                         end
+                       else
+                         begin
+-                          { once a floating point parameters has been placed
+-                          on the stack we must not pass any more in vfp regs
+-                          even if there is a single precision register still
+-                          free}
+-                          sparesinglereg := NR_NO;
++                          vfponstack:=true;
++                          { align stack for eabi }
++                          if (target_info.abi in [abi_eabi,abi_eabihf]) and
++                             firstparaloc and
++                             is_aligned_to_8(paradef,p.proccalloption) then
++                            begin
++                              stack_offset:=align(stack_offset,8);
++                              hp.paraloc[side].Alignment:=8;
++                            end;
+                           { LOC_REFERENCE always contains everything that's left }
+                           paraloc^.loc:=LOC_REFERENCE;
+-                          paraloc^.size:=int_cgsize(paralen);
++                          { a record is copied like an integer, a single number
++                            is stored from its floating point register }
++                          if paradef.typ<>floatdef then
++                            paraloc^.size:=int_cgsize(paralen);
+                           if (side=callerside) then
+                             paraloc^.reference.index:=NR_STACK_POINTER_REG;
+                           paraloc^.reference.offset:=stack_offset;
+@@ -681,7 +689,6 @@ unit cpupara;
+           end;
+         curintreg:=nextintreg;
+         curfloatreg:=nextfloatreg;
+-        curmmreg:=nextmmreg;
+         cur_stack_offset:=stack_offset;
+         result:=cur_stack_offset;
+       end;
+@@ -882,12 +889,12 @@ unit cpupara;
+     function tcpuparamanager.create_paraloc_info(p : tabstractprocdef; side: tcallercallee):longint;
+       var
+         cur_stack_offset: aword;
+-        curintreg, curfloatreg, curmmreg: tsuperregister;
+-        sparesinglereg:tregister;
++        curintreg, curfloatreg: tsuperregister;
++        usedsingles: tarmsingles;
+       begin
+-        init_values(p,side,curintreg,curfloatreg,curmmreg,cur_stack_offset,sparesinglereg);
++        init_values(p,side,curintreg,curfloatreg,usedsingles,cur_stack_offset);
+ 
+-        result:=create_paraloc_info_intern(p,side,p.paras,curintreg,curfloatreg,curmmreg,cur_stack_offset,sparesinglereg,false);
++        result:=create_paraloc_info_intern(p,side,p.paras,curintreg,curfloatreg,usedsingles,cur_stack_offset,false);
+ 
+         create_funcretloc_info(p,side);
+      end;
+@@ -896,19 +903,19 @@ unit cpupara;
+     function tcpuparamanager.create_varargs_paraloc_info(p : tabstractprocdef; side: tcallercallee; varargspara:tvarargsparalist):longint;
+       var
+         cur_stack_offset: aword;
+-        curintreg, curfloatreg, curmmreg: tsuperregister;
+-        sparesinglereg:tregister;
++        curintreg, curfloatreg: tsuperregister;
++        usedsingles: tarmsingles;
+       begin
+-        init_values(p,side,curintreg,curfloatreg,curmmreg,cur_stack_offset,sparesinglereg);
++        init_values(p,side,curintreg,curfloatreg,usedsingles,cur_stack_offset);
+ 
+-        result:=create_paraloc_info_intern(p,side,p.paras,curintreg,curfloatreg,curmmreg,cur_stack_offset,sparesinglereg,true);
++        result:=create_paraloc_info_intern(p,side,p.paras,curintreg,curfloatreg,usedsingles,cur_stack_offset,true);
+         if (p.proccalloption in cstylearrayofconst) then
+           begin
+             { just continue loading the parameters in the registers }
+             if assigned(varargspara) then
+               begin
+                 if side=callerside then
+-                  result:=create_paraloc_info_intern(p,side,varargspara,curintreg,curfloatreg,curmmreg,cur_stack_offset,sparesinglereg,true)
++                  result:=create_paraloc_info_intern(p,side,varargspara,curintreg,curfloatreg,usedsingles,cur_stack_offset,true)
+                 else
+                   internalerror(2019021915);
+               end;

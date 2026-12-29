@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 06:25:30 -0400
+Subject: [PATCH] x86_64: a small record aligned to 16 bytes can be passed and
+ returned
+
+The second half of such a record has only padding, and the ABI has no register for
+it. A function that returned one stopped the compiler with internal error
+2010060302, and a parameter could with 200410104, because the compiler kept the
+record in two registers.
+---
+ compiler/symdef.pas         | 39 +++++++++++++++++++++++++++++++++++++
+ compiler/x86_64/cpupara.pas |  4 ++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 0b0a9cec..4e31158d 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -2538,6 +2538,40 @@ implementation
+       end;
+ 
+ 
++{$ifdef x86_64}
++   { returns the offset behind the last byte of a value that a field uses; the
++     bytes after it are padding }
++   function end_of_fields(def : tdef) : asizeint;
++     var
++       i : longint;
++       sym : tsym;
++     begin
++       result:=def.size;
++       case def.typ of
++         recorddef:
++           if not tabstractrecordsymtable(trecorddef(def).symtable).is_packed then
++             begin
++               result:=0;
++               for i:=0 to trecorddef(def).symtable.symlist.count-1 do
++                 begin
++                   sym:=tsym(trecorddef(def).symtable.symlist[i]);
++                   if (sym.typ=fieldvarsym) and
++                      not(sp_static in sym.symoptions) then
++                     result:=max(result,tfieldvarsym(sym).fieldoffset+end_of_fields(tfieldvarsym(sym).vardef));
++                 end;
++             end;
++         arraydef:
++           if not is_special_array(def) and
++              not is_packed_array(def) and
++              (tarraydef(def).elecount>0) then
++             result:=(tarraydef(def).elecount-1)*tarraydef(def).elesize+end_of_fields(tarraydef(def).elementdef);
++         else
++           ;
++       end;
++     end;
++{$endif x86_64}
++
++
+    function tstoreddef.is_intregable : boolean;
+ {$ifndef cpuhighleveltarget}
+      var
+@@ -2583,6 +2617,11 @@ implementation
+                  (sizeof(aint)>2) and
+                  not trecorddef(self).contains_float_field
+                 ) and
++{$ifdef x86_64}
++                { the ABI has no register for eight bytes of padding }
++                ((recsize<=sizeof(aint)) or
++                 (end_of_fields(self)>sizeof(aint))) and
++{$endif x86_64}
+                 not needs_inittable;
+ {$endif cpuhighleveltarget}
+             end;
+diff --git a/compiler/x86_64/cpupara.pas b/compiler/x86_64/cpupara.pas
+index a8c8e4fe..92e8c3e5 100644
+--- a/compiler/x86_64/cpupara.pas
++++ b/compiler/x86_64/cpupara.pas
+@@ -1503,6 +1503,10 @@ unit cpupara;
+             { We can't use a for-loop here because the treatment of the SSEUP class requires skipping over i's }
+             while i < numclasses do
+               begin
++                { padding behind the fields of a record is in no register }
++                if (i>0) and
++                   (classes[i].typ=X86_64_NO_CLASS) then
++                  break;
+                 paraloc:=result.add_location;
+                 paraloc^.def:=classes[i].def;
+                 case classes[i].typ of

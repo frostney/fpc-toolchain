@@ -71,8 +71,10 @@ type
   TRecTail = packed record A: Byte; B: Double; end;
   TRecAround = record A: TRecTail; B: Int64; end;
   TArrDouble = array[0..1] of Double;
-  TRecDates = record A: TDateTime; B: Double; end; { AArch64 does not treat it like a record of two Doubles }
+  TRecDates = record A: TDateTime; B: Double; end; { AArch64 treats it like a record of two Doubles }
   TRecDatesThree = record A: TDateTime; B, C: Double; end;
+  TRecVector = record case Byte of 0: (X, Y: Single); 1: (V: array[0..1] of Single); end; { the same }
+  TRecColor = record case Byte of 0: (R, G, B: Double); 1: (V: array[0..2] of Double); end;
   TRecExtendedCase = record case Boolean of False: (A: Extended); True: (B: array[0..9] of Byte); end;
   TRecExtendedLoose = packed record A: Extended; B: LongInt; end;
   TShort = string[3];
@@ -700,6 +702,10 @@ begin
     TRecDates((@Doubles[2])^));
   specialize TSweep<TRecDatesThree>.Test('record of a date and two Doubles', TRecDatesThree((@Doubles[0])^),
     TRecDatesThree((@Doubles[2])^));
+  specialize TSweep<TRecVector>.Test('record of two Singles or an array of them', TRecVector((@Doubles[0])^),
+    TRecVector((@Doubles[1])^));
+  specialize TSweep<TRecColor>.Test('record of three Doubles or an array of them', TRecColor((@Doubles[0])^),
+    TRecColor((@Doubles[2])^));
   specialize TSweep<TRecExtendedCase>.Test('record of an Extended or its bytes', TRecExtendedCase((@Bytes[0])^),
     TRecExtendedCase((@Bytes[64])^));
   specialize TSweep<TRecExtendedLoose>.Test('packed record of an Extended and a number', Loose, OtherLoose);

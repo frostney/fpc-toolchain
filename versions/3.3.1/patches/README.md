@@ -1721,6 +1721,37 @@ does so for all of them, because the alignment that the compiler knows is that o
 symbol of position-independent code (`-Cg`) that is not local stays as it was: its address comes whole from the GOT. The
 smoke row `edge64` lets the linker put four variables beside such places. 3.2.4 has the fix as its patch 0045.
 
+## Records of floating-point numbers and arguments behind the registers
+
+0341 to 0343 are from a comparison with gcc of functions with records of many shapes. Each side was compiled by one of
+the two compilers and called the other.
+
+0341 (issue #228): the C ABI of AArch64, and that of ARM with hard float, puts a record of one to four `Single` or
+`Double` in floating-point registers. `compiler/armgen/armpara.pas` added up the numbers of all fields, also of a
+variant part, whose fields share memory. A vector that can be used as `X, Y` or as an array then looked too large and
+was in integer registers, so C read other numbers. It also compared the types themselves, so a record of a `Double` and
+a `TDateTime` was in integer registers too. The number now comes from the end of the last field, and the size of the
+numbers counts. `packages/libffi/src/ffi.manager.pp` follows the same rule. 3.2.4 has it as its patch 0046. The smoke
+row `cargs` checks it on AArch64, and `fficall` checks `ffi.manager` on AArch64 macOS.
+
+0342 (issue #229): with `-CaEABIHF` on ARM Linux, `compiler/arm/cpupara.pas` did not start a `Double` on the stack at a
+multiple of 8, and it split a record between registers and the stack also when a floating-point argument was already on
+the stack. It could spread a record of `Single` over registers that do not follow each other. Without the optimizer, a
+`Double` variable for the stack ended in internal error 2009112902. The compiler now takes the first free registers that
+follow each other. 3.2.4's patch 0047 corrects the places on the stack. It still has records of floating-point numbers
+in integer registers with this ABI, which is a missing feature of 3.2. The run-time library that the toolchain ships for
+ARM is soft-float, so no smoke row checks this patch; the program of `cargs`, built with `-CaEABIHF`, does.
+
+0343 (issue #230): on x86_64 Linux and macOS, a record of up to 8 bytes with `align 16` has only padding in its second
+half, which has no register. The compiler stopped with internal error 2010060302 for a function that returns one, and it
+could stop with 200410104 for a parameter. `compiler/x86_64/cpupara.pas` now ends the result before the padding, and
+`compiler/symdef.pas` does not let the optimizer keep such a record in two registers. 3.2.4 has the same as its patch
+0048, though it has no `align`.
+
+Two such records still differ from gcc. On 64-bit RISC-V, a record of one `Double` with `align 32` is in memory here and
+in a floating-point register with gcc. On SPARC64, a record of a `Double` with `align 16` behind the sixth argument is
+in other registers.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
