@@ -249,7 +249,9 @@ Notes:
   whatever host it runs on (issue #121); `wasipath` (wasm32-wasip1),
   `ExpandFileName` of rooted paths and of names below rooted, relative and drive base paths (patch 0171);
   `wasidrive` (wasm32-wasip1), files read by relative and full names below directories that the host names `C:/smoke`,
-  `E:\smoke\` and `D:`, and `ExpandFileName` of paths with a drive (patch 0180, issue #85); `recpromo`
+  `E:\smoke\` and `D:`, and `ExpandFileName` of paths with a drive (patch 0180, issue #85); `intfinfo`
+  (wasm32-wasip1), calls of the methods of CORBA and generic interfaces with type information through `Rtti` and through
+  the hidden class that the compiler writes (patch 0345, issues #223 and #232); `recpromo`
   (x86_64 and aarch64 Linux and macOS, at `-O3`), a while loop around a 32-branch `if .. else if` chain whose record
   field promotion finishes (patch 0159); `threadmgr` (aarch64 and x86_64 macOS), `libsystem_pthread` loaded under
   the path the thread manager opens, and a thread with threadvars, a critical section held across threads, RTL
