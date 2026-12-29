@@ -1683,6 +1683,15 @@ Of 73 expressions with generics, 15 compiled and ran right before, now 72. The l
 address of a generic routine, which the compiler does not support in any mode. The smoke row `genexpr` has 92 checks of
 this kind.
 
+## A library's start files on Linux
+
+0338 (issue #219): the compiler linked a library with GCC's `crtbeginS.o` and `crtendS.o` only when it was compiled with
+`-Cg`. A library sets that by itself on x86_64 Linux, but not on several others, such as AArch64, i386 and ARM. There
+it took `crtbegin.o` and `crtend.o`, which are for programs. A handler that such a library gave to C's `atexit` then ran
+at the end of the program, when the library was gone, and the program crashed. With the `crtbegin.o` of GCC 7.5, the
+library also had text relocations. `compiler/systems/t_linux.pas` now takes the files for libraries whenever it links a
+library. The generated code and programs stay the same. The smoke row `<host>:libexit` (`SMOKE_LIBEXIT`) checks it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

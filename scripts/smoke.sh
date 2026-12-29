@@ -25,6 +25,8 @@
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
 # checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
+# On a host its build lists in SMOKE_LIBEXIT, the row <host>:libexit (selectable with --targets) builds a library that
+# gives a handler to C's atexit and a C program that loads and unloads it (smoke-libexit/), and runs that (#219).
 # On a host its build lists in SMOKE_CRECORD, the row <host>:crecord (selectable with --targets) builds a Pascal program
 # with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
 # On a host its build lists in SMOKE_FRAMEINFO, the row <host>:frameinfo (selectable with --targets) builds a program
@@ -720,6 +722,46 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       LC_ALL=C readelf --debug-dump=frames-interp -W "$d/O4lines/libsmokelib.so" > "$d/frames.txt" 2> /dev/null
       txt=$(awk -f "$d/frames.awk" "$d/code.txt" "$d/frames.txt") || { r=FAIL; detail="frame information: $txt"; }
     fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the files of GCC that a library is linked with (issue #219): smoke-libexit/host.c, built with the host's C compiler,
+# loads and unloads smoke-libexit/libexit.pas, whose handler for C's atexit has to run then. The library is linked by
+# the compiler and with -s by a script, but first with a crtbegin.o like the one of GCC 7.5 (smoke-libexit/crtbegin.s) in
+# front on the library path. That file is for programs and would give the library text relocations, so the compiler must not take
+# it. The row does not look for text relocations with 3.2.4, whose RTL has them on aarch64 anyway. Runs on the hosts
+# listed in SMOKE_LIBEXIT, and fails where there is no C compiler; --targets selects it by its row name,
+# <host>:libexit.
+le="$hostcpu-$hostos:libexit"
+lehosts=$(sed -n 's/^SMOKE_LIBEXIT=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$lehosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$le,"*) true ;; *) false ;; esac; }; then
+  d=$out/libexit; rm -rf "$d"; mkdir -p "$d/gcc7"
+  cp "$here"/smoke-libexit/* "$d/"
+  t=$le; c=ok; l=ok; r=ok; detail=
+  cc=$(command -v cc || command -v clang || command -v gcc || true)
+  if [ -z "$cc" ]; then
+    c=FAIL; l=-; r=-; detail='no C compiler for host.c'
+  elif ! (cd "$d" && "$cc" -c -o gcc7/crtbegin.o crtbegin.s && "$cc" -O1 -o host host.c -ldl) > "$d/host.log" 2>&1; then
+    c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 -i error "$d/host.log" | cut -c1-120)"
+  else
+    for w in gcc7 plain script; do
+      case $w in plain) wo=() ;; script) wo=(-s) ;; gcc7) wo=("-Fl$d/gcc7") ;; esac
+      mkdir -p "$d/$w"
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && limit 300 $fpc -O2 ${wo[@]+"${wo[@]}"} -FU"$d/$w" -FE"$d/$w" libexit.pas > "$w.log" 2>&1 &&
+            { [ "$w" != script ] || { cd "$w" && sh ./ppas.sh >> "../$w.log" 2>&1; }; }); then
+        c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+      fi
+      ho=(); [ "$ver" = 3.2.4 ] || ho=(notextrel)
+      if ! { txt=$(limit 120 "$d/host" "$d/$w/liblibexit.so" ${ho[@]+"${ho[@]}"} 2>&1) &&
+             grep -q "libexit ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+      fi
+      detail='libexit ok (gcc7 plain script)'
+    done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
