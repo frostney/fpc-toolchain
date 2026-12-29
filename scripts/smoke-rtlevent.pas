@@ -36,41 +36,55 @@ begin
 end;
 
 { The kernel shows the call a thread waits in: its number and its arguments. The main thread has the number of the
-  process. }
-function Watcher(Parameter: Pointer): PtrInt;
+  process. '' when it cannot be read }
+function MainThreadCall: string;
 var
   Info: Text;
 begin
-  Sleep(TimeoutMs div 2);
+  Result := '';
   Assign(Info, '/proc/self/task/' + IntToStr(GetProcessID) + '/syscall');
   {$I-}
   Reset(Info);
-  ReadLn(Info, SystemCall);
+  ReadLn(Info, Result);
   Close(Info);
   {$I+}
   if IOResult <> 0 then
-    SystemCall := '';
-  Result := 0;
+    Result := '';
 end;
 
-function Waker(Event: Pointer): PtrInt;
+{ the operation of a wait in futex, -1 for any other call }
+function FutexOperation(const Call: string): LongInt;
+var
+  Parts: TStringArray;
 begin
-  Sleep(100);
+  Parts := Call.Split([' ']);
+  if (Length(Parts) < 3) or not TryStrToInt(Parts[2].Replace('0x', '$'), Result)
+    or (Result and FUTEX_COMMAND <> FUTEX_WAIT_BITSET) then
+    Result := -1;
+end;
+
+{ Looks until the main thread waits, and only then sets the event. So it cannot see a later wait of the main thread,
+  such as the one for the end of this thread, which sleeps on the wall clock. }
+function Watcher(Event: Pointer): PtrInt;
+var
+  Start: Int64;
+begin
+  Start := MonotonicMs;
+  repeat
+    Sleep(50);
+    SystemCall := MainThreadCall;
+  until (FutexOperation(SystemCall) >= 0) or (MonotonicMs - Start > 20000);
   RTLEventSetEvent(PRTLEvent(Event));
   Result := 0;
 end;
 
 procedure CheckClock;
 var
-  Parts: TStringArray;
   Operation: LongInt;
 begin
-  Parts := SystemCall.Split([' ']);
-  if Length(Parts) < 3 then
-    Fail('the kernel does not show the wait: "' + SystemCall + '"')
-  else if not TryStrToInt(Parts[2].Replace('0x', '$'), Operation)
-    or (Operation and FUTEX_COMMAND <> FUTEX_WAIT_BITSET) then
-    Fail('the thread does not wait in futex: "' + SystemCall + '"')
+  Operation := FutexOperation(SystemCall);
+  if Operation < 0 then
+    Fail('the kernel does not show a wait in futex: "' + SystemCall + '"')
   else if Operation and FUTEX_CLOCK_REALTIME <> 0 then
     Fail('the wait sleeps on the wall clock');
 end;
@@ -82,27 +96,25 @@ var
 begin
   Event := RTLEventCreate;
 
-  Thread := BeginThread(@Watcher, nil);
+  Thread := BeginThread(@Watcher, Event);
+  Start := MonotonicMs;
+  RTLEventWaitFor(Event, 60000);
+  if MonotonicMs - Start > 50000 then
+    Fail('a wait did not end when another thread set the event');
+  WaitForThreadTerminate(Thread, 0);
+  CheckClock;
+
   Start := MonotonicMs;
   RTLEventWaitFor(Event, TimeoutMs);
   Took := MonotonicMs - Start;
-  WaitForThreadTerminate(Thread, 0);
-  CheckClock;
   if (Took < TimeoutMs - 5) or (Took > TimeoutMs + 20000) then
     Fail('a wait of ' + IntToStr(TimeoutMs) + ' ms took ' + IntToStr(Took) + ' ms');
 
   RTLEventSetEvent(Event);
   Start := MonotonicMs;
-  RTLEventWaitFor(Event, 60000);
-  if MonotonicMs - Start > 30000 then
+  RTLEventWaitFor(Event, 30000);
+  if MonotonicMs - Start > 20000 then
     Fail('a wait for an event that is set did not end at once');
-
-  Thread := BeginThread(@Waker, Event);
-  Start := MonotonicMs;
-  RTLEventWaitFor(Event, 60000);
-  if MonotonicMs - Start > 30000 then
-    Fail('a wait did not end when another thread set the event');
-  WaitForThreadTerminate(Thread, 0);
 
   RTLEventDestroy(Event);
   if Failures > 0 then
