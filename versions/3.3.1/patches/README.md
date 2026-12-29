@@ -1806,12 +1806,13 @@ computes the end of the wait from the wall clock, too, and is left as it is for 
 0348 (issue #242): the compiler adds calls of its own, such as the one of `Move` that copies a larger record, and the
 lookup of a thread variable on Windows and in position independent code. `tcg.allocallcpuregisters` tells the register
 allocator which registers such a call overwrites. For i386 it left out the SSE registers, together with the FPU
-registers, which the allocator does not manage there. With `-CfSSE2` or later, a number in one of them was lost from
-`-O2` on. An `asm` block without a register list had the same fault. x86_64 names the registers and is not affected, on
-Linux, macOS and Windows. The run-time library and the packages for i386 are the same with and without the patch,
-because they keep numbers in the FPU registers. The usual path of the thread variable lookup in the run-time library
-uses no SSE register. So the smoke row `<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that
-overwrites them. `<target>:ssemove` (`SMOKE_SSEMOVE`) copies a record.
+registers, which the allocator does not manage there. With `-CfSSE2` or later, a number in one of them was lost: a
+variable from `-O2` on, and an intermediate result of an expression at any level. An `asm` block without a register list
+had the same fault. x86_64 names the registers and is not affected, on Linux, macOS and Windows. The run-time library
+and the packages for i386 are the same with and without the patch, because they keep numbers in the FPU registers. The
+usual path of the thread variable lookup in the run-time library uses no SSE register. So the smoke row
+`<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that overwrites them. `<target>:ssemove`
+(`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the same code.
 
 ## Updating the series
 
