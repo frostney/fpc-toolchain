@@ -1530,6 +1530,48 @@ itself still gets the layout of `libffi`.
 In random tests with 28 types of records, 246 to 282 of 600 calls between Pascal and clang were wrong. None is wrong
 now, directly or through `Rtti`. The smoke row `<host>:crecord` calls C functions with 25 types.
 
+## Frame information on x86
+
+0325 (issue #194): `.debug_frame` tells a debugger where the caller's stack frame and registers are, at each instruction
+of a routine. On x86_64 and i386, a routine without a frame pointer pushes the registers that it has to keep and
+allocates its local variables after that. The compiler wrote the places as if the local variables came first, and it
+changed the rules of a routine's exit one instruction too early, or not at all. A routine that stores these registers
+in its frame, as those with a frame pointer on x86_64 and most on i386 Linux do, did not say where. On Windows, a
+`finally` block, which has the frame pointer of its routine, had the rules of a routine with a frame pointer of its own,
+and on 32-bit Windows a routine with more than 20 KB of local variables did not say where it keeps `edi` while it
+allocates them. So a debugger showed wrong registers for the callers, and at some instructions a wrong caller.
+
+The code of programs does not change. The object files of the RTL for x86_64 and i386 on Linux and Windows, and the
+assembler code of the RTL for x86_64 and i386 macOS, are the same with and without 0325, except for the frame
+information.
+
+A checker followed the stack pointer through a program with `SysUtils` and `Math` and compared it with the frame
+information, for the caller's stack frame and for each register that a routine pushes or stores in its frame:
+
+| system | wrong before | with 0325 | with 0325 and 0326 |
+|---|---:|---:|---:|
+| x86_64 Linux | 1,941 of 4,471 | 2 | 1 |
+| i386 Linux | 2,920 of 4,518 | 29 | 15 |
+| x86_64 Windows | 337 of 526 | 1 | 0 |
+| i386 Windows | 394 of 540 | 7 | 3 |
+
+These are left:
+
+- a routine in assembler that moves the stack pointer itself, such as the system calls on i386;
+- on 32-bit Windows, a `finally` block while it pushes the parameters of a call, which its rules do not count;
+- on 32-bit Windows, a routine without a frame pointer while it allocates more than 20 KB of local variables in a loop.
+
+On x86_64 Windows a routine also keeps `xmm6` to `xmm15`. `.debug_frame` does not say where; the tables of Windows do.
+
+0326 (issue #200): the optimizer can remove a stack frame, and its rules stayed. With `-O4`, a call at the end of a
+routine becomes a jump, and the instruction that aligned the stack for the call goes. An instruction that sets a frame
+pointer goes when nothing uses that pointer. Now the rules go with the instructions, and the code of programs does not
+change. With `-O4` and 0325 alone, 971 of the 4,471 routines on x86_64 Linux were wrong, and 4,795 of the 32,125 of
+GocciaScript's script loader. With 0326 it is the one in assembler, and none. The optimizer of 3.2.4 does not remove
+these instructions.
+
+The smoke row `<host>:frameinfo` does the same check with a smaller program for x86_64 and i386 Linux.
+
 ## What 0307 and 0312 left
 
 0319 (issue #172): the type information of `type TMoney = type Currency` has its kind of floating-point type at the
@@ -1551,6 +1593,133 @@ a packed record keeps its alignment. These cases can still be passed at the wron
 - a record with `align 16`, on every processor where its place depends on that. The type information does not have it;
 - on SPARC64, a record with floating-point fields in front of its variant part, which the unit takes for one of
   integers.
+
+## Calls that leave the stack as it was on m68k
+
+0327 (issue #204): the caller of a C function removes the arguments from the stack. On i386 the called function removes
+the address of a result in memory itself, so `tcgcallnode.pass_generate_code` in `compiler/ncgcal.pas` counted 4 bytes
+less. On m68k no called function does that, neither one of gcc nor one of Free Pascal, and on Linux the address of a
+record is in a register. Each `cdecl` call with a result in memory left 4 bytes of its arguments on the stack, and a
+loop of a few million crashed. Now the caller removes all of them. The smoke row `cargs` compares the stack pointer
+before and after such calls.
+
+## Calls of the Rtti unit on SPARC64
+
+0328 (issue #172): `ffi.manager` describes a call to `libffi`, and on SPARC64 these values arrived wrong or the program
+crashed:
+
+- packed records with floating-point numbers. The compiler passes them in integer registers. `libffi` also rounds the
+  size of such a record up, so a result was written behind its end. The unit sees that a record is packed only where a
+  field is not aligned, or the size is not a multiple of the largest alignment of its fields;
+- small sets, which are at the start of their register, like a record;
+- Variants, which are in three registers;
+- records with floating-point numbers in a call whose result nobody asks for, as of a property's setter. `libffi` does
+  not load the registers then, so the unit asks for the result;
+- records of 9 to 16 bytes in a callback, as one of the last arguments in registers. `libffi` reads the wrong registers
+  there, so the unit takes each half as an argument of its own.
+
+The programs of the smoke rows `fficall`, `fficdecl` and `ffiprop` now run without a wrong value on SPARC64, MIPS,
+PowerPC, 32-bit ARM, AArch64, 64-bit RISC-V and LoongArch Linux at `-O2`, and on the first three also at `-O-`, `-O1`
+and `-O3`, with `libffi` 3.4.6 under QEMU. A generated program passes 18 types of records behind 0 to 17 numbers, in
+calls and callbacks. Of its 8,100 checks 6 fail on SPARC64, all of the first case below. A build has no `libffi` for
+these targets, so there is no smoke row for them. These limits are left:
+
+- on SPARC64, a callback gets a `Single` behind a `LongInt` in the same 8 bytes wrong if they are the last ones in
+  registers;
+- on SPARC64, a packed record without these signs, such as one of a single `Double`, still arrives wrong;
+- on m68k, `libffi` has no calls with Free Pascal's own convention `register`. `cdecl` works;
+- on MIPS, PowerPC and SPARC64 the `Rtti` unit has no `TVirtualInterface`, as upstream.
+
+## Numbers at an odd address on MIPS and SPARC64
+
+0329 (issue #212): these processors stop a program at a load or store that is not aligned, so the compiler takes a field
+at an odd address, as in a packed record, apart into bytes.
+
+- On MIPS, `TCg64MPSel.a_load64_reg_ref` in `compiler/mips/cgcpu.pas` shifted the two registers of a 64-bit number to
+  store it. From `-O2` on they can be the registers of a variable, which then had a wrong value after the store. Now the
+  compiler shifts copies.
+- On SPARC64, a signed 32-bit number was put together with an upper half of 0, and the step to 64 bits takes the
+  register as it is. A negative number read as an `Int64` was 2^32 too large. Now
+  `TCGSparc64.a_load_ref_reg_unaligned` in `compiler/sparc64/cgcpu.pas` extends the sign.
+- On both and on 32-bit SPARC, `a_load_reg_ref` stores with the size of the field. It passed the size of the value on
+  too. By the source, storing a 32-bit value in a 16-bit field would then have written 4 bytes on MIPS, storing a
+  16-bit value in a 32-bit field only 2, and for a value of one byte the routine would have called itself without end.
+  No program is known that did any of this.
+
+A generated program stores and reads each pair of the eight integer types up to 64 bits, 1,536 checks: before, 320 were
+wrong on MIPS from `-O2` on and 12 on SPARC64, now none at `-O-` to `-O3` and `-Os`. The smoke row `copysize` has one
+number of each kind.
+
+## Generics in expressions, in mode Delphi
+
+0336 (issue #215): `Name<Type>` was read as a generic only where the name was the whole left operand of a comparison's
+`<`, and nothing but calls and members came after the arguments. `N + TMath.Same<LongInt>(1)`, `-TBox<Word>.Size` and
+`TMath.Same<LongInt>(1) + N` gave an internal error, a syntax error, or no code at all without a message. Now `factor`
+in `compiler/pexpr.pas` reads the type arguments directly behind the name, and then what follows them.
+
+The `<` can also be a comparison, as in `TMath.Over < 41`, when something that is not generic has the same name. Then
+the compiler reads the right operand of the `<`. If that is a type and a `>` or a comma follows, it goes on with the
+generic. Otherwise it gives the operand to the comparison.
+
+As before, a constant from a unit that comes later in `uses` hides a generic with the same name. If something that is
+not generic has the name too, `TMath.Over<Word>(1)` works, but `TBox<Word>=` and `TBox<Word>>` without a space are read
+as a comparison with `>=` or a shift.
+
+Another type with the name of a generic, as `TItem = TOther` with a `TItem<T>` in a used unit, made the compiler search
+the generic under the name `TOther` in expressions. It also forgot names that only a generic has when a class with a
+generic member went out of scope, so `TItem<Word>` could stop working later in the same program. Both are fixed, in
+`pexpr.pas` and `pgenutil.pas`.
+
+A generic method that a `with` statement finds, as in `with M do N := Inst<LongInt>(2)`, ran with the `Self` of the
+method around it instead of `M`, or with none, and there was no message. Now it gets `M`, also when an anonymous
+function inside the statement calls the method. In modes other than Delphi, `TMath.Same<LongInt>(1)` without
+`specialize` is now an error everywhere. It gave no code in some places.
+
+0337 (issue #216): the name of a generic routine without its type arguments, used as a value, stopped the compiler with
+`EListError` and no line number. `tloadnode.pass_typecheck` in `compiler/nld.pas` took the first routine of a symbol
+that has none. Now it reports the error that 3.2.4 has.
+
+Of 73 expressions with generics, 15 compiled and ran right before, now 72. The last one is `@TMath.Same<LongInt>`, the
+address of a generic routine, which the compiler does not support in any mode. The smoke row `genexpr` has 92 checks of
+this kind.
+
+## A library's start files on Linux
+
+0338 (issue #219): the compiler linked a library with GCC's `crtbeginS.o` and `crtendS.o` only when it was compiled with
+`-Cg`. A library sets that by itself on x86_64 Linux, but not on several others, such as AArch64, i386 and ARM. There
+it took `crtbegin.o` and `crtend.o`, which are for programs. A handler that such a library gave to C's `atexit` then ran
+at the end of the program, when the library was gone, and the program crashed. With the `crtbegin.o` of GCC 7.5, the
+library also had text relocations. `compiler/systems/t_linux.pas` now takes the files for libraries whenever it links a
+library. The generated code and programs stay the same. The smoke row `<host>:libexit` (`SMOKE_LIBEXIT`) checks it.
+
+## Thread variables of ARM libraries and `-Cg` programs
+
+0339 (issue #220): two mistakes on 32-bit ARM Linux. A library that has thread variables crashed when it was loaded. The
+compiler gave each access a TLS descriptor for the variable, and GNU ld (2.42) loses the offset of such a descriptor
+when its symbol is global but not exported, as a library's thread variables are. It does the same with C code of
+`-mtls-dialect=gnu2`. `compiler/arm/narmld.pas` now asks for the descriptor of a local symbol, `FPC$TLSBASE`, which each
+unit with such an access defines in its own thread variables, and adds the distance to the variable, a constant that the
+linker knows. That is four instructions more for each access in libraries, in code of `-Cg`, and in the run-time library
+and the packages, which are built for programs and libraries alike and have 597 such accesses. The older way,
+`__tls_get_addr`, would not do: a program without the C library has no such routine.
+
+The second mistake: with `-Cg`, `compiler/arm/cgcpu.pas` took the constant with the place of a thread variable for the
+offset of a GOT entry, so a program ended with runtime error 216. 3.2.4 has neither: it keeps no thread variables in TLS
+sections on ARM. The smoke rows `arm-linux:tlslib` and `<target>:tlspic` check the two.
+
+A library of Thumb code (`-CIthumb`) that has thread variables still does not link.
+
+## Int64 variables beside a 32 KB boundary on MIPS
+
+0340 (issue #221): the compiler reads and writes an `Int64` in two halves, or in bytes at an odd address. It took the
+high part of the address of the first byte for all of them and added the low part of the address of each. An address
+that has 32 KB or more in its low 16 bits belongs to the next high part, so a variable across such a place had its
+second part read and written 64 KB lower. Only a variable that is not at a multiple of 8 can lie there, such as one in
+a packed record or one that `{$CODEALIGN VARMAX=4}` moved, and only the linker decides which one does.
+`compiler/mips/cgcpu.pas` now takes the address of a global `Int64` into a register first, one instruction more. It
+does so for all of them, because the alignment that the compiler knows is that of the type, not of the place. Only a
+symbol of position-independent code (`-Cg`) that is not local stays as it was: its address comes whole from the GOT. The
+smoke row `edge64` lets the linker put four variables beside such places. 3.2.4 has the fix as its patch 0045.
 
 ## Updating the series
 

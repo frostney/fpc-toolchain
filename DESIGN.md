@@ -16,7 +16,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 | | 3.2.4 | 3.3.1 |
 |---|---|---|
 | base | `release_3_2_4-branch` at `82947b0d`: tag `release_3_2_4_rc2` plus 8 commits, the commit the final will be cut from | `main` at `fa51767875` |
-| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302), of specialized routines in except blocks (3.3.1's 0303), of `Extended` arguments on the stack on x86_64 Linux and macOS (3.3.1's base has it), of records of a one-element array of floats on AArch64 (3.3.1's 0305), of the calls that `ffi.manager` makes (3.3.1's 0307), of records with variants from another unit (3.3.1's 0310), of values that C functions take on the stack on other processors (3.3.1's 0311), of the type information on 32-bit ARM and MIPS (3.3.1's 0312), of the start of a SPARC64 program that uses a shared library (3.3.1's 0313), of the C ABI of SPARC64 (3.3.1's 0315), of floating-point fields of packed records on SPARC64 and MIPS (3.3.1's 0316), of byte stores on MIPS (3.3.1's 0317), of packed and nested records in C functions (3.3.1's 0318), of the rest of the type information (3.3.1's 0319), of records with a class variable (3.3.1's base has it), of parts of fields in small records on PowerPC (from 3.3.1's 0314), of the management operators of class variables (3.3.1's base has it), of two kinds of parameters on AArch64 (3.3.1's base has it), of records on the stack of AArch64 macOS (3.3.1's 0321) and of copies with `-Os` on AArch64 (3.3.1's base has it) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
+| patches | 2 fcl-process fixes from `fixes_3_2`, and our fixes of a function result (3.3.1's 0146), of an inlined nested routine (3.3.1's 0144), of paths quoted for a POSIX shell (3.3.1's 0165), of an x86_64 peephole rule that read a memory operand as a register (from 3.3.1's 0201), of the atomic functions' memory order (3.3.1's 0223), of a macOS program's stack size (from 3.3.1's 0222), of long library names cut on Linux and BSD (3.3.1's 0227), of stack overflows that ended a Windows program without a message (3.3.1's 0228 and 0229), of a caller's registers on 64-bit Windows (3.3.1's 0296), of the address that a C function returns (3.3.1's 0297 and 0299), of records of one `Single` or `Double` on 64-bit Windows (from `main`), of the values that the `Rtti` unit passes (3.3.1's 0298 and 0302), of specialized routines in except blocks (3.3.1's 0303), of `Extended` arguments on the stack on x86_64 Linux and macOS (3.3.1's base has it), of records of a one-element array of floats on AArch64 (3.3.1's 0305), of the calls that `ffi.manager` makes (3.3.1's 0307), of records with variants from another unit (3.3.1's 0310), of values that C functions take on the stack on other processors (3.3.1's 0311), of the type information on 32-bit ARM and MIPS (3.3.1's 0312), of the start of a SPARC64 program that uses a shared library (3.3.1's 0313), of the C ABI of SPARC64 (3.3.1's 0315), of floating-point fields of packed records on SPARC64 and MIPS (3.3.1's 0316), of byte stores on MIPS (3.3.1's 0317), of packed and nested records in C functions (3.3.1's 0318), of the rest of the type information (3.3.1's 0319), of records with a class variable (3.3.1's base has it), of parts of fields in small records on PowerPC (from 3.3.1's 0314), of the management operators of class variables (3.3.1's base has it), of two kinds of parameters on AArch64 (3.3.1's base has it), of records on the stack of AArch64 macOS (3.3.1's 0321), of copies with `-Os` on AArch64 (3.3.1's base has it), of packed records at odd addresses on MIPS and SPARC (3.3.1's base has it), of numbers at odd addresses there (3.3.1's 0329), of generics in expressions (3.3.1's 0336), of the start files of a library on Linux (3.3.1's 0338), of an `Int64` beside a 32 KB boundary on MIPS (3.3.1's 0340), of the frame information on x86 (3.3.1's 0325), of the stack after a call on m68k (3.3.1's 0327) and of the calls that `ffi.manager` makes on SPARC64 and MIPS (from 3.3.1's 0328) | the bug-hunt series, the wasm32 work, the TLS model of libraries, x86_64 code generation work and anonymous function fixes |
 | compiler defines | none | `tls_threadvars` |
 
 `scripts/update-series.sh <version> <url>#<ref>` replaces `patches/` with the commits of a branch on top of the base and
@@ -267,14 +267,15 @@ Notes:
   aarch64 Windows and Win32, at `-O2`), `noreturn` (all six hosts and Win32, at `-O2`), `keepxmm` (x86_64 Windows, at
   `-O2`), `retaddr` (x86_64 Linux, macOS and Windows, i386 Linux and Win32, mips, mipsel, 32-bit sparc and m68k
   Linux), `rtticall` and `rttiprop` (x86_64 Windows, i386 Linux and Win32, and wasm32-wasip1), `onefield`
-  (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr` and `withanon` (x86_64 and aarch64
-  Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and LoongArch Linux, at `-O2`),
+  (wasm32-wasip1, and aarch64 Linux, macOS and Windows, at `-O2`), `exceptexpr`, `withanon` and
+  `genexpr` (x86_64 and aarch64 Linux and macOS), `inneranon` (the same, at `-O2`), `fpargs` (64-bit RISC-V and
+  LoongArch Linux, at `-O2`),
   `variantrec` (thirteen targets of Linux, macOS, Windows and WASI, at `-O3`), `cargs` (32-bit and big-endian 64-bit
   PowerPC, 32-bit ARM, MIPS, SPARC64, m68k, 64-bit RISC-V and LoongArch Linux, at `-O2`), `rttialign` (32-bit ARM, MIPS,
   SPARC64, big-endian PowerPC64, m68k and x86_64 Linux), `dynstart` (SPARC64 Linux), `zeroext` (MIPS, SPARC64 and
   big-endian PowerPC64 Linux, at `-O2`), `elemreg` (eighteen targets of Linux, macOS, Windows and WASI, at `-O3`),
-  `classvar` (x86_64, aarch64, arm and i386 Linux), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS,
-  whose SDK has `libffi`).
+  `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
+  `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
   raw argument table (patches 0167 and 0168). `autounit` names two units that use each other with `-Fa`, first without
@@ -322,22 +323,28 @@ Notes:
   0302, issue #163). `onefield` passes records of one value, such as a one-element array of `Double` (patches
   0300, 0305 and 0306, issues #161, #168 and #169). `exceptexpr` uses specialized routines and anonymous functions in
   `except` blocks (patch 0303, issue #164). `withanon` uses the members of a `with` statement in anonymous functions
-  (patch 0304, issue #166). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
+  (patch 0304, issue #166). `genexpr` uses generics with their type arguments at every place of an expression in mode
+  Delphi, also in a `with` statement, and compares names that a generic also has (patch 0336, issue #215). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
   which makes the calls with `libffi`, and `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165).
   `inneranon` uses the variables of a routine in named routines inside its anonymous functions (patch 0308, issue
   #170). `fpargs` passes floating-point numbers and records of them in the registers of the C ABI (patch 0309, issue
   #171). `variantrec` uses records with variants whose type is from a unit, in loops and as parameters (patch 0310,
   issue #173). `cargs` passes numbers and records on the stack and returns small ones, as the C ABIs say, and uses the
-  numbers of a packed record (patches 0311, 0315, 0316 and 0318, issues #174, #177, #178 and #183). `rttialign` reads
+  numbers of a packed record; it also checks that a call leaves nothing on the stack (patches 0311, 0315, 0316, 0318
+  and 0327, issues #174, #177, #178, #183 and #204). `rttialign` reads
   the managed fields of records, the parameter types of method types, the length of short strings, the kind of
   `Currency` types, the properties of a class and the methods of a record without fields (patches 0312 and 0319, issues
   #172 and #187). `dynstart` checks that a program that starts through a dynamic linker stores the linker's exit routine
   (patch 0313, issue #175). `elemreg` writes to the elements of small arrays, alone, in records and in loops, and to
   parts of objects, short strings and records of three bytes (patch 0314, issues #176 and #191). `zeroext` stores
-  numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-Os`
-  (3.2.4's patch 0037, issue #196). `classvar` passes and returns records with a class
-  variable, and counts the calls of such a variable's management operators (3.2.4's patches 0031 and 0033, issues #185
-  and #192).
+  numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`,
+  passes and returns packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's
+  patches 0037, 0041 and 0042, issues #196, #210 and #212).
+  `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
+  operators (3.2.4's patches 0031 and 0033, issues #185
+  and #192). `tlspic` counts in the thread variables of a program and a unit (patch 0339, issue #220).
+  `edge64` lets the linker put `Int64` variables across places where the high part of an address changes on MIPS (patch
+  0340 and 3.2.4's patch 0045, issue #221).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
   aarch64 Linux and macOS), builds a unit and a program into a directory whose name holds a single quote and a space,
   by default, with `-ap` and with `-s` and its `ppas.sh`, and runs the program (3.3.1's patch 0165, issue #63;
@@ -360,11 +367,27 @@ Notes:
   has no frame information, when a library that exports a thread variable does not work, when the library takes more
   than 256 bytes of the C library's thread-local storage, or when the memory of its thread variables does not come back
   or has old values (3.3.1's patches 0204 to 0218, 0221, 0222, 0297 and 0320, issues #117 to #119, #129, #155 and #189).
+  The host row `<host>:libexit`, on the hosts a build lists in `SMOKE_LIBEXIT` (3.3.1 and 3.2.4: x86_64 and aarch64
+  Linux), builds a library that gives a handler to C's `atexit` and a C program that loads and unloads it
+  (`scripts/smoke-libexit/`). The library is linked by the compiler and by a script (`-s`), but first with a
+  stand-in for the `crtbegin.o` of GCC 7.5 in front on the library path, which the compiler must not take. The row fails
+  when the handler does not run as the library is unloaded or, with 3.3.1, when the library has text relocations
+  (3.3.1's patch 0338, 3.2.4's patch 0044, issue #219). Without the patch it fails on aarch64.
+  The row `arm-linux:tlslib`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_TLSLIB` (3.3.1
+  only), builds a library that has thread variables and a program that loads it (`scripts/smoke-tlslib/`), without and
+  with `-Cg`, and runs them under QEMU. The row fails when the library cannot be loaded or a variable has a wrong value
+  in one of two threads (3.3.1's patch 0339, issue #220). It needs the C library of the target, Ubuntu's package
+  `libc6-dev-armel-cross`, and fails without it.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with
   numbers of one and two bytes between them. On macOS the program does the same through the `Rtti` unit and
   `ffi.manager`. The row fails when an argument arrives wrong (3.3.1's patch 0321, 3.2.4's patch 0036, issue #197).
+  The host row `<host>:frameinfo`, on the hosts a build lists in `SMOKE_FRAMEINFO` (3.3.1 and 3.2.4: `x86_64-linux`),
+  builds a program with `-g` for x86_64 and i386, follows the stack pointer through its routines, for x86_64 also
+  through those of the RTL, in the output of `objdump`, and compares the places of the caller's frame and registers with
+  `.debug_frame` as `readelf` prints it
+  (3.3.1's patches 0325 and 0326, 3.2.4's patch 0038, issues #194 and #200).
   The host row `<host>:soname`, on the hosts a build lists in `SMOKE_SONAME` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a shared library whose file name has 83 characters. The row fails when the soname that `readelf` shows
   is not that name (3.3.1's patch 0227, 3.2.4's patch 0008, issue #130).
@@ -372,10 +395,10 @@ Notes:
   `nestinl` (patch 0004), `atomic` (patch 0007), `stackcheck` (patch 0009), `bigframe` (patches 0010 and 0011),
   `keepxmm` (patch 0012), `retaddr` (patches 0013 and 0016), `rtticall` (patches 0014 and 0015, issues #159 and #156),
   `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patches 0020, 0034 and 0035), `variantrec`
-  (patch 0022), `cargs` (patches 0023, 0026, 0027 and 0029), `rttialign` (patches 0024 and 0030), `dynstart` (patch
-  0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
-  (patch 0037), and `fficall`, `fficdecl`
-  and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
+  (patch 0022), `cargs` (patches 0023, 0026, 0027, 0029 and 0039), `rttialign` (patches 0024 and 0030), `dynstart`
+  (patch 0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
+  (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), and `fficall`,
+  `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.
   Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when

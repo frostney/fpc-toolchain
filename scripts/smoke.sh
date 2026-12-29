@@ -25,8 +25,14 @@
 # On a host its build lists in SMOKE_LIBRARY, the row <host>:library (selectable with --targets) builds a shared
 # library and a C program that loads it (smoke-library/), with the host's C compiler, and runs that program, which
 # checks what the library does to its host and how the host's threads can use it (issues #117 and #118).
+# On a host its build lists in SMOKE_LIBEXIT, the row <host>:libexit (selectable with --targets) builds a library that
+# gives a handler to C's atexit and a C program that loads and unloads it (smoke-libexit/), and runs that (#219).
 # On a host its build lists in SMOKE_CRECORD, the row <host>:crecord (selectable with --targets) builds a Pascal program
 # with a C file (smoke-crecord/), with the host's C compiler, and runs it: the two pass records to each other (#197).
+# On a host its build lists in SMOKE_FRAMEINFO, the row <host>:frameinfo (selectable with --targets) builds a program
+# with debug information (smoke-frameinfo/) and compares .debug_frame with what the code does to the stack (#194).
+# With --emulators on Linux, the row arm-linux:tlslib (selectable with --targets) loads a library for 32-bit ARM that has
+# thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB.
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # Each check program next to this script, smoke-<name>.pas, gives the row <target>:<name> for each target in the
@@ -723,6 +729,86 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi
 
+# the files of GCC that a library is linked with (issue #219): smoke-libexit/host.c, built with the host's C compiler,
+# loads and unloads smoke-libexit/libexit.pas, whose handler for C's atexit has to run then. The library is linked by
+# the compiler and with -s by a script, but first with a crtbegin.o like the one of GCC 7.5 (smoke-libexit/crtbegin.s) in
+# front on the library path. That file is for programs and would give the library text relocations, so the compiler must not take
+# it. The row does not look for text relocations with 3.2.4, whose RTL has them on aarch64 anyway. Runs on the hosts
+# listed in SMOKE_LIBEXIT, and fails where there is no C compiler; --targets selects it by its row name,
+# <host>:libexit.
+le="$hostcpu-$hostos:libexit"
+lehosts=$(sed -n 's/^SMOKE_LIBEXIT=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$lehosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$le,"*) true ;; *) false ;; esac; }; then
+  d=$out/libexit; rm -rf "$d"; mkdir -p "$d/gcc7"
+  cp "$here"/smoke-libexit/* "$d/"
+  t=$le; c=ok; l=ok; r=ok; detail=
+  cc=$(command -v cc || command -v clang || command -v gcc || true)
+  if [ -z "$cc" ]; then
+    c=FAIL; l=-; r=-; detail='no C compiler for host.c'
+  elif ! (cd "$d" && "$cc" -c -o gcc7/crtbegin.o crtbegin.s && "$cc" -O1 -o host host.c -ldl) > "$d/host.log" 2>&1; then
+    c=FAIL; l=-; r=-; detail="host.c: $(grep -m1 -i error "$d/host.log" | cut -c1-120)"
+  else
+    for w in gcc7 plain script; do
+      case $w in plain) wo=() ;; script) wo=(-s) ;; gcc7) wo=("-Fl$d/gcc7") ;; esac
+      mkdir -p "$d/$w"
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && limit 300 $fpc -O2 ${wo[@]+"${wo[@]}"} -FU"$d/$w" -FE"$d/$w" libexit.pas > "$w.log" 2>&1 &&
+            { [ "$w" != script ] || { cd "$w" && sh ./ppas.sh >> "../$w.log" 2>&1; }; }); then
+        c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+      fi
+      ho=(); [ "$ver" = 3.2.4 ] || ho=(notextrel)
+      if ! { txt=$(limit 120 "$d/host" "$d/$w/liblibexit.so" ${ho[@]+"${ho[@]}"} 2>&1) &&
+             grep -q "libexit ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+      fi
+      detail='libexit ok (gcc7 plain script)'
+    done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the thread variables of a library for 32-bit ARM Linux: smoke-tlslib/tlshost.pas loads smoke-tlslib/tlslib.pas under
+# QEMU and calls it in two threads. The library is built without and with -Cg. Both need the C library of the target
+# (Ubuntu's package libc6-dev-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the
+# build lists it in SMOKE_TLSLIB, and fails without the C library or QEMU; --targets selects it by its row name,
+# arm-linux:tlslib.
+tl=arm-linux:tlslib
+tltargets=$(sed -n 's/^SMOKE_TLSLIB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
+   case ",$tltargets," in *,arm-linux,*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$tl,"*) true ;; *) false ;; esac; }; then
+  d=$out/tlslib; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-tlslib/* "$here"/smoke-tlspic/* "$d/"
+  c=ok; l=ok; r=ok; detail=; sys=/usr/arm-linux-gnueabi
+  q=$(command -v qemu-arm-static || command -v qemu-arm || true)
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
+  else
+    for w in plain pic; do
+      wo=(); [ $w = plain ] || wo=(-Cg)
+      mkdir -p "$d/$w"
+      # shellcheck disable=SC2086
+      for s in tlslib tlshost; do
+        (cd "$d" && limit 300 $fpc -Parm -Tlinux -O2 ${wo[@]+"${wo[@]}"} "-XR$sys" "-Fl$sys/lib" \
+          -FU"$d/$w" -FE"$d/$w" $s.pas \
+          > "$w-$s.log" 2>&1) || { c=FAIL; break; }
+      done
+      if [ $c = FAIL ]; then
+        l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w-$s.log" | cut -c1-120)"; break
+      fi
+      if ! { txt=$(limit 120 "$q" -L "$sys" "$d/$w/tlshost" "$d/$w/libtlslib.so" 2>&1) &&
+             grep -q "tlslib ok" <<< "$txt"; }; then
+        r=FAIL; detail="$w: $(head -n 1 <<< "$txt" | cut -c1-120)"; break
+      fi
+      detail='tlslib ok (plain pic)'
+    done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$tl" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
+fi
+
 # records by value between C and Pascal (issue #197): smoke-crecord/crecord.c, built with the host's C compiler, and
 # smoke-crecord/crecord.pas call each other with 25 types of records, in registers and on the stack. Runs with -O1 and
 # -O2 on the hosts listed in SMOKE_CRECORD, and fails where there is no C compiler; --targets selects it by its row
@@ -753,6 +839,58 @@ if case ",$crhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       detail="crecord ok (O1 O2)"
     done
   fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the frame information of x86 Linux programs (.debug_frame, issues #194 and #200): smoke-frameinfo/frameinfo.pas is
+# built with -g, and check.awk follows the stack pointer through its routines, for x86_64 also through those of the
+# RTL, and compares the places of the caller's frame and registers with the frame information. The i386 program covers
+# the registers that such code saves with a mov; the i386 RTL has assembler routines without frame information. It is
+# left out when the i386 units are not installed, unless with --emulators. Runs with -O1, -O2 and -O4 on the hosts
+# listed in SMOKE_FRAMEINFO, and needs objdump and readelf, which come with the linker (binutils); --targets selects
+# it by its row name, <host>:frameinfo.
+fi="$hostcpu-$hostos:frameinfo"
+fihosts=$(sed -n 's/^SMOKE_FRAMEINFO=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if case ",$fihosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$fi,"*) true ;; *) false ;; esac; }; then
+  d=$out/frameinfo; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-frameinfo/* "$d/"
+  t=$fi; c=ok; l=ok; r=ok; detail=
+  # the archive of a host has only its own units; a run with --emulators is one with all targets, and needs i386
+  ways=(O1 O2 O4)
+  if [ -d "$units/i386-linux/rtl" ] || [ $emu = 1 ]; then ways+=(i386-O1 i386-O2 i386-O4); fi
+  for w in "${ways[@]}"; do
+    mkdir -p "$d/$w"
+    case $w in
+      i386-*) opts=(-Pi386 -Tlinux "-${w#i386-}")
+        check=(-v word=4 -v 'only=P$FRAMEINFO' -v routines=12 -v moves=10) ;;
+      *) opts=("-$w"); check=() ;;
+    esac
+    # $fpc is a command and its options: split it on purpose
+    # shellcheck disable=SC2086
+    if ! (cd "$d" && limit 300 $fpc -g "${opts[@]}" -FU"$d/$w" -FE"$d/$w" frameinfo.pas > "$w.log" 2>&1); then
+      c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$w.log" | cut -c1-120)"; break
+    fi
+    if ! { txt=$(limit 60 "$d/$w/frameinfo" 2>&1) && grep -q "frameinfo ok" <<< "$txt"; }; then
+      r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+    fi
+    LC_ALL=C objdump -d --no-show-raw-insn "$d/$w/frameinfo" > "$d/$w.code" 2> "$d/$w.log"
+    LC_ALL=C readelf -W --debug-dump=frames-interp "$d/$w/frameinfo" > "$d/$w.frames" 2>> "$d/$w.log"
+    if ! awk "${check[@]}" -f "$d/check.awk" "$d/$w.code" "$d/$w.frames" > "$d/$w.check" 2>&1; then
+      r=FAIL; detail="$w: $(tail -n 1 "$d/$w.check" | cut -c1-120)"; break
+    fi
+    # the check must refuse frame information without its first rules, with an unknown CFA and with wrong places
+    for bad in 'first { first = 0; next } $1 == "LOC" { first = 1 } 1' '{ sub(/ [re]sp[+]/, " rax+") } 1' \
+      '/^0/ { sub(/ c-[0-9]+ /, " c-1 ") } 1'; do
+      LC_ALL=C awk "$bad" "$d/$w.frames" > "$d/$w.bad"
+      if awk "${check[@]}" -f "$d/check.awk" "$d/$w.code" "$d/$w.bad" > /dev/null 2>&1; then
+        r=FAIL; detail="$w: the check accepts wrong frame information"; break 2
+      fi
+    done
+    detail="$detail${detail:+, }$w: $(tail -n 1 "$d/$w.check" | cut -d ' ' -f 1-4)"
+  done
+  if [ "$r" = ok ]; then detail="frameinfo ok ($detail wrong)"; fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$t" "$c" "$l" "$r" "$detail" >&2
 fi

@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 21:58:55 -0400
+Subject: [PATCH] mips: an Int64 beside a 32 KB boundary is read and written at
+ its place
+
+The compiler reads and writes the two halves of an Int64 with the high part of
+the address of the first, and adds the low part of each. When the variable is
+not at a multiple of 8, as in a packed record or with $CODEALIGN, the second
+half, or a part of it where the address is odd, can lie behind the place where
+the high part changes. It was then read or written 64 KB lower.
+
+The compiler now takes the address of a global Int64 into a register first.
+---
+ compiler/mips/cgcpu.pas   | 24 ++++++++++-
+ tests/test/tint64edge1.pp | 90 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 112 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test/tint64edge1.pp
+
+diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
+index 035a671d..c01c48c5 100644
+--- a/compiler/mips/cgcpu.pas
++++ b/compiler/mips/cgcpu.pas
+@@ -41,6 +41,7 @@   TCGMIPS = class(tcg)
+     procedure done_register_allocators; override;
+ ///    { needed by cg64 }
+     procedure make_simple_ref(list: tasmlist; var ref: treference);
++    procedure make_simple_ref64(list: tasmlist; var ref: treference);
+     procedure handle_reg_const_reg(list: tasmlist; op: Tasmop; src: tregister; a: tcgint; dst: tregister);
+     procedure maybeadjustresult(list: TAsmList; op: TOpCg; size: tcgsize; dst: tregister);
+     procedure overflowcheck_internal(list: TAsmList; arg1, arg2: TRegister);
+@@ -216,6 +217,25 @@ procedure TCGMIPS.make_simple_ref(list: tasmlist; var ref: treference);
+ end;
+ 
+ 
++{ The same for a reference to 8 bytes that are loaded or stored in parts. The high part of the address of a symbol is
++  that of the first byte, and the others can have another one, so take the address into a register. ref.alignment does
++  not rule that out: it can be 8 for a variable that $CODEALIGN puts at a multiple of 4 }
++procedure TCGMIPS.make_simple_ref64(list: tasmlist; var ref: treference);
++var
++  tmpreg: tregister;
++begin
++  if assigned(ref.symbol) and
++     ((ref.symbol.bind=AB_LOCAL) or not(cs_create_pic in current_settings.moduleswitches)) then
++    begin
++      tmpreg:=getaddressregister(list);
++      a_loadaddr_ref_reg(list,ref,tmpreg);
++      reference_reset_base(ref,tmpreg,0,ref.temppos,ref.alignment,ref.volatility);
++    end
++  else
++    make_simple_ref(list,ref);
++end;
++
++
+ procedure TCGMIPS.handle_reg_const_reg(list: tasmlist; op: Tasmop; src: tregister; a: tcgint; dst: tregister);
+ var
+   tmpreg: tregister;
+@@ -1752,7 +1772,7 @@ procedure TCg64MPSel.a_load64_reg_ref(list: tasmlist; reg: tregister64; const re
+   incr: shortint;
+ begin
+   tmpref := ref;
+-  tcgmips(cg).make_simple_ref(list,tmpref);
++  tcgmips(cg).make_simple_ref64(list,tmpref);
+   if (ref.alignment <4) then
+     begin
+       { shift copies: the registers can be those of a variable }
+@@ -1813,7 +1833,7 @@ procedure TCg64MPSel.a_load64_ref_reg(list: tasmlist; const ref: treference; reg
+   incr: shortint;
+ begin
+   tmpref := ref;
+-  tcgmips(cg).make_simple_ref(list,tmpref);
++  tcgmips(cg).make_simple_ref64(list,tmpref);
+   if (ref.alignment <4) then
+     begin
+       tmpreg:=cg.getintregister(list,OS_INT);
+diff --git a/tests/test/tint64edge1.pp b/tests/test/tint64edge1.pp
+new file mode 100644
+index 00000000..9c00a1eb
+--- /dev/null
++++ b/tests/test/tint64edge1.pp
+@@ -0,0 +1,90 @@
++{ %opt=-k--defsym=EDGE64_4=0x20007ff8 -k--defsym=EDGE64_1=0x20027ff8 -k--defsym=EDGE64_0=0x20047ff0 -k--defsym=EDGE64_C=0x20067ffc }
++{ %cpu=mips,mipsel }
++{ %target=linux }
++
++{ The linker puts variables just before a place where the high part of an address
++  changes, so an Int64 of them lies on both sides of it. The compiler used the high
++  part of the first byte for all of them, and read and wrote the rest 64 KB lower. }
++program tint64edge1;
++
++{$mode objfpc}
++
++uses
++  BaseUnix;
++
++type
++  {$packrecords 4}
++  TFour = record
++    Before: LongInt;
++    Value: Int64;
++    After: LongInt;
++  end;
++  {$packrecords 1}
++  TOne = record
++    Before: array[0..2] of Byte;
++    Value: Int64;
++    After: LongInt;
++  end;
++  {$packrecords default}
++
++const
++  Start = $1FFF0000;
++  Size = $80000;
++
++var
++  Four: TFour; external name 'EDGE64_4';
++  One: TOne; external name 'EDGE64_1';
++  Whole: Int64; external name 'EDGE64_0';
++  { where $CODEALIGN VARMAX=4 can put one }
++  Moved: Int64; external name 'EDGE64_C';
++  Failures: LongInt;
++
++procedure Check(const What: string; Got, Want: Int64);
++begin
++  if Got = Want then
++    Exit;
++  Inc(Failures);
++  WriteLn(What, ': ', HexStr(Got, 16), ' instead of ', HexStr(Want, 16));
++end;
++
++procedure Test(FourAt: Pointer; OneAt: Pointer; WholeAt: PInt64; MovedAt: PByte; Value: Int64);
++var
++  Copy: Int64;
++begin
++  Four.Value := Value;
++  Move(TFour(FourAt^).Value, Copy, 8);
++  Check('store at 4', Copy, Value);
++  One.Value := Value + 1;
++  Move(TOne(OneAt^).Value, Copy, 8);
++  Check('store at 1', Copy, Value + 1);
++  Whole := Value + 2;
++  Check('store at 8', WholeAt^, Value + 2);
++  Moved := Value + 5;
++  Move(MovedAt^, Copy, 8);
++  Check('store of a moved one', Copy, Value + 5);
++
++  Copy := Value + 3;
++  Move(Copy, TFour(FourAt^).Value, 8);
++  Check('load at 4', Four.Value, Value + 3);
++  Inc(Copy);
++  Move(Copy, TOne(OneAt^).Value, 8);
++  Check('load at 1', One.Value, Value + 4);
++  Inc(Copy, 2);
++  Move(Copy, MovedAt^, 8);
++  Check('load of a moved one', Moved, Value + 6);
++  Inc(Four.Value, Value);
++  Check('add at 4', TFour(FourAt^).Value, Value + Value + 3);
++end;
++
++begin
++  if Fpmmap(Pointer(PtrUInt(Start)), Size, PROT_READ or PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS or MAP_FIXED, -1,
++    0) <> Pointer(PtrUInt(Start)) then
++  begin
++    WriteLn('no memory at ', HexStr(Start, 8));
++    Halt(1);
++  end;
++  Test(@Four, @One, @Whole, @Moved, $1122334455667788);
++  Test(@Four, @One, @Whole, @Moved, -$0011223344556677);
++  if Failures <> 0 then
++    Halt(1);
++end.

@@ -16,6 +16,13 @@ program rtticall;
 {$ifndef CPUWASM32}
   {$define Callbacks} { wasm32 cannot make a routine at run time, but has the thunks of TVirtualInterface }
 {$endif}
+{$if defined(CPUMIPS) or defined(CPUPOWERPC) or defined(CPUPOWERPC64) or defined(CPUSPARC64)}
+  {$define NoVirtual} { the Rtti unit has no TVirtualInterface there }
+{$endif}
+{$if defined(CPUM68K) and defined(C_CONVENTION)}
+  {$define NoVirtual} { ffi.manager has no calls with the convention register there, which these methods have }
+  {$define NoIndexed}
+{$endif}
 
 uses
   SysUtils, {$if FPC_FULLVERSION >= 30301}Variants,{$endif} TypInfo, Rtti {$ifdef FFI_MANAGER}, ffi.manager{$endif};
@@ -73,13 +80,13 @@ type
   TRecNone = record end;
   TEvent = procedure(Sender: TObject) of object;
   TBig = record A, B, C: Int64; end;
-  TBigCall = function(X, Y: PtrInt): TBig;
-  TBigMethod = function(X, Y: PtrInt): TBig of object;
+  TBigCall = function(X, Y: PtrInt): TBig; Convention;
+  TBigMethod = function(X, Y: PtrInt): TBig of object; Convention;
 
   { an empty record between two parameters that i386 passes on the stack }
-  TBetween = function(A: Double; Nothing: TRecNone; B: Double): Double;
+  TBetween = function(A: Double; Nothing: TRecNone; B: Double): Double; Convention;
 
-  TReplace = function(var V: string): string;
+  TReplace = function(var V: string): string; Convention;
 {$push}{$m+}
   IReplace = interface
     ['{5D3C1B46-6E0C-4B7E-9A39-0B6C1C9B7A11}']
@@ -115,12 +122,12 @@ type
   generic TSweep<T> = class
   type
     TCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
-    TPlain = function(X: PtrInt; V, W: T; Y: PtrInt): T;
+    TPlain = function(X: PtrInt; V, W: T; Y: PtrInt): T; Convention;
     TMethodCall = function(X: PtrInt; V: T; const W: T; Y: PtrInt): T of object; Convention;
     TLast = function(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
       M: Byte; Other: T): T; Convention;
     class function Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention; static;
-    class function Plain(X: PtrInt; V, W: T; Y: PtrInt): T; static;
+    class function Plain(X: PtrInt; V, W: T; Y: PtrInt): T; Convention; static;
     function Method(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
     class function Last(X, Y: PtrInt; A, B, C, D, E, F, G: Double; H, I, J, K, L: PtrInt; Z: Byte; V: T; const W: T;
       M: Byte; Other: T): T; Convention; static;
@@ -128,12 +135,14 @@ type
   end;
 
 const
+  CallConv = {$ifdef C_CONVENTION}ccCdecl{$else}ccReg{$endif};
   ChecksPerType = 9 + 5 {$ifdef Callbacks} + 8 + 10 {$endif};
 {$if defined(FFI_MANAGER) and defined(CPUX86_64) and not defined(WIN64)}
   {$define Refuses}
 {$endif}
   { of the small result, the empty record between others, the references of the strings, and the replaced strings }
-  OtherChecks = 2 + 2 + 2 + 3 {$ifdef Callbacks} + 4 + 2 + 3 {$endif} {$if FPC_FULLVERSION >= 30301} + 4 {$endif}
+  OtherChecks = 2 + 2 + 2 {$ifndef NoVirtual} + 3 {$endif} {$ifdef Callbacks} + 4 + 2 + 3 {$endif}
+    {$if (FPC_FULLVERSION >= 30301) and not defined(NoIndexed)} + 4 {$endif}
     {$ifdef Refuses} + 1 {$endif};
 
 var
@@ -209,7 +218,7 @@ begin
   SetLength(List, Length(Values));
   for I := 0 to High(Values) do
     List[I] := Values[I];
-  Result := Rtti.Invoke(Code, List, ccReg, Returned, True, False);
+  Result := Rtti.Invoke(Code, List, CallConv, Returned, True, False);
 end;
 
 class function TSweep.Call(X: PtrInt; V: T; const W: T; Y: PtrInt): T; Convention;
@@ -219,7 +228,7 @@ begin
   Result := W;
 end;
 
-class function TSweep.Plain(X: PtrInt; V, W: T; Y: PtrInt): T;
+class function TSweep.Plain(X: PtrInt; V, W: T; Y: PtrInt): T; Convention;
 begin
   Result := Call(X, V, W, Y);
 end;
@@ -377,7 +386,7 @@ begin
   First := 0;
   What := 'CreateCallbackProc, a function';
   try
-    Made := CreateCallbackProc(@AnswerBig, ccReg, [Parameters[0], Parameters[1]], TypeInfo(TBig), [fcfStatic], nil);
+    Made := CreateCallbackProc(@AnswerBig, CallConv, [Parameters[0], Parameters[1]], TypeInfo(TBig), [fcfStatic], nil);
     Got.C := 0;
     Got := TBigCall(Made.CodeAddress)(11, 22);
     Check(Got.C = 77, 'result');
@@ -389,7 +398,7 @@ begin
   First := 1;
   What := 'CreateCallbackProc, a method';
   try
-    Made := CreateCallbackProc(@AnswerBig, ccReg, Parameters, TypeInfo(TBig), [], nil);
+    Made := CreateCallbackProc(@AnswerBig, CallConv, Parameters, TypeInfo(TBig), [], nil);
     Code.Code := Made.CodeAddress;
     Code.Data := Answer;
     Got.C := 0;
@@ -403,7 +412,7 @@ begin
 end;
 {$endif}
 
-function OneByte: TRec1;
+function OneByte: TRec1; Convention;
 begin
   Result.A := 1;
 end;
@@ -417,8 +426,8 @@ var
 begin
   What := 'a call through the manager';
   FillChar(Room, SizeOf(Room), 9);
-  GetFunctionCallManager(ccReg, Manager);
-  Manager.Invoke(@OneByte, nil, ccReg, TypeInfo(TRec1), @Room, [fcfStatic]);
+  GetFunctionCallManager(CallConv, Manager);
+  Manager.Invoke(@OneByte, nil, CallConv, TypeInfo(TRec1), @Room, [fcfStatic]);
   Check(Room[0] = 1, 'result');
   for I := 1 to High(Room) do
     if Room[I] <> 9 then
@@ -455,7 +464,7 @@ begin
 end;
 {$endif}
 
-function Between(A: Double; Nothing: TRecNone; B: Double): Double;
+function Between(A: Double; Nothing: TRecNone; B: Double): Double; Convention;
 begin
   Check((A = 1.5) and (B = 2.5), 'numbers');
   Result := A - B;
@@ -510,7 +519,9 @@ end;
 procedure TestReplaced;
 var
   Made: TMethodImplementation;
+{$ifndef NoVirtual}
   Virtual: IReplace;
+{$endif}
   Old, OldResult, V, R: string;
   Count, CountResult: SizeInt;
 begin
@@ -531,6 +542,7 @@ begin
     Check(StringRefCount(Old) = Count, 'number of references of the argument');
     Made.Free;
 {$endif}
+{$ifndef NoVirtual}
     What := 'a replaced string, a virtual interface';
     Virtual := TVirtualInterface.Create(TypeInfo(IReplace), @Answer.GoMethod) as IReplace;
     V := Old;
@@ -541,6 +553,7 @@ begin
     Check(StringRefCount(OldResult) = CountResult, 'number of references of the old result');
     Check(StringRefCount(Old) = Count, 'number of references of the argument');
     Virtual := nil;
+{$endif}
   except
     on E: TObject do
       Crashed(E);
@@ -748,7 +761,7 @@ begin
 {$endif}
   TestBetween;
   TestReplaced;
-{$if FPC_FULLVERSION >= 30301}
+{$if (FPC_FULLVERSION >= 30301) and not defined(NoIndexed)}
   TestIndexedProperties;
 {$endif}
   Context.Free;

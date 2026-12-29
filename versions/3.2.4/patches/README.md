@@ -7,8 +7,9 @@ of an upstream commit as 3.3.1's 0296, and 0013 is the port of 0297. 0014 is an 
 and 0016 are the ports of 0298 and 0299, and 0017 is the part of 0302 that 3.2.4 needs: its unit has no indexed
 properties and does not write record properties. 0018 is the part of 0303 that it needs, as it has no anonymous
 functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 0307, 0310 to 0313 and 0315 to 0319. 0031,
-0033 to 0035 and 0037 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, and 0036 is the port of
-0321.
+0033 to 0035, 0037 and 0041 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, 0036, 0038, 0039,
+0042, 0043, 0044 and 0045 are the ports of 0321, 0325, 0327, 0329, 0336, 0338 and 0340, and 0040 is from 0328 and
+3.3.1's base.
 
 | patch | upstream | why |
 |---|---|---|
@@ -49,6 +50,14 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 | 0035 | in 3.3.1's base | On AArch64, a `cdecl` routine that has an array of strings as a parameter did not count the strings in its copy of the array, so the program could end with runtime error 216 ([#195](https://github.com/frostney/fpc-toolchain/issues/195)). |
 | 0036 | none | On ARM macOS and iOS, C functions got wrong values for small records on the stack, unless they have only floating-point numbers of one type. The same happened in Pascal routines that C calls ([#197](https://github.com/frostney/fpc-toolchain/issues/197)). Compile units again that pass such records. |
 | 0037 | in 3.3.1's base | On AArch64 with `-Os`, a copy of a record of 40 to 64 bytes with 8-byte fields, or of 20 to 32 with 4-byte fields, wrote up to four times that much memory ([#196](https://github.com/frostney/fpc-toolchain/issues/196)). |
+| 0038 | none | On x86_64 and i386, the frame information of a program built with `-g` (`.debug_frame`) did not say where a routine keeps the registers that it saved, and debuggers could not read it on 64-bit systems ([#194](https://github.com/frostney/fpc-toolchain/issues/194)). The code does not change. |
+| 0039 | none | On m68k, each call of a `cdecl` function with a result in memory left 4 bytes on the stack, so a long loop of them crashed ([#204](https://github.com/frostney/fpc-toolchain/issues/204)). |
+| 0040 | none | `ffi.manager` passed packed records, small sets, Variants and records in callbacks on SPARC64 differently from the compiler, and on MIPS the address of a result other than a record or a method pointer before Self. The compiler for SPARC64 stopped with internal error 200408203 at an empty record as a parameter ([#172](https://github.com/frostney/fpc-toolchain/issues/172)). |
+| 0041 | in 3.3.1's base | On MIPS, SPARC and SPARC64, a program stopped at a packed record at an odd address that was passed by value, on MIPS at every 16-bit and 32-bit number at an odd address ([#210](https://github.com/frostney/fpc-toolchain/issues/210)). |
+| 0042 | none | From `-O2` on, storing a 64-bit variable at an odd address, as in a packed record, destroyed the variable on MIPS. On SPARC64 a negative 32-bit number read from there as a 64-bit one lost its sign ([#212](https://github.com/frostney/fpc-toolchain/issues/212)). |
+| 0043 | none | In mode Delphi, a generic with its type arguments was read right only as the first and only operand of an expression. `N + TMath.Same<LongInt>(1)` gave an internal error, or no code at all without a message. In `with M do N := Inst<LongInt>(2)`, the generic method ran with the `Self` of the method around it instead of `M` ([#215](https://github.com/frostney/fpc-toolchain/issues/215)). In modes other than Delphi, `TMath.Same<LongInt>(1)` without `specialize` is now an error everywhere; it gave no code in some places. Limits: `TSon.Same < 5` is an error when `TSon` has a generic `Same<T>` and only its parent class has a `Same` that is not generic, and `Son.Same<LongInt>(1)` is one when it is the other way round. If something that is not generic has the name of the generic, `Name<Type>=` and `Name<Type>>` need a space before the last sign. A constant from a unit that comes later in `uses` hides a generic with the same name. In a declaration, a generic of a unit is not found behind another type of that name (`TItem = TOther`). `@TMath.Same<LongInt>` is not supported. |
+| 0044 | none | A library compiled without `-Cg`, the default on several processors, such as AArch64, i386 and ARM, was linked with GCC's `crtbegin.o` and `crtend.o`, which are for programs. A handler that it gave to C's `atexit` then ran at the end of the program, when the library was gone, and the program crashed ([#219](https://github.com/frostney/fpc-toolchain/issues/219)). |
+| 0045 | none | On MIPS a global `Int64` that is not at a multiple of 8, as in a packed record, was read and written 64 KB lower in part when it lay across an address with 32 KB in its low 16 bits, because the high part of the first byte's address was used for all of it ([#221](https://github.com/frostney/fpc-toolchain/issues/221)). MIPS and MIPSel. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

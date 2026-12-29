@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Mon, 28 Dec 2026 07:20:46 -0400
+Subject: [PATCH] mips, sparc: parts of a packed record at an odd address are
+ copied byte by byte
+
+These processors stop a program at a load or store that is not aligned. On MIPS a number at an odd address, as in a
+packed record, and the parts of a record that are passed or returned in registers were loaded and stored without a
+test of the alignment. On SPARC a copy of up to 100 bytes moved 4 bytes at a time. The tests are those of the main
+branch.
+---
+ compiler/mips/cgcpu.pas       | 12 ++++++++++++
+ compiler/sparcgen/cgsparc.pas |  3 +++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
+index 1dd04387..fbeb7c3a 100644
+--- a/compiler/mips/cgcpu.pas
++++ b/compiler/mips/cgcpu.pas
+@@ -459,6 +459,12 @@ procedure TCGMIPS.a_load_reg_ref(list: tasmlist; FromSize, ToSize: TCGSize; reg:
+ begin
+   if (TCGSize2Size[fromsize] < TCGSize2Size[tosize]) then
+     a_load_reg_reg(list,fromsize,tosize,reg,reg);
++  if (ref.alignment<>0) and
++     (ref.alignment<tcgsize2size[tosize]) then
++    begin
++      a_load_reg_ref_unaligned(list,FromSize,ToSize,reg,ref);
++      exit;
++    end;
+   case tosize of
+     OS_8,
+     OS_S8:
+@@ -485,6 +491,12 @@ procedure TCGMIPS.a_load_ref_reg(list: tasmlist; FromSize, ToSize: TCgSize; cons
+ begin
+   if (TCGSize2Size[fromsize] >= TCGSize2Size[tosize]) then
+     fromsize := tosize;
++  if (ref.alignment<>0) and
++     (ref.alignment<min(tcgsize2size[fromsize],sizeof(aint))) then
++     begin
++       a_load_ref_reg_unaligned(list,FromSize,ToSize,ref,reg);
++       exit;
++     end;
+   case fromsize of
+     OS_S8:
+       Op := A_LB;{Load Signed Byte}
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index fbc4c4eb..a5b12c78 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -1188,6 +1188,9 @@         if paraloc.def.typ=recorddef then
+         { anybody wants to determine a good value here :)? }
+         if len>100 then
+           g_concatcopy_move(list,source,dest,len)
++        else if ((source.alignment>0) and (source.alignment<4)) or
++                ((dest.alignment>0) and (dest.alignment<4)) then
++          g_concatcopy_unaligned(list,source,dest,len)
+         else
+           begin
+             count:=len div 4;
