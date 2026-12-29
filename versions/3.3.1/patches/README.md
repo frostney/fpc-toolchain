@@ -1796,8 +1796,8 @@ the end of its wait from the wall clock, so the wait was longer when the machine
 it was set forward. On Linux the event now uses the monotonic clock, as the events of `BasicEventCreate` already do. A
 wait also ends on an error of `pthread_cond_timedwait` other than a timeout. Before, it was repeated without end. The
 smoke row `<target>:rtlevent` (`SMOKE_RTLEVENT`) reads from the kernel which clock a waiting thread sleeps on, because a
-test must not change the machine's time. macOS is not affected (the issue has the measurement). 3.2.4 computes the end of the wait from the
-wall clock, too, and is left as it is for now.
+test must not change the machine's time. macOS is not affected (the issue has the measurement). 3.2.4
+computes the end of the wait from the wall clock, too, and is left as it is for now.
 
 ## Updating the series
 
