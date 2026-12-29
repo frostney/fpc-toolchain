@@ -571,6 +571,8 @@ type
   TOneAlignedCall = function(A: TAlignedDouble; B: Double): LongInt; cdecl;
   TOneAlignedResult = function(A: Double): TAlignedDouble; cdecl;
   TPaddedCall = function(A: TPadded; B: LongInt): LongInt; cdecl;
+  TBitPacked = bitpacked record A: 0..7; B: LongInt; end align 16;
+  TBitPackedResult = function(A: Int64): TBitPacked; cdecl;
 
 function GetDoubles(A, B: Double): LongInt; cdecl;
 begin
@@ -587,12 +589,21 @@ begin
   Result := Ord(A = 2) + 2 * Ord(B = 3);
 end;
 
+function GetNumber(A: Int64): Int64; cdecl;
+begin
+  Result := A + 1;
+end;
+
 { padding behind a number takes no register }
 procedure CheckProcessor;
 const
   OneAligned: TAlignedDouble = (A: 2);
   Padded: TPadded = (A: 2);
+var
+  Bits: TBitPacked;
 begin
+  Bits := TBitPackedResult(@GetNumber)(8 * 5 + 2);
+  Check('a bit-packed record aligned to 16 bytes as the result', Bits.A + 10 * Bits.B, 53);
   Check('a Double aligned to 16 bytes', TOneAlignedCall(@GetDoubles)(OneAligned, 3), 3);
   Check('a Double aligned to 16 bytes as the result', Trunc(TOneAlignedResult(@GetDouble)(2).A), 3);
   Check('a number aligned to 16 bytes', TPaddedCall(@GetNumbers)(Padded, 3), 3);

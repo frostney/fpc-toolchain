@@ -1731,8 +1731,11 @@ the two compilers and called the other.
 variant part, whose fields share memory. A vector that can be used as `X, Y` or as an array then looked too large and
 was in integer registers, so C read other numbers. It also compared the types themselves, so a record of a `Double` and
 a `TDateTime` was in integer registers too. The number now comes from the end of the last field, and the size of the
-numbers counts. `packages/libffi/src/ffi.manager.pp` follows the same rule. 3.2.4 has it as its patch 0046. The smoke
-row `cargs` checks it on AArch64, and `fficall` checks `ffi.manager` on AArch64 macOS.
+numbers counts. `packages/libffi/src/ffi.manager.pp` follows the same rule. It also gave up on a record whose variants
+have more than 64 numbers in all, so a call with one failed on x86_64; it now lists the numbers of one kind at one place
+only once. 3.2.4 has it as its patch 0046, where `ffi.manager` passes all records in integer registers with ARM's hard
+float, as that compiler does. The smoke row `cargs` checks the compiler on AArch64, and `fficall` checks `ffi.manager`
+on AArch64 and x86_64 macOS.
 
 0342 (issue #229): with `-CaEABIHF` on ARM Linux, `compiler/arm/cpupara.pas` did not start a `Double` on the stack at a
 multiple of 8, and it split a record between registers and the stack also when a floating-point argument was already on

@@ -75,6 +75,17 @@ type
   TRecDatesThree = record A: TDateTime; B, C: Double; end;
   TRecVector = record case Byte of 0: (X, Y: Single); 1: (V: array[0..1] of Single); end; { the same }
   TRecColor = record case Byte of 0: (R, G, B: Double); 1: (V: array[0..2] of Double); end;
+  TQuad = array[0..3] of Single;
+  TRecQuads = record { 68 numbers in 16 bytes }
+    case Byte of
+      0: (A: TQuad); 1: (B: TQuad); 2: (C: TQuad); 3: (D: TQuad); 4: (E: TQuad); 5: (F: TQuad); 6: (G: TQuad);
+      7: (H: TQuad); 8: (I: TQuad); 9: (J: TQuad); 10: (K: TQuad); 11: (L: TQuad); 12: (M: TQuad); 13: (N: TQuad);
+      14: (O: TQuad); 15: (P: TQuad); 16: (Q: TQuad);
+  end;
+{$if (FPC_FULLVERSION >= 30301) and defined(cpu64)} { ARM and MIPS put it at a multiple of 8, which RTTI does not tell }
+  TRecPadded = record A: Single; end align 8;
+  TRecPaddedCase = record case Byte of 0: (A: TRecPadded); 1: (B, C: Single); end; { AArch64: not like two Singles }
+{$endif}
   TRecExtendedCase = record case Boolean of False: (A: Extended); True: (B: array[0..9] of Byte); end;
   TRecExtendedLoose = packed record A: Extended; B: LongInt; end;
   TShort = string[3];
@@ -706,6 +717,12 @@ begin
     TRecVector((@Doubles[1])^));
   specialize TSweep<TRecColor>.Test('record of three Doubles or an array of them', TRecColor((@Doubles[0])^),
     TRecColor((@Doubles[2])^));
+  specialize TSweep<TRecQuads>.Test('record of four Singles with many names', TRecQuads((@Doubles[0])^),
+    TRecQuads((@Doubles[2])^));
+{$if (FPC_FULLVERSION >= 30301) and defined(cpu64)}
+  specialize TSweep<TRecPaddedCase>.Test('record of a Single with padding or two Singles',
+    TRecPaddedCase((@Doubles[0])^), TRecPaddedCase((@Doubles[1])^));
+{$endif}
   specialize TSweep<TRecExtendedCase>.Test('record of an Extended or its bytes', TRecExtendedCase((@Bytes[0])^),
     TRecExtendedCase((@Bytes[64])^));
   specialize TSweep<TRecExtendedLoose>.Test('packed record of an Extended and a number', Loose, OtherLoose);

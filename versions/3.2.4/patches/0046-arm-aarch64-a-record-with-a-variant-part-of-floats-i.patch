@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Tue, 29 Dec 2026 06:25:31 -0400
+Date: Tue, 29 Dec 2026 06:47:26 -0400
 Subject: [PATCH] arm, aarch64: a record with a variant part of floats is in
  float registers
 
@@ -12,11 +12,18 @@ A record of a Double and a TDateTime or another "type Double" was too, because
 the types were compared and not their kind.
 
 The number of elements now comes from the end of the last field, and the kind of
-the numbers counts. ffi.manager describes such records to libffi in the same way.
+the numbers counts. ffi.manager finds such records in the same way.
+
+ffi.manager also gave up on a record whose variants have more than 64 numbers in
+all, so a call with one failed on x86_64. It now lists numbers of one kind at one
+place only once.
+
+With ARM's hard-float ABI, this compiler passes all records in integer registers.
+ffi.manager now does so too.
 ---
- compiler/aarch64/cpupara.pas       | 28 +++++++++++++++--
- packages/libffi/src/ffi.manager.pp | 50 ++++++++++++++++++------------
- 2 files changed, 56 insertions(+), 22 deletions(-)
+ compiler/aarch64/cpupara.pas       |  28 +++++-
+ packages/libffi/src/ffi.manager.pp | 136 ++++++++++++++++++++---------
+ 2 files changed, 122 insertions(+), 42 deletions(-)
 
 diff --git a/compiler/aarch64/cpupara.pas b/compiler/aarch64/cpupara.pas
 index 7f9a9917..8168cb3e 100644
@@ -78,22 +85,85 @@ index 7f9a9917..8168cb3e 100644
              end;
            else
 diff --git a/packages/libffi/src/ffi.manager.pp b/packages/libffi/src/ffi.manager.pp
-index 1b23d79a..aa2684b4 100644
+index 1b23d79a..4baa1ae5 100644
 --- a/packages/libffi/src/ffi.manager.pp
 +++ b/packages/libffi/src/ffi.manager.pp
-@@ -512,20 +512,26 @@ function InMemory(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
+@@ -36,7 +36,6 @@ implementation
+   TLeaf = record
+     Offset: SizeInt;
+     FFIType: pffi_type;
+-    TypeInfo: PTypeInfo;
+   end;
+ 
+   TLeaves = record
+@@ -268,20 +267,25 @@ function FieldAlignment(aOffset, aAlignment: SizeInt): SizeInt;
+     Result := Result div 2;
+ end;
+ 
+-procedure AddLeaf(var aLeaves: TLeaves; aType: pffi_type; aTypeInfo: PTypeInfo; aOffset: SizeInt);
++procedure AddLeaf(var aLeaves: TLeaves; aType: pffi_type; aOffset: SizeInt);
+ var
+   i: SizeInt;
+ begin
+-  if aLeaves.Count > High(aLeaves.Items) then
+-    aLeaves.Opaque := True;
+   if aLeaves.Opaque then
+     Exit;
+   for i := 0 to aLeaves.Count - 1 do
+-    if (aOffset < aLeaves.Items[i].Offset + SizeInt(aLeaves.Items[i].FFIType^.size)) and
++    { a record can have more variants than the list has places }
++    if (aOffset = aLeaves.Items[i].Offset) and (aType = aLeaves.Items[i].FFIType) then begin
++      aLeaves.Overlaps := True;
++      Exit;
++    end else if (aOffset < aLeaves.Items[i].Offset + SizeInt(aLeaves.Items[i].FFIType^.size)) and
+         (aLeaves.Items[i].Offset < aOffset + SizeInt(aType^.size)) then
+       aLeaves.Overlaps := True;
++  if aLeaves.Count > High(aLeaves.Items) then begin
++    aLeaves.Opaque := True;
++    Exit;
++  end;
+   aLeaves.Items[aLeaves.Count].FFIType := aType;
+-  aLeaves.Items[aLeaves.Count].TypeInfo := aTypeInfo;
+   aLeaves.Items[aLeaves.Count].Offset := aOffset;
+   Inc(aLeaves.Count);
+ end;
+@@ -363,8 +367,8 @@ function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt)
+       end;
+     tkMethod: begin
+       Result := SizeOf(Pointer);
+-      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset);
+-      AddLeaf(aLeaves, @ffi_type_pointer, aTypeInfo, aOffset + SizeOf(Pointer));
++      AddLeaf(aLeaves, @ffi_type_pointer, aOffset);
++      AddLeaf(aLeaves, @ffi_type_pointer, aOffset + SizeOf(Pointer));
+     end;
+     tkVariant:
+       Result := AddLeaves(aLeaves, TypeInfo(tvardata), aOffset);
+@@ -382,7 +386,7 @@ function AddLeaves(var aLeaves: TLeaves; aTypeInfo: PTypeInfo; aOffset: SizeInt)
+       scalar := ScalarType(aTypeInfo);
+       if Assigned(scalar) then begin
+         Result := scalar^.alignment;
+-        AddLeaf(aLeaves, scalar, aTypeInfo, aOffset);
++        AddLeaf(aLeaves, scalar, aOffset);
+       end else begin
+         { a set that is not small }
+         aLeaves.Opaque := True;
+@@ -512,28 +516,82 @@ function InMemory(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
  end;
  {$endif}
  
 -{ whether a record or array has one to four floating-point numbers of the same type and nothing else: is_hfa of the
 -  compiler's armpara.pas }
 -function IsHomogeneous(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): Boolean;
-+{ the number of floating-point numbers of a record or array that has one to four of the same size and nothing else, or
-+  0: is_hfa of the compiler. The fields of a variant part share memory. }
-+function HomogeneousCount(aTypeInfo: PTypeInfo; const aLeaves: TLeaves): SizeInt;
++{$if defined(CPUAARCH64)}
++{ is_hfa_internal of the compiler: whether a type has only floating-point numbers of one kind. aCount is their number;
++  the fields of a variant part share memory. }
++function FindHomogeneous(aTypeInfo: PTypeInfo; var aElement: pffi_type; out aCount: SizeInt): Boolean;
  var
 -  i: SizeInt;
-+  i, size, reached: SizeInt;
++  td: PTypeData;
++  field: PManagedField;
++  scalar: pffi_type;
++  i, count, reached: SizeInt;
  begin
 -  if aLeaves.Opaque or not (aLeaves.Count in [1..4]) then
 -    Exit(False);
@@ -103,78 +173,180 @@ index 1b23d79a..aa2684b4 100644
 -        ((aLeaves.Items[i].FFIType <> @ffi_type_float) and (aLeaves.Items[i].FFIType <> @ffi_type_double)) then
 -      Exit(False);
 -  Result := TypeSize(aTypeInfo) = aLeaves.Count * SizeInt(aLeaves.Items[0].FFIType^.size);
-+  Result := 0;
-+  if aLeaves.Opaque or (aLeaves.Count = 0) or
-+      ((aLeaves.Items[0].FFIType <> @ffi_type_float) and (aLeaves.Items[0].FFIType <> @ffi_type_double)) then
-+    Exit;
-+  size := aLeaves.Items[0].FFIType^.size;
-+  reached := 0;
-+  for i := 0 to aLeaves.Count - 1 do begin
-+    if (aLeaves.Items[i].FFIType <> aLeaves.Items[0].FFIType) or (aLeaves.Items[i].Offset > reached) then
-+      Exit;
-+    if aLeaves.Items[i].Offset + size > reached then
-+      reached := aLeaves.Items[i].Offset + size;
++  Result := False;
++  aCount := 0;
++  td := GetTypeData(aTypeInfo);
++  case aTypeInfo^.Kind of
++    tkFloat: begin
++      scalar := ScalarType(aTypeInfo);
++      if (scalar <> @ffi_type_float) and (scalar <> @ffi_type_double) then
++        Exit;
++      if not Assigned(aElement) then
++        aElement := scalar;
++      aCount := 1;
++      Result := scalar = aElement;
++    end;
++    tkArray: begin
++      if not Assigned(td^.ArrayData.ElType) then
++        Exit;
++      if TypeSize(td^.ArrayData.ElType) = 0 then
++        Exit(True);
++      Result := FindHomogeneous(td^.ArrayData.ElType, aElement, count) and
++        ((count = 0) or (td^.ArrayData.ElCount <= 4));
++      if Result then
++        aCount := td^.ArrayData.ElCount * count;
++    end;
++    tkRecord: begin
++      reached := 0;
++      field := PManagedField(AlignToPtr(PByte(@td^.TotalFieldCount) + SizeOf(td^.TotalFieldCount)));
++      for i := 0 to td^.TotalFieldCount - 1 do begin
++        if not Assigned(field^.TypeRef) or not FindHomogeneous(field^.TypeRef, aElement, count) then
++          Exit;
++        if count > 0 then begin
++          { no hole before the field or in it }
++          if (field^.FldOffset > reached) or ((field^.TypeRef^.Kind <> tkFloat) and
++              (TypeSize(field^.TypeRef) <> count * SizeInt(aElement^.size))) then
++            Exit;
++          if field^.FldOffset + count * SizeInt(aElement^.size) > reached then
++            reached := field^.FldOffset + count * SizeInt(aElement^.size);
++        end;
++        Inc(field);
++      end;
++      if reached > 0 then
++        aCount := reached div SizeInt(aElement^.size);
++      Result := True;
++    end;
 +  end;
-+  if (reached = TypeSize(aTypeInfo)) and (reached <= 4 * size) then
-+    Result := reached div size;
  end;
  
++{ is_hfa of the compiler: the number of elements of a record or array of one to four such numbers, or 0 }
++function HomogeneousCount(aTypeInfo: PTypeInfo; out aElement: pffi_type): SizeInt;
++begin
++  aElement := Nil;
++  if not FindHomogeneous(aTypeInfo, aElement, Result) or not (Result in [1..4]) or
++      (TypeSize(aTypeInfo) <> Result * SizeInt(aElement^.size)) then
++    Result := 0;
++end;
++{$endif}
++
  { push_addr_param }
-@@ -572,7 +578,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: TCallConv): Boolean;
+ var
+   isconst, iscdecl: Boolean;
+   size: SizeInt;
++{$ifdef CPUAARCH64}
++  element: pffi_type;
++{$else}
+   leaves: TLeaves;
++{$endif}
+ begin
+   if aFlags * [pfArray, pfOut, pfVar, pfConstRef] <> [] then
+     Exit(True);
+@@ -570,10 +628,8 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+ {$if defined(CPUAARCH64)}
+       begin
          Result := isconst or iscdecl;
-         if not Result then begin
-           GetLeaves(aTypeInfo, leaves);
+-        if not Result then begin
+-          GetLeaves(aTypeInfo, leaves);
 -          Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
-+          Result := (size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0);
-         end;
+-        end;
++        if not Result then
++          Result := (size > 16) and (HomogeneousCount(aTypeInfo, element) = 0);
        end;
  {$elseif defined(CPUI386)}
-@@ -610,7 +616,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+       Result := iscdecl or (size > 4);
+@@ -609,8 +665,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+     tkRecord: begin
  {$if defined(WIN64)}
  {$ifdef CPUAARCH64}
-       GetLeaves(aTypeInfo, leaves);
+-      GetLeaves(aTypeInfo, leaves);
 -      Result := isconst or ((size > 16) and not IsHomogeneous(aTypeInfo, leaves));
-+      Result := isconst or ((size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0));
++      Result := isconst or ((size > 16) and (HomogeneousCount(aTypeInfo, element) = 0));
  {$else}
        Result := isconst or not (size in [1, 2, 4, 8]);
  {$endif}
-@@ -640,7 +646,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+@@ -639,8 +694,7 @@ function PassedByAddress(aTypeInfo: PTypeInfo; aFlags: TParamFlags; aCallConv: T
+       Result := True;
  {$elseif defined(CPUAARCH64)}
        { libffi would pass the address of the value itself, not of a copy }
-       GetLeaves(aTypeInfo, leaves);
+-      GetLeaves(aTypeInfo, leaves);
 -      Result := (size > 16) and not IsHomogeneous(aTypeInfo, leaves);
-+      Result := (size > 16) and (HomogeneousCount(aTypeInfo, leaves) = 0);
++      Result := (size > 16) and (HomogeneousCount(aTypeInfo, element) = 0);
  {$endif}
      end;
    end;
-@@ -720,7 +726,7 @@ function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
-       Result := size > 4;
- {$ifdef CPUARMHF}
-       GetLeaves(aTypeInfo, leaves);
--      Result := Result and not IsHomogeneous(aTypeInfo, leaves);
-+      Result := Result and (HomogeneousCount(aTypeInfo, leaves) = 0);
+@@ -671,7 +725,7 @@ function InRegisters(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
+ function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
+ var
+   size: SizeInt;
+-{$if defined(CPUX86_64) or defined(CPUARM)}
++{$if defined(CPUX86_64)}
+   leaves: TLeaves;
  {$endif}
+ begin
+@@ -718,10 +772,6 @@ function ReturnedInParam(aTypeInfo: PTypeInfo; aCallConv: TCallConv): Boolean;
+       Result := InMemory(aTypeInfo, leaves);
+ {$elseif defined(CPUARM)}
+       Result := size > 4;
+-{$ifdef CPUARMHF}
+-      GetLeaves(aTypeInfo, leaves);
+-      Result := Result and not IsHomogeneous(aTypeInfo, leaves);
+-{$endif}
  {$elseif defined(CPURISCV64) or defined(CPULOONGARCH64)}
        Result := size > 16;
-@@ -860,12 +866,18 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+ {$elseif defined(CPUSPARC64)}
+@@ -792,6 +842,9 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+   aggregate: PFFIAggregate;
+   leaves: TLeaves;
+   count, offset, size, i: SizeInt;
++{$if defined(CPUAARCH64)}
++  element: pffi_type;
++{$endif}
+ {$ifdef CPUSPARC64}
+   first, second: Boolean;
+ {$endif}
+@@ -860,11 +913,15 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
      while count * 8 < size do
        AddEightbyte;
  {$elseif defined(CPUAARCH64)}
 -  if IsHomogeneous(aTypeInfo, leaves) then
 -    for i := 0 to leaves.Count - 1 do
 -      Add(leaves.Items[i].FFIType)
-+  if HomogeneousCount(aTypeInfo, leaves) > 0 then
-+    for i := 1 to HomogeneousCount(aTypeInfo, leaves) do
-+      Add(leaves.Items[0].FFIType)
++  if HomogeneousCount(aTypeInfo, element) > 0 then
++    for i := 1 to HomogeneousCount(aTypeInfo, element) do
++      Add(element)
    else
      Add(@ffi_type_uint8);
- {$else}
++{$else}
 +{$ifdef CPUARMHF}
-+  if HomogeneousCount(aTypeInfo, leaves) > 0 then
-+    for i := 1 to HomogeneousCount(aTypeInfo, leaves) do
-+      Add(leaves.Items[0].FFIType)
-+  else
-+{$endif}
++  { this compiler has all records in integer registers }
++  AddBytes(size);
+ {$else}
    if leaves.Opaque or leaves.Unaligned or leaves.Overlaps then
      AddBytes(size)
-   else
+@@ -875,6 +932,7 @@ function NewAggregate(var aData: TFFIData; aTypeInfo: PTypeInfo): pffi_type;
+       AddBytes(leaves.Items[i].Offset);
+       Add(leaves.Items[i].FFIType);
+     end;
++{$endif}
+ {$endif}
+   aggregate^.Elements[count] := Nil;
+   aggregate^.FFIType.elements := @aggregate^.Elements[0];
+@@ -1012,7 +1070,7 @@ procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallC
+ {$ifndef WIN32}
+     { these systems return a record of one floating-point number like the number }
+     GetLeaves(aTypeInfo, leaves);
+-    if (leaves.Count = 1) and not leaves.Opaque and
++    if (leaves.Count = 1) and not (leaves.Opaque or leaves.Overlaps) and
+         ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) then begin
+       aData.ResultType := leaves.Items[0].FFIType;
+       aData.ResultKind := rkValue;
+@@ -1029,7 +1087,7 @@ procedure SetResult(var aData: TFFIData; aTypeInfo: PTypeInfo; aCallConv: TCallC
+   if (aTypeInfo^.Kind = tkRecord) and (aCallConv in [ccCdecl, ccCppdecl]) then begin
+     aData.ResultKind := rkValue;
+     GetLeaves(aTypeInfo, leaves);
+-    if (leaves.Count = 1) and not leaves.Opaque and
++    if (leaves.Count = 1) and not (leaves.Opaque or leaves.Overlaps) and
+         ((leaves.Items[0].FFIType = @ffi_type_float) or (leaves.Items[0].FFIType = @ffi_type_double)) then begin
+       { like the number }
+       aData.ResultType := leaves.Items[0].FFIType;

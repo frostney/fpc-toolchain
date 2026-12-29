@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Tue, 29 Dec 2026 06:25:31 -0400
+Date: Tue, 29 Dec 2026 06:47:26 -0400
 Subject: [PATCH] x86_64: a small record aligned to 16 bytes can be passed and
  returned
 
@@ -9,15 +9,15 @@ it. A function that returned one stopped the compiler with internal error
 2010060302, and a parameter could with 200410104, because the compiler kept the
 record in two registers.
 ---
- compiler/symdef.pas         | 39 +++++++++++++++++++++++++++++++++++++
+ compiler/symdef.pas         | 47 +++++++++++++++++++++++++++++++++++++
  compiler/x86_64/cpupara.pas |  4 ++++
- 2 files changed, 43 insertions(+)
+ 2 files changed, 51 insertions(+)
 
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
-index 9c7527e7..3e9d910e 100644
+index 9c7527e7..5872f6be 100644
 --- a/compiler/symdef.pas
 +++ b/compiler/symdef.pas
-@@ -2202,6 +2202,40 @@ implementation
+@@ -2202,6 +2202,48 @@ implementation
        end;
  
  
@@ -28,21 +28,29 @@ index 9c7527e7..3e9d910e 100644
 +     var
 +       i : longint;
 +       sym : tsym;
++       fieldend : asizeint;
 +     begin
 +       result:=def.size;
 +       case def.typ of
 +         recorddef:
-+           if not tabstractrecordsymtable(trecorddef(def).symtable).is_packed then
-+             begin
-+               result:=0;
-+               for i:=0 to trecorddef(def).symtable.symlist.count-1 do
-+                 begin
-+                   sym:=tsym(trecorddef(def).symtable.symlist[i]);
-+                   if (sym.typ=fieldvarsym) and
-+                      not(sp_static in sym.symoptions) then
-+                     result:=max(result,tfieldvarsym(sym).fieldoffset+end_of_fields(tfieldvarsym(sym).vardef));
-+                 end;
-+             end;
++           begin
++             result:=0;
++             for i:=0 to trecorddef(def).symtable.symlist.count-1 do
++               begin
++                 sym:=tsym(trecorddef(def).symtable.symlist[i]);
++                 if (sym.typ<>fieldvarsym) or
++                    (sp_static in sym.symoptions) then
++                   continue;
++                 fieldend:=end_of_fields(tfieldvarsym(sym).vardef);
++                 if not tabstractrecordsymtable(trecorddef(def).symtable).is_packed then
++                   inc(fieldend,tfieldvarsym(sym).fieldoffset)
++                 else if is_ordinal(tfieldvarsym(sym).vardef) then
++                   fieldend:=(tfieldvarsym(sym).fieldoffset+tfieldvarsym(sym).vardef.packedbitsize+7) div 8
++                 else
++                   inc(fieldend,tfieldvarsym(sym).fieldoffset div 8);
++                 result:=max(result,fieldend);
++               end;
++           end;
 +         arraydef:
 +           if not is_special_array(def) and
 +              not is_packed_array(def) and
@@ -58,7 +66,7 @@ index 9c7527e7..3e9d910e 100644
     function tstoreddef.is_intregable : boolean;
       var
         recsize,temp: longint;
-@@ -2234,6 +2268,11 @@ implementation
+@@ -2234,6 +2276,11 @@ implementation
                   (not trecorddef(self).contains_float_field) or
                    (recsize <= sizeof(aint))
                   ) and
