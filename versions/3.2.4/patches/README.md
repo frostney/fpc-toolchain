@@ -8,7 +8,8 @@ and 0016 are the ports of 0298 and 0299, and 0017 is the part of 0302 that 3.2.4
 properties and does not write record properties. 0018 is the part of 0303 that it needs, as it has no anonymous
 functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 0307, 0310 to 0313 and 0315 to 0319. 0031,
 0033 to 0035, 0037 and 0041 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, 0036, 0038, 0039,
-0042, 0043 and 0044 are the ports of 0321, 0325, 0327, 0329, 0336 and 0338, and 0040 is from 0328 and 3.3.1's base.
+0042, 0043, 0044 and 0045 are the ports of 0321, 0325, 0327, 0329, 0336, 0338 and 0340, and 0040 is from 0328 and
+3.3.1's base.
 
 | patch | upstream | why |
 |---|---|---|
@@ -56,6 +57,7 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 | 0042 | none | From `-O2` on, storing a 64-bit variable at an odd address, as in a packed record, destroyed the variable on MIPS. On SPARC64 a negative 32-bit number read from there as a 64-bit one lost its sign ([#212](https://github.com/frostney/fpc-toolchain/issues/212)). |
 | 0043 | none | In mode Delphi, a generic with its type arguments was read right only as the first and only operand of an expression. `N + TMath.Same<LongInt>(1)` gave an internal error, or no code at all without a message. In `with M do N := Inst<LongInt>(2)`, the generic method ran with the `Self` of the method around it instead of `M` ([#215](https://github.com/frostney/fpc-toolchain/issues/215)). In modes other than Delphi, `TMath.Same<LongInt>(1)` without `specialize` is now an error everywhere; it gave no code in some places. Limits: `TSon.Same < 5` is an error when `TSon` has a generic `Same<T>` and only its parent class has a `Same` that is not generic, and `Son.Same<LongInt>(1)` is one when it is the other way round. If something that is not generic has the name of the generic, `Name<Type>=` and `Name<Type>>` need a space before the last sign. A constant from a unit that comes later in `uses` hides a generic with the same name. In a declaration, a generic of a unit is not found behind another type of that name (`TItem = TOther`). `@TMath.Same<LongInt>` is not supported. |
 | 0044 | none | A library compiled without `-Cg`, the default on several processors, such as AArch64, i386 and ARM, was linked with GCC's `crtbegin.o` and `crtend.o`, which are for programs. A handler that it gave to C's `atexit` then ran at the end of the program, when the library was gone, and the program crashed ([#219](https://github.com/frostney/fpc-toolchain/issues/219)). |
+| 0045 | none | On MIPS a global `Int64` that is not at a multiple of 8, as in a packed record, was read and written 64 KB lower in part when it lay across an address with 32 KB in its low 16 bits, because the high part of the first byte's address was used for all of it ([#221](https://github.com/frostney/fpc-toolchain/issues/221)). MIPS and MIPSel. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

@@ -1709,6 +1709,18 @@ sections on ARM. The smoke rows `arm-linux:tlslib` and `<target>:tlspic` check t
 
 A library of Thumb code (`-CIthumb`) that has thread variables still does not link.
 
+## Int64 variables beside a 32 KB boundary on MIPS
+
+0340 (issue #221): the compiler reads and writes an `Int64` in two halves, or in bytes at an odd address. It took the
+high part of the address of the first byte for all of them and added the low part of the address of each. An address
+that has 32 KB or more in its low 16 bits belongs to the next high part, so a variable across such a place had its
+second part read and written 64 KB lower. Only a variable that is not at a multiple of 8 can lie there, such as one in
+a packed record or one that `{$CODEALIGN VARMAX=4}` moved, and only the linker decides which one does.
+`compiler/mips/cgcpu.pas` now takes the address of a global `Int64` into a register first, one instruction more. It
+does so for all of them, because the alignment that the compiler knows is that of the type, not of the place. Only a
+symbol of position-independent code (`-Cg`) that is not local stays as it was: its address comes whole from the GOT. The
+smoke row `edge64` lets the linker put four variables beside such places. 3.2.4 has the fix as its patch 0045.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
