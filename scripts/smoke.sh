@@ -917,8 +917,8 @@ if case ",$ghhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
           limit 300 $fpc -FE"$o" -FU"$o" -o"$o/genheader" genheader.pas > "$d/$n.log" 2>&1); then
       failed=$((failed + 1)); first=${first:-$n}
     elif [ "$n" = 60 ]; then
-      detail=$(limit 120 "$o/genheader" 2>&1 | tr -d '\r' | tail -n 1)
-      [ "$detail" = 'genheader ok' ] || r=FAIL
+      # the program must also end without an error (pipefail)
+      detail=$(limit 120 "$o/genheader" 2>&1 | tail -n 1) && [ "$detail" = 'genheader ok' ] || r=FAIL
     fi
     rm -rf "$o"
   done
