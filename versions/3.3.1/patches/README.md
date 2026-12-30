@@ -1861,12 +1861,18 @@ on i386. All 34,992 chains of three shifts, `and`, `or` and `xor` with constants
 right at `-O1` to `-O3` with patches 0349 to 0353, on x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has
 this rule, but not the one that makes the constant 0.
 
+Patches 0350 to 0353 change no code in the run-time library and the packages, on x86_64 Linux, Windows and macOS and on
+i386 Windows and Linux.
+
 0354 (issue #247) corrects `not` of an 8-bit or 16-bit number on WebAssembly. There is no such instruction, so
 `thlcgwasm.a_op_stack` uses `xor` with -1. It asked `maybe_adjust_op_result` afterwards whether the result must be cut
 to its size, but named `xor` as the operation and not `not`, so it was never cut. A variable in memory did not show it.
 From `-O2` on, small variables are WebAssembly locals, and `250 < Byte(not B)` was true for a `B` of 25. The operation
 that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
-`-O2` and `-O4` as at `-O-`. The smoke row is `<target>:notsmall` (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly target.
+`-O2` and `-O4` as at `-O-`. In the run-time library and the packages, 20 routines of twelve units get the instructions
+that cut the result. All but one store or convert it, which cut it before too. `TPDFScanner.ParseHexString` compares it,
+and missed an error for one byte. The smoke row is `<target>:notsmall` (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly
+target.
 
 ## Updating the series
 

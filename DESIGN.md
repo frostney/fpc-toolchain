@@ -352,11 +352,10 @@ Notes:
   shifts numbers to the left and clears bits with `and` (patch 0349, issue #243), and `andconst` does
   so with two `and` after each other, before a comparison and between two shifts (patches 0350 and 0353, issue #244).
   `bitjump` tests bits of a number in two conditions in a row (patch 0351, issue #245). `andself` computes `N and not N`
-  with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small numbers (patch 0354,
-  issue #247). `zeroext` stores numbers that are
-  cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`,
-  passes and returns packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's
-  patches 0037, 0041 and 0042, issues #196, #210 and #212).
+  with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small numbers
+  (patch 0354, issue #247). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize`
+  copies records of many sizes with `-O2 -Os`, passes and returns packed records at odd addresses, and stores and reads
+  numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042, issues #196, #210 and #212).
   `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
   operators (3.2.4's patches 0031 and 0033, issues #185
   and #192). `tlspic` counts in the thread variables of a program and a unit (patch 0339, issue #220).
