@@ -1,16 +1,45 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Tue, 29 Dec 2026 16:28:54 -0400
+Date: Wed, 30 Dec 2026 16:34:11 -0400
 Subject: [PATCH] riscv: temporary values are below the saved floating point
  registers
 
 A routine with a frame pointer put its first temporary value where it saves
 f8, f9 and f18 to f27, so it wrote over its caller's values.
----
- compiler/riscv32/cpupi.pas | 8 +++++++-
- compiler/riscv64/cpupi.pas | 8 +++++++-
- 2 files changed, 14 insertions(+), 2 deletions(-)
 
+Two rules of the peephole optimizer remove an addition and use its operands
+in the store after it. They do not do that now when the store needs the sum
+itself, too, like the rules of MIPS. No program that was wrong is known.
+---
+ compiler/riscv/aoptcpurv.pas | 6 ++++++
+ compiler/riscv32/cpupi.pas   | 8 +++++++-
+ compiler/riscv64/cpupi.pas   | 8 +++++++-
+ 3 files changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/riscv/aoptcpurv.pas b/compiler/riscv/aoptcpurv.pas
+index b84c7581..4688c82b 100644
+--- a/compiler/riscv/aoptcpurv.pas
++++ b/compiler/riscv/aoptcpurv.pas
+@@ -426,6 +426,9 @@ implementation
+          (taicpu(hp1).oper[1]^.typ=top_ref) and
+          (taicpu(hp1).oper[1]^.ref^.base=taicpu(p).oper[0]^.reg) and
+          (taicpu(hp1).oper[1]^.ref^.offset=0) and
++         { a store of x to the address in x needs x }
++         not((taicpu(hp1).opcode in [A_SB,A_SH,A_SW{$ifdef riscv64},A_SD{$endif}]) and
++             MatchOperand(taicpu(hp1).oper[0]^,taicpu(p).oper[0]^)) and
+          (not RegModifiedBetween(taicpu(p).oper[1]^.reg, p,hp1)) and
+          RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
+         begin
+@@ -456,6 +459,9 @@ implementation
+          (taicpu(hp1).oper[1]^.typ=top_ref) and
+          (taicpu(hp1).oper[1]^.ref^.base=taicpu(p).oper[0]^.reg) and
+          (taicpu(hp1).oper[1]^.ref^.offset=0) and
++         { a store of x to the address in x needs x }
++         not((taicpu(hp1).opcode in [A_SB,A_SH,A_SW{$ifdef riscv64},A_SD{$endif}]) and
++             MatchOperand(taicpu(hp1).oper[0]^,taicpu(p).oper[0]^)) and
+          (not RegModifiedBetween(taicpu(p).oper[1]^.reg, p,hp1)) and
+          RegEndOfLife(taicpu(p).oper[0]^.reg, taicpu(hp1)) then
+         begin
 diff --git a/compiler/riscv32/cpupi.pas b/compiler/riscv32/cpupi.pas
 index 9e3eecfe..a0518e8a 100644
 --- a/compiler/riscv32/cpupi.pas

@@ -1909,6 +1909,9 @@ without optimization:
   does not round. A negated `LongWord` kept bits above its 32. A product with `High(QWord)`, or another constant of
   which all bits are set, negated a register without a value.
 - 0361, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
+  Such a routine now leaves room for all of them, 96 bytes, also when it saves fewer. Two rules of the peephole
+  optimizer no longer lose the value of a pointer that is stored at its own address, as in 0358. No program that this
+  made wrong is known.
 - 0362, SPARC64: the product of two `LongInt` values, the remainder of two `LongWord` values and `LongWord(S)` of a
   negative `ShortInt` or `SmallInt` kept bits above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into
   a register that is half of a `Double` still in use, and `mod` without overflow checks tested an overflow flag that an
