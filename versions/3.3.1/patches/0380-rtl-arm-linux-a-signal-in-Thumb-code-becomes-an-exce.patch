@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:24 -0400
+Subject: [PATCH] rtl, arm-linux: a signal in Thumb code becomes an exception
+
+---
+ rtl/linux/arm/sighnd.inc | 30 ++++++++----------------------
+ 1 file changed, 8 insertions(+), 22 deletions(-)
+
+diff --git a/rtl/linux/arm/sighnd.inc b/rtl/linux/arm/sighnd.inc
+index 8cce5c9e..869498e9 100644
+--- a/rtl/linux/arm/sighnd.inc
++++ b/rtl/linux/arm/sighnd.inc
+@@ -40,8 +40,7 @@ asm
+ end;
+ {$endif not(defined(CPUTHUMB)) and not(defined(CPUTHUMB2))}
+ 
+-{$if FPC_FULLVERSION >= 30200}
+-{$if defined(CPU_HAS_THUMB))}
++{$if defined(CPUTHUMB) or defined(CPUTHUMB2)}
+ Procedure SignalToHandleErrorAddrFrame_Thumb(Errno : longint;addr : CodePointer; frame : Pointer); nostackframe; assembler;
+ asm
+ .thumb_func
+@@ -58,12 +57,8 @@ asm
+   mov lr, r0
+   pop {r0,r1,r2,pc}
+ .text
+-{$if not(defined(CPUTHUMB)) and not(defined(CPUTHUMB2))}
+-.code 32
+-{$endif not(defined(CPUTHUMB)) and not(defined(CPUTHUMB2))}
+ end;
+-{$endif defined(CPU_HAS_THUMB))}
+-{$endif FPC_FULLVERSION >= 30200}
++{$endif defined(CPUTHUMB) or defined(CPUTHUMB2)}
+ 
+ procedure SignalToRunerror(Sig: longint; { _a2,_a3,_a4 : dword; } SigContext: PSigInfo; uContext : PuContext); public name '_FPC_DEFAULTSIGHANDLER'; cdecl;
+ var
+@@ -103,22 +98,13 @@ begin
+       ucontext^.uc_mcontext.arm_r0:=res;
+       ucontext^.uc_mcontext.arm_r1:=uContext^.uc_mcontext.arm_pc;
+       ucontext^.uc_mcontext.arm_r2:=uContext^.uc_mcontext.arm_fp;
+-{$if FPC_FULLVERSION >= 30200}
+-{$if not(defined(CPUTHUMB)) and not(defined(CPUTHUMB2))}
+-      if (ucontext^.uc_mcontext.arm_cpsr and (1 shl 5))=0 then
+-        begin
+-          ucontext^.uc_mcontext.arm_pc:=ptruint(@SignalToHandleErrorAddrFrame_ARM);
+-        end
+-      else
+-{$endif not(defined(CPUTHUMB)) and not(defined(CPUTHUMB2))}
+-        begin
+-{$if defined(CPU_HAS_THUMB))}
+-          ucontext^.uc_mcontext.arm_pc:=ptruint(@SignalToHandleErrorAddrFrame_Thumb);
+-{$else defined(CPU_HAS_THUMB))}
+-          halt(217);
+-{$endif defined(CPU_HAS_THUMB))}
+-        end;
++      { the routine is ARM or Thumb code as this unit is, whatever the instruction was that got the signal, and starts
++        outside an IT block }
++{$if defined(CPUTHUMB) or defined(CPUTHUMB2)}
++      ucontext^.uc_mcontext.arm_cpsr:=(ucontext^.uc_mcontext.arm_cpsr and not(dword($0600fc00))) or (1 shl 5);
++      ucontext^.uc_mcontext.arm_pc:=ptruint(@SignalToHandleErrorAddrFrame_Thumb) and not(ptruint(1));
+ {$else}
++      ucontext^.uc_mcontext.arm_cpsr:=ucontext^.uc_mcontext.arm_cpsr and not(dword($0600fc20));
+       ucontext^.uc_mcontext.arm_pc:=ptruint(@SignalToHandleErrorAddrFrame_ARM);
+ {$endif}
+     end;

@@ -830,13 +830,13 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): each program of smoke-thumb1/ checks one fault, and
-# four of the programs next to this script found them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M, without
-# and with optimization, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
-# ARM code can call only there). Then thumbhost.pas loads the library thumblib.pas, whose code must not have absolute
-# addresses when it is built with -Cg; not for ARMv6-M, whose systems load no libraries. That needs the C library, as
-# the row above does. Runs with --emulators on Linux hosts that have the target's units when the build lists it in
-# SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
+# Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults,
+# and four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and
+# ARMv6-M, without and with optimization, and QEMU runs them as such a processor (as its newest one for ARMv6-M,
+# whose code the units' ARM code can call only there). Then thumbhost.pas loads the library thumblib.pas, whose code
+# must not have absolute addresses when it is built with -Cg; not for ARMv6-M, whose systems load no libraries. That
+# needs the C library, as the row above does. Runs with --emulators on Linux hosts that have the target's units when
+# the build lists it in SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
 th=arm-linux:thumb1
 thtargets=$(sed -n 's/^SMOKE_THUMB1=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
@@ -851,7 +851,8 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   else
     for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max; do
       for o in O- O2; do
-        for s in thumb{ref,not,rol,mul,call,byte,word} smoke-{a64calls,notsmall,optvalue,strength}; do
+        for s in thumb{ref,not,rol,mul,call,byte,word,int64,frame,signal} \
+                 smoke-{a64calls,notsmall,optvalue,strength}; do
           v=${w%:*}-$o; mkdir -p "$d/$v"
           # $fpc is a command and its options: split it on purpose
           # shellcheck disable=SC2086

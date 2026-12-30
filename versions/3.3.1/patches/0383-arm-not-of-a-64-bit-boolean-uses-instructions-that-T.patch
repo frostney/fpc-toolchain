@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:43 -0400
+Subject: [PATCH] arm: not of a 64-bit boolean uses instructions that Thumb
+ code has
+
+---
+ compiler/arm/narmmat.pas | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
+index 3ddc653d..7e68533d 100644
+--- a/compiler/arm/narmmat.pas
++++ b/compiler/arm/narmmat.pas
+@@ -333,7 +333,10 @@ implementation
+                     begin
+                       tmpreg:=cg.GetIntRegister(current_asmdata.CurrAsmList,OS_INT);
+                       { OR low and high parts together }
+-                      current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg_reg(A_ORR,tmpreg,left.location.register64.reglo,left.location.register64.reghi),PF_S));
++                      if GenerateThumbCode then
++                        cg.a_op_reg_reg_reg(current_asmdata.CurrAsmList,OP_OR,OS_32,left.location.register64.reglo,left.location.register64.reghi,tmpreg)
++                      else
++                        current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg_reg(A_ORR,tmpreg,left.location.register64.reglo,left.location.register64.reghi),PF_S));
+                     end
+                   else
+                     current_asmdata.CurrAsmList.concat(taicpu.op_reg_const(A_CMP,left.location.register,0));

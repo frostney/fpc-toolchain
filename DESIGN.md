@@ -407,8 +407,8 @@ Notes:
   only), builds programs as Thumb code for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`, processors before Thumb-2, with
   `-O-` and `-O2`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of their own).
   Except for `ARMV6M`, it also loads a library built with `-Cg`. The row fails when a number is wrong, the code does not
-  assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches 0369 to 0378, issue
-  #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
+  assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches 0369 to 0378 and
+  0380 to 0387, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with

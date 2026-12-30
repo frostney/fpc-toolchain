@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:43 -0400
+Subject: [PATCH] arm: Thumb code keeps the first operand of an instruction
+ with two operands
+
+---
+ compiler/armgen/aoptarm.pas | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 72766360..2dfc22f4 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -438,8 +438,9 @@ Implementation
+                                    A_AND, A_BIC, A_EOR, A_ORN, A_ORR,
+                                    A_MOV, A_MVN],
+                              [taicpu(p).condition], []) and
+-            { MOV and MVN might only have 2 ops }
+-            (taicpu(hp1).ops >= 2) and
++            { MOV and MVN might only have 2 ops, the other instructions with 2 ops (Thumb-1) read the first one too }
++            ((taicpu(hp1).ops > 2) or
++             ((taicpu(hp1).ops = 2) and (taicpu(hp1).opcode in [A_MOV, A_MVN]))) and
+             MatchOperand(taicpu(p).oper[0]^, taicpu(hp1).oper[0]^.reg) and
+             (taicpu(hp1).oper[1]^.typ = top_reg) and
+             (
