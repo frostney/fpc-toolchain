@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 19:21:02 -0400
+Subject: [PATCH] wasm32: the complement of a small number is cut to its size
+
+WebAssembly has no "not", so a_op_stack does "xor" with -1. Whether the
+result has to be brought back to 8 or 16 bits was decided after that, by
+the operation "xor", which needs nothing. So byte(not b) in a local
+variable had bits 8 to 31 set from -O2 on, and comparisons and
+conversions of it were wrong. The operation asked for decides now.
+---
+ compiler/wasm32/hlcgcpu.pas | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index 412626ad..e3dabdb7 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -630,7 +630,12 @@ implementation
+     end;
+ 
+   procedure thlcgwasm.a_op_stack(list: TAsmList; op: topcg; size: tdef);
++    var
++      orgop: topcg;
+     begin
++      { "not" and "neg" become other operations below, but how their result
++        is brought back to a small size depends on the original one }
++      orgop:=op;
+       case def_cgsize(size) of
+         OS_8,OS_S8,
+         OS_16,OS_S16,
+@@ -679,7 +684,7 @@ implementation
+                 list.concat(taicpu.op_none(TOpCG2IAsmOp[op]));
+                 decstack(list,1);
+               end;
+-            maybe_adjust_op_result(list,op,size);
++            maybe_adjust_op_result(list,orgop,size);
+           end;
+         OS_64,OS_S64:
+           begin

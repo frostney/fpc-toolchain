@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 09:13:32 -0400
+Subject: [PATCH] a value calculated from variables is no constant expression
+ of the source
+
+The compiler replaces expressions such as "x and 0", "x*0", "x mod 1" and,
+from -O3 on, "x-x" by a constant while it parses. An operation with that
+constant was then folded like a constant expression of the source: without
+the size of its type, so that "((x and 0)-qword(3)) div 5" was 0, or with
+the error "Overflow in arithmetic operation".
+A constant that replaces a node which reads a variable or calls a routine
+now carries a mark, and an operation with it is calculated in its own type,
+as at run time.
+---
+ compiler/nadd.pas   |  3 ++
+ compiler/ncnv.pas   |  6 ++++
+ compiler/ninl.pas   |  3 ++
+ compiler/nmat.pas   | 21 +++++++++++++-
+ compiler/node.pas   |  6 +++-
+ compiler/nutils.pas | 69 ++++++++++++++++++++++++++++++++++++++++++++-
+ compiler/pass_1.pas |  4 ++-
+ 7 files changed, 108 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 6694c91a..e808b032 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -813,6 +813,9 @@ const
+         if Assigned(result) then
+           Exit;
+ 
++        if has_calculated_const(left) or has_calculated_const(right) then
++          forinline:=true;
++
+         l1:=0;
+         l2:=0;
+         s1:=nil;
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 45fca5f6..48361765 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -623,6 +623,8 @@ implementation
+                                 CGMessagePos(p2.fileinfo,type_w_empty_constant_range_set);
+                               for l:=tordconstnode(p2).value.svalue to tordconstnode(p3).value.svalue do
+                                 do_set(l);
++                              mark_calculated_const(p2,constp);
++                              mark_calculated_const(p3,constp);
+                               p2.free;
+                               p2 := nil;
+                               p3.free;
+@@ -662,6 +664,7 @@ implementation
+                             update_constsethi(p2.resultdef,true);
+ 
+                           do_set(tordconstnode(p2).value.svalue);
++                          mark_calculated_const(p2,constp);
+                           p2.free;
+                           p2 := nil;
+                         end
+@@ -3736,6 +3739,8 @@ implementation
+ {$endif not CPUNO32BITOPS}
+       begin
+         result := nil;
++        if has_calculated_const(left) then
++          forinline:=true;
+         { Constant folding and other node transitions to
+           remove the typeconv node }
+         case left.nodetype of
+@@ -3796,6 +3801,7 @@ implementation
+                     include(result.flags,nf_is_currency);
+                   if ([nf_explicit,nf_internal] * flags <> []) then
+                     include(result.flags, nf_explicit);
++                  mark_calculated_const(hp,result);
+                   hp.free;
+                   hp := nil;
+                 end;
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 82e5d81b..0103721e 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -2459,6 +2459,8 @@ implementation
+ 
+       begin { simplify }
+          result:=nil;
++         if has_calculated_const(left) then
++           forinline:=true;
+          { handle intern constant functions in separate case }
+          if inf_inlineconst in inlinenodeflags then
+           begin
+@@ -2910,6 +2912,7 @@ implementation
+                      (nf_is_currency in left.flags) then
+                     begin
+                       hp:=crealconstnode.create(getconstrealvalue,pbestrealtype^);
++                      mark_calculated_const(left,hp);
+                       left.free;
+                       left:=hp;
+                       typecheckpass(left);
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index c050c612..96f665b7 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -163,6 +163,14 @@ implementation
+ 
+       begin
+         result:=nil;
++        if has_calculated_const(left) or has_calculated_const(right) then
++          begin
++            { the constant gets the type of the operation, which the type check
++              sets after its first call }
++            if not assigned(resultdef) then
++              exit;
++            forinline:=true;
++          end;
+ 
+         if is_constintnode(right) then
+           begin
+@@ -226,7 +234,6 @@ implementation
+               (nodetype=modn) then
+               begin
+                 result:=cordconstnode.create(0,left.resultdef,true);
+-                left:=nil;
+                 exit;
+               end;
+             if (nodetype=divn) and (left.nodetype=divn) and is_constintnode(tmoddivnode(left).right) and
+@@ -842,6 +849,8 @@ implementation
+         size: longint;
+       begin
+         result:=nil;
++        if has_calculated_const(left) or has_calculated_const(right) then
++          forinline:=true;
+         { constant folding }
+         if is_constintnode(right) then
+           begin
+@@ -1060,6 +1069,14 @@ implementation
+         statements : tstatementnode;
+       begin
+         result:=nil;
++        if has_calculated_const(left) then
++          begin
++            { the constant gets the type of the operation, which the type check
++              sets after its first call }
++            if not assigned(resultdef) then
++              exit;
++            forinline:=true;
++          end;
+         { constant folding }
+         if is_constintnode(left) then
+           begin
+@@ -1407,6 +1424,8 @@ implementation
+         def : tdef;
+       begin
+         result:=nil;
++        if has_calculated_const(left) then
++          forinline:=true;
+         { Try optimizing ourself away }
+         if left.nodetype=notn then
+           begin
+diff --git a/compiler/node.pas b/compiler/node.pas
+index 832bfc9f..3ae184e9 100644
+--- a/compiler/node.pas
++++ b/compiler/node.pas
+@@ -271,7 +271,11 @@ interface
+ 
+          { tsubscriptnode: the field is used in a way that needs it in memory (see make_not_regable), so it must not be
+            replaced by a register temp }
+-         tnf_field_not_regable
++         tnf_field_not_regable,
++
++         { constant nodes: the compiler found this value for an expression that is not constant in the source, such as
++           "x and 0" (see mark_calculated_const). An operation with it is calculated in its own type, as at run time }
++         tnf_calculated
+        );
+ 
+        TTransientNodeFlags = set of TTransientNodeFlag;
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 6f88d8cd..d53fac24 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -112,6 +112,13 @@ interface
+       parameter type) }
+     function create_simplified_ord_const(const value: tconstexprint; def: tdef; forinline, rangecheck: boolean): tnode;
+ 
++    { newnode replaces oldnode: if it is a constant, but oldnode reads a variable,
++      calls a routine or has a marked constant, it gets the mark tnf_calculated }
++    procedure mark_calculated_const(oldnode,newnode: tnode);
++
++    { returns true if n, or a parameter in the list n, is a constant with this mark }
++    function has_calculated_const(n: tnode): boolean;
++
+     { returns true if n is only a tree of administrative nodes
+       containing no code }
+     function has_no_code(n : tnode) : boolean;
+@@ -1121,6 +1128,7 @@ implementation
+                   treechanged^:=true
+                 else
+                   internalerror (201008181);
++                mark_calculated_const(n,hn);
+                 n.free;
+                 n:=hn;
+                 typecheckpass(n);
+@@ -1147,7 +1155,66 @@ implementation
+         if not forinline then
+           result:=genintconstnode(value)
+         else
+-          result:=cordconstnode.create(value,def,rangecheck);
++          begin
++            result:=cordconstnode.create(value,def,rangecheck);
++            include(result.transientflags,tnf_calculated);
++          end;
++      end;
++
++
++    function is_known_at_run_time(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        if tnf_calculated in n.transientflags then
++          result:=fen_norecurse_true
++        else
++          case n.nodetype of
++            calln,
++            temprefn:
++              result:=fen_norecurse_true;
++            loadn:
++              if tloadnode(n).symtableentry.typ in [staticvarsym,localvarsym,paravarsym,fieldvarsym,absolutevarsym] then
++                result:=fen_norecurse_true;
++            inlinen:
++              { these ask for the type of a variable, not for its value }
++              case tinlinenode(n).inlinenumber of
++                in_sizeof_x,
++                in_bitsizeof_x,
++                in_low_x,
++                in_high_x,
++                in_gettypekind_x,
++                in_ismanagedtype_x,
++                in_isconstvalue_x:
++                  result:=fen_norecurse_false;
++                in_length_x:
++                  if not is_string(tinlinenode(n).left.resultdef) then
++                    result:=fen_norecurse_false;
++                else
++                  ;
++              end;
++            else
++              ;
++          end;
++      end;
++
++
++    procedure mark_calculated_const(oldnode,newnode: tnode);
++      begin
++        if (newnode.nodetype in [ordconstn,pointerconstn,niln,realconstn,setconstn,stringconstn]) and
++           foreachnodestatic(oldnode,@is_known_at_run_time,nil) then
++          include(newnode.transientflags,tnf_calculated);
++      end;
++
++
++    function has_calculated_const(n: tnode): boolean;
++      begin
++        while assigned(n) and (n.nodetype=callparan) do
++          begin
++            if has_calculated_const(tcallparanode(n).left) then
++              exit(true);
++            n:=tcallparanode(n).right;
++          end;
++        result:=assigned(n) and (tnf_calculated in n.transientflags);
+       end;
+ 
+ 
+diff --git a/compiler/pass_1.pas b/compiler/pass_1.pas
+index d7e7c0c2..454dffc4 100644
+--- a/compiler/pass_1.pas
++++ b/compiler/pass_1.pas
+@@ -46,7 +46,7 @@ implementation
+       globals,
+       procinfo,
+       verbose,
+-      symdef
++      symdef,nutils
+ {$ifdef extdebug}
+       ,htypechk
+       ,cgbase
+@@ -76,6 +76,7 @@ implementation
+             begin
+               node_changed:=true;
+               oldflags:=p.flags;
++              mark_calculated_const(p,hp);
+               p.free;
+               { switch to new node }
+               p:=hp;
+@@ -196,6 +197,7 @@ implementation
+                    { should the node be replaced? }
+                    if assigned(hp) then
+                      begin
++                       mark_calculated_const(p,hp);
+                        p.free;
+                        { switch to new node }
+                        p:=hp;

@@ -1821,29 +1821,103 @@ already. It computed these bits as `-(Int64(1 shl N))`. For a shift by 31, `1 sh
 mask lost its upper half. From `-O1` on, `(Q shl 31) and $80000000` with a 64-bit `Q` then kept the upper bits. An `and`
 that stays gets a smaller constant, without the bits that are already 0. After a shift by 31, 32 or 63 this could be a
 number that a 64-bit `and` cannot take, and the program did not compile, as with `(N shl 32) and not 7`. Now the mask is
-computed in 64 bits, and the constant changes only when the new one fits. 32-bit shifts were right. In the run-time
-library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where a superfluous 32-bit `and` goes away.
+computed in 64 bits, and the constant changes only when the new one fits. An `and` that clears nothing now also goes
+away after a 64-bit shift by 33 to 62 and after a 32-bit one by 31. 32-bit shifts gave right numbers before. In the
+run-time library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where such a 32-bit `and` goes away.
 The smoke row is `<target>:shland` (`SMOKE_SHLAND`). 3.2.4 does not have this optimization.
+
+## `and` with a constant, two bit tests in a row and BMI instructions on x86
+
+0350 (issue #244) corrects two rules of the peephole optimizer (`OptPass1AND`) for x86_64. One joins two `and` with
+constants. A 32-bit `and` also clears the upper half of the register, but the rule took its constant as sign-extended
+when a 64-bit `and` followed. From `-O2` on, `QWord(LongWord(Q) and $FFFFFFF8) and QWord(-16)` then kept the upper half
+of `Q`. The rule had no regard for the size of a 16-bit or 8-bit `and` either, but no program is known where that went
+wrong. The other rule turns `and` and `cmp` with the same power of two into `and` and `test`. It counted the bits of the
+lower half of the constant only, so it took the 64-bit constant -2147483648, which has bits 31 to 63 set, for a power of
+two. From `-O1` on, one of these bits was then enough for "equal". A test of 44,000 expressions with two operations and
+constants around the limits of the sizes had 51 wrong results at `-O2` and one at `-O1` without the patch, and none with
+it. The smoke row is `<target>:andconst` (`SMOKE_ANDCONST`). 3.2.4 has the first rule, too. No program is known that it
+compiles wrongly, so it is left as it is.
+
+0351 (issue #245) corrects `OptPass1Test`, which joins `test $x,v; jne @a; test $y,v; jne @b`. It joined them for two
+different labels as well when one of the constants is -1, the test for "not 0". With -1 in the second test, the joined
+one took the second jump where the first was right. From `-O1` on, for a `Byte` `B` of 8, `if (B and 8) = 0 then begin
+if B = 0 then X else Y end else Z` did `Y` and not `Z`. With -1 in the first test, the second jump can never be taken,
+but the rule removed the first one. That was seen from `-O2` on. The rule joins for different labels no more, and
+removes the second jump in the last case. A test of 2,952 functions with two conditions had 58 wrong at `-O1` and 40
+from `-O2` on without the patch, and none with it, on x86_64 and i386. The smoke rows are `<target>:bitjump`
+(`SMOKE_BITJUMP`) at `-O1` for -1 in the second test, and `<target>:bitfirst` (`SMOKE_BITFIRST`) at `-O2` for -1 in the
+first one, also with a jump past an assembler block. 3.2.4 does not have this rule.
+
+0352 (issue #246) corrects the rule `MovOp2Op`. It puts the memory operand of a `mov` into the next instruction and
+removes the `mov`, although that instruction could read the register in another operand too. `andn`, `shlx` and `shrx`
+of BMI can do so, so a program needs an option such as `-CpCOREAVX2`, from `-O2` on. `L and not L` was then a number
+that depended on what the register held before. The smoke row is `<target>:andself` (`SMOKE_ANDSELF`), which runs no
+check on a processor without AVX2 and BMI. 3.2.4 does not have this rule.
+
+0353 (issue #244) corrects a third rule of `OptPass1AND`. It removes an `and` before a `shl` that shifts out the bits
+that the `and` clears. It took the constant 0 for such a mask. An `and` gets this constant from another rule when a
+`shl` before it has cleared all of its bits, so `((Q shl 23) and 15) shl 8` was `Q shl 31` and not 0 from `-O1` on. On
+i386 only 32-bit numbers had this fault, as in `((N shl 17) and 3) shl 10`. All 35,000 chains of three shifts, `and`,
+`or` and `xor` with constants around the limits of the sizes are right at `-O1` to `-O3` with patches 0349 to 0353, on
+x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has this rule, but not the one that makes the constant 0.
+
+Patches 0350 to 0353 change no code in the run-time library and the packages, on x86_64 Linux, Windows and macOS and on
+i386 Windows and Linux.
+
+## `not` of a small number on WebAssembly
+
+0354 (issue #247) corrects `not` of an 8-bit or 16-bit number on WebAssembly. There is no such instruction, so
+`thlcgwasm.a_op_stack` uses `xor` with -1. It asked `maybe_adjust_op_result` afterwards whether the result must be cut
+to its size, but named `xor` as the operation and not `not`, so it was never cut. A variable in memory did not show it.
+From `-O2` on, small variables are WebAssembly locals, and `250 < Byte(not B)` was true for a `B` of 25. The operation
+that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
+`-O2` and `-O4` as at `-O-`. In the run-time library and the packages, 20 routines of twelve units get the instructions
+that cut the result. In all but one, the code after `not` cut it before too, for example by storing it.
+`TPDFScanner.ParseHexString` compares it, and missed an error for one byte. The smoke row is `<target>:notsmall`
+(`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly target.
+
+## Numbers and sets that are known only after the type check
+
+0355 (issue #252): `X in S` was `True` when `S` became the empty set after the type check, at every optimization level.
+That happens when a routine with a set parameter is inlined and gets `[]`. `tinnode.simplify` in `compiler/nset.pas` has
+a case for it with the comment "is always false", but created the constant 1. The smoke row is `<target>:emptyset`
+(`SMOKE_EMPTYSET`). 3.2.4 does not have this case.
+
+0356 (issue #251): the compiler replaces `A and 0`, `A * 0`, `A mod 1`, `0 shl A`, a comparison that a type decides
+and, from `-O3` on, `A - A` by a constant while it parses. It then folded the operation around the constant like a
+constant expression of the source. Such a value may be of any size, so `((A and 0) - QWord(3)) div 5` was -3 `div` 5,
+and `(A - A) - QWord(18446744071562067968)` was an error. Now `mark_calculated_const` in `compiler/nutils.pas` looks at
+each node that is replaced by a constant. If the node reads a variable, calls a routine or has a marked constant in it,
+the new constant gets the mark `tnf_calculated`. An operation with a marked constant is folded in its own type, as for
+a value that constant propagation finds. `SizeOf`, `High` and similar of a variable stay constant expressions of the
+source. The mark is not stored in a PPU, whose format stays the same. The smoke row is `<target>:calcconst`
+(`SMOKE_CALCCONST`).
 
 ## Wrong numbers with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k
 
-0350 to 0355 (issue #239) come from a comparison of programs that a generator had written, at `-O2` and `-O4` and
+0357 to 0362 (issue #239) come from a comparison of programs that a generator had written, at `-O2` and `-O4` and
 without optimization:
 
-- 0350, m68k: at `-O4`, `Trunc` of a number that the optimizer knows gave code that did not assemble. The function has a
+- 0357, m68k: at `-O4`, `Trunc` of a number that the optimizer knows gave code that did not assemble. The function has a
   32-bit result there, but the known value kept 64 bits.
-- 0351, MIPS: `W - W` was not 0. The peephole optimizer replaced only one of two equal operands. The same rule lost the
+- 0358, MIPS: `W - W` was not 0. The peephole optimizer replaced only one of two equal operands. The same rule lost the
   value of a pointer that is stored at its own address.
-- 0352, 32-bit PowerPC: two right shifts after each other, as in `(B shr 3) shr 4`, stopped the compiler with internal
+- 0359, 32-bit PowerPC: two right shifts after each other, as in `(B shr 3) shr 4`, stopped the compiler with internal
   error 2019050941.
-- 0353, PowerPC64: a `Double` stored as a `Single` was cut instead of rounded, also without optimization, because `stfs`
+- 0360, PowerPC64: a `Double` stored as a `Single` was cut instead of rounded, also without optimization, because `stfs`
   does not round. A negated `LongWord` kept bits above its 32.
-- 0354, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
-- 0355, SPARC64: the product of two `LongInt` values and `LongWord(S)` of a negative `ShortInt` or `SmallInt` kept bits
+- 0361, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
+- 0362, SPARC64: the product of two `LongInt` values and `LongWord(S)` of a negative `ShortInt` or `SmallInt` kept bits
   above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into a register that is half of a `Double` still
   in use.
 
-The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. 3.2.4 has 0351, 0353 and 0355 as
+0363 (issue #254) is for PowerPC and PowerPC64: an operation with two constants stopped the compiler with an access
+violation. Such an operation is left when a routine with constant parameters is inlined and the result overflows: patch
+0196 then leaves the calculation to run time. `load_left_right` in `compiler/ppcgen/ngppcadd.pas` now loads the first
+constant into a register.
+
+The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. 3.2.4 has 0358, 0360 and 0362 as
 its patches 0049 to 0051, and does not have the other faults.
 
 ## Updating the series

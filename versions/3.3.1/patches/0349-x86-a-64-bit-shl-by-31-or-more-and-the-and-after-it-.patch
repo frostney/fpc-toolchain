@@ -1,16 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Tue, 29 Dec 2026 17:41:33 -0400
-Subject: [PATCH] x86: a 64 bit "shl 31" keeps the following "and" when it is
- needed
+Subject: [PATCH] x86: a 64 bit "shl" by 31 or more and the "and" after it are
+ right
 
 The peephole optimizer removes an "and" that only clears bits which a
 "shl" before it has cleared already. It computed the mask of these bits
 as -(Int64(1 shl n)), where 1 shl 31 is a negative LongInt. So
-(q shl 31) and $80000000 lost its "and" and kept the upper bits, and
-(q shl 31) and not 7 got a constant that a 64 bit "and" does not have.
-Now the shift is done in 64 bits. The mask of a 64 bit "and" is reduced
-only to a constant that is a sign-extended 32 bit number.
+(q shl 31) and $80000000 lost its "and" and kept the upper bits. Now the
+shift is done in 64 bits.
+An "and" that stays got its constant reduced by this mask. After a shift
+by 31, 32 or 63 that could be a number that a 64 bit "and" does not
+have, as in (n shl 32) and not 7, and the program did not compile. Now
+the constant is reduced only to a sign-extended 32 bit number.
 ---
  compiler/x86/aoptx86.pas | 15 ++++++++-------
  1 file changed, 8 insertions(+), 7 deletions(-)

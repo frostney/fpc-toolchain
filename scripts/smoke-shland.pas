@@ -60,6 +60,12 @@ begin
   Result := Int64(N shl 40) and (Int64(1) shl 40);
 end;
 
+{ this "and" clears only bits that are 0 already, so it can go }
+function Same40(N: Int64): Int64; noinline;
+begin
+  Result := Int64(N shl 40) and -(Int64(1) shl 40);
+end;
+
 function Upper40(N: Int64): Int64; noinline;
 begin
   Result := Int64(N shl 40) and -(Int64(1) shl 42);
@@ -103,6 +109,7 @@ begin
   Check('Clear40', Clear40(7), 7696581394432);
   Check('Clear63', Clear63(7), Low(Int64));
   Check('Bit40', Bit40(7), 1099511627776);
+  Check('Same40', Same40(7), 7696581394432);
   Check('Upper40', Upper40(7), 4398046511104);
   Check('Upper31', Upper31(-7), -15032385536);
   Check('Small30', Small30(7), -1073741824);

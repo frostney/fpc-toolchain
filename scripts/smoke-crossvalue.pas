@@ -2,9 +2,10 @@
 { smoke-crossvalue.pas: the smoke row <target>:crossvalue (SMOKE_CROSSVALUE in toolchain.conf). Programs that a
   generator had written gave other results with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k: the optimizer
   removed or moved an instruction that was still needed, a number kept bits that its type does not have, or a routine
-  wrote over the registers it had saved (issue #239). Each routine here is the shortest one that was found for a fault.
+  wrote over the registers it had saved (issue #239). On PowerPC, an operation with two constants did not compile
+  (issue #254). Each routine here is the shortest one that was found for a fault.
   Prints "crossvalue ok", or each wrong value and exits with 1. }
-{$mode objfpc}{$Q-,R-}
+{$mode objfpc}{$Q-,R-}{$inline on}
 program crossvalue;
 
 type
@@ -194,6 +195,24 @@ begin
   Q^ := Q;
 end;
 
+{ PowerPC: inlined with constants, an operation that overflows has two of them. 3.2.4 refuses it as an overflow }
+{$if FPC_FULLVERSION >= 30301}
+function Minus(A, B: QWord): QWord; inline;
+begin
+  Result := A - B;
+end;
+
+function Plus(A, B: LongInt): LongInt; inline;
+begin
+  Result := A + B;
+end;
+
+function Times(A, B: Int64): Int64; inline;
+begin
+  Result := A * B;
+end;
+{$endif}
+
 var
   Place: Pointer;
 begin
@@ -210,6 +229,11 @@ begin
   Place := nil;
   OwnAddress(@Place);
   CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
+{$if FPC_FULLVERSION >= 30301}
+  CheckInt('a difference of two constants', Int64(Minus(0, QWord(18446744071562067968))), 2147483648);
+  CheckInt('a sum of two constants', Plus(2147483647, 2), -2147483647);
+  CheckInt('a product of two constants', Times(4611686018427387905, 6), -9223372036854775802);
+{$endif}
   if Failures > 0 then
     Halt(1);
   WriteLn('crossvalue ok');
