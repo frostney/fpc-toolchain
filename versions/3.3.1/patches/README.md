@@ -1806,9 +1806,9 @@ computes the end of the wait from the wall clock, too, and is left as it is for 
 0348 (issue #242): the compiler adds calls of its own, such as the one of `Move` that copies a larger record, and the
 lookup of a thread variable on Windows and in position independent code. `tcg.allocallcpuregisters` tells the register
 allocator which registers such a call overwrites. For i386 it left out the SSE registers, together with the FPU
-registers, which the allocator does not manage there. With `-CfSSE2` or later, a number in one of them was lost: a
-variable from `-O2` on, and an intermediate result of an expression at any level. An `asm` block without a register list
-had the same fault. x86_64 names the registers and is not affected, on Linux, macOS and Windows. The run-time library
+registers, which the allocator does not manage there. With `-CfSSE2` or later, and for `Single` with `-CfSSE` too, a
+number in one of them was lost: a variable from `-O2` on, and an intermediate result of an expression at any level. An
+`asm` block without a register list had the same fault. x86_64 names the registers and is not affected, on Linux, macOS and Windows. The run-time library
 and the packages for i386 are the same with and without the patch, because they keep numbers in the FPU registers. The
 usual path of the thread variable lookup in the run-time library uses no SSE register. So the smoke row
 `<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that overwrites them. `<target>:ssemove`
@@ -1869,9 +1869,9 @@ i386 Windows and Linux.
 
 0354 (issue #247) corrects `not` of an 8-bit or 16-bit number on WebAssembly. There is no such instruction, so
 `thlcgwasm.a_op_stack` uses `xor` with -1. It asked `maybe_adjust_op_result` afterwards whether the result must be cut
-to its size, but named `xor` as the operation and not `not`, so it was never cut. A variable in memory did not show it.
-From `-O2` on, small variables are WebAssembly locals, and `250 < Byte(not B)` was true for a `B` of 25. The operation
-that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
+to its size, but named `xor` as the operation and not `not`, so it was never cut. `250 < Byte(not B)` was true for a `B`
+of 25 at every optimization level. A variable in memory did not show it, but from `-O2` on, small variables are
+WebAssembly locals, and those did. The operation that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
 `-O2` and `-O4` as at `-O-`. In the run-time library and the packages, 20 routines of twelve units get the instructions
 that cut the result. In all but one, the code after `not` cut it before too, for example by storing it.
 `TPDFScanner.ParseHexString` compares it, and missed an error for one byte. The smoke row is `<target>:notsmall`
