@@ -1920,6 +1920,21 @@ constant into a register.
 The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. 3.2.4 has 0358, 0360 and 0362 as
 its patches 0049 to 0051, and does not have the other faults.
 
+## Waits with a timeout for semaphores and mutexes on Unix
+
+0364 to 0366 (issue #248) correct `WaitFor` with a timeout of `TSemaphore` and `TMutex` in the unit `syncobjs`:
+
+- 0364 is upstream's `db72483f48`, with the carry of the nanoseconds from `e255ed105f`. On Linux, a timeout gave
+  `wrError` instead of `wrTimeout`, and most waits ended at once, because the C library refuses 1,000,000,000 or more
+  nanoseconds. `TMutex.WaitFor(0)` gave `wrError` for a locked mutex. On macOS, `TMutex.WaitFor` did not wait.
+- 0365 is upstream's `22a700c587`. On Linux, the end of the wait is on the monotonic clock if the C library can do that
+  (glibc 2.30 or later). So setting the time of the machine does not change it.
+- 0366 is ours. A signal handler that runs during a wait for a semaphore does not end the wait. A timeout of 2^31
+  milliseconds or more was negative. It is right now, also in the event of `cthreads` on 32-bit systems.
+
+These commits are newer than the base. The smoke row is `<target>:semwait` (`SMOKE_SEMWAIT`). It does not change the
+machine's time. 3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

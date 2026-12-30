@@ -317,7 +317,8 @@ Notes:
   `stackcheck` checks that a program with `-Ct` reports that its main thread's stack is full (patch 0222, issue #135).
   `atomic` checks the results of the atomic functions, and that they order the memory accesses around them for
   two threads (patch 0223, issue #131). `rtlevent` checks that a wait for an RTL event with a timeout sleeps on the
-  monotonic clock (patch 0347, issue #208).
+  monotonic clock (patch 0347, issue #208). `semwait` waits with a timeout for a semaphore, a mutex and an event
+  (patches 0364 to 0366, issue #248).
   `a64calls` calls a leaf routine that saves registers from one that checks its variables afterwards, and
   `safecall` functions as a C program declares them (patches 0224 and 0225, issues #132 and #133). `cpuname` checks that
   a `-` before a processor feature takes it away (patch 0226, issue #134).

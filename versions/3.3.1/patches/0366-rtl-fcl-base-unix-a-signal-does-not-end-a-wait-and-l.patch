@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 20:30:46 -0400
+Subject: [PATCH] rtl, fcl-base: unix: a signal does not end a wait, and long
+ time outs are right
+
+The sem_* functions return EINTR when a signal handler ran. TSemaphore
+gave wrError then. It waits on now, with the same end.
+
+A time out of 2^31 milliseconds or more was negative in the basic event
+on 32 bit targets and in MSecsFromNow, so the wait ended at once.
+---
+ packages/fcl-base/src/syncobjs.pp | 17 ++++++++++++-----
+ rtl/unix/cthreads.pp              |  8 ++++----
+ 2 files changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/packages/fcl-base/src/syncobjs.pp b/packages/fcl-base/src/syncobjs.pp
+index 20c572e9..88844c41 100644
+--- a/packages/fcl-base/src/syncobjs.pp
++++ b/packages/fcl-base/src/syncobjs.pp
+@@ -756,7 +756,7 @@ begin
+ end;
+ {$ENDIF WAITLOOP}
+ 
+-procedure MSecsFromNow (tNow : Timeval; aTimeout : Integer; out tfuture: TTimespec);
++procedure MSecsFromNow (tNow : Timeval; aTimeout : Cardinal; out tfuture: TTimespec);
+ 
+ var
+   td,tm : integer;
+@@ -941,14 +941,19 @@ begin
+       begin
+       if not MonotonicMSecsFromNow(aTimeout,tmp) then
+         exit;
+-      lRes:=gSemClockWait(@FSem,CLOCK_MONOTONIC,@tmp);
++      { a signal ends the call early, the time out stays the same }
++      repeat
++        lRes:=gSemClockWait(@FSem,CLOCK_MONOTONIC,@tmp);
++      until (lRes=0) or (fpgetCerrno<>ESysEINTR);
+       end
+     else
+     {$ENDIF SEM_MUTEX_CLOCKWAIT}
+       begin
+       fpgettimeofday(@tnow,Nil);
+       MsecsFromNow(tnow,aTimeOut,tmp);
+-      lRes:=sem_timedwait(@FSem,@tmp);
++      repeat
++        lRes:=sem_timedwait(@FSem,@tmp);
++      until (lRes=0) or (fpgetCerrno<>ESysEINTR);
+       end;
+     if lRes=0 then
+       errno:=0
+@@ -979,8 +984,10 @@ begin
+     end
+   else
+     begin
+-    if (sem_wait(@FSem)=0) then
+-      Result:=wrSignaled
++    repeat
++      if (sem_wait(@FSem)=0) then
++        Result:=wrSignaled;
++    until (Result=wrSignaled) or (fpgetCerrno<>ESysEINTR);
+     end;
+ {$ELSE UNIX}
+ {$IFDEF CPUWASM32}
+diff --git a/rtl/unix/cthreads.pp b/rtl/unix/cthreads.pp
+index faf1a0ad..e0336a75 100644
+--- a/rtl/unix/cthreads.pp
++++ b/rtl/unix/cthreads.pp
+@@ -961,13 +961,13 @@ begin
+         Result := Ord(wrError);
+         Exit;
+       end;
+-      timespec.tv_sec  := timespec.tv_sec + (clong(timeout) div 1000);
+-      timespec.tv_nsec := ((clong(timeout) mod 1000) * 1000000) + (timespec.tv_nsec);
++      timespec.tv_sec  := timespec.tv_sec + (timeout div 1000);
++      timespec.tv_nsec := ((timeout mod 1000) * 1000000) + (timespec.tv_nsec);
+ {$else}
+       // TODO: FIX-ME: Also use monotonic clock for other *nix targets
+       fpgettimeofday(@tnow, nil);
+-      timespec.tv_sec  := tnow.tv_sec + (clong(timeout) div 1000);
+-      timespec.tv_nsec := ((clong(timeout) mod 1000) * 1000000) + (tnow.tv_usec * 1000);
++      timespec.tv_sec  := tnow.tv_sec + (timeout div 1000);
++      timespec.tv_nsec := ((timeout mod 1000) * 1000000) + (tnow.tv_usec * 1000);
+ {$ifend}
+       if timespec.tv_nsec >= 1000000000 then
+         begin
