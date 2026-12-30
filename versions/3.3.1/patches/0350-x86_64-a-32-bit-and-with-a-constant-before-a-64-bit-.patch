@@ -13,11 +13,11 @@ The rule for "and" and "cmp" with the same power of two counted the bits
 of the lower half of the constant only. The 64 bit constant -2147483648
 is not a power of two.
 ---
- compiler/x86/aoptx86.pas | 33 +++++++++++++++++++++++++++++++--
- 1 file changed, 31 insertions(+), 2 deletions(-)
+ compiler/x86/aoptx86.pas | 37 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 35 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index bab15002..d074bde7 100644
+index bab15002..2b150bfb 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -17499,6 +17499,26 @@ unit aoptx86;
@@ -47,20 +47,24 @@ index bab15002..d074bde7 100644
        begin
          Result:=false;
  
-@@ -17520,7 +17540,11 @@ unit aoptx86;
+@@ -17520,7 +17540,15 @@ unit aoptx86;
                        (getsupreg(taicpu(p).oper[1]^.reg) = getsupreg(taicpu(hp1).oper[1]^.reg)) and
                        { the second register must contain the first one, so compare their subreg types }
                        (getsubreg(taicpu(p).oper[1]^.reg)<=getsubreg(taicpu(hp1).oper[1]^.reg)) and
 -                      (abs(taicpu(p).oper[0]^.val and taicpu(hp1).oper[0]^.val)<$80000000) then
++                      { %ah overlaps only itself and the registers that contain it }
 +                      (
-+                        (taicpu(p).opsize=taicpu(hp1).opsize) or
-+                        (getsubreg(taicpu(p).oper[1]^.reg)<>R_SUBH)
++                        (getsubreg(taicpu(p).oper[1]^.reg)=getsubreg(taicpu(hp1).oper[1]^.reg)) or
++                        (
++                          (getsubreg(taicpu(p).oper[1]^.reg)<>R_SUBH) and
++                          (getsubreg(taicpu(hp1).oper[1]^.reg)<>R_SUBH)
++                        )
 +                      ) and
 +                      (abs(AndMask(taicpu(p),taicpu(hp1).opsize) and taicpu(hp1).oper[0]^.val)<$80000000) then
                        { change
                            and const1, reg
                            and const2, reg
-@@ -17528,7 +17552,7 @@ unit aoptx86;
+@@ -17528,7 +17556,7 @@ unit aoptx86;
                            and (const1 and const2), reg
                        }
                        begin
@@ -69,7 +73,7 @@ index bab15002..d074bde7 100644
                          DebugMsg(SPeepholeOptimization + 'AndAnd2And done',hp1);
                          RemoveCurrentP(p, hp1);
                          Result:=true;
-@@ -17537,6 +17561,11 @@ unit aoptx86;
+@@ -17537,6 +17565,11 @@ unit aoptx86;
  
                    A_CMP:
                      if (PopCnt(DWord(taicpu(p).oper[0]^.val)) = 1) and { Only 1 bit set }

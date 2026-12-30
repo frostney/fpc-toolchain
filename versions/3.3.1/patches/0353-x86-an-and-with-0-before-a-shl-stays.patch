@@ -13,10 +13,10 @@ constant, so the "and" was removed. An "and" gets this constant when a
  1 file changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 25fe950c..78428255 100644
+index f3c12578..df89d632 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
-@@ -17755,7 +17755,8 @@ unit aoptx86;
+@@ -17761,7 +17761,8 @@ unit aoptx86;
  {$ifdef RANGE_WAS_ON}
  {$R+}
  {$endif}
