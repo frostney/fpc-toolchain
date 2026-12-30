@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 19:21:02 -0400
+Subject: [PATCH] x86: two bit tests in a row keep their own jumps
+
+OptPass1Test joins "test $x,v; jne @a; test $y,v; jne @b". It did so for
+two different labels as well when one of the constants is -1, that is for
+"v <> 0". But only -1 in the first instruction says anything about the
+second jump: it can never branch then. With -1 in the second instruction
+the joined test took the second jump where the first one was right, so
+"if (v and 8) <> 0 then a else if v <> 0 then b" could do b.
+With -1 in the first instruction the wrong one of the two jumps was
+removed, the first.
+
+The joined test also removed the first jump when that one goes past an
+assembler block, since the label is nil then and was compared with nil.
+---
+ compiler/x86/aoptx86.pas | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 2b150bfb..6fb303a6 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -7169,10 +7169,11 @@ unit aoptx86;
+                           (taicpu(hp1_dist).condition in [C_NE, C_NZ]) and
+                           { If the first instruction is test %reg,%reg or test $-1,%reg,
+                             then the second jump will never branch, so it can also be
+-                            removed regardless of where it goes }
++                            removed regardless of where it goes.  That isn't so if
++                            only the second instruction is one of them: then the
++                            jumps must have the same destination }
+                           (
+                             (FirstValue = -1) or
+-                            (SecondValue = -1) or
+                             MatchOperand(taicpu(hp1_dist).oper[0]^, taicpu(hp1).oper[0]^)
+                           )
+                         )
+@@ -7184,7 +7185,9 @@ unit aoptx86;
+                           merged $(x or y) is also test %reg,%reg / test $-1,%reg }
+                         taicpu(p).loadconst(0, FirstValue or SecondValue);
+ 
+-                        if (hp1_last = p_label) then
++                        { p_label is nil when the label is after an assembler block,
++                          hp1_last in the other variant under -O3 }
++                        if Assigned(p_label) and (hp1_last = p_label) then
+                           begin
+                             { Variant }
+                             DebugMsg(SPeepholeOptimization + 'TEST/JNE/TEST/JE/@Lbl merged', p);
+@@ -7202,7 +7205,20 @@ unit aoptx86;
+                             UpdateUsedRegs(TmpUsedRegs, tai(p.Next));
+                             UpdateUsedRegs(TmpUsedRegs, tai(hp1.Next));
+                             UpdateUsedRegs(TmpUsedRegs, tai(p_dist.Next));
+-                            if not RegUsedAfterInstruction(NR_DEFAULTFLAGS, hp1_dist, TmpUsedRegs) then
++                            if not MatchOperand(taicpu(hp1_dist).oper[0]^, taicpu(hp1).oper[0]^) then
++                              begin
++                                { The first jump is the one that can branch }
++                                DebugMsg(SPeepholeOptimization + 'Removed dominated jump (via TEST/JNE/TEST/JNE)', p);
++
++                                if IsJumpToLabel(taicpu(hp1_dist)) then
++                                  TAsmLabel(taicpu(hp1_dist).oper[0]^.ref^.symbol).DecRefs;
++
++                                if not RegUsedAfterInstruction(NR_DEFAULTFLAGS, hp1_dist, TmpUsedRegs) then
++                                  RemoveInstruction(p_dist);
++
++                                RemoveInstruction(hp1_dist);
++                              end
++                            else if not RegUsedAfterInstruction(NR_DEFAULTFLAGS, hp1_dist, TmpUsedRegs) then
+                               begin
+                                 DebugMsg(SPeepholeOptimization + 'TEST/JNE/TEST/JNE merged', p);
+                                 RemoveInstruction(p_dist);

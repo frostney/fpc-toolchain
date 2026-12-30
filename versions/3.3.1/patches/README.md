@@ -1826,6 +1826,45 @@ away after a 64-bit shift by 33 to 62 and after a 32-bit one by 31. 32-bit shift
 run-time library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where such a 32-bit `and` goes away.
 The smoke row is `<target>:shland` (`SMOKE_SHLAND`). 3.2.4 does not have this optimization.
 
+## `and` with a constant, two bit tests in a row and BMI instructions on x86
+
+0350 (issue #244) corrects two rules of the peephole optimizer (`OptPass1AND`) for x86_64. One joins two `and` with
+constants. A 32-bit `and` also clears the upper half of the register, but the rule took its constant as sign-extended
+when a 64-bit `and` followed. From `-O2` on, `QWord(LongWord(Q) and $FFFFFFF8) and QWord(-16)` then kept the upper half
+of `Q`. The rule had no regard for the size of a 16-bit or 8-bit `and` either, but no program is known where that went
+wrong. The other rule turns `and` and `cmp` with the same power of two into `and` and `test`. It counted the bits of the
+lower half of the constant only, so it took the 64-bit constant -2147483648, which has bits 31 to 63 set, for a power of
+two. From `-O1` on, one of these bits was then enough for "equal". A test of 44,000 expressions with two operations and
+constants around the limits of the sizes had 51 wrong results at `-O2` and one at `-O1` without the patch, and none with
+it. The smoke row is `<target>:andconst` (`SMOKE_ANDCONST`). 3.2.4 has the first rule, too. No program is known that it
+compiles wrongly, so it is left as it is.
+
+0351 (issue #245) corrects `OptPass1Test`, which joins `test $x,v; jne @a; test $y,v; jne @b`. It joined them for two
+different labels as well when one of the constants is -1, the test for "not 0". With -1 in the second test, the joined
+one took the second jump where the first was right. From `-O1` on, for a `Byte` `B` of 8, `if (B and 8) = 0 then begin
+if B = 0 then X else Y end else Z` did `Y` and not `Z`. With -1 in the first test, the second jump can never be taken,
+but the rule removed the first one. That was seen from `-O2` on. The rule joins for different labels no more, and
+removes the second jump in the last case. A test of 2,952 functions with two conditions had 58 wrong at `-O1` and 40
+from `-O2` on without the patch, and none with it, on x86_64 and i386. The smoke rows are `<target>:bitjump`
+(`SMOKE_BITJUMP`) at `-O1` for -1 in the second test, and `<target>:bitfirst` (`SMOKE_BITFIRST`) at `-O2` for -1 in the
+first one, also with a jump past an assembler block. 3.2.4 does not have this rule.
+
+0352 (issue #246) corrects the rule `MovOp2Op`. It puts the memory operand of a `mov` into the next instruction and
+removes the `mov`, although that instruction could read the register in another operand too. `andn`, `shlx` and `shrx`
+of BMI can do so, so a program needs an option such as `-CpCOREAVX2`, from `-O2` on. `L and not L` was then a number
+that depended on what the register held before. The smoke row is `<target>:andself` (`SMOKE_ANDSELF`), which runs no
+check on a processor without AVX2 and BMI. 3.2.4 does not have this rule.
+
+0353 (issue #244) corrects a third rule of `OptPass1AND`. It removes an `and` before a `shl` that shifts out the bits
+that the `and` clears. It took the constant 0 for such a mask. An `and` gets this constant from another rule when a
+`shl` before it has cleared all of its bits, so `((Q shl 23) and 15) shl 8` was `Q shl 31` and not 0 from `-O1` on. On
+i386 only 32-bit numbers had this fault, as in `((N shl 17) and 3) shl 10`. All 35,000 chains of three shifts, `and`,
+`or` and `xor` with constants around the limits of the sizes are right at `-O1` to `-O3` with patches 0349 to 0353, on
+x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has this rule, but not the one that makes the constant 0.
+
+Patches 0350 to 0353 change no code in the run-time library and the packages, on x86_64 Linux, Windows and macOS and on
+i386 Windows and Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
