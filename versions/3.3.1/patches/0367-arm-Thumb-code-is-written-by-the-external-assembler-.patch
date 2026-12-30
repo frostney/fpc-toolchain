@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 14:51:23 -0400
+Subject: [PATCH] arm: Thumb code is written by the external assembler, and a
+ library of it finds its thread variables
+
+The compiler's own ELF assembler encodes no Thumb instructions: a program with
+-CIthumb stopped with internal error 2005091102, or got wrong code. The
+compiler now uses the target's external assembler for Thumb code, and says so
+if the option -Aelf asked for its own one.
+
+The linker finds out from the lowest bit of the distance in a TLS descriptor's
+constant whether the call that reads it is Thumb code, so the constant is one
+larger there. In assembler source, the symbol for this descriptor was a
+function and not a thread variable, so a library or -Cg code with thread
+variables did not assemble with -Aas either.
+---
+ compiler/aggas.pas      |  2 +-
+ compiler/arm/narmld.pas |  3 ++-
+ compiler/options.pas    | 11 +++++++++++
+ 3 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/aggas.pas b/compiler/aggas.pas
+index 834cb7aa..1473230c 100644
+--- a/compiler/aggas.pas
++++ b/compiler/aggas.pas
+@@ -758,7 +758,7 @@ implementation
+                 assigned(hp.next) and
+                  (tai(hp.next).typ in [ait_const,ait_datablock,ait_realconst])
+               ) or
+-              (hp.sym.typ in [AT_DATA,AT_METADATA]);
++              (hp.sym.typ in [AT_DATA,AT_METADATA,AT_TLS]);
+ 
+         end;
+ 
+diff --git a/compiler/arm/narmld.pas b/compiler/arm/narmld.pas
+index c1432a84..5c001b06 100644
+--- a/compiler/arm/narmld.pas
++++ b/compiler/arm/narmld.pas
+@@ -119,7 +119,8 @@ implementation
+                       }
+                       tlsbase:=local_tls_symbol;
+                       current_asmdata.getjumplabel(l);
+-                      reference_reset_symbol(href,tlsbase,0,sizeof(AInt),[]);
++                      { an odd distance tells the linker that the call is Thumb code }
++                      reference_reset_symbol(href,tlsbase,ord(not GenerateARMCode),sizeof(AInt),[]);
+                       href.refaddr:=addr_tlsdesc;
+                       href.relsymbol:=l;
+                       hregister:=cg.getaddressregister(current_asmdata.CurrAsmList);
+diff --git a/compiler/options.pas b/compiler/options.pas
+index a8e8090e..b99f268c 100644
+--- a/compiler/options.pas
++++ b/compiler/options.pas
+@@ -5251,6 +5251,17 @@ begin
+         option.paratargetasm:=as_clang_llvm_darwin;
+     end;
+ {$endif llvm}
++{$ifdef arm}
++  { the compiler's own assembler writes no Thumb code }
++  if (init_settings.instructionset=is_thumb) and
++     (target_info.assem=as_arm_elf32) and
++     (option.paratargetasm in [as_none,as_default,as_arm_elf32]) then
++    begin
++      if option.paratargetasm=as_arm_elf32 then
++        Message1(option_asm_forced,asminfos[target_info.assemextern]^.idtxt);
++      option.paratargetasm:=target_info.assemextern;
++    end;
++{$endif arm}
+   { maybe override assembler }
+   if (option.paratargetasm<>as_none) then
+     begin

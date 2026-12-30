@@ -1707,7 +1707,7 @@ The second mistake: with `-Cg`, `compiler/arm/cgcpu.pas` took the constant with 
 offset of a GOT entry, so a program ended with runtime error 216. 3.2.4 has neither: it keeps no thread variables in TLS
 sections on ARM. The smoke rows `arm-linux:tlslib` and `<target>:tlspic` check the two.
 
-A library of Thumb code (`-CIthumb`) that has thread variables still does not link.
+A library of Thumb code (`-CIthumb`) needs patches 0367 and 0368 as well.
 
 ## Int64 variables beside a 32 KB boundary on MIPS
 
@@ -1934,6 +1934,22 @@ its patches 0049 to 0051, and does not have the other faults.
 
 These commits are newer than the base. The smoke row is `<target>:semwait` (`SMOKE_SEMWAIT`). It does not change the
 machine's time. 3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
+
+## Thumb code on 32-bit ARM Linux
+
+0367 and 0368 (issue #258) make `-CIthumb` usable for programs and libraries:
+
+- 0367: the compiler's own ELF assembler has no encodings for much of Thumb code. A program stopped with internal error
+  2005091102, or got wrong calls. `compiler/options.pas` now takes the external assembler for Thumb code, and says so if
+  `-Aelf` asked for the own one. The distance to the descriptor of a thread variable gets the bit that tells the linker
+  that Thumb code reads it. In assembler source, the symbol for it is now a thread variable and not a function. Before,
+  the assembler refused a library, or code with `-Cg`, that has thread variables. This hit ARM code with `-Aas` too.
+- 0368: with `-Cg`, a routine added the program counter to `r12` with an instruction that Thumb code before Thumb-2 does
+  not have, and with 8 instead of 4 for the distance of the program counter. Two rules of the peephole optimizer made
+  invalid instructions of the new ones.
+
+The smoke row `arm-linux:tlslib` builds its program and library as Thumb code too (`SMOKE_THUMB`), for `ARMV5TE` and
+`ARMV7A`, with and without `-Cg`. Code for processors before Thumb-2 still computes some values wrongly (issue #259).
 
 ## Updating the series
 
