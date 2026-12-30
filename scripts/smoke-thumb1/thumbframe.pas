@@ -1,11 +1,14 @@
 { thumbframe.pas: a part of the smoke row arm-linux:thumb1 (SMOKE_THUMB1 in toolchain.conf). The stack frame of Thumb
   code for processors before Thumb-2 (issue #259): it is large enough when the routine has parameters on the stack
-  (patch 0384), and a parameter in a large one keeps its value (patch 0387). Prints "thumbframe ok", or the wrong
+  (patch 0384), also with a "try" in a "try", and a parameter in a large one keeps its value (patch 0387). Prints "thumbframe ok", or the wrong
   numbers and exits with 1; the old code also returned to a wrong address. }
 {$mode objfpc}
 {$Q-}
 {$R-}
 program thumbframe;
+
+uses
+  SysUtils;
 
 type
   TFive = record
@@ -47,6 +50,64 @@ begin
     ((A + 3) * B xor ((B + 5) * C + ((C + 7) * D xor (D + 9) * A)))))))))))) + D;
 end;
 
+function Nested(A, B, C, D, E: LongInt): LongInt; noinline;
+begin
+  Result := A;
+  try
+    try
+      try
+        try
+          raise Exception.Create('x');
+        except
+          on X: Exception do
+          begin
+            Inc(Result, B);
+            raise;
+          end;
+        end;
+      except
+        on X: Exception do
+        begin
+          Inc(Result, C);
+          raise;
+        end;
+      end;
+    except
+      on X: Exception do
+      begin
+        Inc(Result, D);
+        raise;
+      end;
+    end;
+  except
+    on X: Exception do
+      Inc(Result, E);
+  end;
+end;
+
+function NestedFinally(A, B, C, D, E: LongInt): LongInt; noinline;
+begin
+  Result := A;
+  try
+    try
+      try
+        try
+          if E = 0 then
+            Exit;
+        finally
+          Inc(Result, B);
+        end;
+      finally
+        Inc(Result, C);
+      end;
+    finally
+      Inc(Result, D);
+    end;
+  finally
+    Inc(Result, 5);
+  end;
+end;
+
 function ReadLarge(X: LongWord; const S: TLarge; Copy: TLarge; Count: LongInt): Int64; noinline;
 var
   Room: array[0..299] of Byte;
@@ -77,6 +138,8 @@ begin
   end;
   Check('records of 5 bytes', Five(A5, B5), 65251);
   Check('records of 7 bytes', Seven(A7, B7, A7), 787271);
+  Check('exceptions in each other', Nested(1, 20, 300, 4000, 50000), 54321);
+  Check('finally blocks in each other', NestedFinally(1, 20, 300, 4000, 0), 4326);
   Check('a long expression', Many(1000001, 1000002, 1000003, 1000004), 65830173);
   FillChar(L, SizeOf(L), 0);
   L.Attr := 7;

@@ -14,7 +14,8 @@ Subject: [PATCH] arm, rtl: ARMv4T code changes between ARM and Thumb code when
  rtl/arm/int64p.inc        | 10 +++++++++
  rtl/arm/setjump.inc       |  5 +++++
  rtl/inc/systemh.inc       |  5 +++++
- 9 files changed, 148 insertions(+), 5 deletions(-)
+ rtl/linux/arm/syscall.inc | 45 +++++++++++++++++++++++++++++++++++++++
+ 10 files changed, 193 insertions(+), 5 deletions(-)
 
 diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
 index 0f14b7ee..fe635120 100644
@@ -418,3 +419,117 @@ index aa6d9297..69f20ccb 100644
    {$define FPC_INCLUDE_SOFTWARE_MOD_DIV}
    {$define FPC_INCLUDE_SOFTWARE_SHIFT_INT64}
  
+diff --git a/rtl/linux/arm/syscall.inc b/rtl/linux/arm/syscall.inc
+index 8111581b..ef7893d3 100644
+--- a/rtl/linux/arm/syscall.inc
++++ b/rtl/linux/arm/syscall.inc
+@@ -236,12 +236,21 @@ asm
+   cmn   r0,#126
+   ldr   r7,[sp],#4
+   it ls
++{$ifdef CPUARM_HAS_BX}
++  bxls  lr
++{$else}
+   movls pc,lr
++{$endif}
+   stmfd sp!,{lr}
+   rsb   r0,r0,#0
+   bl    seterrno
+   mvn   r0,#0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{lr}
++  bx    lr
++{$else}
+   ldmfd sp!,{pc}
++{$endif}
+ end;
+ 
+ 
+@@ -257,12 +266,21 @@ asm
+   cmn   r0,#126
+   ldr   r7,[sp],#4
+   it ls
++{$ifdef CPUARM_HAS_BX}
++  bxls  lr
++{$else}
+   movls pc,lr
++{$endif}
+   stmfd sp!,{lr}
+   rsb   r0,r0,#0
+   bl    seterrno
+   mvn   r0,#0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{lr}
++  bx    lr
++{$else}
+   ldmfd sp!,{pc}
++{$endif}
+ end;
+ 
+ 
+@@ -279,12 +297,21 @@ asm
+   cmn   r0,#126
+   ldr   r7,[sp],#4
+   it ls
++{$ifdef CPUARM_HAS_BX}
++  bxls  lr
++{$else}
+   movls pc,lr
++{$endif}
+   stmfd sp!,{lr}
+   rsb   r0,r0,#0
+   bl    seterrno
+   mvn   r0,#0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{lr}
++  bx    lr
++{$else}
+   ldmfd sp!,{pc}
++{$endif}
+ end;
+ 
+ 
+@@ -302,12 +329,21 @@ asm
+   cmn   r0,#126
+   ldr   r7,[sp],#4
+   it ls
++{$ifdef CPUARM_HAS_BX}
++  bxls  lr
++{$else}
+   movls pc,lr
++{$endif}
+   stmfd sp!,{lr}
+   rsb   r0,r0,#0
+   bl    seterrno
+   mvn   r0,#0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{lr}
++  bx    lr
++{$else}
+   ldmfd sp!,{pc}
++{$endif}
+ end;
+ 
+ 
+@@ -390,12 +426,21 @@ function FpSysCall(sysnr:TSysParam):TSysResult; assembler; nostackframe; [public
+ asm
+   swi   #0x900071
+   cmn   r0,#126
++{$ifdef CPUARM_HAS_BX}
++  bxls  lr
++{$else}
+   movls pc,lr
++{$endif}
+   stmfd sp!,{lr}
+   rsb   r0,r0,#0
+   bl    seterrno
+   mvn   r0,#0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{lr}
++  bx    lr
++{$else}
+   ldmfd sp!,{pc}
++{$endif}
+ end;
+ 
+ procedure FPC_SYSCALL; external name 'FPC_SYSCALL0';

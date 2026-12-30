@@ -7,7 +7,8 @@ Subject: [PATCH] arm: a Thumb routine with parameters on the stack has a stack
 ---
  compiler/arm/cgcpu.pas | 30 +++++++++----------
  compiler/arm/cpupi.pas | 65 ++++++++++++++++++++++++++++++++++++++----
- 2 files changed, 74 insertions(+), 21 deletions(-)
+ compiler/nflw.pas      | 17 +++++++++--
+ 3 files changed, 89 insertions(+), 23 deletions(-)
 
 diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
 index 3fd10263..562c65d5 100644
@@ -197,3 +198,47 @@ index 262cceea..790923cd 100644
            result:=stackframesize
          else
            begin
+diff --git a/compiler/nflw.pas b/compiler/nflw.pas
+index b183fee7..6f001dcd 100644
+--- a/compiler/nflw.pas
++++ b/compiler/nflw.pas
+@@ -2855,9 +2855,18 @@ implementation
+       end;
+ 
+ 
++    { the size of the temps that tcgexceptionstatehandler.get_exception_temps takes }
++    function exception_frame_size: longint;
++      begin
++        result:=align(rec_jmp_buf.size,8)+align(ossinttype.size,8);
++        if assigned(rec_exceptaddr) then
++          inc(result,align(rec_exceptaddr.size,8));
++      end;
++
++
+     procedure ttryexceptnode.adjust_estimated_stack_size;
+       begin
+-        inc(current_procinfo.estimatedtempsize,rec_jmp_buf.size*2);
++        inc(current_procinfo.estimatedtempsize,exception_frame_size*2);
+       end;
+ 
+ 
+@@ -2954,7 +2963,7 @@ implementation
+ 
+     procedure ttryfinallynode.adjust_estimated_stack_size;
+       begin
+-        inc(current_procinfo.estimatedtempsize,rec_jmp_buf.size);
++        inc(current_procinfo.estimatedtempsize,exception_frame_size);
+       end;
+ 
+ 
+@@ -3026,6 +3035,10 @@ implementation
+ 
+          if assigned(right) then
+            firstpass(right);
++
++         { the variable for the exception object }
++         if assigned(excepTSymtable) then
++           inc(current_procinfo.estimatedtempsize,align(voidpointertype.size,8));
+       end;
+ 
+ 

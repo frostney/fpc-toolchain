@@ -284,7 +284,8 @@ Notes:
   `shland` and `andconst` (the targets of `ssemove`, at `-O2`), `bitjump` (the same, at `-O1`), `bitfirst` (the
   same, at `-O2`), `andself` (x86_64 Linux, macOS and Windows, at `-O2` with `-CpCOREAVX2`),
   `notsmall` (wasm32-wasip1, at `-O2`), `emptyset` and `calcconst` (thirteen targets of Linux, macOS, Windows and
-  WASI, at `-O2` and `-O3`), `crossvalue` (MIPS, PowerPC, SPARC, m68k and 64-bit RISC-V Linux, at `-O4`),
+  WASI, at `-O2` and `-O3`), `crossvalue` (ARM, MIPS, PowerPC, SPARC, m68k, LoongArch and 64-bit
+  RISC-V Linux, at `-O4`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -301,12 +302,10 @@ Notes:
   that is its argument too, counts in an inlined routine's local with an `Initialize` operator, counts a field down
   in a loop whose condition reads it and raises what a loop before the `raise` computed. It also stores behind a
   condition, counts down past 0, copies through a pointer into the variable it points to, reads a set in a record,
-  compares the low byte of a word, passes calls as arguments, adds an integer to a
-  `Currency` and multiplies one that an inlined function returns. In routines with more
+  compares the low byte of a word, passes calls as arguments and adds an integer to a `Currency`. In routines with more
   variables than registers it changes one of two copies of a value, assigns a parameter to a variable that is set
   before, and changes a small parameter on the stack (patches 0181 to 0187, 0202, 0219, 0239, 0247, 0248, 0250, 0252,
-  0254, 0261, 0294, 0295, 0331, 0333, 0334 and 0388, issues #87 to #90, #92, #94, #95, #115, #127, #150, #206, #209,
-  #213 and #261).
+  0254, 0261, 0294, 0295, 0331, 0333 and 0334, issues #87 to #90, #92, #94, #95, #115, #127, #150, #206, #209 and #213).
   `peephole` runs short functions whose registers, extensions, carries and stores the peephole optimizers got wrong,
   shifts a 64-bit value by 32, multiplies by a known -1, subtracts from an unsigned 0, compares `A and constant` with
   0, leaves the errors of known values to run time and adds to a shifted value, shifts under a condition and uses an
@@ -361,8 +360,8 @@ Notes:
   `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
-  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, issues #239 and
-  #254). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
+  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0388 and 0389,
+  issues #239, #254 and #261). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
   `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed records at odd addresses, and
   stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042, issues #196, #210 and #212).
   `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
@@ -407,10 +406,10 @@ Notes:
   them.
   The row `arm-linux:thumb1`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_THUMB1` (3.3.1
   only), builds programs as Thumb code for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`, processors before Thumb-2, with
-  `-O-` and `-O2`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of their own).
-  Except for `ARMV6M`, it also loads a library built with `-Cg`. The row fails when a number is wrong, the code does not
-  assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches 0369 to 0378 and
-  0380 to 0387, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
+  `-O-`, `-O2` and `-O3`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of
+  their own). Except for `ARMV6M`, it also loads a library built with `-Cg`. The row fails when a number is wrong, the
+  code does not assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches
+  0369 to 0378 and 0380 to 0387, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with

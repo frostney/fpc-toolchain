@@ -832,7 +832,7 @@ fi
 
 # Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults,
 # and four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and
-# ARMv6-M, without and with optimization, and QEMU runs them as such a processor (as its newest one for ARMv6-M,
+# ARMv6-M, with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M,
 # whose code the units' ARM code can call only there). Then thumbhost.pas loads the library thumblib.pas, whose code
 # must not have absolute addresses when it is built with -Cg; not for ARMv6-M, whose systems load no libraries. That
 # needs the C library, as the row above does. Runs with --emulators on Linux hosts that have the target's units when
@@ -850,7 +850,7 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
   else
     for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max; do
-      for o in O- O2; do
+      for o in O- O2 O3; do
         for s in thumb{ref,not,rol,mul,call,byte,word,int64,frame,signal} \
                  smoke-{a64calls,notsmall,optvalue,strength}; do
           v=${w%:*}-$o; mkdir -p "$d/$v"

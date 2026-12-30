@@ -3,7 +3,8 @@
   generator had written gave other results with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k: the optimizer
   removed or moved an instruction that was still needed, a number kept bits that its type does not have, or a routine
   wrote over the registers it had saved (issue #239). On PowerPC, an operation with two constants did not compile
-  (issue #254). Each routine here is the shortest one that was found for a fault.
+  (issue #254). A Currency from an inlined function was 10000 times too large, or did not compile (issue #261). Each
+  routine here is the shortest one that was found for a fault.
   Prints "crossvalue ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}{$inline on}
 program crossvalue;
@@ -245,6 +246,55 @@ begin
 end;
 {$endif}
 
+{ All processors with Currency as a 64-bit integer, but AArch64: a Currency from an inlined function }
+function Price: Currency; inline;
+begin
+  Result := 12.3456;
+end;
+
+function Half(X: Currency): Currency; inline;
+begin
+  Result := X / 2;
+end;
+
+procedure CheckMoney(const What: string; Got: Currency; Wanted: Int64);
+begin
+  CheckInt(What + ' times 10000', PInt64(@Got)^, Wanted);
+end;
+
+procedure InlinedCurrency(Count: LongInt; Large: Int64; Part: Double; Value: Currency);
+var
+  Money: Currency;
+  Number: Double;
+begin
+  Money := Price * 16;
+  CheckMoney('a Currency times a constant', Money, 1975296);
+  Money := 3 * Price + Price * Count;
+  CheckMoney('a Currency times an integer', Money, 1234560);
+{$push}{$Q+}
+  Money := Price * Large;
+  CheckMoney('a checked product', Money, 1111104);
+{$pop}
+  Money := -Price;
+  CheckMoney('a negated Currency', Money, -123456);
+  Money := -(Price * 2);
+  CheckMoney('a negated product', Money, -246912);
+  Money := Price / 2;
+  CheckMoney('half a Currency', Money, 61728);
+  Money := Price / Count;
+  CheckMoney('a quotient', Money, 17637);
+  Money := Half(Value) * 2;
+  CheckMoney('a product with a parameter', Money, 123456);
+  Money := Abs(Price);
+  CheckMoney('the absolute value', Money, 123456);
+  Money := Price * Part;
+  CheckMoney('a product with a Double', Money, 154320);
+  Number := Price;
+  CheckInt('a Double times 10000', Round(Number * 10000), 123456);
+  CheckInt('Trunc', Trunc(Price), 12);
+  CheckInt('a comparison', Ord(Price / 2 > Value), 0);
+end;
+
 var
   Place: Pointer;
 begin
@@ -263,6 +313,7 @@ begin
   Place := nil;
   OwnAddress(@Place);
   CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
+  InlinedCurrency(7, 9, 1.25, 12.3456);
 {$if FPC_FULLVERSION >= 30301}
   CheckInt('a difference of two constants', Int64(Minus(0, QWord(18446744071562067968))), 2147483648);
   CheckInt('a sum of two constants', Plus(2147483647, 2), -2147483647);

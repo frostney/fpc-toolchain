@@ -2004,17 +2004,19 @@ reaches other code, the list says so:
 - 0383: `not` of a `Boolean64` used an `orr` with three registers. The assembler stopped.
 - 0384: a routine with parameters on the stack gets the size of its stack frame before its code is there, and the
   estimate was too small for records of 5 to 7 bytes, among others. The routine wrote over its return address. The
-  estimate now counts what it left out, and if it is still too small, the compiler stops with an internal error. Other
-  routines get the size that they use, which is smaller than before.
+  estimate now counts what it left out, exception frames included, and if it is still too small, the compiler stops with
+  an internal error. Other routines get the size that they use, which is smaller than before.
 - 0385: `A := -A` of an `Int64` set `A` to 0 before it read it.
-- 0386: the carry of a 64-bit addition or subtraction was lost. These processors have no move between two of the
-  registers R0 to R7 that keeps the flags, and the peephole optimizer or a large constant put one between both halves.
+- 0386: the carry of a 64-bit addition or subtraction was lost. The assembler writes a move between two of the registers
+  R0 to R7 as an addition of 0, which changes the flags, and the peephole optimizer or a large constant put one between
+  both halves.
 - 0387: a parameter in a stack frame that needs a register for its address was written to the wrong place, because the
   register allocator took the target of a load for a register that the instruction reads.
 
 The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0387, a library
 for 0377, and four older smoke programs that found some of these faults, for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`,
-and runs them under QEMU as such a processor. No row runs a program of 0379: linking for these consoles needs devkitARM.
+and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. No row runs a program of 0379: linking for
+these consoles needs devkitARM.
 
 A run-time library for Linux that is itself Thumb code for these processors compiles, but programs do not link with it:
 `rtl/arm/thumb.inc` has neither the access to thread variables nor the atomic operations that Linux needs. The units of
@@ -2022,12 +2024,18 @@ this toolchain are ARM code, which Thumb code can call.
 
 ## `Currency` from an inlined function
 
-0388 (issue #261) corrects a product with a `Currency` that an inlined function returns, on 32-bit processors other than
-i386, at every level. `Price * 16`, with `Price` an `inline` function that returns 12.3456, gave 1975296.0000 instead
-of 197.5296, or the compiler stopped with internal error 200709171. The compiler turns the product into one of `Int64`
-values, and gave the operands that type without a conversion. An inlined function later took its own type back, and
-its result was scaled a second time. The operands are now converted. Checks 36 and 37 in the `optvalue` row cover it.
-3.2.4 does not have the fault.
+0388 and 0389 (issue #261) correct calculations with a `Currency` that an inlined function returns, at every level. They
+are for processors where `Currency` is a 64-bit integer, which are all but i386 and x86_64. Of these, AArch64 was right.
+
+- 0388: `Price * 16`, with `Price` an `inline` function that returns 12.3456, gave 1975296.0000 instead of 197.5296, or
+  the compiler stopped with internal error 200709171. It also stopped at a quotient, such as `Price / 2`, and at a
+  conversion to a floating-point number, such as `Abs(Price)` or an assignment to a `Double`. The compiler takes such a
+  value as an `Int64`, and wrote that type into the call. An inlined call has the type of its function, which did not
+  fit then, or its result was scaled a second time. The value is now converted.
+- 0389: `-Price` stopped the compiler with an internal error if `Price` was a constant after inlining. The constant is
+  now negated.
+
+The `crossvalue` row covers both. 3.2.4 does not have the faults.
 
 ## Updating the series
 
