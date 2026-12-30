@@ -1861,6 +1861,13 @@ on i386. All 34,992 chains of three shifts, `and`, `or` and `xor` with constants
 right at `-O1` to `-O3` with patches 0349 to 0353, on x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has
 this rule, but not the one that makes the constant 0.
 
+0354 (issue #247) corrects `not` of an 8-bit or 16-bit number on WebAssembly. There is no such instruction, so
+`thlcgwasm.a_op_stack` uses `xor` with -1. It asked `maybe_adjust_op_result` afterwards whether the result must be cut
+to its size, but named `xor` as the operation and not `not`, so it was never cut. A variable in memory did not show it.
+From `-O2` on, small variables are WebAssembly locals, and `250 < Byte(not B)` was true for a `B` of 25. The operation
+that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
+`-O2` and `-O4` as at `-O-`. The smoke row is `<target>:notsmall` (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly target.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
