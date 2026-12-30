@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:18:42 -0400
+Subject: [PATCH] compiler, i386: calls that the compiler adds overwrite the
+ SSE registers
+
+tcg.allocallcpuregisters left out the SSE registers for i386 together with the
+FPU registers. So the register allocator did not know that a call that the
+compiler adds itself overwrites them, and a floating point value that was in
+one of them was lost: with the call of Move that copies a larger record, the
+lookup of a thread variable, and an asm block without a register list. On i386
+values are in these registers with -CfSSE2 or later.
+---
+ compiler/cgobj.pas | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/cgobj.pas b/compiler/cgobj.pas
+index 15ea70f5..618aa0ec 100644
+--- a/compiler/cgobj.pas
++++ b/compiler/cgobj.pas
+@@ -835,11 +835,12 @@ implementation
+ {$if not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+         if uses_registers(R_FPUREGISTER) then
+           alloccpuregisters(list,R_FPUREGISTER,paramanager.get_volatile_registers_fpu(pocall_default));
++{$endif not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+         { not only for cpumm: e.g. aarch64 and arm keep floating point values
+-          in R_MMREGISTER, uses_registers is false without an mm allocator }
++          in R_MMREGISTER, as i386 does with SSE; uses_registers is false
++          without an mm allocator }
+         if uses_registers(R_MMREGISTER) then
+           alloccpuregisters(list,R_MMREGISTER,paramanager.get_volatile_registers_mm(pocall_default));
+-{$endif not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+       end;
+ 
+ 
+@@ -860,11 +861,12 @@ implementation
+ {$if not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+         if uses_registers(R_FPUREGISTER) then
+           dealloccpuregisters(list,R_FPUREGISTER,paramanager.get_volatile_registers_fpu(pocall_default));
++{$endif not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+         { not only for cpumm: e.g. aarch64 and arm keep floating point values
+-          in R_MMREGISTER, uses_registers is false without an mm allocator }
++          in R_MMREGISTER, as i386 does with SSE; uses_registers is false
++          without an mm allocator }
+         if uses_registers(R_MMREGISTER) then
+           dealloccpuregisters(list,R_MMREGISTER,paramanager.get_volatile_registers_mm(pocall_default));
+-{$endif not(defined(i386)) and not(defined(i8086)) and not(defined(avr))}
+       end;
+ 
+ 
