@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:58:13 -0400
+Subject: [PATCH] arm: a ShortInt becomes a Word on ARMv6-M and ARMv7-M
+
+---
+ compiler/arm/cgcpu.pas | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 9ef37860..fd7ab7b3 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -1656,7 +1656,13 @@ unit cgcpu;
+                      list.concat(taicpu.op_reg_reg_const(A_AND,reg2,reg1,$ff));
+                  OS_S8:
+                    begin
+-                     if tosize=OS_16 then
++                     if (tosize=OS_16) and not(GenerateARMCode) then
++                       begin
++                         { ARMv6-M and ARMv7-M have no sxtb16 }
++                         list.concat(taicpu.op_reg_reg(A_SXTB,reg2,reg1));
++                         list.concat(taicpu.op_reg_reg(A_UXTH,reg2,reg2));
++                       end
++                     else if tosize=OS_16 then
+                        begin
+                          so.shiftmode:=SM_ROR;
+                          so.shiftimm:=16;

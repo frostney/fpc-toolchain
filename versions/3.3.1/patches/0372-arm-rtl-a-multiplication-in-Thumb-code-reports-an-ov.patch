@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:54:52 -0400
+Subject: [PATCH] arm, rtl: a multiplication in Thumb code reports an overflow
+
+---
+ compiler/arm/narmadd.pas | 7 +++++++
+ compiler/fpcdefs.inc     | 1 +
+ rtl/inc/systemh.inc      | 3 +++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/compiler/arm/narmadd.pas b/compiler/arm/narmadd.pas
+index fb022bcb..5a40afda 100644
+--- a/compiler/arm/narmadd.pas
++++ b/compiler/arm/narmadd.pas
+@@ -38,6 +38,7 @@ interface
+           function pass_1 : tnode;override;
+           function use_generic_mul32to64: boolean; override;
+           function use_generic_mul64bit: boolean; override;
++          function use_mul_helper: boolean; override;
+        protected
+           function first_addfloat: tnode; override;
+           procedure second_addordinal;override;
+@@ -671,6 +672,12 @@ interface
+           needoverflowcheck;
+       end;
+ 
++    function tarmaddnode.use_mul_helper: boolean;
++      begin
++        { mul of Thumb-1 does not tell whether the product fits into 32 bits }
++        result:=(nodetype=muln) and GenerateThumbCode and needoverflowcheck;
++      end;
++
+ begin
+   caddnode:=tarmaddnode;
+ end.
+diff --git a/compiler/fpcdefs.inc b/compiler/fpcdefs.inc
+index 280b646c..05f68b0b 100644
+--- a/compiler/fpcdefs.inc
++++ b/compiler/fpcdefs.inc
+@@ -216,6 +216,7 @@
+   {$define cpuflags}
+   {$define cpufpemu}
+   {$define cpuneedsdivhelper}
++  {$define cpuneedsmulhelper}
+   {$define cpurox}
+   {$define cputargethasfixedstack}
+   {$define cpurefshaveindexreg}
+diff --git a/rtl/inc/systemh.inc b/rtl/inc/systemh.inc
+index ca9a8ee0..aa6d9297 100644
+--- a/rtl/inc/systemh.inc
++++ b/rtl/inc/systemh.inc
+@@ -299,6 +299,9 @@ Type
+ {$ifdef CPUARM}
+   {$define DEFAULT_DOUBLE}
+ 
++  { Thumb-1 code calls these to multiply with overflow checking }
++  {$define FPC_INCLUDE_SOFTWARE_MUL}
++
+   {$define FPC_INCLUDE_SOFTWARE_MOD_DIV}
+   {$define FPC_INCLUDE_SOFTWARE_SHIFT_INT64}
+ 

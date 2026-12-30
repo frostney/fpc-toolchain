@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 17:17:39 -0400
+Subject: [PATCH] arm: Game Boy Advance and Nintendo DS code is for ARMv4T
+ unless -Cp says otherwise
+
+---
+ compiler/options.pas | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/compiler/options.pas b/compiler/options.pas
+index a61e3fd2..bf5b6052 100644
+--- a/compiler/options.pas
++++ b/compiler/options.pas
+@@ -5458,6 +5458,16 @@ begin
+         if not option.OptCPUSetExplicitly then
+           init_settings.optimizecputype:=cpu_armv5t;
+       end;
++    system_arm_gba,
++    system_arm_nds:
++      begin
++        { the ARM7TDMI of both consoles is an ARMv4T: its routines have to return with BX to be callable from Thumb
++          code }
++        if not option.CPUSetExplicitly then
++          init_settings.cputype:=cpu_armv4t;
++        if not option.OptCPUSetExplicitly then
++          init_settings.optimizecputype:=cpu_armv4t;
++      end;
+     else
+       ;
+   end;

@@ -34,6 +34,9 @@
 # With --emulators on Linux, the row arm-linux:tlslib (selectable with --targets) loads a library for 32-bit ARM that has
 # thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB. If it
 # also lists it in SMOKE_THUMB, the row does the same with Thumb code (issue #258).
+# With --emulators on Linux, the row arm-linux:thumb1 (selectable with --targets) builds programs and a library as Thumb
+# code for processors before Thumb-2 and runs them (smoke-thumb1/), when the build lists the target in SMOKE_THUMB1
+# (issue #259).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # On a host its build lists in SMOKE_GENHEADER, the row <host>:genheader (selectable with --targets) compiles a unit
@@ -775,10 +778,10 @@ fi
 # the thread variables of a library for 32-bit ARM Linux: smoke-tlslib/tlshost.pas loads smoke-tlslib/tlslib.pas under
 # QEMU and calls it in two threads. The library is built without and with -Cg, and when SMOKE_THUMB lists the target
 # also as Thumb code, for a processor before Thumb-2 and for one with it. With -Cg, the code must not have absolute
-# addresses (readelf looks for them); Thumb code before Thumb-2 still has some (issue #259) and is not checked. All need
-# the C library of the target and GCC's libgcc_s, which the C library loads as a thread ends (Ubuntu's packages
-# libc6-dev-armel-cross and libgcc-s1-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the build lists it
-# in SMOKE_TLSLIB, and fails without these packages or QEMU; --targets selects it by its row name, arm-linux:tlslib.
+# addresses (readelf looks for them). All need the C library of the target and GCC's libgcc_s, which the C library loads
+# as a thread ends (Ubuntu's packages libc6-dev-armel-cross and libgcc-s1-armel-cross). Runs with --emulators on Linux
+# hosts that have the target's units when the build lists it in SMOKE_TLSLIB, and fails without these packages or QEMU;
+# --targets selects it by its row name, arm-linux:tlslib.
 tl=arm-linux:tlslib
 tltargets=$(sed -n 's/^SMOKE_TLSLIB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 tlforms='plain pic'
@@ -813,7 +816,7 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
              grep -q "tlslib ok" <<< "$txt"; }; then
         r=FAIL; detail="$w: $(head -n 1 <<< "$txt" | cut -c1-120)"; break
       fi
-      case $w in pic|thumb2pic)
+      case $w in *pic)
         if ! LC_ALL=C readelf -rW "$d/$w/tlslib.o" > "$d/$w.relocs" 2>&1; then
           r=FAIL; detail="$w: readelf: $(head -n 1 "$d/$w.relocs" | cut -c1-100)"; break
         fi
@@ -825,6 +828,64 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$tl" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): each program of smoke-thumb1/ checks one fault, and
+# four of the programs next to this script found them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M, without
+# and with optimization, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
+# ARM code can call only there). Then thumbhost.pas loads the library thumblib.pas, whose code must not have absolute
+# addresses when it is built with -Cg; not for ARMv6-M, whose systems load no libraries. That needs the C library, as
+# the row above does. Runs with --emulators on Linux hosts that have the target's units when the build lists it in
+# SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
+th=arm-linux:thumb1
+thtargets=$(sed -n 's/^SMOKE_THUMB1=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
+   case ",$thtargets," in *,arm-linux,*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$th,"*) true ;; *) false ;; esac; }; then
+  d=$out/thumb1; rm -rf "$d"; mkdir -p "$d"
+  cp "$here"/smoke-thumb1/* "$here"/smoke-{a64calls,notsmall,optvalue,strength}.pas "$d/"
+  c=ok; l=ok; r=ok; detail=; sys=/usr/arm-linux-gnueabi
+  q=$(command -v qemu-arm-static || command -v qemu-arm || true)
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
+  else
+    for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max; do
+      for o in O- O2; do
+        for s in thumb{ref,not,rol,mul,call,byte,word} smoke-{a64calls,notsmall,optvalue,strength}; do
+          v=${w%:*}-$o; mkdir -p "$d/$v"
+          # $fpc is a command and its options: split it on purpose
+          # shellcheck disable=SC2086
+          if ! (cd "$d" && limit 300 $fpc -Parm -Tlinux "-Cp${w%:*}" -CIthumb "-$o" -FU"$d/$v" -FE"$d/$v" $s.pas \
+                > "$v-$s.log" 2>&1); then
+            c=FAIL; l=-; r=-; detail="$v $s: $(grep -m1 -iE 'error|fatal' "$d/$v-$s.log" | cut -c1-120)"; break 3
+          fi
+          if ! { txt=$(limit 60 "$q" -cpu "${w#*:}" "$d/$v/$s" 2>&1) && grep -q "${s#smoke-} ok" <<< "$txt"; }; then
+            r=FAIL; detail="$v $s: $(head -n 1 <<< "$txt" | cut -c1-120)"; break 3
+          fi
+        done
+      done
+      detail="thumb1 ok (ARMV4T ARMV5TE ARMV6Z ARMV6M)"
+      case $w in ARMV6M:*) continue ;; esac
+      # shellcheck disable=SC2086
+      if ! (cd "$d" && for s in thumblib thumbhost; do
+              limit 300 $fpc -Parm -Tlinux "-Cp${w%:*}" -CIthumb -Cg -O2 "-XR$sys" "-Fl$sys/lib" -FU"$d/$v" \
+                -FE"$d/$v" $s.pas || exit; done) > "$d/$v-library.log" 2>&1; then
+        c=FAIL; l=-; r=-; detail="$v library: $(grep -m1 -iE 'error|fatal' "$d/$v-library.log" | cut -c1-120)"; break
+      fi
+      if ! { txt=$(limit 60 "$q" -L "$sys" "$d/$v/thumbhost" "$d/$v/libthumblib.so" 2>&1) &&
+             grep -q "thumbhost ok" <<< "$txt"; }; then
+        r=FAIL; detail="$v library: $(head -n 1 <<< "$txt" | cut -c1-120)"; break
+      fi
+      if ! LC_ALL=C readelf -rW "$d/$v/thumblib.o" > "$d/$v.relocs" 2>&1; then
+        r=FAIL; detail="$v library: readelf: $(head -n 1 "$d/$v.relocs" | cut -c1-100)"; break
+      fi
+      txt=$(awk '/^Relocation section/ { s = $3 } s ~ /rel\.text/ && $3 == "R_ARM_ABS32" { print $5; exit }' \
+        "$d/$v.relocs")
+      if [ -n "$txt" ]; then r=FAIL; detail="$v library: the code has the absolute address of $txt" ; break; fi
+    done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$th" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$th" "$c" "$l" "$r" "$detail" >&2
 fi
 
 # records by value between C and Pascal (issue #197): smoke-crecord/crecord.c, built with the host's C compiler, and

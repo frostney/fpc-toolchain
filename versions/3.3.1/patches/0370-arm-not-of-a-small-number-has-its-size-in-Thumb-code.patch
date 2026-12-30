@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:54:52 -0400
+Subject: [PATCH] arm: not of a small number has its size in Thumb code
+
+---
+ compiler/arm/cgcpu.pas | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 22d216c4..8a0ee293 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -4213,7 +4213,11 @@ unit cgcpu;
+           OP_NEG:
+             list.concat(taicpu.op_reg_reg(A_NEG,dst,src));
+           OP_NOT:
+-            list.concat(setoppostfix(taicpu.op_reg_reg(A_MVN,dst,src),PF_S));
++            begin
++              list.concat(setoppostfix(taicpu.op_reg_reg(A_MVN,dst,src),PF_S));
++              if size in [OS_8,OS_S8,OS_16,OS_S16] then
++                a_load_reg_reg(list,OS_32,size,dst,dst);
++            end;
+           OP_DIV,OP_IDIV:
+             internalerror(200308284);
+           OP_ROL:

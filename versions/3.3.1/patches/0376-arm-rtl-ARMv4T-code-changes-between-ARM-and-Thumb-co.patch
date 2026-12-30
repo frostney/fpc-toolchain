@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 17:08:00 -0400
+Subject: [PATCH] arm, rtl: ARMv4T code changes between ARM and Thumb code when
+ it calls and returns
+
+---
+ compiler/arm/aoptcpu.pas  | 15 +++++++++++--
+ compiler/arm/cgcpu.pas    | 28 +++++++++++++++++++++++-
+ compiler/arm/cpubase.pas  | 10 +++++++++
+ compiler/arm/narmutil.pas | 15 +++++++++++--
+ rtl/arm/arm.inc           | 45 +++++++++++++++++++++++++++++++++++++++
+ rtl/arm/divide.inc        | 20 +++++++++++++++++
+ rtl/arm/int64p.inc        | 10 +++++++++
+ rtl/arm/setjump.inc       |  5 +++++
+ rtl/inc/systemh.inc       |  5 +++++
+ 9 files changed, 148 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
+index 0f14b7ee..fe635120 100644
+--- a/compiler/arm/aoptcpu.pas
++++ b/compiler/arm/aoptcpu.pas
+@@ -1006,7 +1006,7 @@ Implementation
+ 
+   function TCpuAsmOptimizer.OptPass1STM(var p: tai): Boolean;
+     var
+-      hp1, hp2, hp3, hp4: tai;
++      hp1, hp2, hp3, hp4, hp5: tai;
+     begin
+       Result := False;
+ 
+@@ -1054,8 +1054,19 @@ Implementation
+         MatchInstruction(hp4, A_LDM, [C_None], [PF_FD]) and
+         MatchOperand(taicpu(p).oper[0]^,taicpu(hp4).oper[0]^) and
+         (taicpu(hp4).oper[1]^.typ = top_regset) and
+-        (taicpu(hp4).oper[1]^.regset^ = [RS_R15]) then
++        ((taicpu(hp4).oper[1]^.regset^ = [RS_R15]) or
++         { how ARMv4T returns }
++         ((taicpu(hp4).oper[1]^.regset^ = [RS_R14]) and
++          GetNextInstruction(hp4, hp5) and
++          MatchInstruction(hp5, A_BX, [C_None], [PF_None]) and
++          (taicpu(hp5).oper[0]^.typ = top_reg) and
++          (taicpu(hp5).oper[0]^.reg = NR_R14))) then
+         begin
++          if taicpu(hp4).oper[1]^.regset^ = [RS_R14] then
++            begin
++              asml.Remove(hp5);
++              hp5.free;
++            end;
+           asml.Remove(hp1);
+           asml.Remove(hp3);
+           asml.Remove(hp4);
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index fd7ab7b3..3fd10263 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -685,7 +685,11 @@ unit cgcpu;
+         else
+           begin
+             list.concat(taicpu.op_reg_reg(A_MOV,NR_R14,NR_PC));
+-            list.concat(taicpu.op_reg_reg(A_MOV,NR_PC,reg));
++            { only bx changes to Thumb code before ARMv7 }
++            if CPUARM_HAS_BX in cpu_capabilities[current_settings.cputype] then
++              list.concat(taicpu.op_reg(A_BX,reg))
++            else
++              list.concat(taicpu.op_reg_reg(A_MOV,NR_PC,reg));
+           end;
+ {
+         the compiler does not properly set this flag anymore in pass 1, and
+@@ -2223,6 +2227,7 @@ unit cgcpu;
+          stackmisalignment: pint;
+          paddingreg: TSuperRegister;
+          imm1, imm2: DWord;
++         returnbx: boolean;
+       begin
+         if not(nostackframe) then
+           begin
+@@ -2414,7 +2419,12 @@ unit cgcpu;
+                     reference_reset(ref,4,[]);
+                     ref.index:=NR_STACK_POINTER_REG;
+                     ref.addressmode:=AM_PREINDEXED;
++                    returnbx:=(RS_R15 in regs) and ReturnNeedsBX;
++                    if returnbx then
++                      regs:=regs-[RS_R15]+[RS_R14];
+                     list.concat(setoppostfix(taicpu.op_ref_regset(A_LDM,ref,R_INTREGISTER,R_SUBWHOLE,regs),PF_FD));
++                    if returnbx then
++                      list.concat(taicpu.op_reg(A_BX,NR_R14));
+                   end;
+               end
+             else
+@@ -2422,7 +2432,12 @@ unit cgcpu;
+                 { restore int registers and return }
+                 reference_reset(ref,4,[]);
+                 ref.index:=NR_FRAME_POINTER_REG;
++                returnbx:=(RS_R15 in regs) and ReturnNeedsBX;
++                if returnbx then
++                  regs:=regs-[RS_R15]+[RS_R14];
+                 list.concat(setoppostfix(taicpu.op_ref_regset(A_LDM,ref,R_INTREGISTER,R_SUBWHOLE,regs),PF_EA));
++                if returnbx then
++                  list.concat(taicpu.op_reg(A_BX,NR_R14));
+               end;
+           end
+         else if not(CPUARM_HAS_BX in cpu_capabilities[current_settings.cputype]) then
+@@ -3928,6 +3943,17 @@ unit cgcpu;
+                     else
+                       list.concat(taicpu.op_reg(A_BX,NR_R14))
+                   end
++                else if ReturnNeedsBX then
++                  begin
++                    exclude(regs,RS_R15);
++                    if regs<>[] then
++                      list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,regs));
++                    { pop cannot load LR, and the result is in R0 and R1 }
++                    a_reg_alloc(list,NR_R3);
++                    list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,[RS_R3]));
++                    list.concat(taicpu.op_reg(A_BX,NR_R3));
++                    a_reg_dealloc(list,NR_R3);
++                  end
+                 else
+                   list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,regs));
+               end;
+diff --git a/compiler/arm/cpubase.pas b/compiler/arm/cpubase.pas
+index f4b99ae4..e9c1dd85 100644
+--- a/compiler/arm/cpubase.pas
++++ b/compiler/arm/cpubase.pas
+@@ -397,6 +397,9 @@ unit cpubase;
+     function GenerateARMCode : boolean;
+     function GenerateThumbCode : boolean;
+     function GenerateThumb2Code : boolean;
++    { Returns true if loading PC from the stack does not change between ARM and
++      Thumb code, as on ARMv4T }
++    function ReturnNeedsBX : boolean;
+ 
+     function IsVFPFloatImmediate(ft : tfloattype;value : bestreal) : boolean;
+ 
+@@ -782,6 +785,13 @@ unit cpubase;
+       end;
+ 
+ 
++    function ReturnNeedsBX : boolean;
++      begin
++        Result:=(CPUARM_HAS_BX in cpu_capabilities[current_settings.cputype]) and
++          not(CPUARM_HAS_BLX in cpu_capabilities[current_settings.cputype]);
++      end;
++
++
+     function GenerateThumb2Code : boolean;
+       begin
+         Result:=(current_settings.instructionset=is_thumb) and (CPUARM_HAS_THUMB2 in cpu_capabilities[current_settings.cputype]);
+diff --git a/compiler/arm/narmutil.pas b/compiler/arm/narmutil.pas
+index 227149b2..84d34d29 100644
+--- a/compiler/arm/narmutil.pas
++++ b/compiler/arm/narmutil.pas
+@@ -272,14 +272,25 @@ interface
+         var
+           ref: treference;
+         begin
+-          if GenerateThumbCode then
++          if GenerateThumbCode and ReturnNeedsBX then
++            begin
++              list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,[RS_R3]));
++              list.concat(taicpu.op_reg(A_BX,NR_R3));
++            end
++          else if GenerateThumbCode then
+             list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,[RS_R15]))
+           else
+             begin
+               reference_reset(ref,4,[]);
+               ref.index:=NR_STACK_POINTER_REG;
+               ref.addressmode:=AM_PREINDEXED;
+-              list.concat(setoppostfix(taicpu.op_ref_regset(A_LDM,ref,R_INTREGISTER,R_SUBWHOLE,[RS_R15]),PF_FD));
++              if ReturnNeedsBX then
++                begin
++                  list.concat(setoppostfix(taicpu.op_ref_regset(A_LDM,ref,R_INTREGISTER,R_SUBWHOLE,[RS_R14]),PF_FD));
++                  list.concat(taicpu.op_reg(A_BX,NR_R14));
++                end
++              else
++                list.concat(setoppostfix(taicpu.op_ref_regset(A_LDM,ref,R_INTREGISTER,R_SUBWHOLE,[RS_R15]),PF_FD));
+             end;
+         end;
+ 
+diff --git a/rtl/arm/arm.inc b/rtl/arm/arm.inc
+index eee3226b..00f205e5 100644
+--- a/rtl/arm/arm.inc
++++ b/rtl/arm/arm.inc
+@@ -711,7 +711,12 @@ asm
+   bl      InterLockedDecrement
+   // InterLockedDecrement is a nice guy and sets the z flag for us
+   // if the reference count dropped to 0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmnefd sp!, {r1, lr}
++  bxne  lr
++{$else}
+   ldmnefd sp!, {r1, pc}
++{$endif}
+   ldmfd sp!, {r0, lr}
+   // We currently can not use constant symbols in ARM-Assembly
+   // but we need to stay backward compatible with 2.6
+@@ -816,7 +821,12 @@ asm
+   // MOVS sets the Z flag when the result reaches zero, this can be used later on
+   // The C-Flag will not be modified by this because we're not doing any shifting
+   movcss r0, r1     // We expect that to work most of the time so keep it pipeline friendly
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmcsfd r13!, {lr}
++  bxcs  lr
++{$else}
+   ldmcsfd r13!, {pc}
++{$endif}
+   b .Latomic_dec_loop // kuser_cmpxchg sets C flag on error
+ 
+ {$else}
+@@ -904,7 +914,12 @@ asm
+ {$endif}
+ {$endif}
+   movcs r0, r1     // We expect that to work most of the time so keep it pipeline friendly
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmcsfd r13!, {lr}
++  bxcs  lr
++{$else}
+   ldmcsfd r13!, {pc}
++{$endif}
+   b .Latomic_inc_loop // kuser_cmpxchg sets C flag on error
+ 
+ {$else}
+@@ -992,7 +1007,12 @@ asm
+ {$endif}
+   // restore the original value if needed
+   movcs   r0, r4
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmcsfd r13!, {r4, lr}
++  bxcs  lr
++{$else}
+   ldmcsfd r13!, {r4, pc}
++{$endif}
+ 
+   b .Latomic_add_loop // kuser_cmpxchg failed, loop back
+ {$else}
+@@ -1084,7 +1104,12 @@ asm
+   // Otherwise we would have to allocate one more register and store the
+   // temporary value
+   subcs   r0, r1, r4
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmcsfd r13!, {r4, lr}
++  bxcs  lr
++{$else}
+   ldmcsfd r13!, {r4, pc}
++{$endif}
+ 
+   b .Latomic_add_loop // kuser_cmpxchg failed, loop back
+ 
+@@ -1172,7 +1197,12 @@ asm
+ {$endif}
+ {$endif}
+   movcs r0, r4   // Return the previous value on success
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmcsfd r13!, {r4, lr}
++  bxcs  lr
++{$else}
+   ldmcsfd r13!, {r4, pc}
++{$endif}
+   // The error case is a bit tricky, kuser_cmpxchg does not return the current value
+   // So we may need to loop to avoid race conditions
+   // The loop case is HIGHLY unlikely, it would require that we got rescheduled between
+@@ -1195,7 +1225,12 @@ asm
+   mov pc, r3
+ {$endif}
+ {$endif}
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd r13!, {r4, lr}
++  bx  lr
++{$else}
+   ldmfd r13!, {r4, pc}
++{$endif}
+ 
+ {$else}
+ // lock
+@@ -1394,7 +1429,12 @@ asm
+   mov pc, r0
+ {$endif CPUARM_HAS_BX}
+ {$endif CPUARM_HAS_BLX}
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd r13!, {lr}
++  bx  lr
++{$else}
+   ldmfd r13!, {pc}
++{$endif}
+ {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+ {$endif CPUARM_HAS_LDREX}
+ {$endif CPUARM_HAS_DMB}
+@@ -1440,7 +1480,12 @@ asm
+   mov pc, r0
+ {$endif CPUARM_HAS_BX}
+ {$endif CPUARM_HAS_BLX}
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd r13!, {lr}
++  bx  lr
++{$else}
+   ldmfd r13!, {pc}
++{$endif}
+ {$endif SYSTEM_HAS_KUSER_MEMORY_BARRIER}
+ {$endif CPUARM_HAS_LDREX}
+ {$endif CPUARM_HAS_DMB}
+diff --git a/rtl/arm/divide.inc b/rtl/arm/divide.inc
+index 14c72eb8..61154fdc 100644
+--- a/rtl/arm/divide.inc
++++ b/rtl/arm/divide.inc
+@@ -95,7 +95,12 @@ asm
+   mov r0, ip
+   mov r1, r4
+ 
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd r13!, {r4,lr}
++  bx  lr
++{$else}
+   ldmfd r13!, {r4,pc}
++{$endif}
+ .LLeading9BitTable:
+   .byte 254, 252, 250, 248, 246, 244, 242, 240, 238, 236, 234, 233, 231, 229, 227, 225
+   .byte 224, 222, 220, 218, 217, 215, 213, 212, 210, 208, 207, 205, 203, 202, 200, 199
+@@ -143,7 +148,12 @@ asm
+   movs r4, r4, LSL#1       (* carry:=sign(r12) *)
+   rsbcs r0, r0, #0
+   rsbmi r1, r1, #0
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!, {r4,lr}
++  bx  lr
++{$else}
+   ldmfd sp!, {r4,pc}
++{$endif}
+ end;
+ 
+ {It is a compilerproc (systemh.inc), make an alias for internal use.}
+@@ -161,7 +171,12 @@ asm
+   stmfd sp!, {ip,lr}
+   bl fpc_div_dword
+   mov r0, r1
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!, {ip,lr}
++  bx  lr
++{$else}
+   ldmfd sp!, {ip,pc}
++{$endif}
+ end;
+ 
+ {It is a compilerproc (systemh.inc), make an alias for internal use.}
+@@ -179,7 +194,12 @@ asm
+   stmfd sp!, {ip,lr}
+   bl fpc_div_longint
+   mov r0, r1
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!, {ip,lr}
++  bx  lr
++{$else}
+   ldmfd sp!, {ip,pc}
++{$endif}
+ end;
+ 
+ {It is a compilerproc (systemh.inc), make an alias for internal use.}
+diff --git a/rtl/arm/int64p.inc b/rtl/arm/int64p.inc
+index 51a2232c..ab05cdb7 100644
+--- a/rtl/arm/int64p.inc
++++ b/rtl/arm/int64p.inc
+@@ -39,7 +39,12 @@ asm
+   mov r1,r4
+   mov r0,r5
+ {$endif}
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{r4,r5,r6,lr}
++  bx  lr
++{$else}
+   ldmfd sp!,{r4,r5,r6,r15}
++{$endif}
+ end;
+ 
+ 
+@@ -86,6 +91,11 @@ asm
+   mov r1,fp
+   bl HandleErrorFrame
+ .Lexit:
++{$ifdef FPC_ARM_RETURN_BX}
++  ldmfd sp!,{r4,r5,r6,lr}
++  bx  lr
++{$else}
+   ldmfd sp!,{r4,r5,r6,r15}
++{$endif}
+ end;
+ {$endif (not defined(CPUTHUMB)) and defined(CPUARM_HAS_UMULL)}
+diff --git a/rtl/arm/setjump.inc b/rtl/arm/setjump.inc
+index 763c7613..00bf6dba 100644
+--- a/rtl/arm/setjump.inc
++++ b/rtl/arm/setjump.inc
+@@ -111,7 +111,12 @@ procedure fpc_longjmp(var S : jmp_buf;value : longint);assembler;[Public, alias
+     vldmia ip!, {d8-d15}
+     {$endif}
+     {$endif}
++{$ifdef FPC_ARM_RETURN_BX}
++    ldmia   ip,{v1-v6, sl, fp, sp, lr}
++    bx  lr
++{$else}
+     ldmia   ip,{v1-v6, sl, fp, sp, pc}
++{$endif}
+     {$endif}
+   end;
+ 
+diff --git a/rtl/inc/systemh.inc b/rtl/inc/systemh.inc
+index aa6d9297..69f20ccb 100644
+--- a/rtl/inc/systemh.inc
++++ b/rtl/inc/systemh.inc
+@@ -302,6 +302,11 @@ Type
+   { Thumb-1 code calls these to multiply with overflow checking }
+   {$define FPC_INCLUDE_SOFTWARE_MUL}
+ 
++  { loading PC from the stack does not change to Thumb code on ARMv4T }
++  {$if defined(CPUARM_HAS_BX) and not defined(CPUARM_HAS_BLX)}
++    {$define FPC_ARM_RETURN_BX}
++  {$endif}
++
+   {$define FPC_INCLUDE_SOFTWARE_MOD_DIV}
+   {$define FPC_INCLUDE_SOFTWARE_SHIFT_INT64}
+ 

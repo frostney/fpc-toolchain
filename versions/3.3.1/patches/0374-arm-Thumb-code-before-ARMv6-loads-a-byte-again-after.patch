@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:58:13 -0400
+Subject: [PATCH] arm: Thumb code before ARMv6 loads a byte again after a store
+
+---
+ compiler/armgen/aoptarm.pas | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index b96967f8..72766360 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -1481,6 +1481,8 @@ Implementation
+                             introduced under ARMv6 }
+                           case taicpu(hp1).oppostfix of
+                             PF_B:
++                              { Thumb-1 has no "and" with a constant }
++                              if not(GenerateThumbCode) then
+                               begin
+                                 { The if-block afterwards will set the middle operand to the correct register }
+                                 taicpu(hp1).allocate_oper(3);

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:54:52 -0400
+Subject: [PATCH] arm: Thumb code keeps the offset of an address with two
+ registers
+
+---
+ compiler/arm/cgcpu.pas | 17 ++++-------------
+ 1 file changed, 4 insertions(+), 13 deletions(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 690074b9..22d216c4 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -1253,7 +1253,7 @@ unit cgcpu;
+ 
+     function tbasecgarm.handle_load_store(list:TAsmList;op: tasmop;oppostfix : toppostfix;reg:tregister;ref: treference):treference;
+       var
+-        tmpreg1,tmpreg2 : tregister;
++        tmpreg1 : tregister;
+       begin
+         tmpreg1:=NR_NO;
+ 
+@@ -1340,18 +1340,9 @@ unit cgcpu;
+         if not((op in [A_FLDS,A_FLDD,A_FSTS,A_FSTD]) or (op=A_VSTR) or (op=A_VLDR)) and
+            (ref.base<>NR_NO) and (ref.index<>NR_NO) and (ref.offset<>0) then
+           begin
+-            if tmpreg1<>NR_NO then
+-              begin
+-                tmpreg2:=getintregister(list,OS_ADDR);
+-                a_op_const_reg_reg(list,OP_ADD,OS_ADDR,ref.offset,tmpreg1,tmpreg2);
+-                tmpreg1:=tmpreg2;
+-              end
+-            else
+-              begin
+-                tmpreg1:=getintregister(list,OS_ADDR);
+-                a_op_const_reg_reg(list,OP_ADD,OS_ADDR,ref.offset,ref.base,tmpreg1);
+-                ref.base:=tmpreg1;
+-              end;
++            tmpreg1:=getintregister(list,OS_ADDR);
++            a_op_const_reg_reg(list,OP_ADD,OS_ADDR,ref.offset,ref.base,tmpreg1);
++            ref.base:=tmpreg1;
+             ref.offset:=0;
+           end;
+ 
