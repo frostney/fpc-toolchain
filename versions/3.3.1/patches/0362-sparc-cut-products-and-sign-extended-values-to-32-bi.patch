@@ -4,14 +4,17 @@ Date: Tue, 29 Dec 2026 16:28:54 -0400
 Subject: [PATCH] sparc: cut products and sign extended values to 32 bits, keep
  doubles whole
 
-On SPARC64, a signed product and the conversion of a negative shortint or
-smallint to a longword kept bits above the 32. On both, the optimizer moved a
-single early into a register that is half of a double which is still used.
+On SPARC64, a signed product, the remainder of two longwords and the conversion
+of a negative shortint or smallint to a longword kept bits above the 32. On
+both, the optimizer moved a single early into a register that is half of a
+double which is still used, and mod without overflow checks read an overflow
+flag that its division had not set. The 64 bit division never sets it.
 ---
- compiler/sparc64/cgcpu.pas    |  8 +++++---
+ compiler/sparc64/cgcpu.pas    |  8 +++---
  compiler/sparcgen/aoptcpu.pas |  3 +++
- compiler/sparcgen/cgsparc.pas | 11 ++++++++---
- 3 files changed, 16 insertions(+), 6 deletions(-)
+ compiler/sparcgen/cgsparc.pas | 11 ++++++---
+ compiler/sparcgen/ncpumat.pas | 46 ++++++++++++-----------------------
+ 4 files changed, 32 insertions(+), 36 deletions(-)
 
 diff --git a/compiler/sparc64/cgcpu.pas b/compiler/sparc64/cgcpu.pas
 index 11ca3b87..4251a355 100644
@@ -75,3 +78,103 @@ index e7a933c4..50ffd0fa 100644
        begin
          if (op in overflowops) and
             (size in [OS_8,OS_S8,OS_16,OS_S16{$ifdef SPARC64},OS_32,OS_S32{$endif SPARC64}]) then
+diff --git a/compiler/sparcgen/ncpumat.pas b/compiler/sparcgen/ncpumat.pas
+index b34a239f..6ab0bef0 100644
+--- a/compiler/sparcgen/ncpumat.pas
++++ b/compiler/sparcgen/ncpumat.pas
+@@ -80,11 +80,12 @@ implementation
+ 
+     procedure tSparcmoddivnode.pass_generate_code;
+       const
+-        { 64 bit   signed  overflow }
+-        divops: array[boolean, boolean, boolean] of tasmop =
+-          (((A_UDIV,A_UDIVcc),(A_SDIV,A_SDIVcc)),
+-           ((A_UDIVX,A_NOP),(A_SDIVX,A_NOP))
+-          );
++                       { signed  overflow }
++        divops: array[boolean, boolean] of tasmop =
++          ((A_UDIV,A_UDIVcc),(A_SDIV,A_SDIVcc));
++        { there is no 64 bit division that sets the overflow flag, see
++          use_moddiv64bitint_helper }
++        divxops: array[boolean] of tasmop = (A_UDIVX,A_SDIVX);
+       var
+          power      : longint;
+          op         : tasmop;
+@@ -94,7 +95,6 @@ implementation
+          resultreg  : tregister;
+          overflowlabel : tasmlabel;
+          ai : taicpu;
+-         no_overflow : boolean;
+       begin
+          secondpass(left);
+          secondpass(right);
+@@ -139,16 +139,7 @@ implementation
+                      divider:=right.location.register;
+                    end;
+ 
+-                 op := divops[true, is_signed(right.resultdef),
+-                              cs_check_overflow in current_settings.localswitches];
+-                 if op=A_NOP then
+-                   { current_asmdata.CurrAsmList.concat(tai_comment.create(strpnew('Wrong code generated here'))); }
+-                   begin
+-                     no_overflow:=true;
+-                     op:=divops[true,is_signed(right.resultdef),false];
+-                   end
+-                 else
+-                   no_overflow:=false;
++                 op := divxops[is_signed(right.resultdef)];
+                  if (divider<>NR_NO) then
+                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(op,numerator,divider,resultreg))
+                  else
+@@ -156,17 +147,6 @@ implementation
+ 
+                  if (nodetype = modn) then
+                    begin
+-                     overflowlabel:=nil;
+-                     if not no_overflow then
+-                       begin
+-                         current_asmdata.getjumplabel(overflowlabel);
+-                         ai:=taicpu.op_cond_sym(A_Bxx,C_VS,overflowlabel);
+-                         ai.delayslot_annulled:=true;
+-                         current_asmdata.CurrAsmList.concat(ai);
+-                       end;
+-                     current_asmdata.CurrAsmList.concat(taicpu.op_reg(A_NOT,resultreg));
+-                     if not no_overflow then
+-                       cg.a_label(current_asmdata.CurrAsmList,overflowlabel);
+                      if (divider<>NR_NO) then
+                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(A_MULX,resultreg,divider,resultreg))
+                      else
+@@ -226,8 +206,10 @@ implementation
+                  current_asmdata.CurrAsmList.concat(taicpu.op_none(A_NOP));
+                  current_asmdata.CurrAsmList.concat(taicpu.op_none(A_NOP));
+ 
+-                 op := divops[false, is_signed(right.resultdef),
+-                              cs_check_overflow in current_settings.localswitches];
++                 { mod looks at the overflow flag below }
++                 op := divops[is_signed(right.resultdef),
++                              (nodetype = modn) or
++                              (cs_check_overflow in current_settings.localswitches)];
+                  if (divider<>NR_NO) then
+                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(op,numerator,divider,resultreg))
+                  else
+@@ -246,6 +228,8 @@ implementation
+                      else
+                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_const_reg(A_SMUL,resultreg,right.location.value,resultreg));
+                      current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(A_SUB,numerator,resultreg,resultreg));
++                     { the product has 64 bits }
++                     cg.a_load_reg_reg(current_asmdata.CurrAsmList,OS_INT,def_cgsize(resultdef),resultreg,resultreg);
+                    end;
+                end;
+            end;
+@@ -329,8 +313,10 @@ implementation
+              current_asmdata.CurrAsmList.concat(taicpu.op_none(A_NOP));
+              current_asmdata.CurrAsmList.concat(taicpu.op_none(A_NOP));
+ 
++             { mod looks at the overflow flag below }
+              op := divops[is_signed(right.resultdef),
+-                          cs_check_overflow in current_settings.localswitches];
++                          (nodetype = modn) or
++                          (cs_check_overflow in current_settings.localswitches)];
+              if (divider<>NR_NO) then
+                current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(op,numerator,divider,resultreg))
+              else

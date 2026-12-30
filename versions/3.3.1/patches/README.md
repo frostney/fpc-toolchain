@@ -1906,19 +1906,22 @@ without optimization:
 - 0359, 32-bit PowerPC: two right shifts after each other, as in `(B shr 3) shr 4`, stopped the compiler with internal
   error 2019050941.
 - 0360, PowerPC64: a `Double` stored as a `Single` was cut instead of rounded, also without optimization, because `stfs`
-  does not round. A negated `LongWord` kept bits above its 32.
+  does not round. A negated `LongWord` kept bits above its 32. A product with `High(QWord)`, or another constant of
+  which all bits are set, negated a register without a value.
 - 0361, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
-- 0362, SPARC64: the product of two `LongInt` values and `LongWord(S)` of a negative `ShortInt` or `SmallInt` kept bits
-  above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into a register that is half of a `Double` still
-  in use.
+- 0362, SPARC64: the product of two `LongInt` values, the remainder of two `LongWord` values and `LongWord(S)` of a
+  negative `ShortInt` or `SmallInt` kept bits above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into
+  a register that is half of a `Double` still in use, and `mod` without overflow checks tested an overflow flag that an
+  earlier instruction had set.
 
 0363 (issue #254) is for PowerPC and PowerPC64: an operation with two constants stopped the compiler with an access
 violation. Such an operation is left when a routine with constant parameters is inlined and the result overflows: patch
 0196 then leaves the calculation to run time. `load_left_right` in `compiler/ppcgen/ngppcadd.pas` now loads the first
 constant into a register.
 
-The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. 3.2.4 has 0358, 0360 and 0362 as
-its patches 0049 to 0051, and does not have the other faults.
+The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. No row runs the part of 0361 for
+32-bit RISC-V: it is for `-CfFD`, and the RTL does not compile for that yet (internal error 2017070902).
+3.2.4 has 0358, 0360 and 0362 as its patches 0049 to 0051, and does not have the other faults.
 
 ## Updating the series
 
