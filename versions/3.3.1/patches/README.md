@@ -1937,8 +1937,9 @@ The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for
   milliseconds or more was negative. It is right now, also in the event of `cthreads` on 32-bit systems.
 
 These commits are newer than the base. The smoke row is `<target>:semwait` (`SMOKE_SEMWAIT`). It does not change the
-machine's time, and no row runs the 32-bit part of 0366, since the program needs the C library and no build host is
-32-bit. 3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
+machine's time. No row runs the 32-bit part of 0366, since the program needs the C library and no build host is 32-bit,
+nor the way for a C library without `sem_clockwait`, such as musl and a glibc before 2.30.
+3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
 
 ## Updating the series
 
