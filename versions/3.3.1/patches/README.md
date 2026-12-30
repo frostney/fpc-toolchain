@@ -1814,6 +1814,18 @@ usual path of the thread variable lookup in the run-time library uses no SSE reg
 `<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that overwrites them. `<target>:ssemove`
 (`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the same code.
 
+## A shift to the left and `and` on x86_64
+
+0349 (issue #243): the peephole optimizer removes an `and` that clears only bits which a `shl` before it has cleared
+already. It computed these bits as `-(Int64(1 shl N))`. For a shift by 31, `1 shl 31` is a negative `LongInt`, so the
+mask lost its upper half. From `-O1` on, `(Q shl 31) and $80000000` with a 64-bit `Q` then kept the upper bits. An `and`
+that stays gets a smaller constant, without the bits that are already 0. After a shift by 31, 32 or 63 this could be a
+number that a 64-bit `and` cannot take, and the program did not compile, as with `(N shl 32) and not 7`. Now the mask is
+computed in 64 bits, and the constant changes only when the new one fits. An `and` that clears nothing now also goes
+away after a 64-bit shift by 33 to 62 and after a 32-bit one by 31. 32-bit shifts gave right numbers before. In the
+run-time library and the packages, only the `gtk2` units `glib2` and `gtk2` change, where such a 32-bit `and` goes away.
+The smoke row is `<target>:shland` (`SMOKE_SHLAND`). 3.2.4 does not have this optimization.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
