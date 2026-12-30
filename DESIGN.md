@@ -423,7 +423,8 @@ Notes:
   `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patches 0020, 0034 and 0035), `variantrec`
   (patch 0022), `cargs` (patches 0023, 0026, 0027, 0029, 0039 and 0046), `rttialign` (patches 0024 and 0030), `dynstart`
   (patch 0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
-  (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), and `fficall`,
+  (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), `crossvalue`
+  (patches 0049 to 0051), and `fficall`,
   `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.
