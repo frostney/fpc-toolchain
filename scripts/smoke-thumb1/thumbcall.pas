@@ -6,7 +6,7 @@
 program thumbcall;
 
 uses
-  SysUtils, Classes;
+  SysUtils, Classes, SysCall, BaseUnix;
 
 type
   TOperation = function(A, B: LongInt): LongInt;
@@ -102,6 +102,8 @@ begin
   List.Free;
   Check('an exception', Raises(1), 11);
   Check('no exception', Raises(0), 1);
+  Check('a system call', do_syscall(syscall_nr_getpid), fpGetPid);
+  Check('a system call that fails', do_syscall(syscall_nr_close, -1), -1);
   Check('a conversion', StrToInt(Format('%d%s', [4, UpperCase('2')])), 42);
   if Bad <> 0 then
     Halt(1);

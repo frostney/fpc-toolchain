@@ -40,6 +40,16 @@ begin
   Result := P0 * 3 xor Int64(P1) * 5 xor Int64(L0) * 7 xor L1 * 9 xor L2 * 11 xor L3 * 13;
 end;
 
+{ from -O3 on, the scheduler changes the order of the instructions of both sums }
+function SumAndShift(A: Int64): Int64; noinline;
+var
+  L: Int64;
+begin
+  L := A;
+  L := L + A or L shr 33;
+  Result := A * 3 xor L * 5;
+end;
+
 function Plus(A: Int64): Int64; noinline;
 begin
   Result := A - Int64($100000001);
@@ -85,13 +95,18 @@ begin
   Result := A;
 end;
 
-function IsFalse(B: Boolean64): Boolean; noinline;
+{ B is still needed after the "not", so the result has other registers }
+function IsFalse(B: Boolean64; out Kept: Boolean64): Boolean64; noinline;
 begin
   Result := not B;
+  Kept := B;
 end;
 
+var
+  Kept: Boolean64;
 begin
   Check('a sum in a loop', Mixed(128, -1985229329), -22265397060);
+  Check('a sum and a shift', SumAndShift(-65536), 196603);
   Check('a difference', Plus(5000000000), 705032703);
   Check('a large sum', PlusLarge($FFFFFFFF), $80000080000000);
   Check('a sum with a negative number', PlusNegative(1), -4294967294);
@@ -101,8 +116,8 @@ begin
   Check('63 * 63 < -1', Ord(IsBelow(63, -1)), 0);
   Check('63 * 63 < 4000', Ord(IsBelow(63, 4000)), 1);
   Check('a value and itself', SameTwice($EF), $10);
-  Check('not True', Ord(IsFalse(True)), 0);
-  Check('not False', Ord(IsFalse(False)), 1);
+  Check('not True', Ord(IsFalse(True, Kept)), 0);
+  Check('not False', Ord(IsFalse(False, Kept)), 1);
   if Bad <> 0 then
     Halt(1);
   WriteLn('thumbint64 ok');
