@@ -1791,6 +1791,16 @@ random programs, and `<target>:keepavx` (`SMOKE_KEEPAVX`) has two short ones. Th
 no such pair, neither for x86_64 nor for i386, which has these instructions only with `-CfSSE2` or later. 3.2.4 does not
 have the optimization.
 
+## Waits for an RTL event on Linux
+
+0347 (issue #208) is upstream's `3fac7902b8`, which is newer than the base. `RTLEventWaitFor` with a timeout computed
+the end of its wait from the wall clock, so the wait was longer when the machine's time was set back, and shorter when
+it was set forward. On Linux the event now uses the monotonic clock, as the events of `BasicEventCreate` already do. A
+wait also ends on an error of `pthread_cond_timedwait` other than a timeout. Before, it was repeated without end. The
+smoke row `<target>:rtlevent` (`SMOKE_RTLEVENT`) reads from the kernel which clock a waiting thread sleeps on, because a
+test must not change the machine's time. macOS is not affected (the issue has the measurement). 3.2.4
+computes the end of the wait from the wall clock, too, and is left as it is for now.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
