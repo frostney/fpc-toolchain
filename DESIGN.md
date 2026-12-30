@@ -280,7 +280,8 @@ Notes:
   big-endian PowerPC64 Linux, at `-O2`), `elemreg` (eighteen targets of Linux, macOS, Windows and WASI, at `-O3`),
   `keepvalue` (x86_64 Linux, macOS and Windows, at `-O2`), `keepavx` (the same, i386 Linux and Win32, with
   `-CfAVX`), `ssemove` (the same targets, at `-O2`), `ssethread` (Win32 and x86_64 Windows, at `-O2`),
-  `shland` and `andconst` (the targets of `ssemove`, at `-O2`),
+  `shland` and `andconst` (the targets of `ssemove`, at `-O2`), `bitjump` (the same, at `-O1`), `andself` (x86_64
+  Linux, macOS and Windows, at `-O3` with `-CpCOREAVX2`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -349,7 +350,9 @@ Notes:
   issue #238). `ssemove` and `ssethread` keep numbers in SSE registers across calls that the compiler adds: the one that
   copies a larger record and the one that looks up a thread variable (patch 0348, issue #242). `shland`
   shifts numbers to the left and clears bits with `and` (patch 0349, issue #243), and `andconst` does
-  so with two `and` after each other and before a comparison (patch 0350, issue #244). `zeroext` stores numbers that are
+  so with two `and` after each other, before a comparison and between two shifts (patches 0350 and 0353, issue #244).
+  `bitjump` tests bits of a number in two conditions in a row (patch 0351, issue #245). `andself` computes `N and not N`
+  with an instruction that reads `N` twice (patch 0352, issue #246). `zeroext` stores numbers that are
   cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`,
   passes and returns packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's
   patches 0037, 0041 and 0042, issues #196, #210 and #212).

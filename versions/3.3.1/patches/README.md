@@ -1839,6 +1839,28 @@ around the limits of the sizes had 51 wrong results at `-O2` and one at `-O1` wi
 smoke row is `<target>:andconst` (`SMOKE_ANDCONST`). 3.2.4 has the first rule, too. No program is known that it compiles
 wrongly, so it is left as it is.
 
+0351 (issue #245) corrects `OptPass1Test`, which joins `test $x,v; jne @a; test $y,v; jne @b`. It joined them for two
+different labels as well when one of the constants is -1, the test for "not 0". With -1 in the second test, the joined
+one took the second jump where the first was right. From `-O1` on, for a `Byte` `B` of 8,
+`if (B and 8) = 0 then begin if B = 0 then X else Y end else Z` did `Y` and not `Z`. With -1 in the first test, the
+second jump can never be taken, but the rule removed the first one. It joins for different labels no more, and removes
+the second jump in the last case. A test of 2,952 functions with two conditions had 58 wrong at `-O1` and 40 from `-O2`
+on without the patch, and none with it, on x86_64 and i386. The smoke row is `<target>:bitjump` (`SMOKE_BITJUMP`). 3.2.4
+does not have this rule.
+
+0352 (issue #246) corrects the rule `MovOp2Op`. It puts the memory operand of a `mov` into the next instruction and
+removes the `mov`, although that instruction could read the register in another operand too. `andn`, `shlx` and `shrx`
+of BMI can do so, so a program needs an option such as `-CpCOREAVX2`, with `-O3` or `-O4`. `L and not L` was then a
+number that depended on what the register held before. The smoke row is `<target>:andself` (`SMOKE_ANDSELF`), which runs
+no check on a processor without AVX2 and BMI. 3.2.4 does not have this rule.
+
+0353 (issue #244) corrects a third rule of `OptPass1AND`. It removes an `and` before a `shl` that shifts out the bits
+that the `and` clears. It took the constant 0 for such a mask. An `and` gets this constant from another rule when a
+`shl` before it has cleared all of its bits, so `((Q shl 23) and 15) shl 8` was `Q shl 31` and not 0 from `-O1` on, also
+on i386. All 34,992 chains of three shifts, `and`, `or` and `xor` with constants around the limits of the sizes are
+right at `-O1` to `-O3` with patches 0349 to 0353, on x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has
+this rule, but not the one that makes the constant 0.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

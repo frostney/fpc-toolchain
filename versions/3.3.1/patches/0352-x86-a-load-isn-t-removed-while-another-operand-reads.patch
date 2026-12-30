@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 19:22:26 -0400
+Subject: [PATCH] x86: a load isn't removed while another operand reads its
+ register
+
+MovOp2Op puts the memory operand of a "mov" into the instruction after it
+and removes the "mov". It didn't check whether that instruction reads the
+register in another operand too, as "andn %r,%r,%s" does for
+v and not v. That register then had an old value. Only instructions of
+newer processors read a register twice without writing it, so a program
+needs an option such as -CpCOREAVX2 to have this fault.
+---
+ compiler/x86/aoptx86.pas | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 23e72a40..25fe950c 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -4645,8 +4645,15 @@ unit aoptx86;
+                           TransferUsedRegs(TmpUsedRegs);
+                           UpdateUsedRegsBetween(TmpUsedRegs, tai(p.Next), hp1);
+ 
+-                          DoOptimisation := True;
+-                          if RegUsedAfterInstruction(p_TargetReg, hp1, TmpUsedRegs) then
++                          { Another operand may read p_TargetReg as well, also
++                            when it isn't used afterwards, e.g.
++                            "andn %reg0,%reg0,%reg1" }
++                          taicpu(hp1).loadreg(op_idx,NR_NO);
++                          DoOptimisation := not RegReadByInstruction(p_TargetReg, hp1);
++                          taicpu(hp1).loadreg(op_idx,p_TargetReg);
++
++                          if DoOptimisation and
++                            RegUsedAfterInstruction(p_TargetReg, hp1, TmpUsedRegs) then
+                             begin
+                               { We may still be able to perform the optimisation if we're careful }
+ 

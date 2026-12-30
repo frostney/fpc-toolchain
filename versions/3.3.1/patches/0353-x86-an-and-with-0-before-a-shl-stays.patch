@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 19:53:30 -0400
+Subject: [PATCH] x86: an "and" with 0 before a "shl" stays
+
+OptPass1AND removes an "and" whose cleared bits a "shl" after it shifts
+out. For the constant 0 the computed mask was 0 as well, and so was the
+constant, so the "and" was removed. An "and" gets this constant when a
+"shl" before it has cleared all of its bits, and
+((q shl 23) and 15) shl 8 was q shl 31 instead of 0.
+---
+ compiler/x86/aoptx86.pas | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 25fe950c..78428255 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -17755,7 +17755,8 @@ unit aoptx86;
+ {$ifdef RANGE_WAS_ON}
+ {$R+}
+ {$endif}
+-                        if (((QWord(1) shl MaskLength)-1)=taicpu(p).oper[0]^.val) and
++                        if (taicpu(p).oper[0]^.val<>0) and
++                          (((QWord(1) shl MaskLength)-1)=taicpu(p).oper[0]^.val) and
+                           { unmasked part shifted out? }
+                           ((MaskLength+taicpu(hp1).oper[0]^.val)>=topsize2memsize[taicpu(hp1).opsize]) then
+                           begin
