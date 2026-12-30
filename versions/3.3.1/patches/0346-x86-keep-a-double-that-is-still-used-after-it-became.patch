@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 15:11:53 -0400
+Subject: [PATCH] x86: keep a double that is still used after it became a
+ single
+
+OptPass1_V_Cvtss2sd removes a conversion of a single to a double and back, or
+makes it a copy. It did not check whether the double is used after the second
+conversion, so such a use read what was in the register before.
+---
+ compiler/x86/aoptx86.pas | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
+index 6d665f2c..fa4a6b2c 100644
+--- a/compiler/x86/aoptx86.pas
++++ b/compiler/x86/aoptx86.pas
+@@ -10399,7 +10399,9 @@ unit aoptx86;
+        { get rid of
+ 
+          (v)cvtss2sd reg0,<reg1,>reg2
+-         (v)cvtss2sd reg2,<reg2,>reg0
++         (v)cvtsd2ss reg2,<reg2,>reg3
++
++         if the double in reg2 is not used after that
+        }
+        if GetNextInstruction(p,hp1) and
+          (((taicpu(p).opcode=A_CVTSS2SD) and MatchInstruction(hp1,A_CVTSD2SS,[taicpu(p).opsize]) and
+@@ -10413,6 +10415,14 @@ unit aoptx86;
+           )
+          ) then
+          begin
++           if getsupreg(taicpu(hp1).oper[0]^.reg)<>getsupreg(taicpu(hp1).oper[taicpu(hp1).ops-1]^.reg) then
++             begin
++               TransferUsedRegs(TmpUsedRegs);
++               UpdateUsedRegs(TmpUsedRegs,tai(p.Next));
++               if RegUsedAfterInstruction(taicpu(hp1).oper[0]^.reg,hp1,TmpUsedRegs) then
++                 exit;
++             end;
++
+            if ((taicpu(p).opcode=A_CVTSS2SD) and (getsupreg(taicpu(p).oper[0]^.reg)=getsupreg(taicpu(hp1).oper[1]^.reg))) or
+              ((taicpu(p).opcode=A_VCVTSS2SD) and (getsupreg(taicpu(p).oper[0]^.reg)=getsupreg(taicpu(hp1).oper[2]^.reg))) then
+              begin
