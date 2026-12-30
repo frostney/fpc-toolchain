@@ -1886,11 +1886,13 @@ a case for it with the comment "is always false", but created the constant 1. Th
 
 0356 (issue #251): the compiler replaces `A and 0`, `A * 0`, `A mod 1`, `0 shl A`, a comparison that a type decides
 and, from `-O3` on, `A - A` by a constant while it parses. It then folded the operation around the constant like a
-constant expression of the source. Such a value may be of any size, so `((A and 0) - QWord(3)) div 5` was -3 `div` 5, and
-`(A - A) - QWord(18446744071562067968)` was an error. Now the constant carries the mark `tnf_calculated`, and so does
-each constant calculated from it. An operation with a marked constant is folded in its own type, as for a value that
-constant propagation finds. The mark is not stored in a PPU, whose format stays the same. The smoke row is
-`<target>:calcconst` (`SMOKE_CALCCONST`).
+constant expression of the source. Such a value may be of any size, so `((A and 0) - QWord(3)) div 5` was -3 `div` 5,
+and `(A - A) - QWord(18446744071562067968)` was an error. Now `mark_calculated_const` in `compiler/nutils.pas` looks at
+each node that is replaced by a constant. If the node reads a variable, calls a routine or has a marked constant in it,
+the new constant gets the mark `tnf_calculated`. An operation with a marked constant is folded in its own type, as for
+a value that constant propagation finds. `SizeOf`, `High` and similar of a variable stay constant expressions of the
+source. The mark is not stored in a PPU, whose format stays the same. The smoke row is `<target>:calcconst`
+(`SMOKE_CALCCONST`).
 
 ## Updating the series
 
