@@ -1861,6 +1861,9 @@ on i386. All 34,992 chains of three shifts, `and`, `or` and `xor` with constants
 right at `-O1` to `-O3` with patches 0349 to 0353, on x86_64 and i386. The smoke row `andconst` checks it. 3.2.4 has
 this rule, but not the one that makes the constant 0.
 
+Patches 0350 to 0353 change no code in the run-time library and the packages, on x86_64 Linux, Windows and macOS and on
+i386 Windows and Linux.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
