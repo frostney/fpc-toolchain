@@ -1952,11 +1952,13 @@ machine's time, and no row runs the 32-bit part of 0366, since the program needs
 - 0368: with `-Cg`, a routine added the program counter to `r12` with an instruction that Thumb code does not have, and
   with 8 instead of 4 for the distance of the program counter. Two rules of the peephole optimizer made invalid
   instructions of the new ones. A `case` with a jump table stopped the compiler with internal error 2013082101 or
-  2013082102. Thumb-2 code now has the table, and older Thumb code compares instead.
+  2013082102. Thumb-2 code now has the table, and older Thumb code compares instead. Thumb-2 code had the absolute
+  address of an ordinary variable, and now takes it from the GOT.
 
 The smoke row `arm-linux:tlslib` builds its program and library as Thumb code too (`SMOKE_THUMB`), for `ARMV5TE` and
-`ARMV7A`, with and without `-Cg`. Code for processors before Thumb-2 still computes some values wrongly, and code for
-`ARMV4T` returns wrongly from a call through a pointer (issue #259).
+`ARMV7A`, with and without `-Cg`. With `-Cg`, it looks for absolute addresses in the code, but not in Thumb code before
+Thumb-2: there, the jumps from an exported name and from an interface to the routine still have one. That code also
+computes some values wrongly, and code for `ARMV4T` returns wrongly from a call through a pointer (all issue #259).
 
 ## Updating the series
 

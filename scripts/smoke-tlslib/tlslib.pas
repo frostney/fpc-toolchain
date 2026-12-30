@@ -1,5 +1,5 @@
-{ the library of the smoke row arm-linux:tlslib: thread variables that it does not export, in two units, and a case with
-  a jump table }
+{ the library of the smoke row arm-linux:tlslib: thread variables that it does not export, in two units, an ordinary
+  variable, and a case with a jump table }
 library tlslib;
 
 uses
@@ -9,6 +9,9 @@ threadvar
   A: LongInt;
   B: Double;
   C: array[0..9] of Byte;
+
+var
+  Plain: array[0..9] of LongInt;
 
 function Same(N: LongInt): LongInt;
 begin
@@ -33,7 +36,8 @@ begin
   Inc(A);
   B := B + 1;
   Inc(C[3], 2);
-  Next := Same(A) + Trunc(B) + C[3] + NextOfUnit;
+  Plain[7] := A;
+  Next := Same(Plain[7]) + Trunc(B) + C[3] + NextOfUnit;
 end;
 
 exports
