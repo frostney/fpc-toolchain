@@ -1877,6 +1877,23 @@ that cut the result. In all but one, the code after `not` cut it before too, for
 `TPDFScanner.ParseHexString` compares it, and missed an error for one byte. The smoke row is `<target>:notsmall`
 (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly target.
 
+## Numbers and sets that are known only after the type check
+
+0355 (issue #252): `X in S` was `True` when `S` became the empty set after the type check, at every optimization level.
+That happens when a routine with a set parameter is inlined and gets `[]`. `tinnode.simplify` in `compiler/nset.pas` has
+a case for it with the comment "is always false", but created the constant 1. The smoke row is `<target>:emptyset`
+(`SMOKE_EMPTYSET`). 3.2.4 does not have this case.
+
+0356 (issue #251): the compiler replaces `A and 0`, `A * 0`, `A mod 1`, `0 shl A`, a comparison that a type decides
+and, from `-O3` on, `A - A` by a constant while it parses. It then folded the operation around the constant like a
+constant expression of the source. Such a value may be of any size, so `((A and 0) - QWord(3)) div 5` was -3 `div` 5,
+and `(A - A) - QWord(18446744071562067968)` was an error. Now `mark_calculated_const` in `compiler/nutils.pas` looks at
+each node that is replaced by a constant. If the node reads a variable, calls a routine or has a marked constant in it,
+the new constant gets the mark `tnf_calculated`. An operation with a marked constant is folded in its own type, as for
+a value that constant propagation finds. `SizeOf`, `High` and similar of a variable stay constant expressions of the
+source. The mark is not stored in a PPU, whose format stays the same. The smoke row is `<target>:calcconst`
+(`SMOKE_CALCCONST`).
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
