@@ -1,6 +1,7 @@
+{ %NEEDLIBC }
 { smoke-semwait.pas: the smoke row <target>:semwait (SMOKE_SEMWAIT in toolchain.conf). A wait with a timeout for a
   semaphore or a mutex of the unit SyncObjs that nobody releases ends with wrTimeout, and not before its time, also when
-  a signal comes in between. A timeout of more than 24 days does not end at once (patches 0364 to 0366, issue #248).
+  signals come in between. A timeout of more than 24 days does not end at once (patches 0364 to 0366, issue #248).
   macOS has no semaphores without a name, so only the mutex and the event are checked there. Prints "semwait ok", or
   what is wrong and exits with 1. }
 {$mode objfpc}
@@ -43,9 +44,14 @@ begin
 end;
 
 procedure TSignaller.Execute;
+var
+  Turn: Integer;
 begin
-  Sleep(50);
-  pthread_kill(MainThread, SIGUSR1);
+  for Turn := 1 to 10 do
+  begin
+    Sleep(20);
+    pthread_kill(MainThread, SIGUSR1);
+  end;
 end;
 
 procedure Check(const Name: string; Found, Expected: TWaitResult; Began: QWord; Timeout: Cardinal);
@@ -78,7 +84,7 @@ end;
 
 procedure TReleaser.Execute;
 begin
-  Sleep(50);
+  Sleep(200);
   if Assigned(Semaphore) then
     Semaphore.Release
   else

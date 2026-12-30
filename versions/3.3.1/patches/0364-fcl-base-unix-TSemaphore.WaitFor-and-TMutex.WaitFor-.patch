@@ -13,7 +13,7 @@ so TMutex.WaitFor(0) returned wrError instead of wrTimeout, and the wait
 loop for targets without pthread_mutex_timedlock ended at once.
 
 (upstream db72483f48; with the carry of the nanoseconds in MSecsFromNow
-from upstream e255ed105f, without which a wait could end at once)
+from upstream de57c783dd, without which a wait could end at once)
 ---
  packages/fcl-base/src/syncobjs.pp | 32 ++++++++++++++++++++-----------
  1 file changed, 21 insertions(+), 11 deletions(-)

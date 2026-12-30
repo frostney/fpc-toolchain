@@ -9,11 +9,16 @@ and Thumb-1 cannot load a constant to R12. PC is also 4 and not 8 bytes ahead
 in Thumb code. Two rules of the optimizer made invalid instructions of the
 new ones: one let the add change the flags, the other let a Thumb-1 store use
 R12.
+
+A case with a jump table stopped the compiler with an internal error. The
+table of Thumb-2 holds distances and works as it is. Before Thumb-2 it holds
+addresses, so the compiler now compares there instead.
 ---
  compiler/arm/aoptcpu.pas    |  2 ++
- compiler/arm/cgcpu.pas      | 24 +++++++++++++++++++++---
+ compiler/arm/cgcpu.pas      | 25 ++++++++++++++++++++++---
+ compiler/arm/narmset.pas    |  9 +++++----
  compiler/armgen/aoptarm.pas |  4 ++--
- 3 files changed, 25 insertions(+), 5 deletions(-)
+ 4 files changed, 31 insertions(+), 9 deletions(-)
 
 diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
 index 09a471a4..0f14b7ee 100644
@@ -29,7 +34,7 @@ index 09a471a4..0f14b7ee 100644
              begin
                DebugMsg('Peephole AddSub2*s done', p);
 diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
-index 0dcf1900..ab85ae42 100644
+index 0dcf1900..5dfd3e1a 100644
 --- a/compiler/arm/cgcpu.pas
 +++ b/compiler/arm/cgcpu.pas
 @@ -2428,6 +2428,7 @@ unit cgcpu;
@@ -40,7 +45,7 @@ index 0dcf1900..ab85ae42 100644
        begin
          if (cs_create_pic in current_settings.moduleswitches) and
             (pi_needs_got in current_procinfo.flags) and
-@@ -2451,11 +2452,28 @@ unit cgcpu;
+@@ -2451,11 +2452,29 @@ unit cgcpu;
              ref.symbol:=l;
              ref.base:=NR_PC;
              ref.symboldata:=current_procinfo.aktlocaldata.last;
@@ -61,7 +66,8 @@ index 0dcf1900..ab85ae42 100644
 +              r:=8
 +            else
 +              r:=4;
-+            current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_32bit,l,current_asmdata.RefAsmSymbol('_GLOBAL_OFFSET_TABLE_',AT_DATA),-r));
++            current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_32bit,l,
++              current_asmdata.RefAsmSymbol('_GLOBAL_OFFSET_TABLE_',AT_DATA),-r));
              cg.a_label(list,l);
 -            list.concat(Taicpu.op_reg_reg_reg(A_ADD,NR_R12,NR_PC,NR_R12));
 +            if GenerateARMCode then
@@ -72,6 +78,33 @@ index 0dcf1900..ab85ae42 100644
              list.concat(Taicpu.op_reg_reg(A_MOV,current_procinfo.got,NR_R12));
  
              { Deallocate registers }
+diff --git a/compiler/arm/narmset.pas b/compiler/arm/narmset.pas
+index c67e0537..741fad69 100644
+--- a/compiler/arm/narmset.pas
++++ b/compiler/arm/narmset.pas
+@@ -144,7 +144,9 @@ implementation
+ 
+     function tarmcasenode.has_jumptable : boolean;
+       begin
+-        has_jumptable:=true;
++        { a table of addresses, as Thumb-1 needs it, is not position independent }
++        has_jumptable:=not(GenerateThumbCode and
++          (cs_create_pic in current_settings.moduleswitches));
+       end;
+ 
+ 
+@@ -228,9 +230,8 @@ implementation
+ 
+         if GenerateThumb2Code then
+           begin
+-            if cs_create_pic in current_settings.moduleswitches then
+-              internalerror(2013082101);
+-            { adjust index }
++            { the table holds distances, so it is position independent.
++              adjust index }
+             cg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_SUB,OS_ADDR,min_,indexreg,indexreg);
+             { create reference and generate jump table }
+             reference_reset(href,4,[]);
 diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
 index 9456d406..b96967f8 100644
 --- a/compiler/armgen/aoptarm.pas

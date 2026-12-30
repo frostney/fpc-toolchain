@@ -6,15 +6,26 @@ Subject: [PATCH] powerpc64: round a double that is stored as a single, cut a
 
 stfs does not round, it drops the lower bits, so frsp has to come first on all
 processors. OP_NEG of a type smaller than 64 bits left the bits above it.
+A product with a constant of which all 64 bits are set, such as High(QWord),
+negated the register of the result and not the other factor.
 ---
- compiler/powerpc64/cgcpu.pas | 2 +-
+ compiler/powerpc64/cgcpu.pas | 4 ++--
  compiler/ppcgen/cgppc.pas    | 8 +++-----
- 2 files changed, 4 insertions(+), 6 deletions(-)
+ 2 files changed, 5 insertions(+), 7 deletions(-)
 
 diff --git a/compiler/powerpc64/cgcpu.pas b/compiler/powerpc64/cgcpu.pas
-index d3c663ba..ede7e139 100644
+index d3c663ba..5a9f98b7 100644
 --- a/compiler/powerpc64/cgcpu.pas
 +++ b/compiler/powerpc64/cgcpu.pas
+@@ -714,7 +714,7 @@ begin
+       if (a = 0) then
+         a_load_const_reg(list, size, 0, dst)
+       else if (a = -1) then
+-        list.concat(taicpu.op_reg_reg(A_NEG, dst, dst))
++        list.concat(taicpu.op_reg_reg(A_NEG, dst, src))
+       else if (a = 1) then
+         a_load_reg_reg(list, OS_INT, OS_INT, src, dst)
+       else if ispowerof2(a, shift, isneg) then begin
 @@ -819,7 +819,7 @@ begin
      OP_NEG, OP_NOT:
        begin

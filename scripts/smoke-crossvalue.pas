@@ -195,6 +195,33 @@ begin
   Q^ := Q;
 end;
 
+{ SPARC64: the remainder of two longwords kept bits above its 32. SPARC and SPARC64: without overflow checks, a
+  remainder depended on the overflow flag of an earlier comparison }
+procedure Remainders(A, B: LongWord; High, Low, C, D: LongInt; Q, R: Int64);
+var
+  L: LongWord;
+  M: LongInt;
+  N: Int64;
+begin
+  L := A mod B;
+  CheckInt('a remainder of longwords', L, 1000000000);
+  M := 0;
+  if High > Low then
+    M := C mod D;
+  CheckInt('a remainder after a comparison', M, 2);
+  N := 0;
+  if High > Low then
+    N := Q mod R;
+  CheckInt('a long remainder after a comparison', N, 2);
+end;
+
+{ PowerPC64: the product with a number that has all bits set }
+procedure ProductWithAllBits(X: QWord);
+begin
+  X := X * High(QWord);
+  CheckInt('a product with High(QWord)', Int64(X), -3);
+end;
+
 { PowerPC: inlined with constants, an operation that overflows has two of them. 3.2.4 refuses it as an overflow }
 {$if FPC_FULLVERSION >= 30301}
 function Minus(A, B: QWord): QWord; inline;
@@ -208,6 +235,11 @@ begin
 end;
 
 function Times(A, B: Int64): Int64; inline;
+begin
+  Result := A * B;
+end;
+
+function TimesQWord(A, B: QWord): QWord; inline;
 begin
   Result := A * B;
 end;
@@ -226,6 +258,8 @@ begin
   TwoLongShifts(-5);
   SavedRegisters(1.0);
   ConstantTrunc(3);
+  Remainders(4000000000, 3000000000, High(LongInt), Low(LongInt), 17, 5, 17, 5);
+  ProductWithAllBits(3);
   Place := nil;
   OwnAddress(@Place);
   CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
@@ -233,6 +267,7 @@ begin
   CheckInt('a difference of two constants', Int64(Minus(0, QWord(18446744071562067968))), 2147483648);
   CheckInt('a sum of two constants', Plus(2147483647, 2), -2147483647);
   CheckInt('a product of two constants', Times(4611686018427387905, 6), -9223372036854775802);
+  CheckInt('a product of two constants', Int64(TimesQWord(High(QWord), 3)), -3);
 {$endif}
   if Failures > 0 then
     Halt(1);

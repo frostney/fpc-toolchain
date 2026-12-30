@@ -4,7 +4,7 @@ Date: Wed, 30 Dec 2026 14:51:23 -0400
 Subject: [PATCH] arm: Thumb code is written by the external assembler, and a
  library of it finds its thread variables
 
-The compiler's own ELF assembler encodes no Thumb instructions: a program with
+The compiler's own ELF assembler lacks many Thumb instructions: a program with
 -CIthumb stopped with internal error 2005091102, or got wrong code. The
 compiler now uses the target's external assembler for Thumb code, and says so
 if the option -Aelf asked for its own one.
@@ -48,7 +48,7 @@ index c1432a84..5c001b06 100644
                        href.relsymbol:=l;
                        hregister:=cg.getaddressregister(current_asmdata.CurrAsmList);
 diff --git a/compiler/options.pas b/compiler/options.pas
-index a8e8090e..b99f268c 100644
+index a8e8090e..a61e3fd2 100644
 --- a/compiler/options.pas
 +++ b/compiler/options.pas
 @@ -5251,6 +5251,17 @@ begin
@@ -56,7 +56,7 @@ index a8e8090e..b99f268c 100644
      end;
  {$endif llvm}
 +{$ifdef arm}
-+  { the compiler's own assembler writes no Thumb code }
++  { the compiler's own assembler lacks many Thumb instructions }
 +  if (init_settings.instructionset=is_thumb) and
 +     (target_info.assem=as_arm_elf32) and
 +     (option.paratargetasm in [as_none,as_default,as_arm_elf32]) then
