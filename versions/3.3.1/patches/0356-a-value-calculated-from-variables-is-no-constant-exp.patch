@@ -14,13 +14,13 @@ now carries a mark, and an operation with it is calculated in its own type,
 as at run time.
 ---
  compiler/nadd.pas   |  3 ++
- compiler/ncnv.pas   |  3 ++
+ compiler/ncnv.pas   |  6 ++++
  compiler/ninl.pas   |  3 ++
  compiler/nmat.pas   | 21 +++++++++++++-
  compiler/node.pas   |  6 +++-
- compiler/nutils.pas | 67 ++++++++++++++++++++++++++++++++++++++++++++-
+ compiler/nutils.pas | 69 ++++++++++++++++++++++++++++++++++++++++++++-
  compiler/pass_1.pas |  4 ++-
- 7 files changed, 103 insertions(+), 4 deletions(-)
+ 7 files changed, 108 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
 index 6694c91a..e808b032 100644
@@ -37,10 +37,27 @@ index 6694c91a..e808b032 100644
          l2:=0;
          s1:=nil;
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index 45fca5f6..dc3517f9 100644
+index 45fca5f6..48361765 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
-@@ -3736,6 +3736,8 @@ implementation
+@@ -623,6 +623,8 @@ implementation
+                                 CGMessagePos(p2.fileinfo,type_w_empty_constant_range_set);
+                               for l:=tordconstnode(p2).value.svalue to tordconstnode(p3).value.svalue do
+                                 do_set(l);
++                              mark_calculated_const(p2,constp);
++                              mark_calculated_const(p3,constp);
+                               p2.free;
+                               p2 := nil;
+                               p3.free;
+@@ -662,6 +664,7 @@ implementation
+                             update_constsethi(p2.resultdef,true);
+ 
+                           do_set(tordconstnode(p2).value.svalue);
++                          mark_calculated_const(p2,constp);
+                           p2.free;
+                           p2 := nil;
+                         end
+@@ -3736,6 +3739,8 @@ implementation
  {$endif not CPUNO32BITOPS}
        begin
          result := nil;
@@ -49,7 +66,7 @@ index 45fca5f6..dc3517f9 100644
          { Constant folding and other node transitions to
            remove the typeconv node }
          case left.nodetype of
-@@ -3796,6 +3798,7 @@ implementation
+@@ -3796,6 +3801,7 @@ implementation
                      include(result.flags,nf_is_currency);
                    if ([nf_explicit,nf_internal] * flags <> []) then
                      include(result.flags, nf_explicit);
@@ -156,7 +173,7 @@ index 832bfc9f..3ae184e9 100644
  
         TTransientNodeFlags = set of TTransientNodeFlag;
 diff --git a/compiler/nutils.pas b/compiler/nutils.pas
-index 6f88d8cd..bf76eca0 100644
+index 6f88d8cd..d53fac24 100644
 --- a/compiler/nutils.pas
 +++ b/compiler/nutils.pas
 @@ -112,6 +112,13 @@ interface
@@ -181,7 +198,7 @@ index 6f88d8cd..bf76eca0 100644
                  n.free;
                  n:=hn;
                  typecheckpass(n);
-@@ -1147,7 +1155,64 @@ implementation
+@@ -1147,7 +1155,66 @@ implementation
          if not forinline then
            result:=genintconstnode(value)
          else
@@ -213,11 +230,13 @@ index 6f88d8cd..bf76eca0 100644
 +                in_bitsizeof_x,
 +                in_low_x,
 +                in_high_x,
-+                in_length_x,
 +                in_gettypekind_x,
 +                in_ismanagedtype_x,
 +                in_isconstvalue_x:
 +                  result:=fen_norecurse_false;
++                in_length_x:
++                  if not is_string(tinlinenode(n).left.resultdef) then
++                    result:=fen_norecurse_false;
 +                else
 +                  ;
 +              end;
@@ -229,7 +248,7 @@ index 6f88d8cd..bf76eca0 100644
 +
 +    procedure mark_calculated_const(oldnode,newnode: tnode);
 +      begin
-+        if (newnode.nodetype in [ordconstn,pointerconstn,niln,realconstn,setconstn]) and
++        if (newnode.nodetype in [ordconstn,pointerconstn,niln,realconstn,setconstn,stringconstn]) and
 +           foreachnodestatic(oldnode,@is_known_at_run_time,nil) then
 +          include(newnode.transientflags,tnf_calculated);
 +      end;

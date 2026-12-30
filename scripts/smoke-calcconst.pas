@@ -63,6 +63,11 @@ begin
   Result := (QWord(300 in ASet) - QWord(3)) div 5;
 end;
 
+function InFoundSet(A: Byte): QWord; noinline;
+begin
+  Result := (QWord(Byte(1) in [Byte(A and 0), Byte(3)]) - QWord(3)) div 5;
+end;
+
 function ByOne(A: QWord): QWord; noinline;
 begin
   Result := ((QWord(5) div ((A and 0) + QWord(1))) - QWord(8)) div 5;
@@ -91,6 +96,16 @@ end;
 function ThroughSingle(A: QWord): QWord; noinline;
 begin
   Result := (QWord(Trunc(Single(Double(A and 0)))) - QWord(3)) div 5;
+end;
+
+function ThroughString(A: QWord): QWord; noinline;
+begin
+  Result := (QWord(AnsiString(Char(A and 0)) = #0) - QWord(4)) div 5;
+end;
+
+function StringLength(A: QWord): QWord; noinline;
+begin
+  Result := (QWord(Length(UTF8String(WideChar((A and 0) + $80)))) - QWord(5)) div 5;
 end;
 
 function MinusItself(A: QWord): QWord; noinline;
@@ -129,12 +144,15 @@ begin
   Check('(QWord(A in [A]) - 4) div 5', InSet(7), FIFTH);
   Check('(QWord(A in []) - 3) div 5', InEmptySet(7), FIFTH);
   Check('(QWord(300 in ASet) - 3) div 5', InNoSet([7]), FIFTH);
+  Check('(QWord(1 in [A and 0, 3]) - 3) div 5', InFoundSet(7), FIFTH);
   Check('(5 div ((A and 0) + 1) - 8) div 5', ByOne(7), FIFTH);
   Check('(5 mod ((A and 0) + 1) - 3) div 5', RemainderOfOne(7), FIFTH);
   Check('(RolQWord(0, A) - 3) div 5', ZeroRotated(7), FIFTH);
   Check('(QWord(PtrUInt(Pointer(A and 0))) - 3) div 5', ThroughPointer(7), FIFTH);
   Check('(QWord(Trunc(Double(A and 0))) - 3) div 5', ThroughDouble(7), FIFTH);
   Check('(QWord(Trunc(Single(Double(A and 0)))) - 3) div 5', ThroughSingle(7), FIFTH);
+  Check('(QWord(AnsiString(Char(A and 0)) = #0) - 4) div 5', ThroughString(7), FIFTH);
+  Check('(QWord(Length(UTF8String(WideChar((A and 0) + $80)))) - 5) div 5', StringLength(7), FIFTH);
   Check('((A - A) - 3) div 5', MinusItself(7), FIFTH);
   Check('((A xor A) - 3) div 5', XorItself(7), FIFTH);
   Check('(A - A) - 1 > 5', Ord(Greater(7)), 1);
