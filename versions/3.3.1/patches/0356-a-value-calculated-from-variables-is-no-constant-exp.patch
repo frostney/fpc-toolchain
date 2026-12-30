@@ -14,13 +14,13 @@ now carries a mark, and an operation with it is calculated in its own type,
 as at run time.
 ---
  compiler/nadd.pas   |  3 ++
- compiler/ncnv.pas   |  2 ++
- compiler/ninl.pas   |  2 ++
+ compiler/ncnv.pas   |  3 ++
+ compiler/ninl.pas   |  3 ++
  compiler/nmat.pas   | 21 +++++++++++++-
  compiler/node.pas   |  6 +++-
  compiler/nutils.pas | 67 ++++++++++++++++++++++++++++++++++++++++++++-
  compiler/pass_1.pas |  4 ++-
- 7 files changed, 101 insertions(+), 4 deletions(-)
+ 7 files changed, 103 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
 index 6694c91a..e808b032 100644
@@ -37,7 +37,7 @@ index 6694c91a..e808b032 100644
          l2:=0;
          s1:=nil;
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index 45fca5f6..945e2267 100644
+index 45fca5f6..dc3517f9 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
 @@ -3736,6 +3736,8 @@ implementation
@@ -49,8 +49,16 @@ index 45fca5f6..945e2267 100644
          { Constant folding and other node transitions to
            remove the typeconv node }
          case left.nodetype of
+@@ -3796,6 +3798,7 @@ implementation
+                     include(result.flags,nf_is_currency);
+                   if ([nf_explicit,nf_internal] * flags <> []) then
+                     include(result.flags, nf_explicit);
++                  mark_calculated_const(hp,result);
+                   hp.free;
+                   hp := nil;
+                 end;
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index 82e5d81b..32a9fb1a 100644
+index 82e5d81b..0103721e 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
 @@ -2459,6 +2459,8 @@ implementation
@@ -62,6 +70,14 @@ index 82e5d81b..32a9fb1a 100644
           { handle intern constant functions in separate case }
           if inf_inlineconst in inlinenodeflags then
            begin
+@@ -2910,6 +2912,7 @@ implementation
+                      (nf_is_currency in left.flags) then
+                     begin
+                       hp:=crealconstnode.create(getconstrealvalue,pbestrealtype^);
++                      mark_calculated_const(left,hp);
+                       left.free;
+                       left:=hp;
+                       typecheckpass(left);
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
 index c050c612..96f665b7 100644
 --- a/compiler/nmat.pas
