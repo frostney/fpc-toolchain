@@ -24,6 +24,8 @@
   seen on x86_64), because the two shared a place in memory (patch 0331, issue 206). On x86_64 a variable lost its
   first value and had that of a parameter on the stack (check 33, patch 0333, issue 209).
   On ARM macOS a change to a small parameter on the stack changed the next one (checks 34 and 35, patch 0334, issue 213).
+  On 32-bit processors other than i386 a Currency from an inlined function was scaled twice in a product, or did not
+  compile (checks 36 and 37, the second with overflow checks; patch 0388, issue 261).
   Prints "optvalue ok". }
 {$mode objfpc}{$modeswitch advancedrecords}{$inline on}{$R-}{$Q-}
 program optvalue;
@@ -176,6 +178,30 @@ end;
 function TwicePlus(AValue: Currency; AOther: LongInt): Currency; noinline;
 begin
   Result := AValue * 2 + AOther;
+end;
+
+function FixedPrice: Currency; inline;
+begin
+  Result := 12.3456;
+end;
+
+{$push}{$Q+}
+function CheckedProduct(ACount: Int64): Currency; noinline;
+begin
+  Result := FixedPrice * ACount + 16 * FixedPrice;
+end;
+{$pop}
+
+procedure InlinedCurrency;
+var
+  Count: Int64;
+begin
+  Check(Ord(FixedPrice * 16 = 197.5296), 1, 36);
+  Check(Ord(3 * FixedPrice = 37.0368), 1, 36);
+  Check(Trunc(FixedPrice * FixedPrice), 152, 36);
+  Count := 7;
+  Check(Ord(FixedPrice * Count = 86.4192), 1, 36);
+  Check(Ord(CheckedProduct(7) = 283.9488), 1, 37);
 end;
 
 procedure UpstreamFixes;
@@ -711,6 +737,7 @@ begin
   CountDown;
   RaisedAfterLoop;
   UpstreamFixes;
+  InlinedCurrency;
   SharedPlaces;
   WriteLn('optvalue ok');
 end.
