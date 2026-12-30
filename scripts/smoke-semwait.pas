@@ -32,6 +32,7 @@ const
 
 var
   Failed: Boolean = False;
+  LastWait: Boolean = False;
   MainThread: TThreadID;
   Mutex: TMutex;
   Event: TEvent;
@@ -80,6 +81,9 @@ begin
   Check('a mutex without a wait', Mutex.WaitFor(0), wrTimeout, Began, 0);
   Began := GetTickCount64;
   Check('a mutex', Mutex.WaitFor(200), wrTimeout, Began, 200);
+  LastWait := True;
+  Check('a mutex with a long wait', Mutex.WaitFor(LongTimeout), wrSignaled, GetTickCount64, 0);
+  Mutex.Release;
 end;
 
 procedure TReleaser.Execute;
@@ -110,9 +114,12 @@ begin
   Mutex := TMutex.Create;
   Mutex.Acquire;
   Contender := TContender.Create(False);
+  while not LastWait do
+    Sleep(10);
+  Sleep(200);
+  Mutex.Release;
   Contender.WaitFor;
   Contender.Free;
-  Mutex.Release;
   Mutex.Free;
 end;
 
@@ -150,6 +157,13 @@ begin
   Check('a semaphore with a long wait', Semaphore.WaitFor(LongTimeout), wrSignaled, GetTickCount64, 0);
   Releaser.WaitFor;
   Releaser.Free;
+  Signaller := TSignaller.Create(False);
+  Releaser := TReleaser.Create(False);
+  Check('a semaphore without a timeout and with a signal', Semaphore.WaitFor(INFINITE), wrSignaled, GetTickCount64, 0);
+  Releaser.WaitFor;
+  Releaser.Free;
+  Signaller.WaitFor;
+  Signaller.Free;
   Semaphore.Free;
 end;
 {$endif}

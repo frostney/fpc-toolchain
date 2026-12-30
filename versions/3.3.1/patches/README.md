@@ -1909,6 +1909,9 @@ without optimization:
   does not round. A negated `LongWord` kept bits above its 32. A product with `High(QWord)`, or another constant of
   which all bits are set, negated a register without a value.
 - 0361, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
+  Such a routine now leaves room for all of them, 96 bytes, also when it saves fewer. Two rules of the peephole
+  optimizer no longer lose the value of a pointer that is stored at its own address, as in 0358. No program that this
+  made wrong is known.
 - 0362, SPARC64: the product of two `LongInt` values, the remainder of two `LongWord` values and `LongWord(S)` of a
   negative `ShortInt` or `SmallInt` kept bits above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into
   a register that is half of a `Double` still in use, and `mod` without overflow checks tested an overflow flag that an
@@ -1937,8 +1940,9 @@ The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for
   milliseconds or more was negative. It is right now, also in the event of `cthreads` on 32-bit systems.
 
 These commits are newer than the base. The smoke row is `<target>:semwait` (`SMOKE_SEMWAIT`). It does not change the
-machine's time, and no row runs the 32-bit part of 0366, since the program needs the C library and no build host is
-32-bit. 3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
+machine's time. No row runs the 32-bit part of 0366, since the program needs the C library and no build host is 32-bit,
+nor the way for a C library without `sem_clockwait`, such as musl and a glibc before 2.30.
+3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
 
 ## Thumb code on 32-bit ARM Linux
 
