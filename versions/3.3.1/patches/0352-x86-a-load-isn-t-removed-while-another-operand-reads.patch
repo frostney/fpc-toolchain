@@ -15,7 +15,7 @@ needs an option such as -CpCOREAVX2 to have this fault.
  1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/x86/aoptx86.pas b/compiler/x86/aoptx86.pas
-index 23e72a40..25fe950c 100644
+index 6fb303a6..f3c12578 100644
 --- a/compiler/x86/aoptx86.pas
 +++ b/compiler/x86/aoptx86.pas
 @@ -4645,8 +4645,15 @@ unit aoptx86;
