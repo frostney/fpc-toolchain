@@ -1870,8 +1870,8 @@ to its size, but named `xor` as the operation and not `not`, so it was never cut
 From `-O2` on, small variables are WebAssembly locals, and `250 < Byte(not B)` was true for a `B` of 25. The operation
 that was asked for decides now. 110 short routines with all operations of the four small types have the same results at
 `-O2` and `-O4` as at `-O-`. In the run-time library and the packages, 20 routines of twelve units get the instructions
-that cut the result. All but one store or convert it, which cut it before too. `TPDFScanner.ParseHexString` compares it,
-and missed an error for one byte. The smoke row is `<target>:notsmall` (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly
+that cut the result. In all but one, the code after `not` cut it before too, for example by storing it.
+`TPDFScanner.ParseHexString` compares it, and missed an error for one byte. The smoke row is `<target>:notsmall` (`SMOKE_NOTSMALL`). 3.2.4 has no WebAssembly
 target.
 
 ## Updating the series
