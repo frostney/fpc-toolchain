@@ -833,12 +833,14 @@ fi
 # Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults, and
 # four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M,
 # with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
-# ARM code can call only there). They also run as ARM code for ARMv4T, whose calls and returns changed with them, and as
-# Thumb-2 code for ARMv7-A and ARMv7-R; only the latter has a divide instruction in Thumb code there (issue #262). For
-# the first three processors, thumbhost.pas then loads the library thumblib.pas, whose code must not have absolute
-# addresses when it is built with -Cg; ARMv6-M has no systems that load libraries. That needs the C library, as the row
-# above does. Runs with --emulators on Linux hosts that have the target's units when the build lists it in SMOKE_THUMB1;
-# --targets selects it by its row name, arm-linux:thumb1.
+# ARM code can call only there). They also run as ARM code for ARMv4T, whose calls and returns changed with them, and
+# as Thumb-2 code for ARMv7-A and ARMv7-R. The frame pointer of that code is not the one of Thumb code for the
+# processor that the units are built for (issue #263; thumbgenericunit.pas is built for ARMv4T once for that check),
+# and only ARMv7-R has a divide instruction in Thumb code there (issue #262). For the first three processors,
+# thumbhost.pas then loads the library thumblib.pas, whose code must not have absolute addresses when it is built with
+# -Cg; ARMv6-M has no systems that load libraries. That needs the C library, as the row above does. Runs with
+# --emulators on Linux hosts that have the target's units when the build lists it in SMOKE_THUMB1; --targets selects
+# it by its row name, arm-linux:thumb1.
 th=arm-linux:thumb1
 thtargets=$(sed -n 's/^SMOKE_THUMB1=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
@@ -851,8 +853,14 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
   else
+    # shellcheck disable=SC2086
+    if ! (cd "$d" && mkdir -p generic && limit 300 $fpc -Parm -Tlinux -CpARMV4T -CIthumb -O2 -FUgeneric \
+          thumbgenericunit.pas > generic.log 2>&1 && rm thumbgenericunit.pas); then
+      c=FAIL; l=-; r=-; detail="thumbgenericunit: $(grep -m1 -iE 'error|fatal' "$d/generic.log" | cut -c1-120)"
+    fi
     for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max ARMV4T:ti925t:arm ARMV7A:max:thumb2 \
              ARMV7R:max:thumb2; do
+      [ $c = ok ] || break
       p=${w%%:*}; k=${w#*:}; k=${k%%:*}; i=thumb; [ "${w##*:}" != arm ] || i=arm
       for o in O- O2 O3; do
         for s in thumb{ref,not,rol,mul,div,call,byte,word,int64,frame,signal,generic} \
@@ -860,7 +868,8 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
           v=$p-$i-$o; mkdir -p "$d/$v"
           # $fpc is a command and its options: split it on purpose
           # shellcheck disable=SC2086
-          if ! (cd "$d" && limit 300 $fpc -Parm -Tlinux "-Cp$p" "-CI$i" "-$o" -FU"$d/$v" -FE"$d/$v" $s.pas \
+          if ! (cd "$d" && limit 300 $fpc -Parm -Tlinux "-Cp$p" "-CI$i" "-$o" "-Fu$d/generic" -FU"$d/$v" \
+                -FE"$d/$v" $s.pas \
                 > "$v-$s.log" 2>&1); then
             c=FAIL; l=-; r=-; detail="$v $s: $(grep -m1 -iE 'error|fatal' "$d/$v-$s.log" | cut -c1-120)"; break 3
           fi
