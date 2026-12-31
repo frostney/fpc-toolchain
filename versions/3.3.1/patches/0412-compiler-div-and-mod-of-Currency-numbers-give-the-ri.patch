@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 14:44:17 -0400
+Subject: [PATCH] compiler: div and mod of Currency numbers give the right
+ result again
+
+Where Currency is an int64 scaled by 10000, 7.5 mod 2 gave 1.4998 and 7.5 div 2 gave 0.0003, and 32-bit
+processors reported internal errors. The type check asked for the mark of a scaled number on
+operands and results that never had one. Now it scales both operands and calculates with them as
+int64 numbers: the remainder is scaled like them, and the quotient times 10000 is a Currency number.
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 6cf5e500..a4462afc 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1634,6 +1634,7 @@ implementation
+             begin
+               n:=getcopy;
+               result:=cmoddivnode.create(divn,n,cordconstnode.create_currency_scalar(resultdef));
++              include(result.flags,nf_internal);
+               include(n.flags,nf_is_currency);
+               include(n.flags,nf_internal);
+             end;
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index f711ef1a..6c2bb312 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -333,7 +333,7 @@ implementation
+ 
+     function tmoddivnode.pass_typecheck:tnode;
+       var
+-        hp,t : tnode;
++        t : tnode;
+         rd,ld : torddef;
+         statements : tstatementnode;
+         left_data,right_data,
+@@ -376,6 +376,25 @@ implementation
+          if codegenerror then
+            exit;
+ 
++         { Currency kept as a whole number, scaled by 10000: calculate with the scaled
++           numbers as int64. The remainder is scaled like them, the quotient is not }
++         if not(nf_internal in flags) and
++            (is_currency(left.resultdef) or is_currency(right.resultdef)) then
++           begin
++             inserttypeconv(left,s64currencytype);
++             scale_currency_value(left);
++             inserttypeconv_internal(left,s64inttype);
++             inserttypeconv(right,s64currencytype);
++             scale_currency_value(right);
++             inserttypeconv_internal(right,s64inttype);
++             result:=getcopy;
++             if nodetype=divn then
++               result:=caddnode.create(muln,result,cordconstnode.create(10000,s64inttype,false));
++             inserttypeconv_internal(result,s64currencytype);
++             include(result.flags,nf_is_currency);
++             exit;
++           end;
++
+          { Try only now to simply constant
+            as otherwise you might create
+            tconstnode with return type that are
+@@ -521,21 +540,6 @@ implementation
+          if assigned(result) then
+            exit;
+ 
+-         { when the result is currency we need some extra code for
+-           division. this should not be done when the divn node is
+-           created internally }
+-         if (nodetype=divn) and
+-            not(nf_internal in flags) and
+-            not(nf_is_currency in flags) and
+-            is_currency(resultdef) and
+-            (nf_is_currency in left.flags) and
+-            not (nf_is_currency in right.flags) then
+-          begin
+-            hp:=caddnode.create(muln,getcopy,cordconstnode.create(10000,s64currencytype,false));
+-            include(hp.flags,nf_is_currency);
+-            result:=hp;
+-          end;
+-
+          if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
+            begin
+              { a range without 0 or positive numbers does not hold the result }

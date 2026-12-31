@@ -2255,6 +2255,34 @@ end. No row runs on a BSD or on SPARC. 3.2.4 has the fix as its patch 0058, but 
 threads that C code started and on the lower half of the main thread's stack. Its `stackwalk` row does not cover the
 last word of a thread's own stack, threads that C code started or its two changes for Windows.
 
+## `div` and `mod` of `Currency`, and by 1 and -1
+
+0412 (issue #272) is for targets where `Currency` is a 64-bit integer, scaled by 10000: all processors but i386, i8086
+and x86_64, and x86_64 for 64-bit Windows. There, `7.5 div 2` was 0.0003, `7.5 mod 2` gave 15000 when it was printed or
+compared, and ARM and MIPS did not compile either. Now both operands are scaled and divided as `Int64` numbers. The
+result is the one of 3.2.4: 3 and 1.5, also for a whole number on one side. Delphi has no result to match, since it
+documents both operators for integers only. On i386 and x86_64, `div` and `mod` of a `Currency` are still an error. The
+base of 3.3.1 had lost the scale: its type check asks for a mark that no `div` or `mod` ever got.
+
+0413 (issue #291): the compiler calculates `LongInt(A * B)` in 32 bits when the operands fit and the conversion has no
+checks. It did so also when the calculation itself has `$Q+`, as in an `inline` function of a unit with checks. The
+overflow check then reported results that fit, or the compiler stopped with internal error 2014112304 on AArch64 and
+2025102003 on RISC-V. A calculation with an overflow check now keeps its size.
+
+0414 (issue #273) corrects divisions that the compiler replaces with something simpler:
+
+- `A div -1` is a negation of `A`. That was made in the type of `A`, so on a 32-bit processor 4000000000 as a `LongWord`
+  gave 294967296.
+- With `$Q+`, `Low(Int64) div -1` was not reported if an optimization or an inlined function gave the compiler both
+  numbers. In a function with the directive `inline`, it was an error of the compiler. Now the program raises the error
+  when it gets there. Without 0413, `LongInt(A div B)` of `Low(LongInt)` and -1 would be reported too.
+- `A mod 1` is 0. With an `A` of a type without 0, such as `1..127`, it did not compile.
+
+0414 also corrects the test of 0279, which still expected `Low(Int64) mod -1` to be an overflow (see 0405).
+
+The row `<target>:arith` covers the three patches, and the row `<target>:isomod` a `Currency` with the mode switch
+`isomod`. 3.2.4 has the first and the last fault of 0414 and keeps them.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

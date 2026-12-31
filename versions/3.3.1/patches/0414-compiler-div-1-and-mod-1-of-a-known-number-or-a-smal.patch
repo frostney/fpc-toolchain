@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 14:44:17 -0400
+Subject: [PATCH] compiler: div -1 and mod 1 of a known number or a small range
+ keep type and overflow check
+
+- A longword div -1 was negated as a longword, so its negative quotient was wrong or lost.
+- low(int64) div -1 with $Q+ reported nothing when the optimizer found both numbers: the division
+  became a negation, whose known result lost the check. The program now reports the overflow when
+  it gets there, also when a routine with those arguments is inlined, which did not compile.
+- x mod 1 did not compile when the range of x has no 0, such as 1..127.
+The test tdivovf64 still expected an overflow of low(int64) mod -1, which is 0 since the check of a
+division moved to the shared code.
+
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 6c2bb312..35197d9e 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -167,15 +167,21 @@ implementation
+ 
+       { 0, after the code of a left operand that does more than give a number }
+       function no_remainder: tnode;
++        var
++          def: tdef;
+         begin
++          def:=left.resultdef;
++          { a range without 0, such as 1..127, does not hold the result }
++          if (def.typ=orddef) and ((torddef(def).low>0) or (torddef(def).high<0)) then
++            def:=cgsize_orddef(def_cgsize(def));
+           if might_have_sideeffects(left) then
+             begin
+               result:=internalstatements(statements);
+               addstatement(statements,left.getcopy);
+-              addstatement(statements,cordconstnode.create(0,left.resultdef,true));
++              addstatement(statements,cordconstnode.create(0,def,true));
+             end
+           else
+-            result:=cordconstnode.create(0,left.resultdef,true);
++            result:=cordconstnode.create(0,def,true);
+         end;
+ 
+       begin
+@@ -230,14 +236,18 @@ implementation
+               on x86, as its transformation of divisions by constants to
+               multiplications and shifts does not handle -1 correctly }
+             if (rv=-1) and
+-               (nodetype=divn) then
++               (nodetype=divn) and
++               not is_constintnode(left) then
+               begin
++                { the negation gets the type of the division, not that of its operand,
++                  which can have no negative numbers. The type check sets it after its
++                  first call }
++                if not assigned(resultdef) then
++                  exit;
+                 result:=cunaryminusnode.create(left);
+                 result.localswitches:=localswitches;
+                 left:=nil;
+-                { ensure that the negation does not get a larger type than the division has }
+-                if assigned(resultdef) then
+-                  result:=ctypeconvnode.create_internal(result,resultdef);
++                result:=ctypeconvnode.create_internal(result,resultdef);
+                 exit;
+               end;
+             if (mdnf_isomod in moddivnodeflags) and
+@@ -295,7 +305,24 @@ implementation
+                     else
+                       result:=create_simplified_ord_const(lv mod rv,resultdef,forinline,false);
+                   divn:
+-                    result:=create_simplified_ord_const(lv div rv,resultdef,forinline,cs_check_overflow in localswitches);
++                    begin
++                      lv:=lv div rv;
++                      { the lowest number divided by -1: as at run time, where the code may never get }
++                      if forinline and
++                         is_integer(resultdef) and
++                         (lv>torddef(resultdef).high) then
++                        begin
++                          lv:=torddef(resultdef).low;
++                          if cs_check_overflow in localswitches then
++                            begin
++                              result:=internalstatements(statements);
++                              addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
++                              addstatement(statements,cordconstnode.create(lv,resultdef,false));
++                              exit;
++                            end;
++                        end;
++                      result:=create_simplified_ord_const(lv,resultdef,forinline,cs_check_overflow in localswitches);
++                    end;
+                   else
+                     internalerror(2019050519);
+                 end;
+diff --git a/tests/test/cg/tdivovf64.pp b/tests/test/cg/tdivovf64.pp
+index e86c75a0..e793fd63 100644
+--- a/tests/test/cg/tdivovf64.pp
++++ b/tests/test/cg/tdivovf64.pp
+@@ -1,8 +1,8 @@
+ { %cpu=aarch64 }
+ { %OPT=-O2 }
+-{ With overflow checking, low(int64) div -1 and low(int64) mod -1 by a
+-  divisor in a register are reported as an overflow; every other quotient
+-  and remainder near the limits is computed normally. }
++{ With overflow checking, low(int64) div -1 is reported as an overflow;
++  every other quotient and every remainder near the limits is computed
++  normally. }
+ program tdivovf64;
+ {$mode objfpc}{$Q+}{$R+}
+ uses
+@@ -104,7 +104,7 @@ var
+   craised: boolean;
+ begin
+   check('low div -1','d',low(int64),-1,0,true);
+-  check('low mod -1','m',low(int64),-1,0,true);
++  check('low mod -1','m',low(int64),-1,0,false);
+   check('(low+1) div -1','d',low(int64)+1,-1,high(int64),false);
+   check('high div -1','d',high(int64),-1,-high(int64),false);
+   check('-1 div -1','d',-1,-1,1,false);

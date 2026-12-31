@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 15:19:32 -0400
+Subject: [PATCH] compiler: a conversion without checks leaves a calculation
+ with an overflow check in its size
+
+A longint(a*b) without $Q+ is calculated in 32 bits if a and b fit. A calculation inside it that was
+compiled with $Q+, as in an inlined function of another unit, kept its overflow check but lost its
+size. So it reported an overflow that the int64 calculation does not have, or it stopped the compiler
+with internal error 2014112304 on aarch64 and 2025102003 on riscv64.
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index a4462afc..92b0e446 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3585,6 +3585,28 @@ implementation
+           end;
+         end;
+ 
++      { true if a calculation in n has an overflow check, although the conversion of its
++        result has none: in the smaller type, the check would report what fits in the bigger one }
++      function haschecks(n: tnode): boolean;
++        begin
++          case n.nodetype of
++            addn,subn,muln,divn,modn:
++              result:=(cs_check_overflow in n.localswitches) or
++                haschecks(tbinarynode(n).left) or
++                haschecks(tbinarynode(n).right);
++            andn,orn,xorn,shln,shrn:
++              result:=haschecks(tbinarynode(n).left) or
++                haschecks(tbinarynode(n).right);
++            unaryminusn:
++              result:=(cs_check_overflow in n.localswitches) or
++                haschecks(tunarynode(n).left);
++            notn:
++              result:=haschecks(tunarynode(n).left);
++            else
++              result:=false;
++          end;
++        end;
++
+       begin { checkremove64bittypeconvs }
+         gotdivmod:=false;
+         gotsint:=false;
+@@ -3601,7 +3623,8 @@ implementation
+           smallerbits:=8;
+         result:=
+           docheckremoveinttypeconvs(n) and
+-          (not(gotdivmod) or (gotsigned xor gotunsigned));
++          (not(gotdivmod) or (gotsigned xor gotunsigned)) and
++          not(haschecks(n));
+       end;
+ 
+ 

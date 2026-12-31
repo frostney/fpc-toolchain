@@ -4,7 +4,8 @@
   times on every processor, so a function was called again and the result was a mixture of its values. The lowest number
   of a type gave a wrong result, and so did a left operand of a type without 0, such as Low(Int64)..-1 (patch 0391,
   issue #262). A mode switch counts only at the start of a program, so this is not in crossvalue. A divisor of a type
-  such as 1..High(Int64) made the division one without a sign, also for div (patch 0391, issue #269).
+  such as 1..High(Int64) made the division one without a sign, also for div (patch 0391, issue #269). Where Currency
+  is an Int64 scaled by 10000, mod gave numbers that were not scaled back (patch 0412, issue #272).
   Prints "isomod ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch isomod}{$Q-,R-}
 program isomod;
@@ -71,6 +72,13 @@ begin
   Result := A mod B;
 end;
 
+{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+function OfCurrency(A, B: Currency): Currency;
+begin
+  Result := A mod B;
+end;
+{$endif}
+
 function OfPositive(A: LongInt; B: TPositive): LongInt; noinline;
 begin
   Result := A mod B;
@@ -130,6 +138,11 @@ begin
   Check('an Int64 from 1 on div -7', QuotientOfPositive(20, -7), -2, 0);
   Check('a function mod 1', Next mod 1, 0, 1);
   Check('a sum with a function mod 1', (NextInt64 + 5) mod 1, 0, 1);
+{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+  { times 2, for a whole number }
+  Check('the Currency -7.5 mod 2', Trunc(OfCurrency(-7.5, 2) * 2), 1, 0);
+  Check('the Currency 7.5 mod 2', Trunc(OfCurrency(7.5, 2) * 2), 3, 0);
+{$endif}
   if Failures > 0 then
     Halt(1);
   WriteLn('isomod ok');
