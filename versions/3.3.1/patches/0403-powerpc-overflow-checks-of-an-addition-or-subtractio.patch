@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] powerpc: overflow checks of an addition or subtraction of a
+ qword
+
+The check compared the upper halves, which does not show an overflow by the carry of the lower ones. It
+now reads the carry flag.
+---
+ compiler/powerpc/nppcadd.pas | 27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/powerpc/nppcadd.pas b/compiler/powerpc/nppcadd.pas
+index 04b08c2e..dd8405c5 100644
+--- a/compiler/powerpc/nppcadd.pas
++++ b/compiler/powerpc/nppcadd.pas
+@@ -260,6 +260,7 @@ interface
+ 
+ 
+     var
++      hl: tasmlabel;
+       tempreg64: tregister64;
+ 
+       begin
+@@ -537,12 +538,26 @@ interface
+               begin
+                 current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(op2,location.register64.reghi,
+                    right.location.register64.reghi,left.location.register64.reghi));
+-                if not(is_signed(resultdef)) then
+-                  if nodetype = addn then
+-                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(A_CMPLW,location.register64.reghi,left.location.register64.reghi))
+-                  else
+-                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(A_CMPLW,left.location.register64.reghi,location.register64.reghi));
+-                cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef);
++                if is_signed(resultdef) then
++                  cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef)
++                else
++                  begin
++                    { A comparison of the upper halves cannot tell whether a
++                      carry or borrow from the lower ones overflowed. The carry
++                      flag can: R0 becomes 0 if it is set and -1 if not. An
++                      addition overflows if it is set, a subtraction if not }
++                    cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_R0);
++                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(A_SUBFE,NR_R0,NR_R0,NR_R0));
++                    current_asmdata.CurrAsmList.concat(taicpu.op_reg_const(A_CMPLWI,NR_R0,0));
++                    cg.a_reg_dealloc(current_asmdata.CurrAsmList,NR_R0);
++                    current_asmdata.getjumplabel(hl);
++                    if nodetype = addn then
++                      tcgppc(cg).a_jmp_cond(current_asmdata.CurrAsmList,OC_NE,hl)
++                    else
++                      tcgppc(cg).a_jmp_cond(current_asmdata.CurrAsmList,OC_EQ,hl);
++                    cg.a_call_name(current_asmdata.CurrAsmList,'FPC_OVERFLOW',false);
++                    cg.a_label(current_asmdata.CurrAsmList,hl);
++                  end;
+               end
+             else
+               begin

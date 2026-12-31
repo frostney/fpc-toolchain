@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] wasm32: overflow checks of additions, multiplications and
+ divisions
+
+- An unsigned addition reported an overflow for 0+0.
+- The rule for a signed subtraction was used for a multiplication, which it does not fit. The product
+  is now calculated in 64 bits too.
+- A division checked for low(inttype) div -1 with its operands exchanged, and only after the division,
+  which ends the module in this case.
+---
+ compiler/wasm32/hlcgcpu.pas  | 45 ++++++++++++++++++++++++++++--------
+ compiler/wasm32/nwasmmat.pas | 43 +++++++++++++++++-----------------
+ 2 files changed, 58 insertions(+), 30 deletions(-)
+
+diff --git a/compiler/wasm32/hlcgcpu.pas b/compiler/wasm32/hlcgcpu.pas
+index e3dabdb7..69a9ed96 100644
+--- a/compiler/wasm32/hlcgcpu.pas
++++ b/compiler/wasm32/hlcgcpu.pas
+@@ -1906,12 +1906,42 @@ implementation
+       orgsrc1: tregister = NR_NO;
+       orgsrc2: tregister = NR_NO;
+       docheck: boolean;
++      extendop: tasmop;
++      productreg: tregister;
+     begin
+       if not setflags then
+         begin
+           inherited;
+           exit;
+         end;
++      if op in [OP_MUL,OP_IMUL] then
++        begin
++          { a helper multiplies 64 bit values }
++          if size.size<>4 then
++            internalerror(2026123101);
++          { overflow if the 64 bit product differs from the lower half extended
++            again }
++          if op=OP_IMUL then
++            extendop:=a_i64_extend_i32_s
++          else
++            extendop:=a_i64_extend_i32_u;
++          productreg:=getintregister(list,s64inttype);
++          a_load_reg_stack(list,size,src1);
++          list.concat(taicpu.op_none(extendop));
++          a_load_reg_stack(list,size,src2);
++          list.concat(taicpu.op_none(extendop));
++          a_op_stack(list,OP_IMUL,s64inttype);
++          a_load_stack_reg(list,s64inttype,productreg);
++          a_op_reg_reg_reg(list,op,size,src1,src2,dst);
++          location_reset(ovloc,LOC_REGISTER,OS_S32);
++          ovloc.register:=getintregister(list,s32inttype);
++          a_load_reg_stack(list,s64inttype,productreg);
++          a_load_reg_stack(list,size,dst);
++          list.concat(taicpu.op_none(extendop));
++          a_cmp_stack_stack(list,s64inttype,OC_NE);
++          a_load_stack_reg(list,s32inttype,ovloc.register);
++          exit;
++        end;
+       { anything else cannot overflow }
+       docheck:=size.size in [4,8];
+       if docheck then
+@@ -1939,9 +1969,8 @@ implementation
+               -> Simplified boolean equivalent (in terms of sign bits):
+                  not(src2 xor src1) and (src2 xor dst)
+ 
+-             for subtraction, multiplication: invert src2 sign bit
+-             for division: handle separately (div by zero, low(inttype) div -1),
+-               not supported by this code
++             for subtraction: invert src2 sign bit
++             multiplications are handled above, divisions by their own nodes
+ 
+             * unsigned overflow iff carry out, aka dst < src1 or dst < src2
+           }
+@@ -1955,7 +1984,7 @@ implementation
+                                              pasbool1,pasbool8,pasbool16,pasbool32,pasbool64]))) then
+             begin
+               a_load_reg_stack(list,size,orgsrc2);
+-              if op in [OP_SUB,OP_IMUL] then
++              if op=OP_SUB then
+                 a_op_stack(list,OP_NOT,size);
+               a_op_reg_stack(list,OP_XOR,size,orgsrc1);
+               a_op_stack(list,OP_NOT,size);
+@@ -1980,11 +2009,9 @@ implementation
+                 end
+               else
+                 begin
+-                  { can be optimized by removing duplicate xor'ing to convert dst from
+-                    signed to unsigned quadrant }
+-                  a_cmp_reg_reg_stack(list,size,OC_AE,dst,orgsrc1);
+-                  a_cmp_reg_reg_stack(list,size,OC_AE,dst,orgsrc2);
+-                  a_op_stack(list,OP_AND,s32inttype);
++                  { unsigned (src1+src2) overflows iff the result is lower
++                    than either of them, so one comparison is enough }
++                  a_cmp_reg_reg_stack(list,size,OC_A,dst,orgsrc1);
+                   a_load_stack_reg(list,s32inttype,ovloc.register);
+                 end;
+             end;
+diff --git a/compiler/wasm32/nwasmmat.pas b/compiler/wasm32/nwasmmat.pas
+index 954a4221..1bad0a17 100644
+--- a/compiler/wasm32/nwasmmat.pas
++++ b/compiler/wasm32/nwasmmat.pas
+@@ -76,6 +76,28 @@ implementation
+          location_reset(location,LOC_REGISTER,left.location.size);
+          location.register:=hlcg.getintregister(current_asmdata.CurrAsmList,resultdef);
+ 
++         if (nodetype=divn) and
++            (cs_check_overflow in current_settings.localswitches) and
++            is_signed(resultdef) then
++           begin
++             { overflow only if left is low(inttype) and right is -1: check by
++               adding high(inttype) to left and and'ing with right. The result
++               is -1 only then. A range such as low(inttype)..5 has another
++               high(...) than its type. The check has to come first, as the
++               division traps in this case, and a trap ends the module }
++             tmpreg:=hlcg.getintregister(current_asmdata.CurrAsmList,resultdef);
++             hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,resultdef,true);
++             hlcg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_ADD,resultdef,get_signed_inttype(resultdef).high,left.location.register,tmpreg);
++             hlcg.location_force_reg(current_asmdata.CurrAsmList,right.location,right.resultdef,resultdef,true);
++             hlcg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_AND,resultdef,right.location.register,tmpreg);
++             current_asmdata.getjumplabel(lab);
++             current_asmdata.CurrAsmList.concat(taicpu.op_none(a_block));
++             hlcg.a_cmp_const_reg_label(current_asmdata.CurrAsmList,resultdef,OC_NE,-1,tmpreg,lab);
++             hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_overflow',[],nil).resetiftemp;
++             hlcg.g_maybe_checkforexceptions(current_asmdata.CurrAsmList);
++             hlcg.a_label(current_asmdata.CurrAsmList,lab);
++             current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
++           end;
+ 
+         if nodetype=divn then
+           begin
+@@ -105,27 +127,6 @@ implementation
+             thlcgwasm(hlcg).decstack(current_asmdata.CurrAsmList,1);
+           end;
+          thlcgwasm(hlcg).a_load_stack_reg(current_asmdata.CurrAsmList,resultdef,location.register);
+-         if (cs_check_overflow in current_settings.localswitches) and
+-            is_signed(resultdef) then
+-           begin
+-             { the JVM raises an exception for integer div-iby-zero -> only
+-               overflow in case left is low(inttype) and right is -1 ->
+-               check by adding high(inttype) to left and and'ing with right
+-               -> result is -1 only in case above conditions are fulfilled)
+-             }
+-             tmpreg:=hlcg.getintregister(current_asmdata.CurrAsmList,resultdef);
+-             hlcg.location_force_reg(current_asmdata.CurrAsmList,right.location,right.resultdef,resultdef,true);
+-             hlcg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_ADD,resultdef,torddef(resultdef).high,right.location.register,tmpreg);
+-             hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,resultdef,true);
+-             hlcg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_AND,resultdef,left.location.register,tmpreg);
+-             current_asmdata.getjumplabel(lab);
+-             current_asmdata.CurrAsmList.concat(taicpu.op_none(a_block));
+-             hlcg.a_cmp_const_reg_label(current_asmdata.CurrAsmList,resultdef,OC_NE,-1,tmpreg,lab);
+-             hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_overflow',[],nil);
+-             hlcg.g_maybe_checkforexceptions(current_asmdata.CurrAsmList);
+-             hlcg.a_label(current_asmdata.CurrAsmList,lab);
+-             current_asmdata.CurrAsmList.concat(taicpu.op_none(a_end_block));
+-           end;
+       end;
+ 
+ 

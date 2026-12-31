@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 00:37:36 -0400
+Subject: [PATCH] compiler: low(inttype) div -1 is an overflow on every
+ processor
+
+With $Q+ it is now reported on RISC-V and LoongArch, for a longint on ARM and m68k processors
+without a divide instruction, and for an int64 where a helper divides. The number is the lowest of
+the whole type, not of the range of the operands.
+low(inttype) mod -1 is 0 and no overflow, but some processors reported it.
+The check for a divisor of 0 was left out for a number that is not 0 before it is cut off to a smaller
+type, as a condition compared a size with itself.
+---
+ compiler/arm/narmmat.pas  | 10 ++++++
+ compiler/m68k/n68kmat.pas |  9 ++++++
+ compiler/nmat.pas         | 67 +++++++++++++++++++++++++++++++++++++++
+ compiler/nutils.pas       |  2 +-
+ 4 files changed, 87 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
+index b0295bcb..1207e8ec 100644
+--- a/compiler/arm/narmmat.pas
++++ b/compiler/arm/narmmat.pas
+@@ -31,6 +31,7 @@ interface
+     type
+       tarmmoddivnode = class(tmoddivnode)
+         function first_moddivint: tnode;override;
++        function use_generic_overflow_check: boolean;override;
+         procedure pass_generate_code;override;
+       end;
+ 
+@@ -178,6 +179,15 @@ implementation
+       end;
+ 
+ 
++    function tarmmoddivnode.use_generic_overflow_check: boolean;
++      begin
++        { pass_generate_code checks after the divide instruction of Thumb code }
++        result:=is_64bit(resultdef) or
++          not((GenerateThumbCode or GenerateThumb2Code) and
++              (CPUARM_HAS_THUMB_IDIV in cpu_capabilities[current_settings.cputype]));
++      end;
++
++
+     procedure tarmmoddivnode.pass_generate_code;
+       var
+         power  : longint;
+diff --git a/compiler/m68k/n68kmat.pas b/compiler/m68k/n68kmat.pas
+index f4556dbc..8e56337d 100644
+--- a/compiler/m68k/n68kmat.pas
++++ b/compiler/m68k/n68kmat.pas
+@@ -38,6 +38,7 @@ interface
+       tm68kmoddivnode = class(tcgmoddivnode)
+       public
+         function first_moddivint: tnode;override;
++        function use_generic_overflow_check: boolean;override;
+         procedure emit_div_reg_reg_reg(signed: boolean;denum,num,res : tregister);override;
+         procedure emit_mod_reg_reg_reg(signed: boolean;denum,num,res : tregister);override;
+       end;
+@@ -153,6 +154,14 @@ implementation
+     end;
+ 
+ 
++  function tm68kmoddivnode.use_generic_overflow_check: boolean;
++    begin
++      { the helpers do not check it }
++      result:=is_64bit(resultdef) or
++        not(CPUM68K_HAS_32BITDIV in cpu_capabilities[current_settings.cputype]);
++    end;
++
++
+   procedure tm68kmoddivnode.emit_div_reg_reg_reg(signed: boolean;denum,num,res : tregister);
+    const
+      divudivs: array[boolean] of tasmop = (A_DIVU,A_DIVS);
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 0b989bd1..f6042a49 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -54,6 +54,10 @@ interface
+           function first_moddiv64bitint: tnode; virtual;
+           function firstoptimize: tnode; virtual;
+           function first_moddivint: tnode; virtual;
++          { returns whether low(inttype) div -1 is neither reported by the
++            processor nor by the code or the helper for the division }
++          function use_generic_overflow_check: boolean; virtual;
++          function first_generic_overflow_check: tnode;
+        end;
+        tmoddivnodeclass = class of tmoddivnode;
+ 
+@@ -808,9 +812,61 @@ implementation
+       end;
+ 
+ 
++    function tmoddivnode.use_generic_overflow_check: boolean;
++      begin
++{$if defined(riscv) or defined(loongarch64)}
++        result:=true;
++{$else}
++        { the helpers for 64 bit values do not check it }
++        result:=use_moddiv64bitint_helper;
++{$endif}
++      end;
++
++
++    function tmoddivnode.first_generic_overflow_check: tnode;
++      var
++        statements: tstatementnode;
++        leftdata, rightdata, resultdata: ttempcreatenode;
++        division: tnode;
++        wholetype: torddef;
++      begin
++        { the range of the operands can start at another number }
++        wholetype:=get_signed_inttype(resultdef);
++        result:=internalstatements(statements);
++        leftdata:=evaluate_once(left,statements);
++        rightdata:=evaluate_once(right,statements);
++        resultdata:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
++        addstatement(statements,resultdata);
++        { right is -1 more rarely than left the lowest number }
++        addstatement(statements,cifnode.create_internal(
++          caddnode.create_internal(andn,
++            caddnode.create_internal(equaln,right.getcopy,cordconstnode.create(-1,wholetype,false)),
++            caddnode.create_internal(equaln,left.getcopy,cordconstnode.create(wholetype.low,wholetype,false))),
++          ccallnode.createintern('fpc_overflow',nil),
++          nil));
++        division:=cmoddivnode.create(divn,left,right);
++        left:=nil;
++        right:=nil;
++        exclude(division.localswitches,cs_check_overflow);
++        addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(resultdata),division));
++        if assigned(leftdata) then
++          addstatement(statements,ctempdeletenode.create(leftdata));
++        if assigned(rightdata) then
++          addstatement(statements,ctempdeletenode.create(rightdata));
++        addstatement(statements,ctempdeletenode.create_normal_temp(resultdata));
++        addstatement(statements,ctemprefnode.create(resultdata));
++      end;
++
++
+     function tmoddivnode.pass_1 : tnode;
+       begin
+          result:=nil;
++         { low(inttype) mod -1 is 0, but the code for a division would report it }
++         if nodetype=modn then
++           begin
++             exclude(localswitches,cs_check_overflow);
++             exclude(current_settings.localswitches,cs_check_overflow);
++           end;
+          firstpass(left);
+          firstpass(right);
+          if codegenerror then
+@@ -821,6 +877,17 @@ implementation
+          if assigned(result) then
+            exit;
+ 
++         if (nodetype=divn) and
++            (cs_check_overflow in current_settings.localswitches) and
++            (right.nodetype<>ordconstn) and
++            is_signed(resultdef) and
++            not is_currency(resultdef) and
++            use_generic_overflow_check then
++           begin
++             result:=first_generic_overflow_check;
++             exit;
++           end;
++
+          { 64bit }
+          if use_moddiv64bitint_helper then
+            begin
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 45de32ce..2b258025 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -1932,7 +1932,7 @@ implementation
+        begin
+          result:=(is_constintnode(n) and (get_int_value(n)<>0)) or
+            ((n.resultdef.typ=orddef) and ((torddef(n.resultdef).low>0) or (torddef(n.resultdef).high<0))) or
+-           ((n.nodetype=typeconvn) and (ttypeconvnode(n).convtype=tc_int_2_int) and (n.resultdef.size>=ttypeconvnode(n).resultdef.size) and node_not_zero(ttypeconvnode(n).left)) or
++           ((n.nodetype=typeconvn) and (ttypeconvnode(n).convtype=tc_int_2_int) and (n.resultdef.size>=ttypeconvnode(n).left.resultdef.size) and node_not_zero(ttypeconvnode(n).left)) or
+            ((n.nodetype=orn) and (node_not_zero(taddnode(n).left) or node_not_zero(taddnode(n).right)));
+        end;
+ 

@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] powerpc, powerpc64: division by a constant
+
+- With $Q+, the check read the overflow flag of an earlier operation. Only a divisor of -1 sets it.
+- On PowerPC64, a qword divided by a constant from 2^63 on, such as 2^64-2, was divided by a power
+  of 2.
+---
+ compiler/powerpc/nppcmat.pas   |  9 +++++++--
+ compiler/powerpc64/cgcpu.pas   |  4 +++-
+ compiler/powerpc64/nppcmat.pas | 11 ++++++++---
+ 3 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/powerpc/nppcmat.pas b/compiler/powerpc/nppcmat.pas
+index 8696d761..04ad39c0 100644
+--- a/compiler/powerpc/nppcmat.pas
++++ b/compiler/powerpc/nppcmat.pas
+@@ -88,7 +88,8 @@ implementation
+          resultreg  : tregister;
+          size       : Tcgsize;
+          hl : tasmlabel;
+-         done: boolean;
++         done,
++         overflowset: boolean;
+ 
+          procedure genOrdConstNodeDiv;
+          const
+@@ -176,12 +177,16 @@ implementation
+          end;
+ 
+          done := false;
++         overflowset := true;
+          if (right.nodetype = ordconstn) then begin
+            if (nodetype = divn) then
+              genOrdConstNodeDiv
+            else
+              genOrdConstNodeMod;
+            done := true;
++           { only the negation for a divisor of -1 can overflow and sets the flag, after
++             all others it is still that of an earlier operation }
++           overflowset := (nodetype = divn) and (tordconstnode(right).value = -1);
+          end;
+ 
+          if (not done) then begin
+@@ -221,7 +226,7 @@ implementation
+         { unsigned division/module can only overflow in case of division by zero }
+         { (but checking this overflow flag is more convoluted than performing a  }
+         {  simple comparison with 0)                                             }
+-        if is_signed(right.resultdef) then
++        if is_signed(right.resultdef) and overflowset then
+           cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef);
+       end;
+ 
+diff --git a/compiler/powerpc64/cgcpu.pas b/compiler/powerpc64/cgcpu.pas
+index 5a9f98b7..df2f26fc 100644
+--- a/compiler/powerpc64/cgcpu.pas
++++ b/compiler/powerpc64/cgcpu.pas
+@@ -627,7 +627,9 @@ var
+     end else if (a = -1) and (signed) then begin
+       { note: only in the signed case possible..., may overflow }
+       list.concat(taicpu.op_reg_reg(negops[cs_check_overflow in current_settings.localswitches], dst, src));
+-    end else if (ispowerof2(a, power, isNegPower)) then begin
++    { a divisor without a sign from 2^63 on is negative in a, and no power of 2
++      except for 2^63 itself, which the multiplication handles }
++    end else if (signed or (a > 0)) and ispowerof2(a, power, isNegPower) then begin
+       if (signed) then begin
+         { From "The PowerPC Compiler Writer's Guide", pg. 52ff          }
+         a_op_const_reg_reg(list, OP_SAR, OS_INT, power,
+diff --git a/compiler/powerpc64/nppcmat.pas b/compiler/powerpc64/nppcmat.pas
+index b15bc978..286aec66 100644
+--- a/compiler/powerpc64/nppcmat.pas
++++ b/compiler/powerpc64/nppcmat.pas
+@@ -136,7 +136,8 @@ var
+   resultreg  : tregister;
+   size       : TCgSize;
+   hl : tasmlabel;
+-  done: boolean;
++  done,
++  overflowset: boolean;
+ 
+   procedure genOrdConstNodeMod;
+   var
+@@ -145,7 +146,7 @@ var
+   begin
+     if (tordconstnode(right).value = 0) then begin
+       internalerror(2005061702);
+-    end else if (abs(tordconstnode(right).value.svalue) = 1) then begin
++    end else if (tordconstnode(right).value = 1) or (tordconstnode(right).value = -1) then begin
+       { x mod +/-1 is always zero }
+       cg.a_load_const_reg(current_asmdata.CurrAsmList, OS_INT, 0, resultreg);
+     end else if (ispowerof2(tordconstnode(right).value, power)) then begin
+@@ -199,6 +200,7 @@ begin
+     resultreg := cg.getintregister(current_asmdata.CurrAsmList,size);
+   end;
+   done := false;
++  overflowset := true;
+   if (cs_opt_level1 in current_settings.optimizerswitches) and (right.nodetype = ordconstn) then begin
+     if (nodetype = divn) then
+       cg.a_op_const_reg_reg(current_asmdata.CurrAsmList, divCgOps[is_signed(right.resultdef)],
+@@ -206,6 +208,9 @@ begin
+     else
+       genOrdConstNodeMod;
+     done := true;
++    { only the negation for a divisor of -1 can overflow and sets the flag, after
++      all others it is still that of an earlier operation }
++    overflowset := (nodetype = divn) and (tordconstnode(right).value = -1);
+   end;
+ 
+   if (not done) then begin
+@@ -247,7 +252,7 @@ begin
+   { unsigned division/module can only overflow in case of division by zero
+    (but checking this overflow flag is more convoluted than performing a
+    simple comparison with 0)                                             }
+-  if is_signed(right.resultdef) then
++  if is_signed(right.resultdef) and overflowset then
+     cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef);
+ end;
+ 

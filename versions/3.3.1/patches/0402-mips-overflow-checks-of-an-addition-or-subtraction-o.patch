@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] mips: overflow checks of an addition or subtraction of an
+ int64
+
+The upper halves and the carry were added with two trapping instructions. The first one also trapped
+if only the sum without the carry did not fit.
+---
+ compiler/mips/cgcpu.pas | 67 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 61 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/mips/cgcpu.pas b/compiler/mips/cgcpu.pas
+index 108f267e..252a6087 100644
+--- a/compiler/mips/cgcpu.pas
++++ b/compiler/mips/cgcpu.pas
+@@ -94,6 +94,8 @@ type
+ 
+ {$ifndef mips64}
+   TCg64MPSel = class(tcg64f32)
++  private
++    procedure check_signed_overflow(list: tasmlist; op: TOpCG; src1, src2, res: tregister);
+   public
+     procedure a_load64_reg_ref(list: tasmlist; reg: tregister64; const ref: treference); override;
+     procedure a_load64_ref_reg(list: tasmlist; const ref: treference; reg: tregister64); override;
+@@ -1961,11 +1963,46 @@ begin
+ end;
+ 
+ 
++{ Traps if the signed operation with the upper halves src1 and src2 and the
++  result res overflowed. src2 has to be the minuend of a subtraction. The
++  trapping instructions themselves cannot do this for two words: they also trap
++  if only the sum without the carry overflows }
++procedure TCg64MPSel.check_signed_overflow(list: tasmlist; op: TOpCG; src1, src2, res: tregister);
++var
++  sign1,sign2,hreg: tregister;
++begin
++  sign1:=cg.GetIntRegister(list,OS_INT);
++  sign2:=cg.GetIntRegister(list,OS_INT);
++  hreg:=cg.GetIntRegister(list,OS_INT);
++  { overflow if both operands of an addition differ in sign from the result, or
++    if the minuend differs from the subtrahend and the result }
++  if op=OP_ADD then
++    list.concat(taicpu.op_reg_reg_reg(A_XOR,sign1,src1,res))
++  else
++    list.concat(taicpu.op_reg_reg_reg(A_XOR,sign1,src1,src2));
++  list.concat(taicpu.op_reg_reg_reg(A_XOR,sign2,src2,res));
++  list.concat(taicpu.op_reg_reg_reg(A_AND,sign1,sign1,sign2));
++  list.concat(taicpu.op_reg_reg_const(A_SRL,sign1,sign1,31));
++  { traps if sign1 is 1 }
++  cg.a_load_const_reg(list,OS_INT,$80000000,hreg);
++  list.concat(taicpu.op_reg_reg_reg(A_SUB,hreg,hreg,sign1));
++end;
++
++
+ procedure TCg64MPSel.a_op64_const_reg_reg_checkoverflow(list: tasmlist; op: TOpCG; size: tcgsize; Value: int64; regsrc, regdst: tregister64; setflags: boolean; var ovloc: tlocation);
+ var
+   tmplo,carry: TRegister;
+   hisize: tcgsize;
++  valuereg: tregister64;
+ begin
++  if setflags and (size=OS_S64) and (op in [OP_ADD,OP_SUB]) then
++    begin
++      valuereg.reglo:=cg.GetIntRegister(list,OS_32);
++      valuereg.reghi:=cg.GetIntRegister(list,OS_32);
++      a_load64_const_reg(list,value,valuereg);
++      a_op64_reg_reg_reg_checkoverflow(list,op,size,valuereg,regsrc,regdst,setflags,ovloc);
++      exit;
++    end;
+   carry:=NR_NO;
+   if (size in [OS_S64]) then
+     hisize:=OS_S32
+@@ -2039,10 +2076,19 @@ begin
+         list.concat(taicpu.op_reg_reg_reg(A_ADDU, tmplo, regsrc2.reglo, regsrc1.reglo));
+         list.concat(taicpu.op_reg_reg_reg(A_SLTU, carry, tmplo, regsrc2.reglo));
+         cg.a_load_reg_reg(list,OS_INT,OS_INT,tmplo,regdst.reglo);
+-        if signed or (not setflags) then
++        if not setflags then
++          begin
++            list.concat(taicpu.op_reg_reg_reg(A_ADDU, regdst.reghi, regsrc2.reghi, regsrc1.reghi));
++            list.concat(taicpu.op_reg_reg_reg(A_ADDU, regdst.reghi, regdst.reghi, carry));
++          end
++        else if signed then
+           begin
+-            list.concat(taicpu.op_reg_reg_reg(ops_add[setflags and signed], regdst.reghi, regsrc2.reghi, regsrc1.reghi));
+-            list.concat(taicpu.op_reg_reg_reg(ops_add[setflags and signed], regdst.reghi, regdst.reghi, carry));
++            // destreg.reghi could be regsrc1.reghi or regsrc2.reghi
++            tmphi:=cg.GetIntRegister(list,OS_INT);
++            list.concat(taicpu.op_reg_reg_reg(A_ADDU, tmphi, regsrc2.reghi, regsrc1.reghi));
++            list.concat(taicpu.op_reg_reg_reg(A_ADDU, tmphi, tmphi, carry));
++            check_signed_overflow(list,op,regsrc1.reghi,regsrc2.reghi,tmphi);
++            cg.a_load_reg_reg(list,OS_INT,OS_INT,tmphi,regdst.reghi);
+           end
+         else
+           begin
+@@ -2068,10 +2114,19 @@ begin
+         list.concat(taicpu.op_reg_reg_reg(A_SUBU, tmplo, regsrc2.reglo, regsrc1.reglo));
+         list.concat(taicpu.op_reg_reg_reg(A_SLTU, carry, regsrc2.reglo,tmplo));
+         cg.a_load_reg_reg(list,OS_INT,OS_INT,tmplo,regdst.reglo);
+-        if signed or (not setflags) then
++        if not setflags then
+           begin
+-            list.concat(taicpu.op_reg_reg_reg(ops_sub[setflags and signed], regdst.reghi, regsrc2.reghi, regsrc1.reghi));
+-            list.concat(taicpu.op_reg_reg_reg(ops_sub[setflags and signed], regdst.reghi, regdst.reghi, carry));
++            list.concat(taicpu.op_reg_reg_reg(A_SUBU, regdst.reghi, regsrc2.reghi, regsrc1.reghi));
++            list.concat(taicpu.op_reg_reg_reg(A_SUBU, regdst.reghi, regdst.reghi, carry));
++          end
++        else if signed then
++          begin
++            // destreg.reghi could be regsrc1.reghi or regsrc2.reghi
++            tmphi:=cg.GetIntRegister(list,OS_INT);
++            list.concat(taicpu.op_reg_reg_reg(A_SUBU, tmphi, regsrc2.reghi, regsrc1.reghi));
++            list.concat(taicpu.op_reg_reg_reg(A_SUBU, tmphi, tmphi, carry));
++            check_signed_overflow(list,op,regsrc1.reghi,regsrc2.reghi,tmphi);
++            cg.a_load_reg_reg(list,OS_INT,OS_INT,tmphi,regdst.reghi);
+           end
+         else
+           begin
