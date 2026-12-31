@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:48:43 -0400
+Subject: [PATCH] compiler: a division on a 64-bit processor is calculated in
+ 32 bits only if its operands fit
+
+A 32-bit result of an addition or multiplication can be calculated in 32 bits, whatever the upper
+bits of the operands are. A division needs them. The compiler also calculated (a+b) div c of longwords
+in 32 bits, so a sum that needs more than 32 bits was cut off before the division. Both operands now
+have to be 32-bit numbers themselves.
+---
+ compiler/ncnv.pas | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index e475acd5..12576e5f 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -2814,10 +2814,18 @@ implementation
+                   docheckremoveinttypeconvs(tbinarynode(n).left) and
+                   docheckremoveinttypeconvs(tbinarynode(n).right);
+               end;
+-            addn,muln,divn,modn,andn:
++            divn,modn:
++              begin
++                gotdivmod:=true;
++                { unlike the other operations, a division also needs the upper
++                  bits of its operands: they themselves have to fit into the
++                  smaller type, a calculation of such values is not enough }
++                result:=
++                  wasoriginallysmallerint(tbinarynode(n).left) and
++                  wasoriginallysmallerint(tbinarynode(n).right);
++              end;
++            addn,muln,andn:
+               begin
+-                if n.nodetype in [divn,modn] then
+-                  gotdivmod:=true;
+                 result:=
+                   (docheckremoveinttypeconvs(tbinarynode(n).left) and
+                    docheckremoveinttypeconvs(tbinarynode(n).right)) or

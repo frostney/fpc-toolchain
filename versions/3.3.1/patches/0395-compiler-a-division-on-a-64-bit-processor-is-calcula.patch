@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:51 -0400
+Subject: [PATCH] compiler: a division on a 64-bit processor is calculated in
+ 32 bits only if its operands fit
+
+A 32-bit result of an addition, subtraction or multiplication can be calculated in 32 bits, whatever
+the upper bits of the operands are. A division needs them. The compiler also calculated (a+b) div c
+and (a*b) mod c in 32 bits, so a sum or product that needs more than 32 bits was cut off before the
+division. Both operands now have to be 32-bit numbers themselves. The run-time check for a divisor of
+-1, which evaluated the divisor twice, has no cases left.
+---
+ compiler/ncnv.pas | 89 +++++++----------------------------------------
+ 1 file changed, 13 insertions(+), 76 deletions(-)
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index bf4ec0cd..33c51e13 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3519,15 +3519,22 @@ implementation
+               end;
+             notn:
+               result:=docheckremoveinttypeconvs(tunarynode(n).left);
+-            addn,muln,divn,modn,andn:
++            divn,modn:
++              begin
++                gotdivmod:=true;
++                { unlike the other operations, a division also needs the upper
++                  bits of its operands: they themselves have to fit into the
++                  smaller type, a calculation of such values is not enough }
++                result:=
++                  wasoriginallysmallerint(tbinarynode(n).left) and
++                  wasoriginallysmallerint(tbinarynode(n).right) and
++                  not(gotminus1);
++              end;
++            addn,muln,andn:
+               begin
+-                if n.nodetype in [divn,modn] then
+-                  gotdivmod:=true;
+                 result:=
+                   (docheckremoveinttypeconvs(tbinarynode(n).left) and
+-                   docheckremoveinttypeconvs(tbinarynode(n).right) and
+-
+-                   (not(n.nodetype in [modn,divn]) or (not(gotminus1)))
++                   docheckremoveinttypeconvs(tbinarynode(n).right)
+                   ) or
+                   (
+                     (n.nodetype=andn) and
+@@ -3566,22 +3573,6 @@ implementation
+ 
+     { remove int type conversions and set the result to the given type }
+     procedure doremoveinttypeconvs(level : dword;var n: tnode; todef: tdef; forceunsigned: boolean; signedtype,unsignedtype : tdef);
+-
+-      function SmallerOrSigned(def: tdef): Boolean;
+-        begin
+-          Result := (def.size < signedtype.size) or
+-            (
+-              (def.size = signedtype.size) and
+-              is_signed(def)
+-            )
+-        end;
+-
+-      var
+-        newblock: tblocknode;
+-        newstatements: tstatementnode;
+-        originaldivtree: tnode;
+-        tempnode: ttempcreatenode;
+-        NeedMinus1Check: Boolean;
+       begin
+         { we may not recurse into shr nodes:
+ 
+@@ -3605,63 +3596,9 @@ implementation
+               if not forceunsigned and
+                  is_signed(n.resultdef) then
+                 begin
+-                  originaldivtree:=nil;
+-                  NeedMinus1Check:=False;
+-
+-                  if n.nodetype in [divn,modn] then
+-                    begin
+-                      { If the DIV operation is being downsized, we must explicitly check for a divisor of -1 }
+-                      NeedMinus1Check := True;
+-
+-                      { If the operand size is equal or smaller, the -1 check isn't necessary }
+-                      if (
+-                          SmallerOrSigned(tbinarynode(n).left.resultdef) or
+-                          (
+-                            (tbinarynode(n).left.nodetype = typeconvn) and
+-                            SmallerOrSigned(ttypeconvnode(tbinarynode(n).left).left.resultdef)
+-                          )
+-                        ) and
+-                        (
+-                          SmallerOrSigned(tbinarynode(n).right.resultdef) or
+-                          (
+-                            (tbinarynode(n).right.nodetype = typeconvn) and
+-                            SmallerOrSigned(ttypeconvnode(tbinarynode(n).right).left.resultdef)
+-                          )
+-                        ) then
+-                        NeedMinus1Check := False;
+-                    end;
+-
+-
+-                  if NeedMinus1Check then
+-                    originaldivtree:=n.getcopy;
+-
+                   doremoveinttypeconvs(level+1,tbinarynode(n).left,signedtype,false,signedtype,unsignedtype);
+                   doremoveinttypeconvs(level+1,tbinarynode(n).right,signedtype,false,signedtype,unsignedtype);
+                   n.resultdef:=signedtype;
+-
+-                  if NeedMinus1Check then
+-                    begin
+-                      newblock:=internalstatements(newstatements);
+-                      tempnode:=ctempcreatenode.create(n.resultdef,n.resultdef.size,tt_persistent,true);
+-                      addstatement(newstatements,tempnode);
+-                      addstatement(newstatements,cifnode.create_internal(
+-                        caddnode.create_internal(equaln,tbinarynode(n).right.getcopy,cordconstnode.create(-1,n.resultdef,false)),
+-                          cassignmentnode.create_internal(
+-                            ctemprefnode.create(tempnode),
+-                            cmoddivnode.create(n.nodetype,tbinarynode(originaldivtree).left.getcopy,cordconstnode.create(-1,tbinarynode(originaldivtree).right.resultdef,false))
+-                          ),
+-                          cassignmentnode.create_internal(
+-                            ctemprefnode.create(tempnode),n
+-                          )
+-                        )
+-                      );
+-                      addstatement(newstatements,ctempdeletenode.create_normal_temp(tempnode));
+-                      addstatement(newstatements,ctemprefnode.create(tempnode));
+-                      n:=newblock;
+-                      do_typecheckpass(n);
+-                      originaldivtree.free;
+-                      originaldivtree := nil;
+-                    end;
+                 end
+               else
+                 begin

@@ -2075,6 +2075,22 @@ used `TBitConverter.From` of the `Types` unit, because the units of `arm-linux` 
 now chooses again when it generates the code. The row `arm-linux:thumb1` covers it with `thumbgeneric.pas`. 3.2.4 has
 the fault and keeps it.
 
+## Divisions and shifts of large numbers
+
+0395 (issue #265): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A + B) div C`
+goes to a `LongInt`, the compiler tried to calculate it in 32 bits. That is right for a sum or a product alone, whose
+lower bits do not depend on the upper ones, but not for a division. `(2000000000 + 2000000000) div 4` was -73741824, and
+`(100000 * 100000) mod 7` was 3 instead of 4. A function as the divisor was called twice. Now both operands of the
+division must be 32-bit numbers themselves.
+
+0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
+keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
+took the bits for the lower half from it, so `4294967296 div 2` was 0. On m68k it left its parameter on the stack, so a
+call with such a shift as an argument could get wrong values for its other arguments.
+
+The row `<target>:arith` (`SMOKE_ARITH`) covers all three. 3.2.4 carries the fixes as 0053 to 0055; there, only a
+division of `LongWord` numbers was wrong.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

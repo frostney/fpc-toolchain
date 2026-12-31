@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:40:27 -0400
+Subject: [PATCH] m68k: the arithmetic shift right of an int64 removes its
+ parameter from the stack
+
+The routine returned with its 8 bytes still there. A parameter that the caller had already pushed for
+another call was then read from the wrong place.
+---
+ rtl/m68k/m68k.inc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/rtl/m68k/m68k.inc b/rtl/m68k/m68k.inc
+index e564fa18..db8ea726 100644
+--- a/rtl/m68k/m68k.inc
++++ b/rtl/m68k/m68k.inc
+@@ -708,6 +708,11 @@ asm
+ 
+ @quit:
+   move.l (sp)+,d2
++  { AValue is on the stack, and without a stack frame the compiler does not
++    remove it }
++  move.l (sp)+,a0
++  addq.l #8,sp
++  jmp    (a0)
+ end;
+ {$endif}
+ 

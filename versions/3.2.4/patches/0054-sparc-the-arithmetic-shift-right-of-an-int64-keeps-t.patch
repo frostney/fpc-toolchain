@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:49:02 -0400
+Subject: [PATCH] sparc: the arithmetic shift right of an int64 keeps the bits
+ of the upper half
+
+The upper half was shifted before its lower bits were moved to the lower half.
+The routine for sparc64 was a copy of it. The compiler does not call it there.
+---
+ rtl/sparc/sparc.inc     |  3 ++-
+ rtl/sparc64/sparc64.inc | 18 +-----------------
+ 2 files changed, 3 insertions(+), 18 deletions(-)
+
+diff --git a/rtl/sparc/sparc.inc b/rtl/sparc/sparc.inc
+index 7e8b62d3..ba3be613 100644
+--- a/rtl/sparc/sparc.inc
++++ b/rtl/sparc/sparc.inc
+@@ -718,9 +718,10 @@ function fpc_SarInt64(Const AValue : Int64;const Shift : Byte): Int64; [Public,A
+     srl    %o1,%o2,%o1
+     subcc  %o2,%g0,%g0
+     be     .Lexit
+-    sra    %o0,%o2,%o0
+     sub    %g0,%o2,%o3
++    { %o3 takes the bits of the high word before that word is shifted itself }
+     sll    %o0,%o3,%o3
++    sra    %o0,%o2,%o0
+     ba     .Lexit
+     or     %o3,%o1,%o1
+ .L1:
+diff --git a/rtl/sparc64/sparc64.inc b/rtl/sparc64/sparc64.inc
+index fc81c709..5b75b92e 100644
+--- a/rtl/sparc64/sparc64.inc
++++ b/rtl/sparc64/sparc64.inc
+@@ -524,23 +524,7 @@ procedure WriteBarrier;assembler;nostackframe;{$ifdef SYSTEMINLINE}inline;{$endi
+ {$define FPC_SYSTEM_HAS_SAR_QWORD}
+ function fpc_SarInt64(Const AValue : Int64;const Shift : Byte): Int64; [Public,Alias:'FPC_SARINT64']; compilerproc; assembler; nostackframe;
+ asm
+-{ %o0=high(AValue) %o1=low(AValue), result: %o0:%o1 }
+-    and    %o2,63,%o2
+-    subcc  %o2,32,%g0
+-    bcc    .L1
+-    nop
+-    srl    %o1,%o2,%o1
+-    subcc  %o2,%g0,%g0
+-    be     .Lexit
+-    sra    %o0,%o2,%o0
+-    sub    %g0,%o2,%o3
+-    sll    %o0,%o3,%o3
+-    ba     .Lexit
+-    or     %o3,%o1,%o1
+-.L1:
+-    sra    %o0,%o2,%o1
+-    sra    %o0,31,%o0
+-.Lexit:
++    srax   %o0,%o1,%o0
+ end;
+ {$endif FPC_SYSTEM_HAS_SAR_QWORD}
+ 
