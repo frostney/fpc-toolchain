@@ -37,6 +37,8 @@
 # With --emulators on Linux, the row arm-linux:thumb1 (selectable with --targets) builds programs and a library as Thumb
 # code for processors before Thumb-2 and runs them (smoke-thumb1/), when the build lists the target in SMOKE_THUMB1
 # (issue #259).
+# With --emulators on Linux, the row arm-linux:cexit (selectable with --targets) builds smoke-cexit.pas for 32-bit ARM
+# with that target's C library and runs it, when the build lists the target in SMOKE_CEXIT (issue #283).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # On a host its build lists in SMOKE_GENHEADER, the row <host>:genheader (selectable with --targets) compiles a unit
@@ -48,9 +50,9 @@
 # the target's class; with --emulators, the host's own target fails when its row is missing or did not run. A build
 # without the key, such as 3.2.4 for testsize, gets no row. Each check compile is stopped after 300 s, and each
 # program run here after 120 s. A program whose first line is `{ %NEEDLIBC }` links the C library, which the build
-# has for no Linux target: of those, it is built for the host's own only. A companion directory smoke-<name>/ provides
-# unit sources only to the first compile. The linking compile must load their compiled units from the target output
-# directory.
+# has for no Linux target: of those, it is built for the host's own only (cexit also for arm-linux, see above). A
+# companion directory smoke-<name>/ provides unit sources only to the first compile. The linking compile must load their
+# compiled units from the target output directory.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -828,6 +830,32 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$tl" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
+fi
+
+# the end of a program for 32-bit ARM Linux that links the C library (issue #283): smoke-cexit.pas, which the loop above
+# builds only for the host's own Linux target. Needs QEMU and the C library of the target, as the row before. Runs with
+# --emulators on Linux hosts that have the target's units when the build lists it in SMOKE_CEXIT; --targets selects it
+# by its row name, arm-linux:cexit.
+cx=arm-linux:cexit
+cxtargets=$(sed -n 's/^SMOKE_CEXIT=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
+   case ",$cxtargets," in *,arm-linux,*) true ;; *) false ;; esac &&
+   { [ -z "$only" ] || case ",$only," in *",$cx,"*) true ;; *) false ;; esac; }; then
+  d=$out/cexit; rm -rf "$d"; mkdir -p "$d"; cp "$here/smoke-cexit.pas" "$d/cexit.pas"
+  c=ok; l=ok; r=ok; detail='cexit ok'; sys=/usr/arm-linux-gnueabi
+  q=$(command -v qemu-arm-static || command -v qemu-arm || true)
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
+  elif ! (cd "$d" && limit 300 $fpc -Parm -Tlinux -O2 "-XR$sys" "-Fl$sys/lib" cexit.pas > cexit.log 2>&1); then
+    c=FAIL; l=-; r=-; detail=$(grep -m1 -iE 'error|fatal' "$d/cexit.log" | cut -c1-120)
+  else
+    txt=$(limit 120 "$q" -L "$sys" "$d/cexit" 2>&1); x=$?
+    if [ $x != 0 ] || ! grep -q 'cexit ok' <<< "$txt"; then
+      r=FAIL; detail="exit $x, output: $(head -n 1 <<< "$txt" | cut -c1-90)"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$cx" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$cx" "$c" "$l" "$r" "$detail" >&2
 fi
 
 # Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults, and

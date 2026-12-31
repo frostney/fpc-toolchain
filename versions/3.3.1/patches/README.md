@@ -2187,6 +2187,19 @@ dictionary's keys or values is an object, so refused memory was enough. The smok
 (`SMOKE_TOARRAY`) raises an exception in `GetEnumerator` and refuses each allocation of `ToArray` for four collections.
 3.2.4 has the fix as its patch 0056.
 
+## Programs with the C library on ARM Linux
+
+0409 (issue #283): on aarch64-linux and arm-linux, a program that links the C library ended with the system call
+`exit_group`. The C library could not write its buffers, so what C code printed to a file or a pipe was lost. `atexit`
+functions and the end functions of shared libraries did not run. In `cprt0.as`, `_haltproc` (on arm `_haltproc_eabi`)
+now calls `exit`, as the one for profiling on arm-linux does.
+
+A program now ends there as on x86_64: an `atexit` function can change the exit code, and with glibc 2.38 or newer
+`Halt` waits while another thread reads from a C stream, such as in `getchar`.
+
+The smoke row `<target>:cexit` (`SMOKE_CEXIT`) prints from an `atexit` function, for arm-linux under QEMU. 3.2.4 has the
+fix as its patch 0057. SPARC Linux has the same fault and keeps it (issue #285).
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -10,8 +10,8 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 0033 to 0035, 0037 and 0041 do what 3.3.1's base does, 0032 is the part of 0314 that 3.2.4 needs, 0036, 0038, 0039,
 0042 to 0046 and 0048 are the ports of 0321, 0325, 0327, 0329, 0336, 0338, 0340, 0341 and 0343, 0047 is the part of
 0342 that 3.2.4 needs, as it passes no records in the registers of ARM's hard-float ABI, and 0040 is from 0328 and
-3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, and 0056 is the same upstream
-commit as 0408.
+3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, 0056 is the same upstream
+commit as 0408, and 0057 is the port of 0409.
 
 | patch | upstream | why |
 |---|---|---|
@@ -71,6 +71,7 @@ commit as 0408.
 | 0054 | none | On SPARC, an `Int64` shifted right with its sign, or divided by a power of 2, lost bits of its upper half: `4294967296 div 2` was 0 ([#267](https://github.com/frostney/fpc-toolchain/issues/267)). Our 3.3.1's patch 0396. |
 | 0055 | none | On m68k, the same shift left its parameter on the stack, so another call could get wrong arguments ([#267](https://github.com/frostney/fpc-toolchain/issues/267)). Our 3.3.1's patch 0397. |
 | 0056 | `0d1f9e2ccd` | `ToArray` of a collection in `Generics.Collections` crashed with an access violation when its enumerator could not be made, for example without memory, and the exception was lost ([#268](https://github.com/frostney/fpc-toolchain/issues/268)). |
+| 0057 | none | On ARM Linux, a program that links the C library ended without it: what C code printed to a file or a pipe was lost, and `atexit` functions did not run ([#283](https://github.com/frostney/fpc-toolchain/issues/283)). Our 3.3.1's patch 0409. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves
