@@ -171,8 +171,8 @@ foreach ($n in $checks.Keys) {
   }
 }
 # a DLL in a host that is not a Pascal program: smoke-library\host.c, built with clang, loads, calls and unloads
-# smoke-library\smokelib.pas. The DLL is built three times: with -O2, with -O2 and stack checking, and with -O4 and
-# line information.
+# smoke-library\smokelib.pas. The DLL is built three times: with -O2, with -O2 and stack checking (-Ct, which adds no
+# checks on Windows), and with -O4 and line information.
 $triples = @{ 'x86_64-win64' = 'x86_64-pc-windows-msvc'; 'i386-win32' = 'i686-pc-windows-msvc'; 'aarch64-win64' = 'aarch64-pc-windows-msvc' }
 foreach ($t in ConfList 'SMOKE_LIBRARY') {
   if (-not ($t -eq $HostId -or ($t -eq 'i386-win32' -and $HostId -eq 'x86_64-win64'))) { continue }

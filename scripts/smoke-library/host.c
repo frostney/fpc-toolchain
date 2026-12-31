@@ -12,8 +12,9 @@
      its own: when a thread ends, whatever other destructors do then, and of all threads when it is unloaded
    - returns a record that does not fit into registers and, on x86, its address, which a caller built with Microsoft's
      compiler reads it through
-   - reports a stack overflow, with stack checking (-Ct), on the main thread and on threads that this program starts
-     with stacks of different sizes, and nothing else as one, also on a stack that is not the thread's
+   - reports a stack overflow, on the main thread and on threads that this program starts with stacks of different
+     sizes, and nothing else as one, also on a stack that is not the thread's. The routine that overflows has stack
+     checking in every build. On Windows that adds no checks: the system finds the overflow at the stack's guard page
    and prints "library ok". Before each check it prints its name, and on Windows where the process crashed, so that the
    log of a failure names its place. */
 #define _GNU_SOURCE
@@ -625,7 +626,8 @@ static void descend_far(void *data) {
   overflow(l);
 }
 
-/* The stack check keeps 16 or 32 KB free, but on a small stack less. 32 KB are too small for some systems */
+/* The stack check keeps 16 or 32 KB free, but on a small stack less. On Windows, where the system finds an overflow, it
+   keeps them on every stack. 32 KB are too small for some systems */
 static size_t small_stack(void) {
 #ifdef _WIN32
   return 64 << 10;
@@ -648,9 +650,9 @@ static library *other_stack_library;
 #if defined(_WIN32)
 static void *main_fiber;
 static VOID CALLBACK other_stack(PVOID unused) {
-  /* Who creates a fiber has to ask for the room that the library needs to handle an overflow. For a thread the library
-     does. Without it, Windows leaves about 12 KB, and one exception takes more than that on a processor with AMX,
-     whose registers alone are 11 KB: the process ends without a word */
+  /* A program that calls the library on a fiber of its own asks for the room to handle an overflow. On threads the
+     library does. Without it, Windows leaves about 12 KB, and one exception takes more than that where the system uses
+     AMX, whose registers alone take 11 KB: the process ends without a message */
   ULONG room = 32 << 10;
   (void)unused;
   if (!SetThreadStackGuarantee(&room)) fail("SetThreadStackGuarantee: error %lu", GetLastError());
