@@ -1,20 +1,21 @@
 { %OPT=-O2 }
 { smoke-arith.pas: the smoke row <target>:arith (SMOKE_ARITH in toolchain.conf). Calculations with numbers near the ends
   of their types.
-  - On 64-bit processors, (A + B) div C was calculated in 32 bits when the result is a LongInt or a LongWord, so a sum
-    that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch 0395, 3.2.4's 0053,
-    issue #265).
+  - On most 64-bit processors, not PowerPC64, (A + B) div C was calculated in 32 bits when the result is a LongInt or a
+    LongWord, so a sum that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch
+    0395, issue #265). 3.2.4 had the fault only in divisions without a sign and in calculations such as
+    (A div B) and 255, and called no function twice (0053 of 3.2.4).
   - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
-  - With overflow and range checks, a calculation of each type has to raise an exception when the exact result does not
-    fit, and only then. With overflow checks alone that is so for a type as wide as a register or wider. Many processors
-    missed some or reported others. PowerPC64 divided a QWord by a large constant wrongly (3.3.1's patches 0398 to 0405,
-    issues #75 and #266).
+  - With overflow and range checks, the operations below with two numbers of one type have to raise an exception when
+    the exact result does not fit, and only then. With overflow checks alone that is so for LongInt on a 32-bit
+    processor and for Int64 and QWord on all. Many processors missed some or reported others. PowerPC64 divided a QWord
+    by 2^64 - 2 and other constants of the form 2^64 - 2^N wrongly (3.3.1's patches 0398 to 0405, issues #75 and #266).
   - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
-    looking at the sign, and divided so in an inlined routine. On 32-bit PowerPC, its negation lost the sign (0406 of
-    3.3.1, issue #269).
-  - PowerPC64 loaded some constants from -4294967295 to -2147483649 as positive numbers (0407 of 3.3.1, issue #271).
+    looking at the sign, and divided so in an inlined routine or when the compiler knew its value. On 32-bit PowerPC,
+    its negation lost the sign (0406 of 3.3.1, issue #269).
+  - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
 program arith;
@@ -239,6 +240,37 @@ begin
   Inc(A, B);
 end;
 
+{ steps of a signed type that are not negative }
+procedure IncQWordBySize(var A: QWord);
+begin
+  Inc(A, SizeOf(QWord));
+end;
+
+procedure DecQWordBySize(var A: QWord);
+begin
+  Dec(A, SizeOf(QWord));
+end;
+
+procedure IncQWordByFiveBillion(var A: QWord);
+begin
+  Inc(A, 5000000000);
+end;
+
+{ the highest number of the operands' type is not the one of LongInt or Int64 }
+type
+  TMostlyNegative = Low(LongInt)..5;
+  TMostlyNegativeInt64 = Low(Int64)..5;
+
+function DivMostlyNegative(A, B: TMostlyNegative): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
+function DivMostlyNegativeInt64(A, B: TMostlyNegativeInt64): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
 { the divisor is 0 only after it is cut off }
 function DivCutOff(A, B: LongWord): LongWord;
 begin
@@ -386,6 +418,46 @@ function InlinedDiv(A: Int64; B: TPositive): Int64; inline;
 begin
   Result := A div B;
 end;
+
+function InlinedMod(A: Int64; B: TPositive): Int64; inline;
+begin
+  Result := A mod B;
+end;
+{$pop}
+
+{ the same with a variable whose value the compiler knows }
+{$push}{$optimization constprop}
+function LessThanKnown(A: Int64): Boolean;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A < B;
+end;
+
+function KnownAtLeast(A: Int64): Boolean;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := B >= A;
+end;
+
+function DivKnown(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A div B;
+end;
+
+function ModKnown(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A mod B;
+end;
 {$pop}
 
 function MinusPositive(B: TPositive): Int64;
@@ -420,12 +492,24 @@ begin
       Quotient := InlinedDiv(A, B);
       if not RightRemainder(A, B, A - Quotient * B) then
         Fail(What + ', div inlined', IntToStr(Quotient), 'the quotient');
+      CheckInt(What + ', mod inlined', InlinedMod(A, B), A - Quotient * B);
       CheckInt(What + ', > turned round', Ord(PositiveMore(B, A)), Ord((A < 0) or (QWord(A) < QWord(B))));
       CheckInt(What + ', <= turned round', Ord(PositiveAtMost(B, A)), Ord((A >= 0) and (QWord(B) <= QWord(A))));
       if A = LongInt(A) then
         CheckInt(What + ', > a LongInt', Ord(PositiveMoreThanLong(B, LongInt(A))),
           Ord((A < 0) or (QWord(A) < QWord(B))));
     end;
+  for I := Low(Signed) to High(Signed) do
+  begin
+    A := Signed[I];
+    What := IntToStr(A) + ' and a known 7';
+    CheckInt(What + ', <', Ord(LessThanKnown(A)), Ord((A < 0) or (QWord(A) < 7)));
+    CheckInt(What + ', >= turned round', Ord(KnownAtLeast(A)), Ord((A < 0) or (QWord(A) <= 7)));
+    Quotient := DivKnown(A);
+    if not RightRemainder(A, 7, A - Quotient * 7) then
+      Fail(What + ', div', IntToStr(Quotient), 'the quotient');
+    CheckInt(What + ', mod', ModKnown(A), A - Quotient * 7);
+  end;
   for J := Low(Positive) to High(Positive) do
   begin
     B := Positive[J];
@@ -453,10 +537,6 @@ begin
   if (Op in [opDivide, opRemainder]) and (Kind = kLongInt) and (B = -1) then
     Exit;
 {$endif}
-{$ifdef CPUMIPS}
-  if (Op = opMultiply) and (Kind in [kLongInt, kLongWord]) then
-    Exit;
-{$endif CPUMIPS}
 {$ifdef CPUSPARC32}
   { QEMU's sdiv gives wrong quotients for negative numbers }
   if (Op in [opDivide, opRemainder]) and (Kind = kLongInt) and ((A < 0) or (B < 0)) then
@@ -473,6 +553,11 @@ begin
     kInt64: Wanted := Overflows(Op, A, B, Low(Int64));
     kQWord: Wanted := OverflowsUnsigned(Op, QWord(A), QWord(B), High(QWord));
   end;
+{$ifdef CPUMIPS}
+  { the same trap }
+  if Wanted and (Op = opMultiply) and (Kind in [kLongInt, kLongWord]) then
+    Exit;
+{$endif CPUMIPS}
   Got := 0;
   Raised := False;
   try
@@ -640,6 +725,17 @@ begin
     Q := High(Int64);
     IncQWord(Q, 1);
     CheckInt('Inc of the QWord 2^63 - 1 by the LongInt 1', Int64(Q), Low(Int64));
+    Q := High(Int64);
+    IncQWordBySize(Q);
+    CheckInt('Inc of the QWord 2^63 - 1 by SizeOf', Int64(Q), Low(Int64) + 7);
+    DecQWordBySize(Q);
+    CheckInt('Dec of the QWord 2^63 + 7 by SizeOf', Int64(Q), High(Int64));
+    IncQWordByFiveBillion(Q);
+    CheckInt('Inc of the QWord 2^63 - 1 by 5000000000', Int64(Q), Low(Int64) + 4999999999);
+{$ifndef CPUSPARC32}
+    CheckInt('-6 div -1 of numbers up to 5', DivMostlyNegative(-6, -1), 6);
+{$endif CPUSPARC32}
+    CheckInt('-6 div -1 of Int64 numbers up to 5', DivMostlyNegativeInt64(-6, -1), 6);
     I := -5;
     IncInt64(I, QWord(Low(Int64)));
     CheckInt('Inc of -5 by the QWord 2^63', I, High(Int64) - 4);
@@ -649,6 +745,42 @@ begin
     on E: Exception do
       Fail('a calculation that fits', E.ClassName, 'a number');
   end;
+  Raised := False;
+  Q := 5;
+  try
+    DecQWordBySize(Q);
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Dec of the QWord 5 by SizeOf', IntToStr(Q), 'reported as an overflow');
+{$if not defined(CPUMIPS) and not defined(CPUM68K)}
+  Raised := False;
+  try
+    I := DivMostlyNegativeInt64(Low(Int64), -1);
+  except
+    on EIntOverflow do
+      Raised := True;
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Low(Int64) div -1 of numbers up to 5', IntToStr(I), 'reported as an overflow');
+{$if not defined(CPU64) and not defined(CPUSPARC32)}
+  Raised := False;
+  try
+    I := DivMostlyNegative(Low(LongInt), -1);
+  except
+    on EIntOverflow do
+      Raised := True;
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Low(LongInt) div -1 of numbers up to 5', IntToStr(I), 'reported as an overflow');
+{$endif}
+{$endif}
 {$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
   Raised := False;
   try

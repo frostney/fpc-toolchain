@@ -4,12 +4,27 @@ Date: Wed, 30 Dec 2026 21:36:52 -0400
 Subject: [PATCH] sparc64: overflow checks of 64-bit calculations
 
 The checks read the condition codes of the lower 32 bits. mulx sets none, so a product is calculated
-by the helpers that other processors use.
+by the helpers that WebAssembly uses.
 ---
+ compiler/nadd.pas             |  4 ++--
  compiler/sparcgen/cgsparc.pas | 13 ++++++++++++-
- compiler/sparcgen/ncpuadd.pas | 32 ++++++++++++++++++++++++++++++++
- 2 files changed, 44 insertions(+), 1 deletion(-)
+ 2 files changed, 14 insertions(+), 3 deletions(-)
 
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index ea4dbaaf..7816789a 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -5225,8 +5225,8 @@ const
+                  else
+                    expectloc:=LOC_JUMP;
+               end
+-{$elseif defined(wasm)}
+-            { WebAssembly does not support overflow checking for 64-bit multiplication }
++{$elseif defined(wasm) or defined(sparc64)}
++            { WebAssembly and SPARC64 do not support overflow checking for 64-bit multiplication }
+             else if (torddef(ld).ordtype in [s64bit,u64bit,scurrency]) and
+                     (cs_check_overflow in current_settings.localswitches) and
+                     (nodetype = muln) then
 diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
 index 50ffd0fa..84f976d0 100644
 --- a/compiler/sparcgen/cgsparc.pas
@@ -40,54 +55,3 @@ index 50ffd0fa..84f976d0 100644
                  a_jmp_cond(list,OC_AE,hl);
              end;
            LOC_FLAGS:
-diff --git a/compiler/sparcgen/ncpuadd.pas b/compiler/sparcgen/ncpuadd.pas
-index fa361db1..290193c6 100644
---- a/compiler/sparcgen/ncpuadd.pas
-+++ b/compiler/sparcgen/ncpuadd.pas
-@@ -59,6 +59,9 @@ interface
-       cgbase,cgsparc,cgcpu,cgutils,
-       cpuinfo,cpupara,
-       ncon,nset,nadd,symconst,
-+{$ifdef SPARC64}
-+      symtype,symdef,ncnv,ncal,
-+{$endif SPARC64}
-       hlcgobj,ncgutil,cgobj;
- 
- {*****************************************************************************
-@@ -513,7 +516,36 @@ interface
- 
- 
-     function tsparcaddnode.pass_1: tnode;
-+{$ifdef SPARC64}
-+      var
-+        procname: string[40];
-+        productdef: tdef;
-+{$endif SPARC64}
-       begin
-+{$ifdef SPARC64}
-+        { mulx tells nothing about the upper half of the product }
-+        if (nodetype=muln) and is_64bit(resultdef) and needoverflowcheck then
-+          begin
-+            productdef:=resultdef;
-+            { a parameter of type currency would be converted }
-+            if is_currency(productdef) then
-+              begin
-+                left:=ctypeconvnode.create_internal(left,s64inttype);
-+                right:=ctypeconvnode.create_internal(right,s64inttype);
-+              end;
-+            if is_signed(productdef) then
-+              procname:='fpc_mul_int64_checkoverflow'
-+            else
-+              procname:='fpc_mul_qword_checkoverflow';
-+            result:=ctypeconvnode.create_internal(ccallnode.createintern(procname,
-+              ccallparanode.create(right,ccallparanode.create(left,nil))),productdef);
-+            if nf_is_currency in flags then
-+              include(result.flags,nf_is_currency);
-+            left:=nil;
-+            right:=nil;
-+            exit;
-+          end;
-+{$endif SPARC64}
-         result:=inherited pass_1;
-         if not assigned(result) then
-           begin

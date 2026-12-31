@@ -2,7 +2,7 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Wed, 30 Dec 2026 23:14:20 -0400
 Subject: [PATCH] compiler/powerpc64: load constants from -4294967295 to
- -2147483649 as negative numbers
+ -2147516417 as negative numbers
 
 LI and ADDIS leave the upper 32 bits 1 only when the lower 32 bits are negative as a number, or
 when ADDIS adds $8000. load32bitconstant also said so when only the lower 16 bits were negative.

@@ -8,16 +8,18 @@ A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as un
 - Compared with an int64 that can be negative, the numbers were compared without a sign, so -7 was
   not less than 1. The operand now gets the whole signed type.
 - That type is only a mark on the load of a variable. An inlined routine lost it when an argument
-  took the place of the parameter, also for div and mod. The argument now gets the mark, too.
+  took the place of the parameter, and constant propagation when a constant took the place of the
+  variable, also for div and mod. The argument or the constant now gets the mark, too.
 - On 32-bit PowerPC, the negated number was extended to an int64 without its sign.
 ---
  compiler/nadd.pas            |  8 ++++++--
  compiler/ncal.pas            | 27 +++++++++++++++++++++++++++
+ compiler/optconstprop.pas    |  8 ++++++--
  compiler/powerpc/nppcmat.pas |  2 ++
- 3 files changed, 35 insertions(+), 2 deletions(-)
+ 4 files changed, 41 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
-index ea4dbaaf..8f7a6902 100644
+index 7816789a..c4d44780 100644
 --- a/compiler/nadd.pas
 +++ b/compiler/nadd.pas
 @@ -2936,9 +2936,13 @@ const
@@ -98,6 +100,41 @@ index f868abb0..0132fafd 100644
                    result := fen_true;
                  end;
                else
+diff --git a/compiler/optconstprop.pas b/compiler/optconstprop.pas
+index 86f934ad..b41d45d9 100644
+--- a/compiler/optconstprop.pas
++++ b/compiler/optconstprop.pas
+@@ -57,7 +57,7 @@ unit optconstprop;
+     uses
+       globtype,cdynset,globals,
+       pass_1,procinfo,compinnr,
+-      symsym, symconst,
++      symtype, symsym, symconst,
+       nutils, nbas, ncnv, nld, nflw, ncal, ninl,
+       optbase, optutils;
+ 
+@@ -79,6 +79,7 @@ unit optconstprop;
+       var
+         st2, oldnode: tnode;
+         old: pnode;
++        loaddef: tdef;
+         changed, tree_modified2, tree_modified3: boolean;
+         written, tree_modified4, tree_modified5: Boolean;
+         oldlocalswitches: tlocalswitches;
+@@ -132,9 +133,12 @@ unit optconstprop;
+           end
+         else if n.isequal(tassignmentnode(arg).left) and ((n.flags*[nf_write,nf_modify])=[]) then
+           begin
++            { the load can have another type than the variable: a comparison or a division
++              gives a load of the type 1..high(int64) the whole signed type }
++            loaddef:=n.resultdef;
+             n.Free;
+             n:=tassignmentnode(arg).right.getcopy;
+-            inserttypeconv_internal(n, tassignmentnode(arg).left.resultdef);
++            inserttypeconv_internal(n, loaddef);
+ 
+             tree_modified:=true;
+           end
 diff --git a/compiler/powerpc/nppcmat.pas b/compiler/powerpc/nppcmat.pas
 index 04ad39c0..cc5ab446 100644
 --- a/compiler/powerpc/nppcmat.pas
