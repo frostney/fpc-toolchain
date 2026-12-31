@@ -18,16 +18,17 @@
     issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   - Where Currency is an Int64 scaled by 10000, its div and mod gave numbers such as 0.0003 for 7.5 div 2, or did not
-    compile, and LongInt of the Currency 7.5 was 0 (0412 of 3.3.1, issue #272).
+    compile, and LongInt of the Currency 7.5 was 0 on AArch64. High(Currency) was scaled twice (0412 of 3.3.1, issue
+    #272).
   - A conversion to LongInt without checks made a calculation with a check 32 bits wide, so the check reported results
     that fit, or the compiler stopped with an internal error (0413 of 3.3.1, issue #291).
   - A LongWord div -1 lost its sign. Low(Int64) div -1 was not reported when the compiler found both numbers, and did
     not compile in an inlined function. A number of 1..127 mod 1 did not compile. A number of -5000000000..-1 div -2 was
-    never more than 0 in a comparison (0414 of 3.3.1, issue #273).
+    never more than 0 in a comparison, and one of 1..High(QWord) div 2 always (0414 of 3.3.1, issue #273).
   - Next mod 1 calls Next and gives 0. As an operand, it stopped the compiler with an internal error (0415 of 3.3.1,
     issue #296).
   Prints "arith ok", or each wrong value and exits with 1. }
-{$mode objfpc}{$Q-,R-}
+{$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
 
 uses
@@ -358,7 +359,7 @@ begin
   Result := A * 3;
 end;
 
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
 function QuotientChecked(A, B: Currency): Currency;
 begin
   Result := A div B;
@@ -436,6 +437,16 @@ end;
 function LowerOfSum(A, B: LongInt): LongInt;
 begin
   Result := LongInt((A + B) {$Q-}); {$Q+}
+end;
+
+function LowerOfMaskedSum(A, B, C: LongInt): LongInt;
+begin
+  Result := LongInt(((A + B) and C) {$Q-}); {$Q+}
+end;
+
+function LowerOfShiftedSum(A, B: LongInt): LongInt;
+begin
+  Result := LongInt(((A + B) shl 1) {$Q-}); {$Q+}
 end;
 
 { divisions by a constant after a comparison that sets the overflow flag for some numbers }
@@ -1059,6 +1070,8 @@ begin
 {$ifdef CPU64}
     { a 32-bit processor adds in 32 bits, and there this is an overflow }
     CheckInt('LongInt(High(LongInt) + 1)', LowerOfSum(High(LongInt), 1), Low(LongInt));
+    CheckInt('LongInt((High(LongInt) + 1) and -1)', LowerOfMaskedSum(High(LongInt), 1, -1), Low(LongInt));
+    CheckInt('LongInt((High(LongInt) + 2) shl 1)', LowerOfShiftedSum(High(LongInt), 2), 2);
 {$endif}
   except
     on E: Exception do
@@ -1071,6 +1084,19 @@ type
   TSmallPositive = 1..127;
   TSmallNegative = -9..-1;
   TNegative = -5000000000..-1;
+  TLargePositive = 1..5000000000;
+  TOverLongInt = 1..3000000000;
+  TPositiveQWord = 1..High(QWord);
+  { a type of its own, with a routine }
+  TDistance = type Int64;
+  TDistanceHelper = type helper for TDistance
+    function Twice: Int64;
+  end;
+
+function TDistanceHelper.Twice: Int64;
+begin
+  Result := Self * 2;
+end;
 
 function WordDivMinus1(A: LongWord): Int64;
 begin
@@ -1092,6 +1118,13 @@ begin
   Result := A mod 1;
 end;
 
+{$push}{$R+}
+function LargeMod1TimesMinus3(A: TLargePositive): Int64;
+begin
+  Result := (A mod 1) * (-3);
+end;
+{$pop}
+
 {$push}{$inline on}
 function HundredthPlus1(A: TNegative): Int64; inline;
 begin
@@ -1107,6 +1140,53 @@ end;
 function DivMinus2IsPositive(A: TNegative): Boolean;
 begin
   Result := (A div -2) > 0;
+end;
+
+{ the quotient and the remainder of a number from 1 can be 0 }
+function HalfIsPositive(A: TOverLongInt): Boolean;
+begin
+  Result := (A div 2) > 0;
+end;
+
+function RestOfHalfIsPositive(A: TOverLongInt): Boolean;
+begin
+  Result := (A mod 2) > 0;
+end;
+
+function HalfOfQWordIsPositive(A: TPositiveQWord): Boolean;
+begin
+  Result := (A div 2) > 0;
+end;
+
+function RestOfHalfOfQWordIsPositive(A: TPositiveQWord): Boolean;
+begin
+  Result := (A mod 2) > 0;
+end;
+
+{ twice a quotient or remainder can be more than the highest number of the operands }
+function TwiceQuotientIsMore(A, B: TLargePositive): Boolean;
+begin
+  Result := (A div B) * 2 > 5000000000;
+end;
+
+function TwiceRemainderIsMore(A, B: TLargePositive): Boolean;
+begin
+  Result := (A mod B) * 2 > 5000000000;
+end;
+
+function TwiceQuotientBy1IsMore(A: TLargePositive): Boolean;
+begin
+  Result := (A div 1) * 2 > 5000000000;
+end;
+
+function TwiceKnownRemainderIsMore(A: TLargePositive): Boolean;
+begin
+  Result := (A mod 4999999999) * 2 > 5000000000;
+end;
+
+function TwiceDistance(A, B: TDistance): Int64;
+begin
+  Result := (A div B).Twice + (A mod B).Twice;
 end;
 
 { KnownOverflow without a check }
@@ -1127,9 +1207,19 @@ begin
   CheckInt('the QWord 5000000000 div -1', QWordDivMinus1(5000000000), -5000000000);
   CheckInt('100 of 1..127 mod 1', SmallMod1(100), 0);
   CheckInt('-7 of -9..-1 mod 1', SmallNegativeMod1(-7), 0);
+  CheckInt('5 of 1..5000000000 mod 1 * -3', LargeMod1TimesMinus3(5), 0);
   CheckInt('-50 of -5000000000..-1 div 100 + 1', HundredthPlus1(-50), 1);
   CheckInt('-50 of -5000000000..-1 div -1 > 0', Ord(DivMinus1IsPositive(-50)), 1);
   CheckInt('-50 of -5000000000..-1 div -2 > 0', Ord(DivMinus2IsPositive(-50)), 1);
+  CheckInt('1 of 1..3000000000 div 2 > 0', Ord(HalfIsPositive(1)), 0);
+  CheckInt('2 of 1..3000000000 mod 2 > 0', Ord(RestOfHalfIsPositive(2)), 0);
+  CheckInt('1 of 1..High(QWord) div 2 > 0', Ord(HalfOfQWordIsPositive(1)), 0);
+  CheckInt('2 of 1..High(QWord) mod 2 > 0', Ord(RestOfHalfOfQWordIsPositive(2)), 0);
+  CheckInt('(4000000000 div 1) * 2 > 5000000000', Ord(TwiceQuotientIsMore(4000000000, 1)), 1);
+  CheckInt('(4000000000 mod 5000000000) * 2 > 5000000000', Ord(TwiceRemainderIsMore(4000000000, 5000000000)), 1);
+  CheckInt('(4000000000 div the constant 1) * 2 > 5000000000', Ord(TwiceQuotientBy1IsMore(4000000000)), 1);
+  CheckInt('(4000000000 mod the constant 4999999999) * 2 > 5000000000', Ord(TwiceKnownRemainderIsMore(4000000000)), 1);
+  CheckInt('Twice of 17 div 5 and of 17 mod 5', TwiceDistance(17, 5), 10);
   Calls := 0;
   CheckInt('NextNumber mod 1 + 1', OneMoreThanMod1, 1);
   CheckInt('-(NextNumber mod 1)', NegatedMod1, 0);
@@ -1140,7 +1230,7 @@ begin
 {$endif}
 end;
 
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
 procedure CheckCurrency(const What: string; Got, Wanted: Currency);
 begin
   if Got <> Wanted then
@@ -1197,6 +1287,14 @@ begin
   Result := LongInt(A);
 end;
 
+{ a conversion that is written out cuts the number off, also with a range check }
+{$push}{$R+}
+function LowByte(A: Currency): Byte;
+begin
+  Result := Byte(A);
+end;
+{$pop}
+
 {$push}{$inline on}
 function InlinedTwice(A, B: Currency): Currency; inline;
 begin
@@ -1216,6 +1314,7 @@ begin
   CheckInt('LongInt(300000 div 2)', WholeQuotient(300000, 2), 150000);
   CheckInt('Word(7.5 mod 2)', WholeRemainder(7.5, 2), 1);
   CheckInt('LongInt of the Currency 300000', WholeNumber(300000), 300000);
+  CheckInt('Byte of the Currency 300.5', LowByte(300.5), 44);
   CheckCurrency('(7.5 div 2) * 2 in an inlined function', InlinedTwice(7.5, 2), 6);
   CheckInt('7.5 mod 2 = 1.5 in an inlined function', Ord(InlinedIsRemainder(7.5, 2, 1.5)), 1);
   A := 7.5;
@@ -1237,6 +1336,10 @@ begin
   A := -922337203685477.5807;
   CheckCurrency('-922337203685477.5807 div 10000', Quotient(A, 10000), -92233720368);
   CheckCurrency('-922337203685477.5807 mod 10000', Remainder(A, 10000), -5477.5807);
+  A := 2;
+  CheckCurrency('High(Currency) mod 2', High(Currency) mod A, 1.5807);
+  CheckCurrency('Low(Currency) mod 2', Low(Currency) mod A, -1.5808);
+  CheckCurrency('2 div High(Currency)', A div High(Currency), 0);
 end;
 {$endif}
 
@@ -1294,7 +1397,7 @@ begin
     CheckInt('Inc of -5 by the QWord 2^63', I, High(Int64) - 4);
     if TripleCurrency(-7.5) <> -22.5 then
       Fail('-7.5 * 3 with a check', CurrToStr(TripleCurrency(-7.5)), '-22.5');
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
     CheckCurrency('-7.5 div 2 with a check', QuotientChecked(-7.5, 2), -3);
     CheckCurrency('-7.5 mod 2 with a check', RemainderChecked(-7.5, 2), -1.5);
 {$endif}
@@ -1349,7 +1452,7 @@ begin
     Fail('Low(LongInt) div -1 of numbers from -1000', IntToStr(I), 'reported as an overflow');
 {$endif}
 {$endif}
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
   Raised := False;
   try
     TripleCurrency(600000000000000);
@@ -1454,7 +1557,7 @@ begin
   Constants;
   Conversions;
   Ones;
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}
 {$endif}

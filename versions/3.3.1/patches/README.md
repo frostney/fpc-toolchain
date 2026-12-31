@@ -2259,23 +2259,31 @@ last word of a thread's own stack, threads that C code started or its two change
 
 0412 (issue #272) is for targets where `Currency` is a 64-bit integer, scaled by 10000: all processors but i386, i8086
 and x86_64, and x86_64 for 64-bit Windows. There, `7.5 div 2` was 0.0003 without `$Q+`, and `7.5 mod 2` counted as 15000
-in a sum or a comparison. ARM and MIPS did not compile either, and WebAssembly stopped with an internal error. Now both
-operands are scaled and divided as `Int64` numbers. The results are those of 3.2.4, 3 and 1.5, also for a whole number
-on one side. Only for the constants 1 and -1 they are not: 3.2.4 gives 7.5 for `7.5 div 1`, but 7 when a variable holds
-the 1. It is 7 for both here. Delphi has no result to match, since it documents both operators for integers only. On
-i386 and x86_64, `div` and `mod` of a `Currency` are still an error. The base of 3.3.1 had lost the scale: its type
-check asks for a mark that no `div` or `mod` ever got. Two more places use this mark:
+in a sum or a comparison. ARM and MIPS did not compile either, and WebAssembly stopped with an internal error. The base
+of 3.3.1 had lost the scale: its type check asks for a mark that no `div` or `mod` ever got. Now both operands are
+scaled and divided as `Int64` numbers. The results are those of 3.2.4, 3 and 1.5, also for a whole number on one side.
 
-- `LongInt(C)` of a `Currency`, and a conversion to other types with less than 64 bits, took 32 bits of the scaled
-  number before the division by 10000. So it was 0 for 7.5, and with 3.2.4 it is wrong from 214748.3648 on. Now the
-  division has 64 bits.
-- A number that an `inline` function gets as a `Currency` constant lost the mark. The next calculation scaled it again.
+They differ from 3.2.4 only when the divisor is the constant 1 or -1. There, 3.2.4 returns the left operand, so
+`7.5 div 1` is 7.5 and `7.5 mod 1` is 0. When a variable holds the 1, it gives 7 and 0.5. Now it is 7 and 0.5 for both,
+so `C mod 1` gives the cents. Delphi has no result to match, since it documents both operators for integers only. On
+i386 and x86_64, `div` and `mod` of a `Currency` are still an error.
+
+Four other places handled the scale wrongly:
+
+- `LongInt(C)` of a `Currency`, and a conversion to other types with less than 64 bits, took the lower bits of the
+  scaled number before the division by 10000. AArch64 also divided twice, so 7.5 gave 0. The division now has 64 bits.
+  3.2.4 has the fault too: `LongInt(C)` is wrong there from 214748.3648 on, and `Word(C)` is 0 for 7.5.
+- The same conversion of a number that the compiler knows, such as `Currency(7.5) div 2`, kept the scale.
+- The product of two known numbers lost the scale of both, so `Currency(7) * 3` was 0.
+- `Low(Currency)` and `High(Currency)` were not marked as scaled. As an operand of `div` or `mod`, they would be scaled
+  twice, and `WriteLn(High(Currency))` printed -1.
 
 0413 (issue #291): the compiler calculates `LongInt(A * B)` in 32 bits when the operands fit and the conversion has no
 checks. It did so also when the calculation itself has `$Q+`, as in an `inline` function of a unit with checks. The
-overflow check then reported results that fit, or the compiler stopped with internal error 2014112304 on AArch64 and
-2025102003 on RISC-V. With `$R+` in the `inline` function, an operand was checked against the range of a `LongInt`. A
-calculation with a check now keeps its size.
+overflow check then reported results that fit, or AArch64 stopped with internal error 2014112304. RISC-V stopped with
+2025102003, but only for a calculation in the same routine, `LongInt((A + B) {$Q-})` in code with `$Q+`. With `$R+` in
+the `inline` function, an operand was checked against the range of a `LongInt`. A calculation with a check now keeps its
+size.
 
 0414 (issue #273) corrects divisions that the compiler replaces with something simpler:
 
@@ -2287,18 +2295,26 @@ calculation with a check now keeps its size.
   reported. Without 0413, `LongInt(A div B)` of `Low(LongInt)` and -1 would be reported too.
 - `A mod 1` is 0. With an `A` of a type without 0, such as `1..127`, it did not compile.
 - The quotient of an `A` of `-5000000000..-1` had this range as its type. So the compiler took `A div -2 > 0` for false.
-  Now it has the whole type, here `Int64`.
+  Divisions by 1 and by powers of two also passed on the range of `A`: with `1..High(QWord)`, `A div 2 > 0` was true for
+  1. Now each quotient and remainder has the whole type, here `Int64` and `QWord`.
 
 0414 also corrects the test of 0279, which still expected `Low(Int64) mod -1` to be an overflow (see 0405).
 
 0415 (issue #296): `Next mod 1` is 0, but `Next` has to be called. So 0391 replaces it with a block that calls `Next`
 and gives the constant. A division by a variable that is known to be 0 is such a block since 0200. The code generators
-of the operators expect no constant operand. `-(Next mod 1)` stopped the compiler with an internal error on i386, ARM,
-MIPS and PowerPC64, and `(Next mod 1) + 1` with `$Q+` on AArch64. Now the block loads the number into a register.
+of the operators expect no constant operand. `-(Next mod 1)` of a function that returns an `Int64` stopped the compiler
+with an internal error on i386, ARM, MIPS and PowerPC64, and `(Next mod 1) + 1` with `$Q+` on AArch64. Now the block
+loads the number into a register.
 
 The row `<target>:arith` covers the four patches, and the row `<target>:isomod` a `Currency` with the mode switch
-`isomod`. 3.2.4 has the fault of `LongInt(C)`, one form of 0413's, and those of 0414 with the sign of a `LongWord`, a
-type without 0 and the range of a quotient. It keeps them.
+`isomod`. The row `<target>:quotuse` converts, adds, multiplies, compares and divides quotients and remainders, each
+with constants, with numbers that an `inline` function knows and with unknown ones. `scripts/quotient-uses.py` writes
+its source, and a much larger set of programs to run before a tag, see
+[DESIGN.md](../../../DESIGN.md#quotients-and-remainders-before-a-tag).
+
+3.2.4 has the fault of `LongInt(C)`. Of 0413's, it has the false overflow report for an `inline` function. Of 0414's, it
+has those with the sign of a `LongWord`, a type without 0 and the range of a quotient, and it misses the overflow of an
+inlined `A div -1`. It keeps them.
 
 ## Updating the series
 

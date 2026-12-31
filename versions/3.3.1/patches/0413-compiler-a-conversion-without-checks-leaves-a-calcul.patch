@@ -11,10 +11,10 @@ with internal error 2014112304 on aarch64 and 2025102003 on riscv64. An operand 
 checked against the smaller type in the same way.
 
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index 1ec35cb5..d617f0e4 100644
+index 4c0f7d2d..71c50e91 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
-@@ -3585,6 +3585,30 @@ implementation
+@@ -3588,6 +3588,30 @@ implementation
            end;
          end;
  
@@ -45,7 +45,7 @@ index 1ec35cb5..d617f0e4 100644
        begin { checkremove64bittypeconvs }
          gotdivmod:=false;
          gotsint:=false;
-@@ -3601,7 +3625,8 @@ implementation
+@@ -3604,7 +3628,8 @@ implementation
            smallerbits:=8;
          result:=
            docheckremoveinttypeconvs(n) and

@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 16:47:49 -0400
+Subject: [PATCH] compiler: div and mod of Currency numbers, and a conversion
+ of them to a smaller type, give the right result
+
+Where Currency is an int64 scaled by 10000, 7.5 div 2 gave 0.0003 without $Q+, and 7.5 mod 2 counted as
+15000 in a sum or a comparison. On arm it did not compile, and wasm32 stopped with an internal error. The
+type check asked for the mark of a scaled number on operands and results that never had one. Now it scales
+both operands and calculates with them as int64 numbers: the remainder is scaled like them, and the
+quotient times 10000 is a Currency number.
+- longint(c) of a Currency was calculated in 32 bits before the scale was taken off, and on aarch64 the
+  scale was taken off twice, so it gave 0 for 7.5. The division by 10000 is done in 64 bits now, and only
+  its result is converted.
+- longint(c) of a known number c kept the scale, so longint(currency(7.5) div 2) would be 30000.
+- a product of two known numbers took the scale off both, so currency(7)*3 gave 0.
+- low(currency) and high(currency) had no mark. As an operand of div or mod, they would be scaled twice.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 02c4ed3b..afdbb12d 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -417,9 +417,10 @@ const
+         begin
+           result:=forinline and
+             (v.overflow or
+-             (not simplifying_inlined_call and
+-              (cs_check_overflow in localswitches) and
+-              is_integer(resultdef) and
++             (((not simplifying_inlined_call and
++                (cs_check_overflow in localswitches) and
++                is_integer(resultdef)) or
++               is_currency(resultdef)) and
+               ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
+         end;
+ 
+@@ -884,7 +885,9 @@ const
+ 
+              { Fix the currency scaling if, out of left and right, the
+                nf_is_currency flag is set, but not for both }
+-             if (nf_is_currency in left.flags) and
++             if nodetype=muln then
++               { the product of a scaled and another number is scaled }
++             else if (nf_is_currency in left.flags) and
+                not (nf_is_currency in right.flags) then
+                rv:=rv*10000
+              else if (nf_is_currency in right.flags) and
+@@ -955,6 +958,11 @@ const
+                muln :
+                  begin
+                    v:=lv*rv;
++                   if is_currency(resultdef) and
++                      not (nf_is_currency in left.flags) and
++                      not (nf_is_currency in right.flags) and
++                      not (nf_internal in flags) then
++                     v:=v*10000;
+                    if LeaveToRunTime(v) then
+                      exit;
+                    if v.overflow then
+@@ -965,21 +973,20 @@ const
+                      end
+                    else
+                      begin
+-                       { If both are currency, we have to remove one of the
+-                         scalars}
+-                       if is_currency(resultdef) then
+-                         begin
+-                           v:=v div 10000;
+-
+-                           if not (nf_is_currency in flags) then
+-                             { We have to remove both scalars in this case }
+-                             v:=v div 10000;
+-                         end;
+-
+-                       t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                       { If both are scaled, we have to remove one of the
++                         scalars }
++                       if is_currency(resultdef) and
++                          (nf_is_currency in left.flags) and
++                          (nf_is_currency in right.flags) then
++                         v:=v div 10000;
+ 
+                        if is_currency(resultdef) then
+-                         Include(t.flags,nf_is_currency);
++                         begin
++                           t:=cordconstnode.create(v,resultdef,true);
++                           Include(t.flags,nf_is_currency);
++                         end
++                       else
++                         t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
+                      end;
+                  end;
+                xorn :
+@@ -3866,8 +3873,10 @@ const
+                       end
+                     else
+                       begin
+-                        { if left is a currency integer constant, we can get rid of the factor 10000 }
+-                        if (left.nodetype=ordconstn) and (is_currency(left.resultdef)) and (nf_is_currency in left.flags) and ((tordconstnode(left).value mod 10000)=0) then
++                        { if left is a currency integer constant, we can get rid of the factor 10000,
++                          but not of both: the product of two whole numbers is not scaled }
++                        if (left.nodetype=ordconstn) and (is_currency(left.resultdef)) and (nf_is_currency in left.flags) and
++                          (nf_is_currency in right.flags) and ((tordconstnode(left).value mod 10000)=0) then
+                           begin
+                             tordconstnode(left).value:=tordconstnode(left).value div 10000;
+                             Exclude(left.flags,nf_is_currency);
+@@ -3877,7 +3886,8 @@ const
+                             hp:=getcopy;
+                           end
+                         { or if right is an integer constant, we can get rid of its factor 10000 }
+-                        else if (right.nodetype=ordconstn) and (is_currency(right.resultdef)) and (nf_is_currency in right.flags) and ((tordconstnode(right).value mod 10000)=0) then
++                        else if (right.nodetype=ordconstn) and (is_currency(right.resultdef)) and (nf_is_currency in right.flags) and
++                          (nf_is_currency in left.flags) and ((tordconstnode(right).value mod 10000)=0) then
+                           begin
+                             tordconstnode(right).value:=tordconstnode(right).value div 10000;
+                             Exclude(right.flags,nf_is_currency);
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 6cf5e500..4c0f7d2d 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1632,10 +1632,14 @@ implementation
+             end
+            else if not (nf_is_currency in flags) and (nf_is_currency in left.flags) then
+             begin
+-              n:=getcopy;
+-              result:=cmoddivnode.create(divn,n,cordconstnode.create_currency_scalar(resultdef));
+-              include(n.flags,nf_is_currency);
++              { the scaled number may fit only into an int64, not into the new type }
++              n:=ctypeconvnode.create_internal(left,s64inttype);
++              left:=nil;
++              n:=cmoddivnode.create(divn,n,cordconstnode.create(10000,s64inttype,false));
+               include(n.flags,nf_internal);
++              result:=ctypeconvnode.create(n,resultdef);
++              result.flags:=result.flags+flags*[nf_explicit];
++              result.localswitches:=localswitches;
+             end;
+          end;
+       end;
+@@ -3845,6 +3849,14 @@ implementation
+               else if is_ordinal(resultdef) and
+                       not(convtype=tc_char_2_char) then
+                 begin
++                   { a scaled Currency number becomes a whole one }
++                   if nf_is_currency in left.flags then
++                     begin
++                       if is_currency(left.resultdef) and
++                          ([nf_internal,nf_absolute,nf_is_currency]*flags=[]) then
++                         tordconstnode(left).value:=tordconstnode(left).value div 10000;
++                       exclude(left.flags,nf_is_currency);
++                     end;
+                    { a value that constant propagation found and that does not fit
+                      raises its error at run time: the code may never run }
+                    if forinline and
+@@ -3932,12 +3944,10 @@ implementation
+                 begin
+                   v:=tordconstnode(left).value;
+                   if (nf_is_currency in flags) and not(nf_internal in flags) and not(nf_is_currency in left.flags) then
+-                    begin
+-                      result:=cordconstnode.create(v*10000,resultdef,false);
+-                      Include(result.flags, nf_is_currency);
+-                    end
+-                  else
+-                    result:=cordconstnode.create(v,resultdef,false);
++                    v:=v*10000;
++                  result:=cordconstnode.create(v,resultdef,false);
++                  if nf_is_currency in flags then
++                    include(result.flags,nf_is_currency);
+                   exit;
+                 end
+               else if (convtype=tc_int_2_real) and
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 6e1ef24e..a3d14bc8 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -2105,6 +2105,9 @@ implementation
+                     v:=torddef(def).high;
+                   hp:=cordconstnode.create(v,def,true);
+                   typecheckpass(hp);
++                  { the limits of an int64 are those of the scaled number }
++                  if is_currency(def) then
++                    include(hp.flags,nf_is_currency);
+                   do_lowhigh:=hp;
+                end;
+              enumdef:
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index f711ef1a..6c2bb312 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -333,7 +333,7 @@ implementation
+ 
+     function tmoddivnode.pass_typecheck:tnode;
+       var
+-        hp,t : tnode;
++        t : tnode;
+         rd,ld : torddef;
+         statements : tstatementnode;
+         left_data,right_data,
+@@ -376,6 +376,25 @@ implementation
+          if codegenerror then
+            exit;
+ 
++         { Currency kept as a whole number, scaled by 10000: calculate with the scaled
++           numbers as int64. The remainder is scaled like them, the quotient is not }
++         if not(nf_internal in flags) and
++            (is_currency(left.resultdef) or is_currency(right.resultdef)) then
++           begin
++             inserttypeconv(left,s64currencytype);
++             scale_currency_value(left);
++             inserttypeconv_internal(left,s64inttype);
++             inserttypeconv(right,s64currencytype);
++             scale_currency_value(right);
++             inserttypeconv_internal(right,s64inttype);
++             result:=getcopy;
++             if nodetype=divn then
++               result:=caddnode.create(muln,result,cordconstnode.create(10000,s64inttype,false));
++             inserttypeconv_internal(result,s64currencytype);
++             include(result.flags,nf_is_currency);
++             exit;
++           end;
++
+          { Try only now to simply constant
+            as otherwise you might create
+            tconstnode with return type that are
+@@ -521,21 +540,6 @@ implementation
+          if assigned(result) then
+            exit;
+ 
+-         { when the result is currency we need some extra code for
+-           division. this should not be done when the divn node is
+-           created internally }
+-         if (nodetype=divn) and
+-            not(nf_internal in flags) and
+-            not(nf_is_currency in flags) and
+-            is_currency(resultdef) and
+-            (nf_is_currency in left.flags) and
+-            not (nf_is_currency in right.flags) then
+-          begin
+-            hp:=caddnode.create(muln,getcopy,cordconstnode.create(10000,s64currencytype,false));
+-            include(hp.flags,nf_is_currency);
+-            result:=hp;
+-          end;
+-
+          if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
+            begin
+              { a range without 0 or positive numbers does not hold the result }

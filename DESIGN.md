@@ -60,6 +60,21 @@ patch 0079 switches a library or package to it, which the compiler otherwise did
 Each archive carries `share/fpc-toolchain/BUILDINFO` (build, source commit, patch series hash, tree, bootstrap
 compiler, build run), `targets.tsv`, `cross-status.tsv` and the installer scripts.
 
+### Quotients and remainders before a tag
+
+A wrong type or scale of a quotient often shows only in what comes after the division. `scripts/quotient-uses.py`
+writes programs for `Currency`, `Int64`, `LongInt` and types with a small range. They pass each quotient and remainder
+through conversions to all integer types, `+`, `-`, `*`, comparisons and a second division. Each result is calculated
+with constants, with numbers that an `inline` function knows and with numbers the compiler cannot know, and compared
+with the script's own. Before each tag, run the full set for every processor whose code generator or the shared part
+of the compiler changed, on Linux with QEMU, WebAssembly with Wasmtime and Windows with Wine:
+
+    scripts/quotient-uses.py run --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
+Without `--runner`, the programs run on the machine itself. It exits with 1 if a program does not compile or a number is
+wrong. The small part, `scripts/smoke-quotuse.pas`, is the smoke row `<target>:quotuse`. After a change of the script,
+write it again with `scripts/quotient-uses.py smoke`. CI compares the two.
+
 ## Release assets
 
 | asset | contents |
@@ -287,7 +302,8 @@ Notes:
   `notsmall` (wasm32-wasip1, at `-O2`), `emptyset` and `calcconst` (thirteen targets of Linux, macOS, Windows and
   WASI, at `-O2` and `-O3`), `crossvalue` (ARM, MIPS, PowerPC, SPARC, m68k, LoongArch and 64-bit
   RISC-V Linux, and wasm32-wasip1, at `-O4`), `isomod` (fourteen targets of Linux, macOS, Windows and WASI, at `-O2`),
-  `arith` (nineteen targets of all of them, at `-O2`), `toarray` (nine targets of Linux, macOS and Windows, at `-O2`),
+  `arith` and `quotuse` (nineteen targets of all of them, at `-O2`), `toarray` (nine targets of Linux, macOS and
+  Windows, at `-O2`),
   `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -363,18 +379,20 @@ Notes:
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
   `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
-  issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
-  divides by a type without negative numbers and with `Currency` (patches 0391 and 0412, issues #262, #269 and #272).
+  issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, divides
+  by a type without negative numbers, and calculates `mod` of `Currency` numbers (patches 0391 and 0412, issues #262,
+  #269 and #272).
   `arith` divides and shifts numbers near the ends of their types (patches 0395 to 0397, issues #265, #267 and #270),
   does each operation with overflow checks (patches 0398 to 0405, issues #75 and #266), compares numbers of types
   without negative ones (patch 0406, issue #269), loads constants (patch 0407, issue #271), divides `Currency` numbers
   (patch 0412, issue #272), converts a checked calculation to `LongInt` (patch 0413, issue #291), and divides by 1 and
-  -1 (patches 0414 and 0415, issues #273 and #296). `toarray` copies collections into arrays when their enumerator
-  cannot be
-  made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit` calls when the
-  program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and takes backtraces on
-  a stack of its own, whose first frame points to that stack's end or last word (patch 0410 and 3.2.4's patch 0058,
-  issue #287). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
+  -1 (patches 0414 and 0415, issues #273 and #296). `quotuse` converts, adds, multiplies, compares and divides
+  quotients and remainders ([above](#quotients-and-remainders-before-a-tag)). `toarray` copies collections into arrays
+  when their enumerator cannot be made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function
+  that C's `atexit` calls when the program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an
+  exception and takes backtraces on a stack of its own, whose first frame points to that stack's end or last word
+  (patch 0410 and 3.2.4's patch 0058, issue #287).
+  `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,
   issues #196, #210 and #212). `classvar` passes and returns records with a class variable, and counts the calls of such
   a variable's management operators (3.2.4's patches 0031 and 0033, issues #185 and #192). `tlspic` counts in the thread

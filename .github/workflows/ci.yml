@@ -22,6 +22,8 @@ jobs:
           ./actionlint -color -shellcheck= -ignore 'unexpected key "queue" for "concurrency" section'
       - name: shellcheck (errors)
         run: shellcheck -S error scripts/*.sh scripts/fpc-toolchain
+      - name: smoke-quotuse.pas is what quotient-uses.py writes
+        run: python3 scripts/quotient-uses.py smoke | diff scripts/smoke-quotuse.pas -
       - name: PowerShell parses
         shell: pwsh
         run: |

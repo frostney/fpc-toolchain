@@ -72,7 +72,7 @@ begin
   Result := A mod B;
 end;
 
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
 function OfCurrency(A, B: Currency): Currency;
 begin
   Result := A mod B;
@@ -138,7 +138,7 @@ begin
   Check('an Int64 from 1 on div -7', QuotientOfPositive(20, -7), -2, 0);
   Check('a function mod 1', Next mod 1, 0, 1);
   Check('a sum with a function mod 1', (NextInt64 + 5) mod 1, 0, 1);
-{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+{$ifdef FPC_CURRENCY_IS_INT64}
   { times 2, for a whole number }
   Check('the Currency -7.5 mod 2', Trunc(OfCurrency(-7.5, 2) * 2), 1, 0);
   Check('the Currency 7.5 mod 2', Trunc(OfCurrency(7.5, 2) * 2), 3, 0);

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Thu, 31 Dec 2026 16:49:31 -0400
-Subject: [PATCH] compiler: div -1 and mod 1 of a known number or a small range
- keep type and overflow check
+Subject: [PATCH] compiler: div -1, mod 1 and the quotient of a small range
+ have the right type, value and overflow check
 
 - A longword div -1 was negated as a longword, so its negative quotient was wrong or lost.
 - low(int64) div -1 with $Q+ reported nothing when the optimizer found both numbers: the division
@@ -11,15 +11,16 @@ Subject: [PATCH] compiler: div -1 and mod 1 of a known number or a small range
   which did not compile.
 - x mod 1 did not compile when the range of x has no 0, such as 1..127.
 - the quotient of a number in -5000000000..-1 had that range as its type, so the compiler took
-  "a div -2 > 0" for false.
+  "a div -2 > 0" for false. A division by 1 or by a power of two took the range from its left operand:
+  for 1..high(qword), "a div 2 > 0" was true for 1. Now both have the whole type.
 The test tdivovf64 still expected an overflow of low(int64) mod -1, which is 0 since the check of a
 division moved to the shared code.
 
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 6c2bb312..6baaf4ff 100644
+index 6c2bb312..0cc7600c 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
-@@ -148,6 +148,42 @@ implementation
+@@ -148,6 +148,55 @@ implementation
        end;
  
  
@@ -38,6 +39,19 @@ index 6c2bb312..6baaf4ff 100644
 +        if (torddef(def).low=torddef(result).low) and
 +           (torddef(def).high=torddef(result).high) then
 +          result:=def;
++      end;
++
++
++    { gives an operand that becomes part of a result the whole type }
++    procedure drop_range(var p: tnode);
++      begin
++        if without_range(p.resultdef)=p.resultdef then
++          exit;
++        p:=ctypeconvnode.create_internal(p,without_range(p.resultdef));
++        { without a type of conversion, the type check would remove the node }
++        ttypeconvnode(p).convtype:=tc_equal;
++        exclude(p.flags,nf_explicit);
++        typecheckpass(p);
 +      end;
 +
 +
@@ -62,17 +76,15 @@ index 6c2bb312..6baaf4ff 100644
      function tmoddivnode.simplify(forinline : boolean):tnode;
        var
          rv,lv : tconstexprint;
-@@ -167,15 +203,21 @@ implementation
+@@ -167,15 +216,19 @@ implementation
  
        { 0, after the code of a left operand that does more than give a number }
        function no_remainder: tnode;
 +        var
 +          def: tdef;
          begin
-+          def:=left.resultdef;
 +          { a range without 0, such as 1..127, does not hold the result }
-+          if (def.typ=orddef) and ((torddef(def).low>0) or (torddef(def).high<0)) then
-+            def:=cgsize_orddef(def_cgsize(def));
++          def:=without_range(left.resultdef);
            if might_have_sideeffects(left) then
              begin
                result:=internalstatements(statements);
@@ -86,7 +98,20 @@ index 6c2bb312..6baaf4ff 100644
          end;
  
        begin
-@@ -230,14 +272,18 @@ implementation
+@@ -198,7 +251,11 @@ implementation
+                   modn:
+                     result := no_remainder;
+                   divn:
+-                    result := left.getcopy;
++                    begin
++                      result := left.getcopy;
++                      { the quotient has the whole type, as with any other divisor }
++                      drop_range(result);
++                    end;
+                   else
+                     internalerror(2019050518);
+                 end;
+@@ -230,14 +287,18 @@ implementation
                on x86, as its transformation of divisions by constants to
                multiplications and shifts does not handle -1 correctly }
              if (rv=-1) and
@@ -109,7 +134,7 @@ index 6c2bb312..6baaf4ff 100644
                  exit;
                end;
              if (mdnf_isomod in moddivnodeflags) and
-@@ -295,7 +341,16 @@ implementation
+@@ -295,7 +356,16 @@ implementation
                      else
                        result:=create_simplified_ord_const(lv mod rv,resultdef,forinline,false);
                    divn:
@@ -127,7 +152,7 @@ index 6c2bb312..6baaf4ff 100644
                    else
                      internalerror(2019050519);
                  end;
-@@ -536,15 +591,14 @@ implementation
+@@ -536,15 +606,14 @@ implementation
               inserttypeconv_sign(right,resultdef);
             end;
  
@@ -145,7 +170,23 @@ index 6c2bb312..6baaf4ff 100644
               result:=internalstatements(statements);
               { the operands are copied several times below }
               left_data:=evaluate_once(left,statements);
-@@ -1167,7 +1221,6 @@ implementation
+@@ -758,6 +827,7 @@ implementation
+                 else
+                   begin
+                     tordconstnode(right).value:=power;
++                    drop_range(left);
+                     result:=cshlshrnode.create(shrn,left,right)
+                   end;
+               end
+@@ -812,6 +882,7 @@ implementation
+             else
+               begin
+                 tordconstnode(right).value.uvalue:=qword((qword(1) shl power)-1);
++                drop_range(left);
+                 result := caddnode.create(andn,left,right);
+               end;
+             { left and right are reused }
+@@ -1167,7 +1238,6 @@ implementation
      function tunaryminusnode.simplify(forinline : boolean):tnode;
        var
          v : tconstexprint;
@@ -153,7 +194,7 @@ index 6c2bb312..6baaf4ff 100644
        begin
          result:=nil;
          if has_calculated_const(left) then
-@@ -1182,38 +1235,27 @@ implementation
+@@ -1182,38 +1252,27 @@ implementation
          if is_constintnode(left) then
            begin
               v:=-tordconstnode(left).value;
