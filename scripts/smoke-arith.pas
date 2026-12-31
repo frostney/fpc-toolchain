@@ -17,12 +17,15 @@
     counted as a large one, and their quotient as a QWord. On 32-bit PowerPC, the negation lost the sign (0406 of 3.3.1,
     issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
-  - Where Currency is an Int64 scaled by 10000, its div and mod gave numbers such as 1.4998 for 7.5 mod 2, or did not
-    compile (0412 of 3.3.1, issue #272).
-  - A conversion to LongInt without checks made a calculation with an overflow check 32 bits wide, so the check reported
-    results that fit, or the compiler stopped with an internal error (0413 of 3.3.1, issue #291).
+  - Where Currency is an Int64 scaled by 10000, its div and mod gave numbers such as 0.0003 for 7.5 div 2, or did not
+    compile, and LongInt of the Currency 7.5 was 0 (0412 of 3.3.1, issue #272).
+  - A conversion to LongInt without checks made a calculation with a check 32 bits wide, so the check reported results
+    that fit, or the compiler stopped with an internal error (0413 of 3.3.1, issue #291).
   - A LongWord div -1 lost its sign. Low(Int64) div -1 was not reported when the compiler found both numbers, and did
-    not compile in an inlined function. A number of 1..127 mod 1 did not compile (0414 of 3.3.1, issue #273).
+    not compile in an inlined function. A number of 1..127 mod 1 did not compile. A number of -5000000000..-1 div -2 was
+    never more than 0 in a comparison (0414 of 3.3.1, issue #273).
+  - Next mod 1 calls Next and gives 0. As an operand, it stopped the compiler with an internal error (0415 of 3.3.1,
+    issue #296).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
 program arith;
@@ -384,7 +387,29 @@ function InlinedQuotient(A, B: Int64): Int64; inline;
 begin
   Result := A div B;
 end;
+
+function InlinedDivMinus1(A: Int64): Int64; inline;
+begin
+  Result := A div -1;
+end;
 {$pop}
+
+{ the numbers have to be calculated, although the result is known }
+function NextNumber: Int64;
+begin
+  Inc(Calls);
+  Result := Calls;
+end;
+
+function OneMoreThanMod1: Int64;
+begin
+  Result := (NextNumber mod 1) + 1;
+end;
+
+function NegatedMod1: Int64;
+begin
+  Result := -(NextNumber mod 1);
+end;
 
 { these are compiled with checks, and LowerProduct and LowerSum with none }
 {$push}{$inline on}
@@ -396,6 +421,14 @@ end;
 function InlinedSum(A, B: LongInt): Int64; inline;
 begin
   Result := Int64(A) + B;
+end;
+{$pop}
+
+{ this one is compiled with a range check of its operands }
+{$push}{$inline on}{$Q-,R+}
+function InlinedRangeChecked(A: LongWord; B: LongInt): Int64; inline;
+begin
+  Result := A + B;
 end;
 {$pop}
 
@@ -1012,11 +1045,17 @@ begin
   Result := LongInt(InlinedSum(A, B));
 end;
 
+function LowerOfRangeChecked(A: LongWord; B: LongInt): LongInt;
+begin
+  Result := LongInt(InlinedRangeChecked(A, B));
+end;
+
 procedure Conversions;
 begin
   try
     CheckInt('the lower half of 65536 * 65537', LowerProduct(65536, 65537), 65536);
     CheckInt('the lower half of High(LongInt) + 1', LowerSum(High(LongInt), 1), Low(LongInt));
+    CheckInt('the lower half of 4000000000 + 1', LowerOfRangeChecked(4000000000, 1), -294967295);
 {$ifdef CPU64}
     { a 32-bit processor adds in 32 bits, and there this is an overflow }
     CheckInt('LongInt(High(LongInt) + 1)', LowerOfSum(High(LongInt), 1), Low(LongInt));
@@ -1031,6 +1070,7 @@ end;
 type
   TSmallPositive = 1..127;
   TSmallNegative = -9..-1;
+  TNegative = -5000000000..-1;
 
 function WordDivMinus1(A: LongWord): Int64;
 begin
@@ -1052,6 +1092,24 @@ begin
   Result := A mod 1;
 end;
 
+{$push}{$inline on}
+function HundredthPlus1(A: TNegative): Int64; inline;
+begin
+  Result := (A div 100) + 1;
+end;
+{$pop}
+
+function DivMinus1IsPositive(A: TNegative): Boolean;
+begin
+  Result := (A div -1) > 0;
+end;
+
+function DivMinus2IsPositive(A: TNegative): Boolean;
+begin
+  Result := (A div -2) > 0;
+end;
+
+{ KnownOverflow without a check }
 {$push}{$optimization constprop}
 function KnownLowestDiv: Int64;
 var
@@ -1069,6 +1127,13 @@ begin
   CheckInt('the QWord 5000000000 div -1', QWordDivMinus1(5000000000), -5000000000);
   CheckInt('100 of 1..127 mod 1', SmallMod1(100), 0);
   CheckInt('-7 of -9..-1 mod 1', SmallNegativeMod1(-7), 0);
+  CheckInt('-50 of -5000000000..-1 div 100 + 1', HundredthPlus1(-50), 1);
+  CheckInt('-50 of -5000000000..-1 div -1 > 0', Ord(DivMinus1IsPositive(-50)), 1);
+  CheckInt('-50 of -5000000000..-1 div -2 > 0', Ord(DivMinus2IsPositive(-50)), 1);
+  Calls := 0;
+  CheckInt('NextNumber mod 1 + 1', OneMoreThanMod1, 1);
+  CheckInt('-(NextNumber mod 1)', NegatedMod1, 0);
+  CheckInt('the calls of NextNumber', Calls, 2);
 {$if not defined(CPUI386) and not defined(CPUX86_64)}
   { an x86 processor reports it also without a check }
   CheckInt('Low(Int64) div -1 of known numbers', KnownLowestDiv, Low(Int64));
@@ -1117,10 +1182,42 @@ begin
   Result := (A div B) * B + A mod B;
 end;
 
+function WholeQuotient(A, B: Currency): Int64;
+begin
+  Result := LongInt(A div B);
+end;
+
+function WholeRemainder(A, B: Currency): Word;
+begin
+  Result := Word(A mod B);
+end;
+
+function WholeNumber(A: Currency): LongInt;
+begin
+  Result := LongInt(A);
+end;
+
+{$push}{$inline on}
+function InlinedTwice(A, B: Currency): Currency; inline;
+begin
+  Result := (A div B) * 2;
+end;
+
+function InlinedIsRemainder(A, B, C: Currency): Boolean; inline;
+begin
+  Result := (A mod B) = C;
+end;
+{$pop}
+
 procedure Currencies;
 var
   A: Currency;
 begin
+  CheckInt('LongInt(300000 div 2)', WholeQuotient(300000, 2), 150000);
+  CheckInt('Word(7.5 mod 2)', WholeRemainder(7.5, 2), 1);
+  CheckInt('LongInt of the Currency 300000', WholeNumber(300000), 300000);
+  CheckCurrency('(7.5 div 2) * 2 in an inlined function', InlinedTwice(7.5, 2), 6);
+  CheckInt('7.5 mod 2 = 1.5 in an inlined function', Ord(InlinedIsRemainder(7.5, 2, 1.5)), 1);
   A := 7.5;
   CheckCurrency('7.5 div 2', Quotient(A, 2), 3);
   CheckCurrency('7.5 mod 2', Remainder(A, 2), 1.5);
@@ -1294,6 +1391,15 @@ begin
   end;
   if not Raised then
     Fail('Low(Int64) div -1 in an inlined function', IntToStr(I), 'reported as an overflow');
+  Raised := False;
+  try
+    I := InlinedDivMinus1(Low(Int64));
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Low(Int64) div the constant -1 in an inlined function', IntToStr(I), 'reported as an overflow');
 {$if not defined(CPUWASM) and not defined(CPUMIPS) and not defined(CPUM68K)}
   { there a division by 0 ends the program, on MIPS and m68k only under QEMU }
   Raised := False;

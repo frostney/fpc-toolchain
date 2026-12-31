@@ -364,13 +364,13 @@ Notes:
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
   `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
   issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
-  divides by a type without negative numbers and with `Currency` (patches 0391 and 0412, issues #262, #269
-  and #272). `arith` divides and shifts numbers near
-  the ends of their types (patches 0395 to 0397, issues #265, #267 and #270), does each operation with overflow checks
-  (patches 0398 to 0405, issues #75 and #266), compares numbers of types without negative ones (patch 0406, issue #269),
-  loads constants (patch 0407, issue #271), divides `Currency` numbers (patch 0412, issue #272), converts a checked
-  calculation to `LongInt` (patch 0413, issue #291), and divides by 1 and -1 (patch 0414, issue #273). `toarray`
-  copies collections into arrays when their enumerator cannot be
+  divides by a type without negative numbers and with `Currency` (patches 0391 and 0412, issues #262, #269 and #272).
+  `arith` divides and shifts numbers near the ends of their types (patches 0395 to 0397, issues #265, #267 and #270),
+  does each operation with overflow checks (patches 0398 to 0405, issues #75 and #266), compares numbers of types
+  without negative ones (patch 0406, issue #269), loads constants (patch 0407, issue #271), divides `Currency` numbers
+  (patch 0412, issue #272), converts a checked calculation to `LongInt` (patch 0413, issue #291), and divides by 1 and
+  -1 (patches 0414 and 0415, issues #273 and #296). `toarray` copies collections into arrays when their enumerator
+  cannot be
   made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit` calls when the
   program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and takes backtraces on
   a stack of its own, whose first frame points to that stack's end or last word (patch 0410 and 3.2.4's patch 0058,

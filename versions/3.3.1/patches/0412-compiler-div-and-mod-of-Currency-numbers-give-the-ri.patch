@@ -1,26 +1,89 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 14:44:17 -0400
+Date: Thu, 31 Dec 2026 16:47:49 -0400
 Subject: [PATCH] compiler: div and mod of Currency numbers give the right
  result again
 
-Where Currency is an int64 scaled by 10000, 7.5 mod 2 gave 1.4998 and 7.5 div 2 gave 0.0003, and 32-bit
-processors reported internal errors. The type check asked for the mark of a scaled number on
-operands and results that never had one. Now it scales both operands and calculates with them as
-int64 numbers: the remainder is scaled like them, and the quotient times 10000 is a Currency number.
+Where Currency is an int64 scaled by 10000, 7.5 div 2 gave 0.0003 without $Q+, and 7.5 mod 2 counted as
+15000 in a sum or a comparison. On arm it did not compile, and wasm32 stopped with an internal error. The
+type check asked for the mark of a scaled number on operands and results that never had one. Now it scales
+both operands and calculates with them as int64 numbers: the remainder is scaled like them, and the
+quotient times 10000 is a Currency number.
+- longint(c) of a Currency was calculated in 32 bits before the scale was taken off, so it gave 0 for
+  7.5. The division by 10000 is done in 64 bits now, and only its result is converted.
+- a known number that inlining converted to Currency lost its mark and was scaled a second time.
 
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index 6cf5e500..a4462afc 100644
+index 6cf5e500..1ec35cb5 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
-@@ -1634,6 +1634,7 @@ implementation
+@@ -1575,10 +1575,10 @@ implementation
+          begin
+            v:=tordconstnode(left).value;
+            if is_currency(resultdef) and
+-              (nf_is_currency in flags) and
+-              not(nf_internal in flags) then
++              (nf_is_currency in flags) then
+              begin
+-               if not(nf_is_currency in left.flags) then
++               if not(nf_internal in flags) and
++                  not(nf_is_currency in left.flags) then
+                  v:=v*10000;
+                SetCurFlag:=True;
+              end;
+@@ -1587,13 +1587,10 @@ implementation
+            else
+              begin
+                if (nf_is_currency in left.flags) and
+-                 is_currency(left.resultdef) then
+-                 begin
+-                  if not(nf_internal in flags) and
+-                    not(nf_is_currency in flags) then
+-                    v:=v div 10000;
+-                 end
+-               else if (resultdef.typ in [orddef,enumdef]) then
++                  is_currency(left.resultdef) and
++                  ([nf_internal,nf_is_currency]*flags=[]) then
++                 v:=v div 10000;
++               if (resultdef.typ in [orddef,enumdef]) then
+                  adaptrange(resultdef,v,([nf_internal,nf_absolute]*flags)<>[],nf_explicit in flags,cs_check_range in localswitches);
+                result:=cordconstnode.create(v,resultdef,false);
+              end;
+@@ -1632,10 +1629,14 @@ implementation
+             end
+            else if not (nf_is_currency in flags) and (nf_is_currency in left.flags) then
              begin
-               n:=getcopy;
-               result:=cmoddivnode.create(divn,n,cordconstnode.create_currency_scalar(resultdef));
-+              include(result.flags,nf_internal);
-               include(n.flags,nf_is_currency);
+-              n:=getcopy;
+-              result:=cmoddivnode.create(divn,n,cordconstnode.create_currency_scalar(resultdef));
+-              include(n.flags,nf_is_currency);
++              { the scaled number may fit only into an int64, not into the new type }
++              n:=ctypeconvnode.create_internal(left,s64inttype);
++              left:=nil;
++              n:=cmoddivnode.create(divn,n,cordconstnode.create(10000,s64inttype,false));
                include(n.flags,nf_internal);
++              result:=ctypeconvnode.create(n,resultdef);
++              result.flags:=result.flags+flags*[nf_explicit];
++              result.localswitches:=localswitches;
              end;
+          end;
+       end;
+@@ -3932,12 +3933,10 @@ implementation
+                 begin
+                   v:=tordconstnode(left).value;
+                   if (nf_is_currency in flags) and not(nf_internal in flags) and not(nf_is_currency in left.flags) then
+-                    begin
+-                      result:=cordconstnode.create(v*10000,resultdef,false);
+-                      Include(result.flags, nf_is_currency);
+-                    end
+-                  else
+-                    result:=cordconstnode.create(v,resultdef,false);
++                    v:=v*10000;
++                  result:=cordconstnode.create(v,resultdef,false);
++                  if nf_is_currency in flags then
++                    include(result.flags,nf_is_currency);
+                   exit;
+                 end
+               else if (convtype=tc_int_2_real) and
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
 index f711ef1a..6c2bb312 100644
 --- a/compiler/nmat.pas

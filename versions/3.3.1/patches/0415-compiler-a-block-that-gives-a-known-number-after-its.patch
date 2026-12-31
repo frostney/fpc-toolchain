@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 16:49:31 -0400
+Subject: [PATCH] compiler: a block that gives a known number after its
+ statements can be an operand
+
+next mod 1 is 0, but next still has to be called, and a division by a variable known to be 0 raises
+its error and then gives 0. Both become a block that ends with a constant. The operators do not
+expect a constant they could not simplify: -(next mod 1) stopped the compiler with an internal error
+on i386, arm, mips and powerpc64, and (next mod 1)+1 with $Q+ on aarch64. The block now loads the number
+into a register.
+
+diff --git a/compiler/nbas.pas b/compiler/nbas.pas
+index f08618e1..23452b45 100644
+--- a/compiler/nbas.pas
++++ b/compiler/nbas.pas
+@@ -1010,6 +1010,12 @@ implementation
+               php:=hp;
+               hp:=tstatementnode(hp.right);
+            end;
++         { a block that does something and then gives a known number: the operators
++           expect no constant as an operand that they could not simplify }
++         if (expectloc=LOC_CONSTANT) and
++            assigned(tstatementnode(left).right) and
++            is_integer(resultdef) then
++           expectloc:=LOC_REGISTER;
+       end;
+ 
+ {$ifdef state_tracking}
+diff --git a/compiler/ncgbas.pas b/compiler/ncgbas.pas
+index 55ebc499..3fadbdc7 100644
+--- a/compiler/ncgbas.pas
++++ b/compiler/ncgbas.pas
+@@ -478,6 +478,9 @@ interface
+               location_copy(location,hp.location);
+               hp:=tstatementnode(hp.right);
+             end;
++           if (location.loc=LOC_CONSTANT) and
++              (expectloc=LOC_REGISTER) then
++             hlcg.location_force_reg(current_asmdata.CurrAsmList,location,resultdef,resultdef,false);
+          end;
+ 
+         { write exitlabel }

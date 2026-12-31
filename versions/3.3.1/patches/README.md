@@ -2258,30 +2258,47 @@ last word of a thread's own stack, threads that C code started or its two change
 ## `div` and `mod` of `Currency`, and by 1 and -1
 
 0412 (issue #272) is for targets where `Currency` is a 64-bit integer, scaled by 10000: all processors but i386, i8086
-and x86_64, and x86_64 for 64-bit Windows. There, `7.5 div 2` was 0.0003, `7.5 mod 2` gave 15000 when it was printed or
-compared, and ARM and MIPS did not compile either. Now both operands are scaled and divided as `Int64` numbers. The
-result is the one of 3.2.4: 3 and 1.5, also for a whole number on one side. Delphi has no result to match, since it
-documents both operators for integers only. On i386 and x86_64, `div` and `mod` of a `Currency` are still an error. The
-base of 3.3.1 had lost the scale: its type check asks for a mark that no `div` or `mod` ever got.
+and x86_64, and x86_64 for 64-bit Windows. There, `7.5 div 2` was 0.0003 without `$Q+`, and `7.5 mod 2` counted as 15000
+in a sum or a comparison. ARM and MIPS did not compile either, and WebAssembly stopped with an internal error. Now both
+operands are scaled and divided as `Int64` numbers. The results are those of 3.2.4, 3 and 1.5, also for a whole number
+on one side. Only for the constants 1 and -1 they are not: 3.2.4 gives 7.5 for `7.5 div 1`, but 7 when a variable holds
+the 1. It is 7 for both here. Delphi has no result to match, since it documents both operators for integers only. On
+i386 and x86_64, `div` and `mod` of a `Currency` are still an error. The base of 3.3.1 had lost the scale: its type
+check asks for a mark that no `div` or `mod` ever got. Two more places use this mark:
+
+- `LongInt(C)` of a `Currency`, and a conversion to other types with less than 64 bits, took 32 bits of the scaled
+  number before the division by 10000. So it was 0 for 7.5, and with 3.2.4 it is wrong from 214748.3648 on. Now the
+  division has 64 bits.
+- A number that an `inline` function gets as a `Currency` constant lost the mark. The next calculation scaled it again.
 
 0413 (issue #291): the compiler calculates `LongInt(A * B)` in 32 bits when the operands fit and the conversion has no
 checks. It did so also when the calculation itself has `$Q+`, as in an `inline` function of a unit with checks. The
 overflow check then reported results that fit, or the compiler stopped with internal error 2014112304 on AArch64 and
-2025102003 on RISC-V. A calculation with an overflow check now keeps its size.
+2025102003 on RISC-V. With `$R+` in the `inline` function, an operand was checked against the range of a `LongInt`. A
+calculation with a check now keeps its size.
 
 0414 (issue #273) corrects divisions that the compiler replaces with something simpler:
 
 - `A div -1` is a negation of `A`. That was made in the type of `A`, so on a 32-bit processor 4000000000 as a `LongWord`
   gave 294967296.
-- With `$Q+`, `Low(Int64) div -1` was not reported if an optimization or an inlined function gave the compiler both
-  numbers. In a function with the directive `inline`, it was an error of the compiler. Now the program raises the error
-  when it gets there. Without 0413, `LongInt(A div B)` of `Low(LongInt)` and -1 would be reported too.
+- With `$Q+`, `Low(Int64) div -1` was not reported if an optimization gave the compiler both numbers. An `inline`
+  function that divides its parameter by the constant -1, or negates it, did not compile with `Low(Int64)`. Now the
+  program raises the error when it gets there. In source code, `Low(Int64) div -1` of two constants is still not
+  reported. Without 0413, `LongInt(A div B)` of `Low(LongInt)` and -1 would be reported too.
 - `A mod 1` is 0. With an `A` of a type without 0, such as `1..127`, it did not compile.
+- The quotient of an `A` of `-5000000000..-1` had this range as its type. So the compiler took `A div -2 > 0` for false.
+  Now it has the whole type, here `Int64`.
 
 0414 also corrects the test of 0279, which still expected `Low(Int64) mod -1` to be an overflow (see 0405).
 
-The row `<target>:arith` covers the three patches, and the row `<target>:isomod` a `Currency` with the mode switch
-`isomod`. 3.2.4 has the first and the last fault of 0414 and keeps them.
+0415 (issue #296): `Next mod 1` is 0, but `Next` has to be called. So 0391 replaces it with a block that calls `Next`
+and gives the constant. A division by a variable that is known to be 0 is such a block since 0200. The code generators
+of the operators expect no constant operand. `-(Next mod 1)` stopped the compiler with an internal error on i386, ARM,
+MIPS and PowerPC64, and `(Next mod 1) + 1` with `$Q+` on AArch64. Now the block loads the number into a register.
+
+The row `<target>:arith` covers the four patches, and the row `<target>:isomod` a `Currency` with the mode switch
+`isomod`. 3.2.4 has the fault of `LongInt(C)`, one form of 0413's, and those of 0414 with the sign of a `LongWord`, a
+type without 0 and the range of a quotient. It keeps them.
 
 ## Updating the series
 

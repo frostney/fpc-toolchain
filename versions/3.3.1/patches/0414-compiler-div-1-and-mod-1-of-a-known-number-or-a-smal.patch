@@ -1,22 +1,68 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 14:44:17 -0400
+Date: Thu, 31 Dec 2026 16:49:31 -0400
 Subject: [PATCH] compiler: div -1 and mod 1 of a known number or a small range
  keep type and overflow check
 
 - A longword div -1 was negated as a longword, so its negative quotient was wrong or lost.
 - low(int64) div -1 with $Q+ reported nothing when the optimizer found both numbers: the division
   became a negation, whose known result lost the check. The program now reports the overflow when
-  it gets there, also when a routine with those arguments is inlined, which did not compile.
+  it gets there. The same goes for a div -1 and -a in a routine that is inlined with low(int64),
+  which did not compile.
 - x mod 1 did not compile when the range of x has no 0, such as 1..127.
+- the quotient of a number in -5000000000..-1 had that range as its type, so the compiler took
+  "a div -2 > 0" for false.
 The test tdivovf64 still expected an overflow of low(int64) mod -1, which is 0 since the check of a
 division moved to the shared code.
 
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 6c2bb312..35197d9e 100644
+index 6c2bb312..6baaf4ff 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
-@@ -167,15 +167,21 @@ implementation
+@@ -148,6 +148,42 @@ implementation
+       end;
+ 
+ 
++    { the type of a quotient or remainder, which the range of an operand does not limit:
++      for a number in -5000000000..-1, it can be 0 or positive }
++    function without_range(def: tdef): tdef;
++      begin
++        result:=def;
++        if not is_integer(def) then
++          exit;
++        if torddef(def).ordtype in [s8bit,s16bit,s32bit,s64bit] then
++          result:=get_signed_inttype(def)
++        else if torddef(def).ordtype in [u8bit,u16bit,u32bit,u64bit] then
++          result:=get_unsigned_inttype(def);
++        { a type of its own, such as one with a helper, stays }
++        if (torddef(def).low=torddef(result).low) and
++           (torddef(def).high=torddef(result).high) then
++          result:=def;
++      end;
++
++
++    { what is left of a calculation of def that gives more than its highest number: the lowest
++      one, after the error if the program checks for it. The code may never run }
++    function lowest_number(def: tdef; report: boolean): tnode;
++      var
++        statements : tstatementnode;
++        value: tnode;
++      begin
++        result:=create_simplified_ord_const(torddef(def).low,def,true,false);
++        if report then
++          begin
++            value:=result;
++            result:=internalstatements(statements);
++            addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
++            addstatement(statements,value);
++          end;
++      end;
++
++
+     function tmoddivnode.simplify(forinline : boolean):tnode;
+       var
+         rv,lv : tconstexprint;
+@@ -167,15 +203,21 @@ implementation
  
        { 0, after the code of a left operand that does more than give a number }
        function no_remainder: tnode;
@@ -40,7 +86,7 @@ index 6c2bb312..35197d9e 100644
          end;
  
        begin
-@@ -230,14 +236,18 @@ implementation
+@@ -230,14 +272,18 @@ implementation
                on x86, as its transformation of divisions by constants to
                multiplications and shifts does not handle -1 correctly }
              if (rv=-1) and
@@ -63,32 +109,96 @@ index 6c2bb312..35197d9e 100644
                  exit;
                end;
              if (mdnf_isomod in moddivnodeflags) and
-@@ -295,7 +305,24 @@ implementation
+@@ -295,7 +341,16 @@ implementation
                      else
                        result:=create_simplified_ord_const(lv mod rv,resultdef,forinline,false);
                    divn:
 -                    result:=create_simplified_ord_const(lv div rv,resultdef,forinline,cs_check_overflow in localswitches);
 +                    begin
 +                      lv:=lv div rv;
-+                      { the lowest number divided by -1: as at run time, where the code may never get }
 +                      if forinline and
++                         (rv=-1) and
 +                         is_integer(resultdef) and
 +                         (lv>torddef(resultdef).high) then
-+                        begin
-+                          lv:=torddef(resultdef).low;
-+                          if cs_check_overflow in localswitches then
-+                            begin
-+                              result:=internalstatements(statements);
-+                              addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
-+                              addstatement(statements,cordconstnode.create(lv,resultdef,false));
-+                              exit;
-+                            end;
-+                        end;
-+                      result:=create_simplified_ord_const(lv,resultdef,forinline,cs_check_overflow in localswitches);
++                        result:=lowest_number(resultdef,cs_check_overflow in localswitches)
++                      else
++                        result:=create_simplified_ord_const(lv,resultdef,forinline,cs_check_overflow in localswitches);
 +                    end;
                    else
                      internalerror(2019050519);
                  end;
+@@ -536,15 +591,14 @@ implementation
+              inserttypeconv_sign(right,resultdef);
+            end;
+ 
++         resultdef:=without_range(resultdef);
++
+          result:=simplify(false);
+          if assigned(result) then
+            exit;
+ 
+          if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
+            begin
+-             { a range without 0 or positive numbers does not hold the result }
+-             if is_signed(resultdef) then
+-               resultdef:=get_signed_inttype(resultdef);
+              result:=internalstatements(statements);
+              { the operands are copied several times below }
+              left_data:=evaluate_once(left,statements);
+@@ -1167,7 +1221,6 @@ implementation
+     function tunaryminusnode.simplify(forinline : boolean):tnode;
+       var
+         v : tconstexprint;
+-        statements : tstatementnode;
+       begin
+         result:=nil;
+         if has_calculated_const(left) then
+@@ -1182,38 +1235,27 @@ implementation
+         if is_constintnode(left) then
+           begin
+              v:=-tordconstnode(left).value;
+-             { if constant propagation found the value, a result that does not fit
+-               raises its error at run time: the code may never run }
+              if forinline and
+-                not simplifying_inlined_call and
+-                (cs_check_overflow in localswitches) and
+                 is_integer(resultdef) and
+-                (v.overflow or
+-                 (v<torddef(resultdef).low) or
+-                 (v>torddef(resultdef).high)) then
+-               begin
+-                 result:=internalstatements(statements);
+-                 addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
+-                 addstatement(statements,cordconstnode.create(torddef(resultdef).low,resultdef,false));
+-                 exit;
+-               end;
+-             result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                (v>torddef(resultdef).high) then
++               result:=lowest_number(resultdef,cs_check_overflow in localswitches)
++             else
++               result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
+              exit;
+           end;
+         { a Currency that is an integer on this processor, known only after inlining }
+         if (left.nodetype=ordconstn) and is_currency(left.resultdef) then
+           begin
+             v:=-tordconstnode(left).value;
+-            result:=left;
+             if v<=torddef(left.resultdef).high then
+               tordconstnode(left).value:=v
+             else if cs_check_overflow in localswitches then
+               begin
+-                result:=internalstatements(statements);
+-                addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
+-                addstatement(statements,left);
++                result:=lowest_number(left.resultdef,true);
++                exit;
+               end;
+             { without the check, the lowest value stays as it is, as at run time }
++            result:=left;
+             left:=nil;
+             exit;
+           end;
 diff --git a/tests/test/cg/tdivovf64.pp b/tests/test/cg/tdivovf64.pp
 index e86c75a0..e793fd63 100644
 --- a/tests/test/cg/tdivovf64.pp
