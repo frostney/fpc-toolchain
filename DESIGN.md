@@ -444,7 +444,8 @@ Notes:
   (patches 0049 to 0051), `arith` (patches 0053 to 0055), `toarray` (patch 0056), `cexit` (patch 0057), and `fficall`,
   `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
-  is built for the host's own only.
+  is built for the host's own only. `cexit` has a row for arm-linux too, which fails without QEMU and Ubuntu's package
+  `libc6-dev-armel-cross`.
   Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
   its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,

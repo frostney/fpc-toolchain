@@ -50,9 +50,9 @@
 # the target's class; with --emulators, the host's own target fails when its row is missing or did not run. A build
 # without the key, such as 3.2.4 for testsize, gets no row. Each check compile is stopped after 300 s, and each
 # program run here after 120 s. A program whose first line is `{ %NEEDLIBC }` links the C library, which the build
-# has for no Linux target: of those, it is built for the host's own only. A companion directory smoke-<name>/ provides
-# unit sources only to the first compile. The linking compile must load their compiled units from the target output
-# directory.
+# has for no Linux target: of those, it is built for the host's own only (cexit also for arm-linux, see above). A
+# companion directory smoke-<name>/ provides unit sources only to the first compile. The linking compile must load their
+# compiled units from the target output directory.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -848,8 +848,11 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
   elif ! (cd "$d" && limit 300 $fpc -Parm -Tlinux -O2 "-XR$sys" "-Fl$sys/lib" cexit.pas > cexit.log 2>&1); then
     c=FAIL; l=-; r=-; detail=$(grep -m1 -iE 'error|fatal' "$d/cexit.log" | cut -c1-120)
-  elif ! { txt=$(limit 120 "$q" -L "$sys" "$d/cexit" 2>&1) && grep -q 'cexit ok' <<< "$txt"; }; then
-    r=FAIL; detail="no line from atexit: $(head -n 1 <<< "$txt" | cut -c1-90)"
+  else
+    txt=$(limit 120 "$q" -L "$sys" "$d/cexit" 2>&1); x=$?
+    if [ $x != 0 ] || ! grep -q 'cexit ok' <<< "$txt"; then
+      r=FAIL; detail="exit $x, output: $(head -n 1 <<< "$txt" | cut -c1-90)"
+    fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$cx" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$cx" "$c" "$l" "$r" "$detail" >&2

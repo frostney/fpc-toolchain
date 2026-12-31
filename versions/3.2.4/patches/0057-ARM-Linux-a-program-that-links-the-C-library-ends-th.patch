@@ -4,11 +4,12 @@ Date: Thu, 31 Dec 2026 14:37:11 +0000
 Subject: [PATCH] ARM Linux: a program that links the C library ends through
  its exit
 
-_haltproc of cprt0.as ended the process with the system call exit_group on
-aarch64-linux and arm-linux. The C library did not write its buffers, so what
-C code printed to a file or a pipe was lost, and atexit functions and the end
-functions of shared libraries did not run. It now calls exit, as gprt0.as of
-arm-linux does. On x86_64 and i386 programs already end through the C library.
+_haltproc (on arm _haltproc_eabi) of cprt0.as ended the process with the
+system call exit_group on aarch64-linux and arm-linux. The C library did not
+write its buffers, so what C code printed to a file or a pipe was lost, and
+atexit functions and the end functions of shared libraries did not run. It now
+calls exit, as gprt0.as of arm-linux does. On x86_64 and i386 programs already
+end through the C library.
 ---
  rtl/linux/aarch64/cprt0.as | 4 ++--
  rtl/linux/arm/cprt0.as     | 4 ++--
