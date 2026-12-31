@@ -15,8 +15,8 @@
    - reports a stack overflow, on the main thread and on threads that this program starts with stacks of different
      sizes, and nothing else as one, also on a stack that is not the thread's. The routine that overflows has stack
      checking in every build. On Windows that adds no checks: the system finds the overflow at the stack's guard page
-   - finds the callers of a raise and of a backtrace, on a thread's own stack and on a coroutine's, whose first frame may
-     point to the end of that stack, and does not change errno by that
+   - finds the callers of a raise and of a backtrace, on a thread's own stack and on a coroutine's, also when a frame
+     points to the end of that stack, and does not change errno by that
    and prints "library ok". Before each check it prints its name, so that the log of a crash names the check. On Windows
    it also prints the place of most crashes, but not when the stack was full. */
 #define _GNU_SOURCE
@@ -729,31 +729,31 @@ static void check_overflow(void) {
 
 /* ---- the frames of the callers ---- */
 
-/* a raise finds at most 16 callers */
+/* a raise finds at most 16 callers, so only the one with few calls goes to the end of the stack */
 static void walk(library *l, const char *where) {
-  static const int expected[] = { 16, 20, 20 };
-  for (int kind = 0; kind < 3; kind++) {
-    int found = l->walk(20, kind);
-    if (found < expected[kind]) fail("walk %d %s returned %d", kind, where, found);
-  }
+  for (int kind = 0; kind < 3; kind++)
+    for (int depth = 0; depth <= 20; depth += 20) {
+      int found = l->walk(depth, kind), expected = depth + 1;
+      if (kind == 0 && expected > 16) expected = 16;
+      if (found < expected) fail("walk %d of %d calls %s returned %d", kind, depth, where, found);
+    }
 }
 
 static library *walk_library;
-/* the end of the coroutine's stack, or 0 to leave the frame alone */
+/* the end of the stack that walk_to_end runs on */
 static char *walk_end;
 
-/* The first routine on a coroutine's stack. What its frame has for a caller is up to who made the stack */
-static void walk_on_coroutine(void) {
+/* A frame has its caller's address, but in C code anything can be there, and in the first routine on a coroutine's
+   stack it is up to who made the stack */
+static void walk_to_end(void) {
   void *volatile *frame = __builtin_frame_address(0);
   void *saved = *frame;
-  walk(walk_library, "on a coroutine");
+  walk(walk_library, "near the end of a stack");
 #if !defined(_WIN64)
   *frame = walk_end;
-  walk(walk_library, "to the end of a coroutine's stack");
-#ifdef _WIN32
-  *frame = walk_end - 4;
-  walk(walk_library, "to the last word of a coroutine's stack");
-#endif
+  walk(walk_library, "to the end of a stack");
+  *frame = walk_end - sizeof(void *);
+  walk(walk_library, "to the last word of a stack");
 #endif
   *frame = saved;
 }
@@ -765,9 +765,28 @@ static VOID CALLBACK find_end(PVOID unused) {
   walk_end = ((NT_TIB *)NtCurrentTeb())->StackBase;
   SwitchToFiber(walk_fiber);
 }
+#ifdef __x86_64__
+/* Goes on at the end of the stack in walk_at_end. It has no unwind data, so a walk takes the words up to the stack's end
+   for return addresses. The fiber's first routine is overwritten and can't be returned to */
+void walk_from_end(void *end);
+__asm__(".text\n"
+        ".globl walk_from_end\n"
+        "walk_from_end:\n"
+        "  leaq -48(%rcx), %rsp\n"
+        "  call walk_at_end\n"
+        "  int3\n");
+void walk_at_end(void) {
+  for (int i = 1; i <= 6; i++) ((void *volatile *)walk_end)[-i] = (void *)(uintptr_t)(0x1230 + i);
+  walk(walk_library, "from a routine without unwind data");
+  SwitchToFiber(walk_fiber);
+}
+#endif
 static VOID CALLBACK walk_on_fiber(PVOID unused) {
   (void)unused;
-  walk_on_coroutine();
+  walk_to_end();
+#ifdef __x86_64__
+  walk_from_end(walk_end);
+#endif
   SwitchToFiber(walk_fiber);
 }
 static void walk_elsewhere(void) {
@@ -801,13 +820,37 @@ static void walk_elsewhere(void) {
   coroutine.uc_stack.ss_sp = stack + page;
   coroutine.uc_stack.ss_size = size;
   coroutine.uc_link = &from;
-  makecontext(&coroutine, walk_on_coroutine, 0);
+  makecontext(&coroutine, walk_to_end, 0);
   if (swapcontext(&from, &coroutine) != 0) fail("swapcontext");
   munmap(stack, size + 2 * page);
 }
 #else
 static void walk_elsewhere(void) { }
 #endif
+
+#ifndef _WIN32
+static void *walk_in_own_stack(void *unused) {
+  walk_to_end();
+  return unused;
+}
+#endif
+
+/* a thread whose own stack has nothing readable after it */
+static void walk_to_end_in_thread(void) {
+#ifndef _WIN32
+  size_t size = 1 << 20, page = (size_t)sysconf(_SC_PAGESIZE);
+  char *stack = mmap(NULL, size + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  pthread_attr_t attributes;
+  thread t;
+  if (stack == MAP_FAILED || mprotect(stack + size, page, PROT_NONE) != 0) fail("no stack");
+  walk_end = stack + size;
+  if (pthread_attr_init(&attributes) != 0 || pthread_attr_setstack(&attributes, stack, size) != 0) fail("setstack");
+  if (pthread_create(&t, &attributes, walk_in_own_stack, NULL) != 0) fail("pthread_create");
+  pthread_attr_destroy(&attributes);
+  end_thread(t);
+  munmap(stack, size + page);
+#endif
+}
 
 static void walk_in_thread(void *l) {
   walk_elsewhere();
@@ -820,6 +863,7 @@ static void check_walks(void) {
   walk(&l, "on the main thread");
   run_thread(walk_in_thread, &l);
   walk_in_thread(&l);
+  walk_to_end_in_thread();
   unload(&l);
 }
 

@@ -370,8 +370,8 @@ Notes:
   and loads constants (patch 0407, issue #271). `toarray` copies collections into arrays when their enumerator cannot be
   made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit` calls when the
   program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and takes backtraces on
-  a stack of its own, whose first frame points to that stack's end (patch 0410 and 3.2.4's patch 0058, issue #287).
-  `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
+  a stack of its own, whose first frame points to that stack's end or last word (patch 0410 and 3.2.4's patch 0058,
+  issue #287). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,
   issues #196, #210 and #212). `classvar` passes and returns records with a class variable, and counts the calls of such
   a variable's management operators (3.2.4's patches 0031 and 0033, issues #185 and #192). `tlspic` counts in the thread

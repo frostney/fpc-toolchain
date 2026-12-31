@@ -11,7 +11,7 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 0042 to 0046 and 0048 are the ports of 0321, 0325, 0327, 0329, 0336, 0338, 0340, 0341 and 0343, 0047 is the part of
 0342 that 3.2.4 needs, as it passes no records in the registers of ARM's hard-float ABI, and 0040 is from 0328 and
 3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, 0056 is the same upstream
-commit as 0408, and 0057 is the port of 0409.
+commit as 0408, and 0057 and 0058 are the ports of 0409 and 0410.
 
 | patch | upstream | why |
 |---|---|---|

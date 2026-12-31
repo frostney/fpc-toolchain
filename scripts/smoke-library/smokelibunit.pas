@@ -60,7 +60,7 @@ function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
 function SmokeStackChecking: LongInt; cdecl;
 
 { Calls itself Depth times and then raises an exception (Kind is 0), takes a backtrace (1) or writes one (2). Returns
-  how many callers were found, 0 when another exception came, or -1 when errno changed. For 2 it returns Depth }
+  how many callers were found, 0 when another exception came, or -1 when errno changed }
 function SmokeWalk(Depth, Kind: LongInt): LongInt; cdecl;
 
 implementation
@@ -348,7 +348,17 @@ type
   EWalk = class(Exception);
 
 threadvar
-  WalkCalls: LongInt;
+  WalkCalls, Lines: LongInt;
+
+procedure CountLines(var F: TextRec);
+var
+  I: SizeInt;
+begin
+  for I := 0 to F.BufPos - 1 do
+    if F.BufPtr^[I] = #10 then
+      Inc(Lines);
+  F.BufPos := 0;
+end;
 
 { every routine keeps a frame }
 {$push}{$optimization nostackframe}
@@ -357,6 +367,7 @@ function WalkDeep(Depth, Kind: LongInt): LongInt;
 var
   Frames: array[0..63] of CodePointer;
   Output: Text;
+  Handle: THandle;
 begin
   Result := 0;
   if Depth > 0 then
@@ -375,7 +386,15 @@ begin
     begin
       Assign(Output, {$ifdef unix}'/dev/null'{$else}'NUL'{$endif});
       Rewrite(Output);
+      TextRec(Output).InOutFunc := @CountLines;
+      TextRec(Output).FlushFunc := @CountLines;
+      { dump_stack writes only a few lines to a device }
+      Handle := TextRec(Output).Handle;
+      TextRec(Output).Handle := THandle(-1);
+      Lines := 0;
       dump_stack(Output, get_frame);
+      Result := Lines;
+      TextRec(Output).Handle := Handle;
       Close(Output);
     end;
   end;
@@ -393,8 +412,6 @@ begin
 {$endif}
   try
     Result := WalkDeep(Depth, Kind);
-    if Kind = 2 then
-      Exit(Depth);
   except
     on EWalk do
       Result := ExceptFrameCount;
@@ -402,7 +419,7 @@ begin
       Exit(0);
   end;
 {$ifdef unix}
-  if fpgeterrno <> ESysEXDEV then
+  if (Kind <> 2) and (fpgeterrno <> ESysEXDEV) then
     Result := -1;
 {$endif}
 end;

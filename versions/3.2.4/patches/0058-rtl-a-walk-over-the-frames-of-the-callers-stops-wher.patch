@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 13:59:32 -0400
+Date: Thu, 31 Dec 2026 14:38:14 -0400
 Subject: [PATCH] rtl: a walk over the frames of the callers stops where the
  stack cannot be read
 
@@ -9,16 +9,17 @@ that the program made itself, such as a coroutine's, nothing says where to stop:
 first routine can point to anything, for example to the first byte above that stack. A raise then
 crashed the program, or another exception replaced the one raised.
 
-On the thread's own stack the walk still goes up to its end. On another stack it now asks the
-kernel for each further page of 4 KB, whether it can be read, before it reads a frame there:
-sigprocmask with an operation that does not exist changes no mask, and the kernel copies the mask
-first. It answers EFAULT when it can't read the address, also in a page without read access, and
-EINVAL otherwise. Any other answer, as from a sandbox that refuses the call, ends the walk. errno
-stays as it was. Linux (not MIPS, whose walk also reads code), macOS, FreeBSD, NetBSD and
-DragonFly do this. OpenBSD's kernel gets the mask by value, so it keeps the old limit.
+On the thread's own stack the walk goes up to its end, and no longer reads past the last word
+there. On another stack it now asks the kernel for each further page of 4 KB, whether it can be
+read, before it reads a frame there: sigprocmask with an operation that does not exist changes no
+mask, and the kernel copies the mask first. It answers EFAULT when it can't read the address, also
+in a page without read access, and EINVAL otherwise. Any other answer, as from a sandbox that
+refuses the call, ends the walk. errno stays as it was. Linux (not MIPS, whose walk also reads
+code), macOS, FreeBSD, NetBSD and DragonFly do this. OpenBSD's kernel gets the mask by value, so
+it keeps the old limit.
 
-A library, and a thread that C code started, does not know its stack, so it asks for each page there.
-Backtraces on a stack above StackTop were empty and now have their callers.
+A library, and a thread that C code started, does not know its stack, so it asks for each page
+there. Backtraces on a stack above StackTop were empty and now have their callers.
 
 Windows knows the limits of each fiber's stack. There the walk read the word at StackTop and the
 one above it on i386, and on x86_64 the word at StackTop after a routine without unwind data.
@@ -109,7 +110,7 @@ index 53df3e33..bd8cc62c 100644
        prev_frame:=curr_frame;
        get_caller_stackinfo(curr_frame,curr_addr);
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index a0acd6c4..4e261de4 100644
+index a0acd6c4..be35f71f 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -98,6 +98,22 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
@@ -135,7 +136,7 @@ index a0acd6c4..4e261de4 100644
  { checks whether the given suggested size for the stack of the current
   thread is acceptable. If this is the case, returns it unaltered.
   Otherwise it should return an acceptable value.
-@@ -876,6 +892,95 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -876,6 +892,101 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
                           Stack check code
  *****************************************************************************}
  
@@ -173,7 +174,6 @@ index a0acd6c4..4e261de4 100644
 +  on a coroutine's stack can point to anything, such as the first byte above that
 +  stack, and nobody knows where a stack that the program made itself ends }
 +function CanReadFrame(var walk : TStackWalk; frame : Pointer) : Boolean;
-+{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
 +const
 +  { where the frame's caller and return address are }
 +{$if defined(CPUSPARC64)}
@@ -188,11 +188,16 @@ index a0acd6c4..4e261de4 100644
 +{$elseif defined(CPUARM) and not defined(DARWIN)}
 +  FirstByte=-12;
 +  LastByte={$ifdef CPUTHUMB2}3{$else}-1{$endif};
++{$elseif defined(CPUMIPS)}
++  { the code of the routine says it }
++  FirstByte=0;
++  LastByte=-1;
 +{$else}
 +  FirstByte=0;
 +  LastByte=2*sizeof(Pointer)-1;
 +{$endif}
 +
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
 +  function CanRead(first, last : Pointer) : Boolean;
 +  begin
 +    CanRead:=false;
@@ -208,30 +213,32 @@ index a0acd6c4..4e261de4 100644
 +    walk.High:=last+4096;
 +    CanRead:=true;
 +  end;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
 +
 +begin
-+  if walk.OwnStack then
-+    CanReadFrame:=frame<walk.High
-+  else
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++  if not walk.OwnStack then
 +    begin
++{$ifdef FPC_REQUIRES_PROPER_ALIGNMENT}
++      if ptruint(frame+FirstByte) and (sizeof(Pointer)-1)<>0 then
++        exit(false);
++{$endif FPC_REQUIRES_PROPER_ALIGNMENT}
 +      CanReadFrame:=CanRead(frame+FirstByte,frame+LastByte);
 +{$if defined(CPUPOWERPC)}
 +      { the return address is in the caller's frame }
 +      if CanReadFrame and assigned(PPointer(frame)^) then
 +        CanReadFrame:=CanRead(PPointer(frame)^,PPointer(frame)^+3*sizeof(Pointer)-1);
 +{$endif defined(CPUPOWERPC)}
-+    end;
-+end;
-+{$else FPC_SYSTEM_HAS_SYSCANREAD}
-+begin
-+  CanReadFrame:=frame<walk.High;
-+end;
++    end
++  else
 +{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++    CanReadFrame:=(frame<walk.High) and (frame+LastByte<walk.High);
++end;
 +
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1173,14 +1278,16 @@ function CaptureBacktrace(skipframes,count:sizeint;frames:PCodePointer):sizeint;
+@@ -1173,14 +1284,16 @@ function CaptureBacktrace(skipframes,count:sizeint;frames:PCodePointer):sizeint;
    curr_frame,prev_frame: pointer;
    curr_addr: codepointer;
    i: sizeint;
@@ -249,7 +256,7 @@ index a0acd6c4..4e261de4 100644
      begin
        if (curr_addr=nil) or
           (curr_frame=nil) then
-@@ -1281,17 +1388,19 @@ procedure RunError(w : word);[alias: 'FPC_RUNERROR'];noreturn;
+@@ -1281,17 +1394,19 @@ procedure RunError(w : word);[alias: 'FPC_RUNERROR'];noreturn;
    i : Longint;
    prevfp : Pointer;
    is_dev : boolean;

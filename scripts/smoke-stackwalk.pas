@@ -2,7 +2,8 @@
   and dump_stack follow the frames of their callers. On a stack that the program made itself, such as a coroutine's,
   the first frame can point to anything, and following it must not crash the program (issue #287). Here a signal
   handler runs on a stack of its own, which has nothing readable on either side, and lets its own frame point to that
-  stack's end. The callers up to there must still be found, and errno must stay as it was. Prints "stackwalk ok". }
+  stack's end. The callers up to there must still be found, and errno must stay as it was. A raise records only the
+  first 16 callers, so one with fewer goes to the end too. Prints "stackwalk ok". }
 {$mode objfpc}
 program stackwalk;
 
@@ -39,6 +40,17 @@ function sigaltstack(New, Old: Pointer): LongInt; cdecl; external 'c';
 var
   Stack: Pointer;
   Calls: LongInt = 0;
+  Lines: LongInt;
+
+procedure CountLines(var F: TextRec);
+var
+  I: SizeInt;
+begin
+  for I := 0 to F.BufPos - 1 do
+    if F.BufPtr^[I] = #10 then
+      Inc(Lines);
+  F.BufPos := 0;
+end;
 
 { every routine keeps a frame }
 {$push}{$optimization nostackframe}
@@ -47,6 +59,7 @@ function Deep(Level: LongInt; Walk: TWalk): LongInt;
 var
   Frames: array[0..63] of CodePointer;
   Output: Text;
+  Handle: THandle;
 begin
   Result := 0;
   if Level > 0 then
@@ -65,17 +78,24 @@ begin
     begin
       Assign(Output, '/dev/null');
       Rewrite(Output);
+      TextRec(Output).InOutFunc := @CountLines;
+      TextRec(Output).FlushFunc := @CountLines;
+      { dump_stack writes only a few lines to a device }
+      Handle := TextRec(Output).Handle;
+      TextRec(Output).Handle := THandle(-1);
+      Lines := 0;
       dump_stack(Output, get_frame);
+      Result := Lines;
+      TextRec(Output).Handle := Handle;
       Close(Output);
-      Result := Depth;
     end;
   end;
 end;
 
-function Count(Walk: TWalk): LongInt;
+function Count(Level: LongInt; Walk: TWalk): LongInt;
 begin
   try
-    Result := Deep(Depth, Walk);
+    Result := Deep(Level, Walk);
   except
     on TFailure do
       Result := RaiseList^.FrameCount;
@@ -85,18 +105,20 @@ end;
 procedure Check(const Where: string);
 var
   Walk: TWalk;
-  Found, Expected: LongInt;
+  Times, Level, Found, Expected: LongInt;
 begin
   for Walk := Low(TWalk) to High(TWalk) do
+  for Times := 0 to 1 do
   begin
+    Level := Times * Depth;
     fpseterrno(ESysEXDEV);
-    Found := Count(Walk);
-    Expected := Depth;
-    if Walk = wRaise then
+    Found := Count(Level, Walk);
+    Expected := Level + 1;
+    if (Walk = wRaise) and (Expected > RaiseMaxFrameCount) then
       Expected := RaiseMaxFrameCount;
     if Found < Expected then
     begin
-      WriteLn('stackwalk FAIL: walk ', Ord(Walk), ' ', Where, ' found ', Found, ' callers');
+      WriteLn('stackwalk FAIL: walk ', Ord(Walk), ' of ', Level, ' calls ', Where, ' found ', Found, ' callers');
       Halt(1);
     end;
     if (Walk <> wDump) and (fpgeterrno <> ESysEXDEV) then
@@ -115,8 +137,11 @@ begin
   Check('on a stack of the program''s own');
   Frame := PPointer(get_frame) + Link;
   Saved := Frame^;
-  Frame^ := Stack + Size;
+  { the address after the stack, and the last one in it }
+  Frame^ := Stack + Size - Link * SizeOf(Pointer);
   Check('to the end of such a stack');
+  Dec(Frame^, SizeOf(Pointer));
+  Check('to the last word of such a stack');
   Frame^ := Saved;
   Calls := -1;
 end;
@@ -129,7 +154,7 @@ var
   Action: SigActionRec;
 begin
   { asking the system for memory sets errno on Linux, so let the heap have some }
-  Count(wRaise);
+  Count(0, wRaise);
   Check('on the program''s stack');
   Memory := fpmmap(nil, Size + 2 * Guard, PROT_NONE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
   Stack := Memory + Guard;
