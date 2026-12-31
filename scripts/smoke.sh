@@ -835,7 +835,8 @@ fi
 # with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
 # ARM code can call only there). They also run as ARM code for ARMv4T, whose calls and returns changed with them, and
 # as Thumb-2 code for ARMv7-A and ARMv7-R. The frame pointer of that code is not the one of Thumb code for the
-# processor that the units are built for (issue #263; thumbgenericunit.pas is built for ARMv4T once for that check),
+# processor that the units are built for (issue #263; thumbgenericunit.pas is built for ARMv4T once for that check, and
+# its source is then removed, or the compiler would build the unit again for the program's processor),
 # and only ARMv7-R has a divide instruction in Thumb code there (issue #262). For the first three processors,
 # thumbhost.pas then loads the library thumblib.pas, whose code must not have absolute addresses when it is built with
 # -Cg; ARMv6-M has no systems that load libraries. That needs the C library, as the row above does. Runs with
