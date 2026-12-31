@@ -56,7 +56,7 @@ function SmokeOverflow: LongInt; cdecl;
 function SmokeThreadOverflow: LongInt; cdecl;
 { Uses at least Kilobytes of the stack, with stack checking. Returns 1 when that is not reported as an overflow }
 function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
-{ 1 with -Ct, also on Windows, where that adds no checks }
+{ 1 with -Ct }
 function SmokeStackChecking: LongInt; cdecl;
 
 implementation

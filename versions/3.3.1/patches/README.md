@@ -983,15 +983,16 @@ an overflow, and `-Ct` adds no code. There, the second overflow of a thread ende
   limit (`ulimit -s unlimited`) or the C library says how much is in use and not where the limit is, as musl does. Such
   a check never fails by itself.
 - **On Windows, a library asks the system for room to handle an overflow** (`SetThreadStackGuarantee`), 32 KB on x86_64
-  and 16 KB on other processors. It does so when the RTL sets a thread up: when the thread starts or, for a host's
-  thread that is older than the library, at its first use of a thread variable or its call of `AttachThread`.
+  and 16 KB on other processors: for the thread that loads it, for a thread that starts later, and for any other thread
+  of the host, which is older than the library, at its first use of a thread variable or its call of `AttachThread`. So
+  such a thread calls `AttachThread` before it can overflow.
 - **On a fiber of its own, a program that calls a library asks for the room itself:** it switches to the fiber and calls
   `SetThreadStackGuarantee`, for 32 KB on x86_64. The fiber keeps it. Without it, about 12 KB are left at the fiber's
   first overflow. Handling it takes 6 to 8 KB of that, but where Windows uses a processor's AMX, the saved registers
   alone take more than 11 KB, and the process ends without a message.
-- **Small stacks:** except on Windows, a check reports the overflow while 16 KB are left, or 32 KB on x86_64. On a
-  thread of the host with less than four times that, it is a quarter of the stack. A routine with more local variables
-  than what is left can still run over the end before its check, as in a program.
+- **Small stacks:** except on Windows, a check reports the overflow while 16 KB are left, 32 KB on x86_64 or 64 KB
+  on LoongArch64. On a thread of the host with less than four times that, it is a quarter of the stack. A routine with
+  more local variables than what is left can still run over the end before its check, as in a program.
 - **More than one overflow:** a library reports an overflow again after the thread has left the full part of its stack.
   On Windows, the RTL of a library puts the guard pages at the stack's end back when the exception is handled, as the C
   library's `_resetstkoflw` does. A program still reports only the first overflow of a thread.

@@ -199,7 +199,11 @@ foreach ($t in ConfList 'SMOKE_LIBRARY') {
       $runlog = Join-Path $o "$w.run.log"
       $ec = Limit 120 $runlog (Join-Path $o 'host.exe') @((Join-Path $dir 'smokelib.dll'))
       $txt = @(Get-Content $runlog)
-      if ($ec -ne 0 -or ($txt -join ' ') -notmatch 'library ok') { $r = 'FAIL'; $detail = "${w}: exit code $ec, $($txt | Select-Object -Last 1)"; break }
+      if ($ec -ne 0 -or ($txt -join ' ') -notmatch 'library ok') {
+        # the place of a crash if there is one, as other lines can follow it, or else the last line
+        $line = @(@($txt -match '^library CRASH') + @($txt | Select-Object -Last 1))[0]
+        $r = 'FAIL'; $detail = "${w}: exit code $ec, $line"; break
+      }
       $detail = 'library ok (O2 O2stack O4lines)'
     }
   }

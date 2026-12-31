@@ -16,7 +16,7 @@
      sizes, and nothing else as one, also on a stack that is not the thread's. The routine that overflows has stack
      checking in every build. On Windows that adds no checks: the system finds the overflow at the stack's guard page
    and prints "library ok". Before each check it prints its name, so that the log of a crash names the check. On Windows
-   it also prints the place of the crash, unless the stack was full. */
+   it also prints the place of most crashes, but not when the stack was full. */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
 #include <errno.h>
@@ -60,7 +60,7 @@
 #endif
 
 static const char *path;
-/* the check that runs, printed at once: a crash leaves nothing else behind */
+/* the check that runs, printed at once: a crash can leave nothing else behind */
 static const char *check = "none";
 #define CHECK(call) (check = #call, printf("%s\n", check), fflush(stdout), call)
 
@@ -662,7 +662,7 @@ static void *main_fiber;
 static VOID CALLBACK other_stack(PVOID unused) {
   /* A program that calls the library on a fiber of its own asks for the room to handle an overflow. On threads the
      library does. Without it, Windows leaves about 12 KB, and one exception takes more than that where the system uses
-     AMX, whose registers alone take more than 11 KB: the process ends without a message */
+     AMX: the saved registers alone then take more than 11 KB, and the process ends without a message */
   ULONG room = 32 << 10;
   (void)unused;
   if (!SetThreadStackGuarantee(&room)) fail("SetThreadStackGuarantee: error %lu", GetLastError());
