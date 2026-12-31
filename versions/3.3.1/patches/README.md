@@ -2086,13 +2086,14 @@ the fault and keeps it.
 ## Divisions and shifts of large numbers
 
 0395 (issues #265 and #270): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A +
-B) div C` goes to a `LongInt`, the compiler tried to calculate it in 32 bits, on all of them but PowerPC64. That is
-right for a sum or a product alone, whose lower bits do not depend on the upper ones, but not for a division.
-`(2000000000 + 2000000000) div 4` was -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function as the
-divisor was called twice. On AVR and Z80, the same happened in 8 bits with `Byte` numbers. Now both operands of the
-division must be 32-bit numbers themselves. On every processor, a shift to the left in an expression such as `(A shl N)
-and $ffff` was calculated in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It now keeps its 64
-bits unless its count is a constant below 32.
+B) div C` goes to a number of 32 bits or less, the compiler tried to calculate it in 32 bits, on all of them but
+PowerPC64. That is right for a sum or a product alone, whose lower bits do not depend on the upper ones, but not for a
+division. `(2000000000 + 2000000000) div 4` was -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function
+as the XX happened in an inlined function with `Int64` parameters that got 32-bit numbers, and on AVR and Z80 in 8 bits
+in one with `Word` parameters that got `Byte` numbers. Now both operands of the division must be numbers of the smaller
+size themselves. On every processor, a shift to the left in an expression such as `(A shl N) and $ffff` was calculated
+in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It now keeps its 64 bits unless its count is a
+constant below 32.
 
 0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
 keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
@@ -2108,9 +2109,9 @@ the left was right.
 With `$Q+`, a calculation has to raise `EIntOverflow` when the exact result does not fit the type it is made in, and
 only then. 0398 to 0405 (issues #75 and #266) correct what the builds' processors did differently:
 
-- 0398, for all processors: `Inc` and `Dec` of an `Int64` or `QWord`, and of a `LongInt` or `LongWord` on a 32-bit
-  processor, reported nothing. With a `QWord`, a step of a signed type that is not negative, such as `SizeOf(...)`,
-  counts as a `QWord` too.
+- 0398, for all processors: `Inc` and `Dec` of an `Int64` or `QWord`, and of a `LongInt` or `LongWord` on a processor of
+  32 bits or less, reported nothing. On i8086 and AVR, that was also so with smaller numbers, such as a `Word`. With a
+  `QWord`, a step of a signed type that is not negative, such as `SizeOf(...)`, counts as a `QWord` too.
 - 0399, for all processors: `Abs` checked the flag of a subtraction, which some processors do not set. Only the lowest
   number has no absolute value, and it is now the only one reported.
 - 0400, wasm32: an unsigned `0 + 0` was reported (issue #75). Some `LongInt` products that fit were reported, those with
