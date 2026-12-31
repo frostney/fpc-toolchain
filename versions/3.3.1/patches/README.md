@@ -2082,6 +2082,27 @@ used `TBitConverter.From` of the `Types` unit, because the units of `arm-linux` 
 now chooses again when it generates the code. The row `arm-linux:thumb1` covers it with `thumbgeneric.pas`. 3.2.4 has
 the fault and keeps it.
 
+## Divisions and shifts of large numbers
+
+0395 (issues #265 and #270): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A +
+B) div C` goes to a number of 32 bits or less, the compiler tried to calculate it in 32 bits, on all of them but
+PowerPC64. That is right for a sum or a product alone, whose lower bits do not depend on the upper ones, but not for a
+division. `(2000000000 + 2000000000) div 4` was -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function
+as the XX happened in an inlined function with `Int64` parameters that got 32-bit numbers, and on AVR and Z80 in 8 bits
+in one with `Word` parameters that got `Byte` numbers. Now both operands of the division must be numbers of the smaller
+size themselves. On every processor, a shift to the left in an expression such as `(A shl N) and $ffff` was calculated
+in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It now keeps its 64 bits unless its count is a
+constant below 32.
+
+0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
+keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
+took the bits for the lower half from it, so `4294967296 div 2` was 0. On m68k it left its parameter on the stack, so a
+call with such a shift as an argument could get wrong values for its other arguments.
+
+The row `<target>:arith` (`SMOKE_ARITH`) covers all three. 3.2.4 carries the fixes as 0053 to 0055. There, only
+divisions of unsigned numbers were wrong, and the division in expressions such as `(A + B div C) and 255`; the shift to
+the left was right.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
