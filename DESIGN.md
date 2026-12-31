@@ -287,7 +287,7 @@ Notes:
   WASI, at `-O2` and `-O3`), `crossvalue` (ARM, MIPS, PowerPC, SPARC, m68k, LoongArch and 64-bit
   RISC-V Linux, and wasm32-wasip1, at `-O4`), `isomod` (fourteen targets of Linux, macOS, Windows and WASI, at `-O2`),
   `arith` (nineteen targets of all of them, at `-O2`), `toarray` (nine targets of Linux, macOS and Windows, at `-O2`),
-  `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
+  `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
@@ -441,7 +441,7 @@ Notes:
   (patch 0022), `cargs` (patches 0023, 0026, 0027, 0029, 0039 and 0046), `rttialign` (patches 0024 and 0030), `dynstart`
   (patch 0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
   (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), `crossvalue`
-  (patches 0049 to 0051), `arith` (patches 0053 to 0055), `toarray` (patch 0056), and `fficall`,
+  (patches 0049 to 0051), `arith` (patches 0053 to 0055), `toarray` (patch 0056), `cexit` (patch 0057), and `fficall`,
   `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.
