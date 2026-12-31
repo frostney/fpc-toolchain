@@ -1,14 +1,18 @@
 { thumbdiv.pas: a part of the smoke row arm-linux:thumb1 (SMOKE_THUMB1 in toolchain.conf). div, mod and Abs, also with
   overflow checks. In Thumb-2 code for a processor whose Thumb code has a divide instruction, such as ARMv7-R and
-  ARMv7-M, mod evaluated each operand two or more times, a division by 0 gave 0, and with $Q+ a quotient that fits was
-  reported as an overflow after a comparison (patch 0392, issue #262). Abs with $Q+ reported one too, as ARM code and as
-  Thumb-2 code (patch 0393, issue #262).
+  ARMv7-M, mod evaluated each operand two or more times unless the divisor is a power of 2, a division by 0 gave 0, and
+  with $Q+ a quotient that fits was reported as an overflow after a comparison (patch 0392, issue #262). Abs with $Q+
+  reported one too, as ARM code and as Thumb-2 code (patch 0393, issue #262).
   Prints "thumbdiv ok", or what went wrong and exits with 1. }
 {$mode objfpc}
 program thumbdiv;
 
 uses
   SysUtils;
+
+type
+  { a divisor of this type made the division one without a sign (patch 0391, issue #269) }
+  TPositive = 8..100000;
 
 var
   Bad: LongInt = 0;
@@ -102,6 +106,16 @@ begin
   Result := A mod 8;
 end;
 
+function SmallTypedEighth(A: LongInt): LongInt; noinline;
+begin
+  Result := A mod TPositive(8);
+end;
+
+function SmallTypedQuotient(A: LongInt): LongInt; noinline;
+begin
+  Result := A div Low(TPositive);
+end;
+
 function SmallHalf: LongInt; noinline;
 begin
   Result := Next mod 2;
@@ -134,6 +148,12 @@ begin
   Check('Next mod 8', Next mod 8, 0);
   Check('the calls of Next mod 8', Calls, 1);
   Calls := 0;
+  Check('Next mod 1', Next mod 1, 0);
+  Check('the calls of Next mod 1', Calls, 1);
+  Calls := 0;
+  Check('Next mod -1', Next mod -1, 0);
+  Check('the calls of Next mod -1', Calls, 1);
+  Calls := 0;
   Check('Next mod 2 in small code', SmallHalf, 1);
   Check('the calls of Next mod 2 in small code', Calls, 1);
 end;
@@ -146,6 +166,8 @@ begin
   Check('Low(LongInt) mod -1', CheckedRemainder(Low(LongInt), -1, 0), 0);
   Check('-7 mod 8', Remainder(-7, 8), -7);
   Check('-7 mod 8 in small code', SmallEighth(-7), -7);
+  Check('-7 mod a typed 8 in small code', SmallTypedEighth(-7), -7);
+  Check('-20 div a typed 8 in small code', SmallTypedQuotient(-20), -2);
   Check('a checked div', CheckedQuotient(100, 7, 5), 14);
   Check('a checked mod', CheckedRemainder(100, 7, 5), 2);
   Check('a checked div of a negative number', CheckedQuotient(-100, 7, -5), -14);
@@ -192,7 +214,7 @@ begin
     for I := 1 to 5 do
       Raises(I);
 {$ifdef CPUARMV7R}
-    { other ARM processors do not report it }
+    { the divide instruction of Thumb code is followed by a check, a call of the run-time library is not }
     Raises(6);
 {$endif CPUARMV7R}
   except

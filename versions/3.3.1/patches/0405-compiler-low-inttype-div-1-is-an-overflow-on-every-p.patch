@@ -4,15 +4,17 @@ Date: Wed, 30 Dec 2026 21:36:53 -0400
 Subject: [PATCH] compiler: low(inttype) div -1 is an overflow on every
  processor
 
-With $Q+ it is now reported on RISC-V and LoongArch, for a longint on ARM without a divide
-instruction, and for an int64 where a helper divides.
+With $Q+ it is now reported on RISC-V and LoongArch, for a longint on ARM and m68k processors
+without a divide instruction, and for an int64 where a helper divides.
+low(inttype) mod -1 is 0 and no overflow, but some processors reported it.
 The check for a divisor of 0 was left out for a number that is not 0 before it is cut off to a smaller
 type, as a condition compared a size with itself.
 ---
- compiler/arm/narmmat.pas | 10 +++++++
- compiler/nmat.pas        | 58 ++++++++++++++++++++++++++++++++++++++++
- compiler/nutils.pas      |  2 +-
- 3 files changed, 69 insertions(+), 1 deletion(-)
+ compiler/arm/narmmat.pas  | 10 ++++++
+ compiler/m68k/n68kmat.pas |  9 ++++++
+ compiler/nmat.pas         | 64 +++++++++++++++++++++++++++++++++++++++
+ compiler/nutils.pas       |  2 +-
+ 4 files changed, 84 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
 index b0295bcb..1207e8ec 100644
@@ -42,8 +44,35 @@ index b0295bcb..1207e8ec 100644
      procedure tarmmoddivnode.pass_generate_code;
        var
          power  : longint;
+diff --git a/compiler/m68k/n68kmat.pas b/compiler/m68k/n68kmat.pas
+index f4556dbc..8e56337d 100644
+--- a/compiler/m68k/n68kmat.pas
++++ b/compiler/m68k/n68kmat.pas
+@@ -38,6 +38,7 @@ interface
+       tm68kmoddivnode = class(tcgmoddivnode)
+       public
+         function first_moddivint: tnode;override;
++        function use_generic_overflow_check: boolean;override;
+         procedure emit_div_reg_reg_reg(signed: boolean;denum,num,res : tregister);override;
+         procedure emit_mod_reg_reg_reg(signed: boolean;denum,num,res : tregister);override;
+       end;
+@@ -153,6 +154,14 @@ implementation
+     end;
+ 
+ 
++  function tm68kmoddivnode.use_generic_overflow_check: boolean;
++    begin
++      { the helpers do not check it }
++      result:=is_64bit(resultdef) or
++        not(CPUM68K_HAS_32BITDIV in cpu_capabilities[current_settings.cputype]);
++    end;
++
++
+   procedure tm68kmoddivnode.emit_div_reg_reg_reg(signed: boolean;denum,num,res : tregister);
+    const
+      divudivs: array[boolean] of tasmop = (A_DIVU,A_DIVS);
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index eda31c69..5abddc83 100644
+index 81426644..1c16e7b0 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
 @@ -54,6 +54,10 @@ interface
@@ -57,7 +86,7 @@ index eda31c69..5abddc83 100644
         end;
         tmoddivnodeclass = class of tmoddivnode;
  
-@@ -790,6 +794,49 @@ implementation
+@@ -805,9 +809,58 @@ implementation
        end;
  
  
@@ -107,7 +136,16 @@ index eda31c69..5abddc83 100644
      function tmoddivnode.pass_1 : tnode;
        begin
           result:=nil;
-@@ -803,6 +850,17 @@ implementation
++         { low(inttype) mod -1 is 0, but the code for a division would report it }
++         if nodetype=modn then
++           begin
++             exclude(localswitches,cs_check_overflow);
++             exclude(current_settings.localswitches,cs_check_overflow);
++           end;
+          firstpass(left);
+          firstpass(right);
+          if codegenerror then
+@@ -818,6 +871,17 @@ implementation
           if assigned(result) then
             exit;
  

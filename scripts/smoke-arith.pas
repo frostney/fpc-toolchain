@@ -4,11 +4,13 @@
   - On 64-bit processors, (A + B) div C was calculated in 32 bits when the result is a LongInt or a LongWord, so a sum
     that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch 0395, 3.2.4's 0053,
     issue #265).
+  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
-  - With overflow checks, a calculation of each type has to raise an exception when the exact result does not fit, and
-    only then. Many processors missed some or reported others. PowerPC64 divided a QWord by a large constant wrongly
-    (3.3.1's patches 0398 to 0405, issues #75 and #266).
+  - With overflow and range checks, a calculation of each type has to raise an exception when the exact result does not
+    fit, and only then. With overflow checks alone that is so for a type as wide as a register or wider. Many processors
+    missed some or reported others. PowerPC64 divided a QWord by a large constant wrongly (3.3.1's patches 0398 to 0405,
+    issues #75 and #266).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
 program arith;
@@ -17,16 +19,17 @@ uses
   SysUtils;
 
 type
-  TOperation = (opAdd, opSubtract, opMultiply, opDivide, opInc, opDec, opAbs, opNegate);
+  TOperation = (opAdd, opSubtract, opMultiply, opDivide, opRemainder, opInc, opDec, opAbs, opNegate);
 
 const
-  Names: array[TOperation] of string = ('+', '-', '*', 'div', 'Inc', 'Dec', 'Abs', 'negated');
+  Names: array[TOperation] of string = ('+', '-', '*', 'div', 'mod', 'Inc', 'Dec', 'Abs', 'negated');
   Small: array[0..11] of Int64 = (0, 1, 2, 3, 7, 1000, 32768, 65535, 65536, 46340, 46341, 1000000007);
   Large: array[0..3] of Int64 = (3037000499, 3037000500, 4294967296, 1234567890123456789);
 
 var
   Failures: LongInt;
   Calls: LongInt;
+  Zero: LongWord;
 
 procedure Fail(const What: string; const Got, Wanted: string);
 begin
@@ -74,6 +77,33 @@ begin
   Result := (A + B) div Ten;
 end;
 
+function WordsDivThousand(A, B, C: Word): LongInt;
+begin
+  Result := (LongWord(A) * B * C) div 1000;
+end;
+
+function LowestDiv(A: LongInt): LongInt;
+begin
+  Result := Low(LongInt) div A;
+end;
+
+function LowestMod(A: LongInt): LongInt;
+begin
+  Result := Low(LongInt) mod A;
+end;
+
+{ A division and a shift in a calculation of which only the lower bits are needed }
+
+function QuotientBits(A, B, C: Int64): LongInt;
+begin
+  Result := (A + B div C) and 255;
+end;
+
+function ShiftBits(A: Int64; Count: LongInt): LongInt;
+begin
+  Result := (A shl Count) and $ffff;
+end;
+
 { In 32 bits these are other numbers: a 32-bit processor calculates in 32 bits, as Delphi does }
 procedure Narrowed;
 begin
@@ -82,7 +112,13 @@ begin
   CheckInt('(2000000000 + 2000000000) div the constant 4', SumDivFour(2000000000, 2000000000), 1000000000);
   CheckInt('(100000 * 100000) mod 7', ProductMod(100000, 100000, 7), 4);
   CheckInt('(4000000000 + 4000000000) div 8', SumDivWord(4000000000, 4000000000, 8), 1000000000);
+  CheckInt('(3000 * 3000 * 4000) div 1000', WordsDivThousand(3000, 3000, 4000), 36000000);
+  CheckInt('Low(LongInt) div -1', LowestDiv(-1), Low(LongInt));
+  CheckInt('Low(LongInt) mod -1', LowestMod(-1), 0);
 {$endif CPU64}
+  CheckInt('(5 + 2^32 div 2^31) and 255', QuotientBits(5, 4294967296, 2147483648), 7);
+  CheckInt('(1 shl 40) and $ffff', ShiftBits(1, 40), 0);
+  CheckInt('(3 shl 14) and $ffff', ShiftBits(3, 14), 49152);
   CheckInt('(300 + 400) div a function', SumDivTen(300, 400), 70);
   CheckInt('the calls of the function', Calls, 1);
 end;
@@ -90,8 +126,7 @@ end;
 {$if FPC_FULLVERSION >= 30300}
 { The calculations with checks. A 64-bit processor calculates with a LongInt in 64 bits, so the range check has to
   report what does not fit }
-{$push}{$Q+,R+}
-{$macro on}
+{$push}{$macro on}
 {$define Calculate :=
   Result := 0;
   case Op of
@@ -99,15 +134,20 @@ end;
     opSubtract: Result := A - B;
     opMultiply: Result := A * B;
     opDivide: Result := A div B;
+    opRemainder: Result := A mod B;
     opInc: begin Result := A; Inc(Result, B); end;
     opDec: begin Result := A; Dec(Result, B); end;
 }
-function OfLongInt(Op: TOperation; A, B: LongInt): LongInt;
-begin
+{$define CalculateSigned :=
   Calculate
     opAbs: Result := Abs(A);
     opNegate: Result := -A;
   end;
+}
+{$Q+,R+}
+function OfLongInt(Op: TOperation; A, B: LongInt): LongInt;
+begin
+  CalculateSigned
 end;
 
 function OfLongWord(Op: TOperation; A, B: LongWord): LongWord;
@@ -118,16 +158,62 @@ end;
 
 function OfInt64(Op: TOperation; A, B: Int64): Int64;
 begin
-  Calculate
-    opAbs: Result := Abs(A);
-    opNegate: Result := -A;
-  end;
+  CalculateSigned
 end;
 
 function OfQWord(Op: TOperation; A, B: QWord): QWord;
 begin
   Calculate
   end;
+end;
+
+{$Q+,R-}
+function OverflowOfLongInt(Op: TOperation; A, B: LongInt): LongInt;
+begin
+  CalculateSigned
+end;
+
+function OverflowOfInt64(Op: TOperation; A, B: Int64): Int64;
+begin
+  CalculateSigned
+end;
+
+function OverflowOfQWord(Op: TOperation; A, B: QWord): QWord;
+begin
+  Calculate
+  end;
+end;
+
+{ steps with the other sign }
+procedure IncQWord(var A: QWord; B: LongInt);
+begin
+  Inc(A, B);
+end;
+
+procedure DecQWord(var A: QWord; B: Int64);
+begin
+  Dec(A, B);
+end;
+
+procedure IncQWordByMinusFour(var A: QWord);
+begin
+  Inc(A, -4);
+end;
+
+procedure IncInt64(var A: Int64; B: QWord);
+begin
+  Inc(A, B);
+end;
+
+{ the divisor is 0 only after it is cut off }
+function DivCutOff(A, B: LongWord): LongWord;
+begin
+  Result := A div Word(B or $10000);
+end;
+
+function TripleCurrency(A: Currency): Currency;
+begin
+  Result := A * 3;
 end;
 
 { divisions by a constant after a comparison that sets the overflow flag for some numbers }
@@ -218,18 +304,15 @@ begin
   end;
 end;
 
-function RightQuotient(A, B, Quotient: Int64): Boolean;
-var
-  Rest: Int64;
+function RightRemainder(A, B, Rest: Int64): Boolean;
 begin
-  Rest := A - Quotient * B;
   Result := (Magnitude(Rest) < Magnitude(B)) and ((Rest = 0) or ((Rest < 0) = (A < 0)));
 end;
 
 type
   TKind = (kLongInt, kLongWord, kInt64, kQWord);
 
-procedure One(Kind: TKind; Op: TOperation; A, B: Int64);
+procedure One(Kind: TKind; Op: TOperation; A, B: Int64; Range: Boolean);
 const
   KindNames: array[TKind] of string = ('LongInt', 'LongWord', 'Int64', 'QWord');
 var
@@ -237,22 +320,27 @@ var
   Raised, Wanted, Right: Boolean;
   What: string;
 begin
-  if (Op = opDivide) and (B = 0) or (Kind in [kLongWord, kQWord]) and (Op in [opAbs, opNegate]) then
+  if (Op in [opDivide, opRemainder]) and (B = 0) or (Kind in [kLongWord, kQWord]) and (Op in [opAbs, opNegate]) then
     Exit;
 {$if defined(CPUMIPS) or defined(CPUM68K)}
   { QEMU ends the program at the trap that reports this }
-  if (Op = opDivide) and (B = -1) then
+  if (Op in [opDivide, opRemainder]) and (Kind = kLongInt) and (B = -1) then
     Exit;
 {$endif}
 {$ifdef CPUMIPS}
-  if Op = opMultiply then
+  if (Op = opMultiply) and (Kind in [kLongInt, kLongWord]) then
     Exit;
 {$endif CPUMIPS}
 {$ifdef CPUSPARC32}
-  { QEMU's sdivcc gives wrong quotients for negative numbers }
-  if (Op = opDivide) and (Kind = kLongInt) and ((A < 0) or (B < 0)) then
+  { QEMU's sdiv gives wrong quotients for negative numbers }
+  if (Op in [opDivide, opRemainder]) and (Kind = kLongInt) and ((A < 0) or (B < 0)) then
     Exit;
 {$endif CPUSPARC32}
+{$if defined(CPUI386) or defined(CPUX86_64)}
+  { an x86 processor reports Low(...) mod -1 }
+  if (Op = opRemainder) and (B = -1) then
+    Exit;
+{$endif}
   case Kind of
     kLongInt: Wanted := Overflows(Op, A, B, Low(LongInt));
     kLongWord: Wanted := OverflowsUnsigned(Op, QWord(A), QWord(B), High(LongWord));
@@ -263,10 +351,22 @@ begin
   Raised := False;
   try
     case Kind of
-      kLongInt: Got := OfLongInt(Op, LongInt(A), LongInt(B));
+      kLongInt:
+        if Range then
+          Got := OfLongInt(Op, LongInt(A), LongInt(B))
+        else
+          Got := OverflowOfLongInt(Op, LongInt(A), LongInt(B));
       kLongWord: Got := OfLongWord(Op, LongWord(A), LongWord(B));
-      kInt64: Got := OfInt64(Op, A, B);
-      kQWord: Got := Int64(OfQWord(Op, QWord(A), QWord(B)));
+      kInt64:
+        if Range then
+          Got := OfInt64(Op, A, B)
+        else
+          Got := OverflowOfInt64(Op, A, B);
+      kQWord:
+        if Range then
+          Got := Int64(OfQWord(Op, QWord(A), QWord(B)))
+        else
+          Got := Int64(OverflowOfQWord(Op, QWord(A), QWord(B)));
     end;
   except
     { an x86 processor reports an overflow of a division as a division by 0 }
@@ -279,12 +379,17 @@ begin
   end;
   if (Raised = Wanted) and Raised then
     Exit;
-  if Op <> opDivide then
+  if not (Op in [opDivide, opRemainder]) then
     Right := Got = Expected(Op, A, B)
   else if Kind = kQWord then
-    Right := QWord(Got) = QWord(A) div QWord(B)
+    if Op = opDivide then
+      Right := QWord(Got) = QWord(A) div QWord(B)
+    else
+      Right := QWord(Got) = QWord(A) mod QWord(B)
+  else if Op = opDivide then
+    Right := RightRemainder(A, B, A - Got * B)
   else
-    Right := RightQuotient(A, B, Got);
+    Right := RightRemainder(A, B, Got) and ((A - Got) mod B = 0);
   if (Raised <> Wanted) or not Right then
   begin
     What := KindNames[Kind] + ' ' + IntToStr(A) + ' ' + Names[Op] + ' ' + IntToStr(B);
@@ -360,7 +465,16 @@ begin
       for I := 0 to Count - 1 do
         for J := 0 to Count - 1 do
           if (J = 0) or not (Op in [opAbs, opNegate]) then
-            One(Kind, Op, Numbers[I], Numbers[J]);
+          begin
+            One(Kind, Op, Numbers[I], Numbers[J], True);
+            { a type narrower than a register is calculated in a wider one }
+{$ifdef CPU64}
+            if Kind in [kInt64, kQWord] then
+{$else}
+            if Kind <> kLongWord then
+{$endif CPU64}
+              One(Kind, Op, Numbers[I], Numbers[J], False);
+          end;
   end;
 end;
 
@@ -376,6 +490,10 @@ begin
 end;
 
 procedure Constants;
+var
+  Q: QWord;
+  I: Int64;
+  Raised: Boolean;
 begin
   try
 {$ifndef CPUSPARC32}
@@ -386,10 +504,48 @@ begin
     CheckInt('2 div (2^64 - 2)', Int64(DivLarge(2)), 0);
     CheckInt('(2^64 - 1) div (2^64 - 2)', Int64(DivLarge(High(QWord))), 1);
     CheckInt('(2^64 - 1) div 2^63', Int64(DivHalf(High(QWord))), 1);
+    Q := 20;
+    IncQWord(Q, -4);
+    CheckInt('Inc of the QWord 20 by the LongInt -4', Int64(Q), 16);
+    IncQWordByMinusFour(Q);
+    CheckInt('Inc of the QWord 16 by -4', Int64(Q), 12);
+    DecQWord(Q, -8);
+    CheckInt('Dec of the QWord 12 by the Int64 -8', Int64(Q), 20);
+    Q := High(Int64);
+    IncQWord(Q, 1);
+    CheckInt('Inc of the QWord 2^63 - 1 by the LongInt 1', Int64(Q), Low(Int64));
+    I := -5;
+    IncInt64(I, QWord(Low(Int64)));
+    CheckInt('Inc of -5 by the QWord 2^63', I, High(Int64) - 4);
+    if TripleCurrency(-7.5) <> -22.5 then
+      Fail('-7.5 * 3 with a check', CurrToStr(TripleCurrency(-7.5)), '-22.5');
   except
     on E: Exception do
-      Fail('a division by a constant', E.ClassName, 'a number');
+      Fail('a calculation that fits', E.ClassName, 'a number');
   end;
+{$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}
+  Raised := False;
+  try
+    TripleCurrency(600000000000000);
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('600000000000000 * 3 as a Currency', 'a number', 'reported as an overflow');
+{$endif}
+{$if not defined(CPUWASM) and not defined(CPUMIPS) and not defined(CPUM68K)}
+  { there a division by 0 ends the program, on MIPS and m68k only under QEMU }
+  Raised := False;
+  try
+    DivCutOff(5, Zero);
+  except
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('5 div Word($10000)', 'a number', 'reported as a division by 0');
+{$endif}
 end;
 {$endif}
 

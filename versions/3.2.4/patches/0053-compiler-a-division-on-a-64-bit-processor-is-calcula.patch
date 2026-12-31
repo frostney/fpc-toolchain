@@ -5,15 +5,16 @@ Subject: [PATCH] compiler: a division on a 64-bit processor is calculated in
  32 bits only if its operands fit
 
 A 32-bit result of an addition or multiplication can be calculated in 32 bits, whatever the upper
-bits of the operands are. A division needs them. The compiler also calculated (a+b) div c of longwords
-in 32 bits, so a sum that needs more than 32 bits was cut off before the division. Both operands now
-have to be 32-bit numbers themselves.
+bits of the operands are. A division needs them. The compiler also calculated (a+b) div c of unsigned
+numbers, and the division in (a+b div c) and 255, in 32 bits, so an operand that needs more than 32
+bits was cut off before the division. Both operands now have to be 32-bit numbers themselves, and a
+division inside another calculation keeps its size.
 ---
- compiler/ncnv.pas | 14 +++++++++++---
- 1 file changed, 11 insertions(+), 3 deletions(-)
+ compiler/ncnv.pas | 21 ++++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
 
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
-index e475acd5..12576e5f 100644
+index e475acd5..ef46ce5d 100644
 --- a/compiler/ncnv.pas
 +++ b/compiler/ncnv.pas
 @@ -2814,10 +2814,18 @@ implementation
@@ -38,3 +39,17 @@ index e475acd5..12576e5f 100644
                  result:=
                    (docheckremoveinttypeconvs(tbinarynode(n).left) and
                     docheckremoveinttypeconvs(tbinarynode(n).right)) or
+@@ -2842,6 +2850,13 @@ implementation
+     { remove int type conversions and set the result to the given type }
+     procedure doremoveinttypeconvs(var n: tnode; todef: tdef; forceunsigned: boolean; signedtype,unsignedtype : tdef);
+       begin
++        { an "and" with a small number hides the operands of a division in it from the
++          check. generrordef is for the calculation as a whole }
++        if (n.nodetype in [divn,modn]) and (todef<>generrordef) then
++          begin
++            inserttypeconv_internal(n,todef);
++            exit;
++          end;
+         case n.nodetype of
+           subn,addn,muln,divn,modn,xorn,andn,orn:
+             begin

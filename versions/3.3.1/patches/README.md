@@ -2045,19 +2045,24 @@ The `crossvalue` row covers both. 3.2.4 does not have the faults.
 
 ## `div`, `mod` and `Abs`
 
-0391 to 0393 (issue #262) correct them.
+0391 to 0393 (issues #262 and #269) correct them.
 
-- 0391, for all processors: with the mode switch `isomod`, which the modes `iso` and `extendedpascal` set, `mod`
-  evaluated each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The
-  compiler builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is
-  not a constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was
-  negated; it is now the usual remainder, plus the divisor if that is negative. `Next mod 1` did not call `Next` in any
-  mode.
+- 0391, for all processors, a sign that got lost: a type such as `1..High(Int64)` has no negative numbers, so the
+  compiler takes it for an unsigned one, although it is a part of a signed type. With an operand that can be negative
+  and one of such a type, `div` and `mod` could calculate without a sign. `-20 div 7` was 2635249153387078799 on
+  PowerPC64, and on i386 some of these divisions raised `EDivByZero`. Only x86_64 was always right. Both operands now
+  get the whole signed type.
+- 0391, for all processors, the mode switch `isomod`, which the modes `iso` and `extendedpascal` set: `mod` evaluated
+  each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The compiler
+  builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is not a
+  constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was negated; it
+  is now the usual remainder, plus the divisor if that is negative. In every mode, `Next mod 1` and `Next mod -1` did
+  not call `Next`.
 - 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated
-  each operand two or more times in every mode. A division by 0 gave 0, which is what the instruction does; it now
-  raises `EDivByZero`. With `$Q+`, the check read an overflow flag that the instruction does not set, so `div` and `mod`
-  could report an overflow for a result that fits, and `Low(LongInt) div -1` was not reported. With `-Os`, `-7 mod 8`
-  was 1. On all ARM processors, `Next mod 2` with `-Os` called `Next` twice.
+  each operand two or more times in every mode, unless the divisor is a power of 2. A division by 0 gave 0, which is
+  what the instruction does; it now raises `EDivByZero`. With `$Q+`, the check read an overflow flag that the
+  instruction does not set, so `div` and `mod` could report an overflow for a result that fits, and `Low(LongInt) div
+  -1` was not reported. With `-Os`, `-7 mod 8` was 1. In other ARM code, `Next mod 2` with `-Os` called `Next` twice.
 - 0393, for ARM and Thumb-2 code: `Abs` of a `LongInt` with `$Q+` could report an overflow for a number that is not
   negative, because its first instruction kept the overflow flag of an earlier comparison.
 
@@ -2077,45 +2082,60 @@ the fault and keeps it.
 
 ## Divisions and shifts of large numbers
 
-0395 (issue #265): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A + B) div C`
-goes to a `LongInt`, the compiler tried to calculate it in 32 bits. That is right for a sum or a product alone, whose
-lower bits do not depend on the upper ones, but not for a division. `(2000000000 + 2000000000) div 4` was -73741824, and
-`(100000 * 100000) mod 7` was 3 instead of 4. A function as the divisor was called twice. Now both operands of the
-division must be 32-bit numbers themselves.
+0395 (issues #265 and #270): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A +
+B) div C` goes to a `LongInt`, the compiler tried to calculate it in 32 bits. That is right for a sum or a product
+alone, whose lower bits do not depend on the upper ones, but not for a division. `(2000000000 + 2000000000) div 4` was
+-73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function as the divisor was called twice. Now both
+operands of the division must be 32-bit numbers themselves. On every processor, a shift to the left in an expression
+such as `(A shl N) and $ffff` was calculated in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It
+now keeps its 64 bits unless its count is a constant below 32.
 
 0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
 keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
 took the bits for the lower half from it, so `4294967296 div 2` was 0. On m68k it left its parameter on the stack, so a
 call with such a shift as an argument could get wrong values for its other arguments.
 
-The row `<target>:arith` (`SMOKE_ARITH`) covers all three. 3.2.4 carries the fixes as 0053 to 0055; there, only a
-division of `LongWord` numbers was wrong.
+The row `<target>:arith` (`SMOKE_ARITH`) covers all three. 3.2.4 carries the fixes as 0053 to 0055. There, only
+divisions of unsigned numbers were wrong, and the division in expressions such as `(A + B div C) and 255`; the shift to
+the left was right.
 
 ## Overflow checks
 
-With `$Q+`, a calculation raises `EIntOverflow` if the exact result does not fit its type. 0398 to 0405 (issues #75 and
-#266) make this true for each operation on each processor of the builds:
+With `$Q+`, a calculation has to raise `EIntOverflow` when the exact result does not fit the type it is made in, and
+only then. 0398 to 0405 (issues #75 and #266) correct what the builds' processors did differently:
 
 - 0398, for all processors: `Inc` and `Dec` of a number as wide as the processor's registers reported nothing.
 - 0399, for all processors: `Abs` checked the flag of a subtraction, which some processors do not set. Only the lowest
   number has no absolute value, and it is now the only one reported.
 - 0400, wasm32: an unsigned `0 + 0` was reported, and so were most products, while others that do not fit were missed
   (issue #75). `Low(LongInt) div -1` ended the module with a trap.
-- 0401, SPARC64: 64-bit additions and subtractions checked the flags of the lower 32 bits, and products nothing. A
-  product now goes through the helper that other processors use.
+- 0401, SPARC64: 64-bit additions and subtractions checked the flags of the lower 32 bits, and products, also of
+  `Currency`, nothing. A product now goes through the helper that other processors use.
 - 0402, MIPS: an addition or subtraction of `Int64` numbers was reported when it fits only with the carry of the lower
   half.
 - 0403, PowerPC: an addition or subtraction of `QWord` numbers missed an overflow that comes from the carry.
-- 0404, PowerPC64: a division by a constant was reported when an earlier comparison had set the overflow flag. Also
-  without checks, a `QWord` divided by a constant above 2^63, such as 2^64 - 2, was divided by a power of 2 instead.
-- 0405: `Low(...) div -1` is reported on RISC-V and LoongArch, for a `LongInt` on ARM without a divide instruction, and
-  for an `Int64` on 32-bit processors. The test for a divisor of 0 was left out for a number that is not 0 before it is
-  cut off to a smaller type, such as `Word(B or $10000)`.
+- 0404, PowerPC and PowerPC64: a division by a constant was reported when an earlier operation had set the overflow
+  flag. On PowerPC64, also without checks, a `QWord` divided by a constant above 2^63, such as 2^64 - 2, was divided by
+  a power of 2 instead.
+- 0405: `Low(...) div -1` is reported on RISC-V and LoongArch, for a `LongInt` on ARM and m68k processors without a
+  divide instruction, and for an `Int64` on 32-bit processors. `Low(...) mod -1` is 0 and no longer reported. The test
+  for a divisor of 0 was left out for a number that is not 0 before it is cut off to a smaller type, such as `Word(B or
+  $10000)`.
 
-On x86, `Low(...) div -1` may raise `EDivByZero`, because the processor reports both errors in the same way. `Sqr` of an
-integer is a routine of the RTL, which is built without checks. The row `<target>:arith` covers the patches with numbers
-from the ends of `LongInt`, `LongWord`, `Int64` and `QWord`. It leaves out errors that QEMU cannot report: a product
-that does not fit on MIPS, and a division by -1 on MIPS and m68k. 3.2.4 has several of these faults and others, and
+What `$Q+` still does not report, or reports differently:
+
+- A calculation with numbers narrower than the processor's registers is made in a wider type, such as `LongInt +
+  LongInt` on a 64-bit processor and `LongWord - LongWord` on a 32-bit one. It fits there, also for `Inc` and `Dec`.
+  That the result does not fit the variable is reported with `$R+`.
+- `Inc` and `Dec` of a `QWord` with a step that can be negative, or of an `Int64` with a `QWord` step, are not checked.
+  Nor is `Sqr` of an integer, a routine of the RTL, which is built without checks.
+- On x86, `Low(...) div -1` and `Low(...) mod -1` can raise `EDivByZero`, because the processor reports both errors in
+  the same way. On wasm32, a division by 0 ends the module, with and without checks.
+
+The row `<target>:arith` covers the patches with numbers from the ends of `LongInt`, `LongWord`, `Int64`, `QWord` and
+`Currency`, with overflow checks alone and with range checks too. It leaves out what QEMU cannot show: on MIPS a 32-bit
+product that does not fit and on MIPS and m68k a 32-bit division by -1, whose traps end the program, and on SPARC a
+32-bit division of negative numbers, whose quotient QEMU gets wrong. 3.2.4 has several of these faults and others, and
 keeps them.
 
 ## Updating the series

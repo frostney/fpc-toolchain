@@ -5,18 +5,58 @@ Subject: [PATCH] compiler: inc and dec check for overflow
 
 The addition that they are replaced by is marked as internal to avoid messages about its types. The
 overflow check leaves out internal nodes, so $Q+ reported nothing. Only the range check reported a
-number that is smaller than the registers of the processor.
+number that is smaller than the registers of the processor. A step with the other sign, such as a
+negative one for a qword, is still not checked, as the addition of an int64 would report results that
+fit.
+With the check, a compiler built with -Co stopped after each link for macOS, because it added the
+sizes of the segments to High(QWord).
 ---
- compiler/ninl.pas | 15 ++++++++++++++-
- 1 file changed, 14 insertions(+), 1 deletion(-)
+ compiler/link.pas |  2 ++
+ compiler/ninl.pas | 40 +++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 41 insertions(+), 1 deletion(-)
 
+diff --git a/compiler/link.pas b/compiler/link.pas
+index d6adc11d..df773e80 100644
+--- a/compiler/link.pas
++++ b/compiler/link.pas
+@@ -1483,6 +1483,8 @@ Implementation
+         writeln('Reading ',machheader.ncmds,' commands');
+ {$endif DEBUG_MACHO_INFO}
+ 
++        { the segments are added up, and it starts as an unknown size }
++        status.datasize:=0;
+         for i:=1 to machheader.ncmds do
+           begin
+             blockread(f,machloadcmd,sizeof(machloadcmd));
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index 0103721e..a02fbb3d 100644
+index 0103721e..706d6129 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
-@@ -5157,7 +5157,8 @@ implementation
+@@ -5156,12 +5156,35 @@ implementation
+ 
  
       function tinlinenode.getaddsub_for_incdec : tnode;
++
++       { whether a step that can be negative is added to a qword, or one from 2^63 on to
++         an int64: both are calculated as int64, which has other limits than the variable }
++       function has_mixed_64bit_signs(vardef: tdef; step: tnode): boolean;
++         begin
++           result:=false;
++           if not is_64bitint(vardef) or not is_integer(step.resultdef) then
++             exit;
++           if torddef(vardef).ordtype=u64bit then
++             begin
++               if step.nodetype=ordconstn then
++                 result:=tordconstnode(step).value<0
++               else
++                 result:=torddef(step.resultdef).low<0;
++             end
++           else if step.nodetype=ordconstn then
++             result:=tordconstnode(step).value>high(int64)
++           else
++             result:=torddef(step.resultdef).ordtype=u64bit;
++         end;
++
         var
 -         hp,hpp,resultnode  : tnode;
 +         hp,hpp,resultnode,
@@ -24,14 +64,29 @@ index 0103721e..a02fbb3d 100644
           tempnode: ttempcreatenode;
           newstatement: tstatementnode;
           newblock: tblocknode;
-@@ -5266,6 +5267,18 @@ implementation
+          hdef: tdef;
++         mixedsigns: boolean;
+        begin
+          newblock := internalstatements(newstatement);
+          { extra parameter? }
+@@ -5183,6 +5206,7 @@ implementation
+              hpp:=cordconstnode.create(1,hdef,false)
+            end;
+          typecheckpass(hpp);
++         mixedsigns:=has_mixed_64bit_signs(tcallparanode(left).left.resultdef,hpp);
+ 
+          { make sure we don't call functions part of the left node twice (and generally }
+          { optimize the code generation)                                                }
+@@ -5266,6 +5290,20 @@ implementation
           node_reset_pass1_write(hpp);
           do_typecheckpass(hpp);
  
 +         { the addition or subtraction is only internal to avoid messages about
 +           its types. The overflow check leaves out internal nodes, but this one
-+           is a calculation of the program }
-+         if not(nf_internal in flags) then
++           is a calculation of the program. With mixed signs, the check would
++           report results that fit }
++         if not(nf_internal in flags) and
++            not mixedsigns then
 +           begin
 +             addsubnode:=hpp;
 +             while addsubnode.nodetype=typeconvn do
