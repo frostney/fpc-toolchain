@@ -5,7 +5,7 @@
     LongWord, so a sum that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch
     0395, issue #265). 3.2.4 had the fault only in divisions without a sign and in calculations such as
     (A div B) and 255, and called no function twice (0053 of 3.2.4).
-  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
+  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 to 47 did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
   - With overflow and range checks, the operations below with two numbers of one type have to raise an exception when
@@ -14,7 +14,8 @@
     by 2^64 - 2 and other constants of the form 2^64 - 2^N wrongly (3.3.1's patches 0398 to 0405, issues #75 and #266).
   - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
     looking at the sign. After some optimizations it was also divided so. A negative difference of two such numbers
-    counted as a large one. On 32-bit PowerPC, the negation lost the sign (0406 of 3.3.1, issue #269).
+    counted as a large one, and their quotient as a QWord. On 32-bit PowerPC, the negation lost the sign (0406 of 3.3.1,
+    issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
@@ -639,6 +640,42 @@ type
   TReplacedInt64 = specialize TReplaced<Int64, TPositive>;
   TReplacedLongInt = specialize TReplaced<LongInt, TPositiveLong>;
 
+{ a bit-packed number, whose highest bit is no sign }
+type
+  TPacked = bitpacked record
+    Large: 0..10000000000;
+    Flag: Boolean;
+    Small: 0..100000;
+  end;
+
+procedure PackedNumbers(const R: TPacked; A: Int64; B: LongInt); noinline;
+begin
+  CheckInt('the bit-packed 9000000000 - 7', R.Large + A, 8999999993);
+  CheckInt('-7 < the bit-packed 9000000000', Ord(A < R.Large), 1);
+  CheckInt('the bit-packed 9000000000 div -7', R.Large div A, -1285714285);
+  CheckInt('the bit-packed 70000 - 7', R.Small + B, 69993);
+  CheckInt('-7 < the bit-packed 70000', Ord(B < R.Small), 1);
+{$ifndef CPUSPARC32}
+  CheckInt('the bit-packed 70000 div -7', R.Small div B, -10000);
+{$endif CPUSPARC32}
+end;
+
+{ the quotient and the remainder of two such numbers are signed numbers }
+function QuotientMore(A, B: TPositive; C: LongInt): Boolean;
+begin
+  Result := A div B > C;
+end;
+
+function RemainderMore(A, B: TPositive; C: LongInt): Boolean;
+begin
+  Result := A mod B > C;
+end;
+
+function QuotientOfWordMore(A: TPositive; B: LongWord; C: LongInt): Boolean;
+begin
+  Result := A div B > C;
+end;
+
 function MinusPositive(B: TPositive): Int64;
 begin
   Result := -B;
@@ -657,7 +694,15 @@ var
   I, J: LongInt;
   A, B, Quotient: Int64;
   What: string;
+  R: TPacked;
 begin
+  R.Large := 9000000000;
+  R.Flag := False;
+  R.Small := 70000;
+  PackedNumbers(R, -7, -7);
+  CheckInt('100 div 7 > -7', Ord(QuotientMore(100, 7, -7)), 1);
+  CheckInt('100 mod 7 > -7', Ord(RemainderMore(100, 7, -7)), 1);
+  CheckInt('100 div a LongWord 7 > -7', Ord(QuotientOfWordMore(100, 7, -7)), 1);
   for I := Low(Signed) to High(Signed) do
     for J := Low(Positive) to High(Positive) do
     begin

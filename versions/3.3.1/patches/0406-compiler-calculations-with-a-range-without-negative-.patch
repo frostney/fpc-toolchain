@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 00:37:36 -0400
+Date: Thu, 31 Dec 2026 01:09:03 -0400
 Subject: [PATCH] compiler: calculations with a range without negative numbers
  keep the sign
 
@@ -11,14 +11,17 @@ A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as un
 - The new type of an operand of the same size was only a mark on its node. Each pass that replaced the
   node lost it: inlining, constant propagation, common subexpressions, shared addresses and loop
   unrolling. A comparison, div and mod then ignored the sign again. Now the operand gets a conversion
-  node of its own, which makes no code.
+  node of its own, which makes no code. A bit-packed number is loaded with its own type first.
+- div and mod of two such numbers gave a qword, which a comparison with a negative longint took for the
+  larger type. Now it is an int64.
 - On 32-bit PowerPC, the negated number was extended to an int64 without its sign.
 ---
  compiler/nadd.pas            | 16 ++++++++++------
+ compiler/ncgcnv.pas          | 11 +++++++++++
  compiler/ncnv.pas            | 28 ++++++++++++++++++++++++++++
- compiler/nmat.pas            |  4 ++--
+ compiler/nmat.pas            | 11 +++++++++--
  compiler/powerpc/nppcmat.pas |  2 ++
- 4 files changed, 42 insertions(+), 8 deletions(-)
+ 5 files changed, 60 insertions(+), 8 deletions(-)
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
 index 7816789a..02c4ed3b 100644
@@ -54,6 +57,28 @@ index 7816789a..02c4ed3b 100644
                     end
                   else
                     begin
+diff --git a/compiler/ncgcnv.pas b/compiler/ncgcnv.pas
+index f61a20c1..91a07332 100644
+--- a/compiler/ncgcnv.pas
++++ b/compiler/ncgcnv.pas
+@@ -804,6 +804,17 @@ interface
+         { we reuse the old value }
+         location_copy(location,left.location);
+ 
++        { a bit-packed number has to be loaded with its own type first: that says how
++          the bits above it are filled (see inserttypeconv_sign) }
++        if (left.resultdef.typ=orddef) and
++           (resultdef.typ=orddef) and
++           (location.loc in [LOC_SUBSETREG,LOC_CSUBSETREG,LOC_SUBSETREF,LOC_CSUBSETREF]) and
++           (def_cgsize(left.resultdef)<>def_cgsize(resultdef)) then
++          begin
++            hlcg.location_force_reg(current_asmdata.CurrAsmList,location,left.resultdef,resultdef,false);
++            exit;
++          end;
++
+         { Floats should never be returned as LOC_CONSTANT, do the
+           moving to memory before the new size is set.
+ 
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
 index 9f73b4d1..6cf5e500 100644
 --- a/compiler/ncnv.pas
@@ -101,10 +126,24 @@ index 9f73b4d1..6cf5e500 100644
                      Array constructor to Set Conversion
  *****************************************************************************}
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index f6042a49..55da9be6 100644
+index f6042a49..f711ef1a 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
-@@ -506,8 +506,8 @@ implementation
+@@ -455,6 +455,13 @@ implementation
+                   if (rd.ordtype<>s64bit) then
+                     inserttypeconv(right,s64inttype);
+                end
++             { ranges without negative numbers, such as 1..high(int64), are no qwords: the
++               quotient can be 0, or an operand of a calculation with negative numbers }
++             else if (ld.ordtype<>u64bit) and (rd.ordtype<>u64bit) then
++               begin
++                  inserttypeconv_sign(left,s64inttype);
++                  inserttypeconv_sign(right,s64inttype);
++               end
+              else
+                begin
+                   if (ld.ordtype<>u64bit) then
+@@ -506,8 +513,8 @@ implementation
           if is_signed(left.resultdef)<>is_signed(right.resultdef) then
             begin
               resultdef:=get_signed_inttype(resultdef);
