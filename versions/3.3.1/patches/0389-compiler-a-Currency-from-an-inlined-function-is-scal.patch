@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:03:44 -0400
+Subject: [PATCH] compiler: a Currency from an inlined function is scaled once
+ and converts to a float
+
+Where Currency is a 64-bit integer, a product, a quotient and a conversion to a floating-point
+number take the value as an Int64. They set the type of the operand's node, also when the operand
+was a call. A call that is inlined later has to give the type of its function: the compiler stopped
+with internal error 200709171, or scaled the result a second time. The operand is now converted, and
+the call keeps its type.
+---
+ compiler/arm/narmcnv.pas         |  2 +-
+ compiler/loongarch64/ncpucnv.pas |  5 ++++-
+ compiler/m68k/n68kcnv.pas        |  2 +-
+ compiler/mips/ncpucnv.pas        |  2 +-
+ compiler/nadd.pas                | 20 +++++++-------------
+ compiler/ncnv.pas                |  4 ++--
+ compiler/nmat.pas                |  4 ++--
+ compiler/powerpc/nppccnv.pas     |  2 +-
+ compiler/powerpc64/nppccnv.pas   |  2 +-
+ compiler/riscv32/nrv32cnv.pas    |  2 +-
+ compiler/riscv64/nrv64cnv.pas    |  2 +-
+ compiler/sparcgen/ncpucnv.pas    |  2 +-
+ 12 files changed, 23 insertions(+), 26 deletions(-)
+
+diff --git a/compiler/arm/narmcnv.pas b/compiler/arm/narmcnv.pas
+index 08d1ce88..e7c413b0 100644
+--- a/compiler/arm/narmcnv.pas
++++ b/compiler/arm/narmcnv.pas
+@@ -74,7 +74,7 @@ implementation
+                 { hack to avoid double division by 10000, as it's
+                   already done by typecheckpass.resultdef_int_to_real }
+                 if is_currency(left.resultdef) then
+-                  left.resultdef := s64inttype;
++                  inserttypeconv_internal(left,s64inttype);
+                 if is_signed(left.resultdef) then
+                   fname := 'fpc_int64_to_double'
+                 else
+diff --git a/compiler/loongarch64/ncpucnv.pas b/compiler/loongarch64/ncpucnv.pas
+index 5e56e314..c4881fd0 100644
+--- a/compiler/loongarch64/ncpucnv.pas
++++ b/compiler/loongarch64/ncpucnv.pas
+@@ -82,7 +82,10 @@ implementation
+             { hack to avoid double division by 10000, as it's
+               already done by typecheckpass.resultdef_int_to_real }
+             if is_currency(left.resultdef) then
+-              left.resultdef := s64inttype
++              begin
++                inserttypeconv_internal(left,s64inttype);
++                firstpass(left);
++              end
+             else if not is_signed(left.resultdef) then
+               begin
+                 fname := 'fpc_qword_to_double';
+diff --git a/compiler/m68k/n68kcnv.pas b/compiler/m68k/n68kcnv.pas
+index 0527e20b..613e44cc 100644
+--- a/compiler/m68k/n68kcnv.pas
++++ b/compiler/m68k/n68kcnv.pas
+@@ -92,7 +92,7 @@ implementation
+             { hack to avoid double division by 10000, as it's
+               already done by typecheckpass.resultdef_int_to_real }
+             if is_currency(left.resultdef) then
+-              left.resultdef := s64inttype;
++              inserttypeconv_internal(left,s64inttype);
+ 
+             if is_signed(left.resultdef) then
+               fname := 'fpc_int64_to_double'
+diff --git a/compiler/mips/ncpucnv.pas b/compiler/mips/ncpucnv.pas
+index 8dc988d2..82f69a71 100644
+--- a/compiler/mips/ncpucnv.pas
++++ b/compiler/mips/ncpucnv.pas
+@@ -86,7 +86,7 @@ begin
+       { hack to avoid double division by 10000, as it's
+         already done by typecheckpass.resultdef_int_to_real }
+       if is_currency(left.resultdef) then
+-        left.resultdef := s64inttype;
++        inserttypeconv_internal(left,s64inttype);
+       if is_signed(left.resultdef) then
+         fname := 'fpc_int64_to_double'
+       else
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 970801af..ea4dbaaf 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2660,8 +2660,8 @@ const
+                 end
+               else
+                 begin
+-                  left.resultdef := s64inttype;
+-                  right.resultdef := s64inttype;
++                  inserttypeconv_internal(left,s64inttype);
++                  inserttypeconv_internal(right,s64inttype);
+                 end;
+             if current_settings.fputype=fpu_none then
+               begin
+@@ -4796,20 +4796,14 @@ const
+           begin
+             { can full 64-bit multiplication be handled inline? }
+             if not use_generic_mul64bit then
+-              begin
+-                { generic handling replaces this node with call to fpc_mul_int64,
+-                  whose result is int64 }
+-                if is_currency(resultdef) then
+-                  resultdef:=s64inttype;
+-                exit;
+-              end;
++              exit;
+ 
+-            { when currency is used set the result of the
+-              parameters to s64bit, so they are not converted }
++            { when currency is used, take the parameters as s64bit, so they are not
++              converted. An inlined function must keep its own result type }
+             if is_currency(resultdef) then
+               begin
+-                left.resultdef:=s64inttype;
+-                right.resultdef:=s64inttype;
++                left:=ctypeconvnode.create_internal(left,s64inttype);
++                right:=ctypeconvnode.create_internal(right,s64inttype);
+               end;
+ 
+             { otherwise, create the parameters for the helper }
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 48361765..bf4ec0cd 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -4191,7 +4191,7 @@ implementation
+                 { hack to avoid double division by 10000, as it's
+                   already done by typecheckpass.resultdef_int_to_real }
+                 if is_currency(left.resultdef) then
+-                  left.resultdef := s64inttype;
++                  inserttypeconv_internal(left,s64inttype);
+                 if is_signed(left.resultdef) then
+                   fname:='i64to'
+                 else
+@@ -4225,7 +4225,7 @@ implementation
+                 { hack to avoid double division by 10000, as it's
+                   already done by typecheckpass.resultdef_int_to_real }
+                 if is_currency(left.resultdef) then
+-                  left.resultdef := s64inttype;
++                  inserttypeconv_internal(left,s64inttype);
+                 if is_signed(left.resultdef) then
+                   fname:='int64_to_'
+                 else
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 96f665b7..60ca67dd 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -606,8 +606,8 @@ implementation
+           parameters to s64bit, so they are not converted }
+         if nf_is_currency in flags then
+           begin
+-            left.resultdef:=s64inttype;
+-            right.resultdef:=s64inttype;
++            inserttypeconv_internal(left,s64inttype);
++            inserttypeconv_internal(right,s64inttype);
+           end;
+ 
+         { otherwise create a call to a helper }
+diff --git a/compiler/powerpc/nppccnv.pas b/compiler/powerpc/nppccnv.pas
+index 668dc37e..55eab051 100644
+--- a/compiler/powerpc/nppccnv.pas
++++ b/compiler/powerpc/nppccnv.pas
+@@ -81,7 +81,7 @@ implementation
+             { hack to avoid double division by 10000, as it's       }
+             { already done by typecheckpass.resultdef_int_to_real }
+             if is_currency(left.resultdef) then
+-              left.resultdef := s64inttype;
++              inserttypeconv_internal(left,s64inttype);
+             if is_signed(left.resultdef) then
+               fname := 'fpc_int64_to_double'
+             else
+diff --git a/compiler/powerpc64/nppccnv.pas b/compiler/powerpc64/nppccnv.pas
+index 084b6079..221f4a54 100644
+--- a/compiler/powerpc64/nppccnv.pas
++++ b/compiler/powerpc64/nppccnv.pas
+@@ -74,7 +74,7 @@ begin
+   if (is_currency(left.resultdef)) then begin
+     // hack to avoid double division by 10000, as it's
+     // already done by typecheckpass.resultdef_int_to_real
+-    left.resultdef := s64inttype;
++    inserttypeconv_internal(left,s64inttype);
+   end else begin
+     // everything that is less than 64 bits is converted to a 64 bit signed
+     // integer - because the int_to_real conversion is faster for 64 bit
+diff --git a/compiler/riscv32/nrv32cnv.pas b/compiler/riscv32/nrv32cnv.pas
+index e3028abb..94fd1179 100644
+--- a/compiler/riscv32/nrv32cnv.pas
++++ b/compiler/riscv32/nrv32cnv.pas
+@@ -85,7 +85,7 @@ implementation
+                 { hack to avoid double division by 10000, as it's       }
+                 { already done by typecheckpass.resultdef_int_to_real }
+                 if is_currency(left.resultdef) then
+-                  left.resultdef := s64inttype;
++                  inserttypeconv_internal(left,s64inttype);
+                 if is_signed(left.resultdef) then
+                   fname := 'fpc_int64_to_double'
+                 else
+diff --git a/compiler/riscv64/nrv64cnv.pas b/compiler/riscv64/nrv64cnv.pas
+index 86a05700..c16976b2 100644
+--- a/compiler/riscv64/nrv64cnv.pas
++++ b/compiler/riscv64/nrv64cnv.pas
+@@ -79,7 +79,7 @@ unit nrv64cnv;
+             if (is_currency(left.resultdef)) then begin
+               // hack to avoid double division by 10000, as it's
+               // already done by typecheckpass.resultdef_int_to_real
+-              left.resultdef := s64inttype;
++              inserttypeconv_internal(left,s64inttype);
+             end else begin
+               // everything that is less than 64 bits is converted to a 64 bit signed
+               // integer - because the int_to_real conversion is faster for 64 bit
+diff --git a/compiler/sparcgen/ncpucnv.pas b/compiler/sparcgen/ncpucnv.pas
+index 48b8bae7..d4f7f837 100644
+--- a/compiler/sparcgen/ncpucnv.pas
++++ b/compiler/sparcgen/ncpucnv.pas
+@@ -81,7 +81,7 @@ implementation
+             { hack to avoid double division by 10000, as it's
+               already done by typecheckpass.resultdef_int_to_real }
+             if is_currency(left.resultdef) then
+-              left.resultdef := s64inttype;
++              inserttypeconv_internal(left,s64inttype);
+             if is_signed(left.resultdef) then
+               fname := 'fpc_int64_to_double'
+             else

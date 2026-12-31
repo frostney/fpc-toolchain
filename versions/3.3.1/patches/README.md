@@ -2027,6 +2027,22 @@ A run-time library for Linux that is itself Thumb code for these processors comp
 `rtl/arm/thumb.inc` has neither the access to thread variables nor the atomic operations that Linux needs. The units of
 this toolchain are ARM code, which Thumb code can call.
 
+## `Currency` from an inlined function
+
+0389 and 0390 (issue #261) correct calculations with a `Currency` that an inlined function returns, at every level. They
+are for targets where `Currency` is a 64-bit integer: all processors but i386, i8086 and x86_64, and x86_64 for 64-bit
+Windows. Of these, AArch64 and 64-bit Windows were right.
+
+- 0389: `Price * 16`, with `Price` an `inline` function that returns 12.3456, gave 1975296.0000 instead of 197.5296, or
+  the compiler stopped with internal error 200709171. It also stopped at a quotient, such as `Price / 2`, and at a
+  conversion to a floating-point number, such as `Abs(Price)` or an assignment to a `Double`. The compiler takes such a
+  value as an `Int64`, and wrote that type into the call. An inlined call has the type of its function, which did not
+  fit then, or its result was scaled a second time. The value is now converted.
+- 0390: `-Price` stopped the compiler with an internal error if `Price` was a constant after inlining. The constant is
+  now negated.
+
+The `crossvalue` row covers both. 3.2.4 does not have the faults.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

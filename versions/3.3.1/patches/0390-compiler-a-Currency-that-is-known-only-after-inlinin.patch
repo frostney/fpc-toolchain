@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:03:44 -0400
+Subject: [PATCH] compiler: a Currency that is known only after inlining is
+ negated
+
+"-Price", with Price an inlined function with a constant result, left an operation on a constant
+that the code generators of ARM, m68k, MIPS, PowerPC64 and SPARC do not know: they stopped with an
+internal error. The constant is now negated.
+---
+ compiler/nmat.pas | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 60ca67dd..17cca18a 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1099,6 +1099,23 @@ implementation
+              result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
+              exit;
+           end;
++        { a Currency that is an integer on this processor, known only after inlining }
++        if (left.nodetype=ordconstn) and is_currency(left.resultdef) then
++          begin
++            v:=-tordconstnode(left).value;
++            result:=left;
++            if v<=torddef(left.resultdef).high then
++              tordconstnode(left).value:=v
++            else if cs_check_overflow in localswitches then
++              begin
++                result:=internalstatements(statements);
++                addstatement(statements,ccallnode.createintern('fpc_overflow',nil));
++                addstatement(statements,left);
++              end;
++            { without the check, the lowest value stays as it is, as at run time }
++            left:=nil;
++            exit;
++          end;
+         if is_constrealnode(left) then
+           begin
+              trealconstnode(left).value_real:=-trealconstnode(left).value_real;
