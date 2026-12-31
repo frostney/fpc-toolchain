@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 23:14:20 -0400
+Subject: [PATCH] compiler/powerpc64: load constants from -4294967295 to
+ -2147516417 as negative numbers
+
+LI and ADDIS leave the upper 32 bits 1 only when the lower 32 bits are negative as a number, or
+when ADDIS adds $8000. load32bitconstant also said so when only the lower 16 bits were negative.
+The caller then left out the code for the upper half, so -3511627779 became 783339517.
+---
+ compiler/powerpc64/cgcpu.pas | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/powerpc64/cgcpu.pas b/compiler/powerpc64/cgcpu.pas
+index df2f26fc..5322a994 100644
+--- a/compiler/powerpc64/cgcpu.pas
++++ b/compiler/powerpc64/cgcpu.pas
+@@ -379,7 +379,9 @@ procedure tcgppc.a_load_const_reg(list: TAsmList; size: TCGSize; a: aint;
+       if smallint(hi(a) + is_half_signed) <> 0 then begin
+         list.concat(taicpu.op_reg_reg_const(A_ADDIS, reg, reg, smallint(hi(a) + is_half_signed)));
+       end;
+-      load32bitconstant := (smallint(a) < 0) or (a < 0);
++      { LI fills the upper bits with 1 when the lower 16 bits are negative, but ADDIS clears them
++        again unless it adds a negative number }
++      load32bitconstant := (a < 0) or (a >= $7fff8000);
+     end;
+   end;
+ 

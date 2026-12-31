@@ -2152,6 +2152,41 @@ product that does not fit and on MIPS and m68k a 32-bit division by -1, whose tr
 32-bit division of negative numbers, whose quotient QEMU gets wrong. 3.2.4 has several of these faults and others, and
 keeps them.
 
+## Ranges without negative numbers
+
+A signed type whose range starts at 0 or higher, such as `1..High(Int64)`, counts as unsigned in the compiler (issue
+#269). 0391 corrects its divisions, and 0406 the rest:
+
+- A comparison with an `Int64` that can be negative was made without the sign on most processors, so -7 was not less
+  than 1. Such an operand now gets the whole signed type. So do the operands of a subtraction, whose result can be
+  negative: with 1 and 7, `A - B < A` was false.
+- That type was only a mark on the node of the operand, in 0391 as well. When an optimization put another node in its
+  place, the mark was lost, and the comparison, `div` or `mod` was wrong again. Inlining did so at every level, common
+  subexpressions and the shared address of a global variable from `-O2` on, and constant propagation and loop unrolling
+  with `-O3` or `-O4`. The operand now has a conversion node of its own, which makes no code. A bit-packed number is
+  loaded with its own type first, so its highest bit is no sign.
+- `div` and `mod` of two such numbers gave a `QWord`. A negative `LongInt` that it was compared with became a `QWord`
+  too, so 14 was not more than -7. The result is now an `Int64`.
+- On 32-bit PowerPC, the negated number lost its sign when it became an `Int64`.
+
+The row `<target>:arith` compares, subtracts and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4
+has the same faults and keeps them.
+
+## Constants on PowerPC64
+
+0407 (issue #271): a constant from -4294967295 to -2147516417 whose lower 16 bits are `$8000` or more was loaded without
+its upper half of ones, so -3511627779 became 783339517. The function that loads the lower half reported that the upper
+half was right when it was 0. The row `<target>:arith` loads such constants. 3.2.4 has the same fault and keeps it.
+
+## ToArray of a collection without an enumerator
+
+0408 (issue #268) is upstream's `0d1f9e2ccd`, which is newer than the base. `ToArray` of a collection in
+`Generics.Collections` frees its enumerator in a `finally` block, also when `GetEnumerator` had raised an exception and
+there was none. The program then crashed with an access violation, and the exception was lost. The enumerator of a
+dictionary's keys or values is an object, so refused memory was enough. The smoke row `<target>:toarray`
+(`SMOKE_TOARRAY`) raises an exception in `GetEnumerator` and refuses each allocation of `ToArray` for four collections.
+3.2.4 has the fix as its patch 0056.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

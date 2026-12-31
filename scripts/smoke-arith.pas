@@ -5,13 +5,18 @@
     LongWord, so a sum that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch
     0395, issue #265). 3.2.4 had the fault only in divisions without a sign and in calculations such as
     (A div B) and 255, and called no function twice (0053 of 3.2.4).
-  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
+  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 to 47 did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
   - With overflow and range checks, the operations below with two numbers of one type have to raise an exception when
     the exact result does not fit, and only then. With overflow checks alone that is so for LongInt on a 32-bit
     processor and for Int64 and QWord on all. Many processors missed some or reported others. PowerPC64 divided a QWord
     by 2^64 - 2 and other constants of the form 2^64 - 2^N wrongly (3.3.1's patches 0398 to 0405, issues #75 and #266).
+  - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
+    looking at the sign. After some optimizations it was also divided so. A negative difference of two such numbers
+    counted as a large one, and their quotient as a QWord. On 32-bit PowerPC, the negation lost the sign (0406 of 3.3.1,
+    issue #269).
+  - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
 program arith;
@@ -91,6 +96,90 @@ end;
 function LowestMod(A: LongInt): LongInt;
 begin
   Result := Low(LongInt) mod A;
+end;
+
+{ Constants in the code }
+
+procedure Loaded(Got: Int64; const Wanted: string);
+begin
+  if IntToStr(Got) <> Wanted then
+    Fail('the constant ' + Wanted, IntToStr(Got), Wanted);
+end;
+
+{ numbers next to 2^Bits and -(2^Bits) }
+procedure Near(Bits: LongInt; Below, Power, MinusPower, BelowMinusPower: Int64);
+var
+  Wanted: Int64;
+begin
+  Wanted := Int64(1) shl Bits;
+  CheckInt('the constant ' + IntToStr(Wanted - 1), Below, Wanted - 1);
+  CheckInt('the constant ' + IntToStr(Wanted), Power, Wanted);
+  CheckInt('the constant ' + IntToStr(-Wanted), MinusPower, -Wanted);
+  CheckInt('the constant ' + IntToStr(-Wanted - 1), BelowMinusPower, -Wanted - 1);
+end;
+
+procedure Loads;
+begin
+  Near(15, 32767, 32768, -32768, -32769);
+  Near(16, 65535, 65536, -65536, -65537);
+  Near(17, 131071, 131072, -131072, -131073);
+  Near(18, 262143, 262144, -262144, -262145);
+  Near(19, 524287, 524288, -524288, -524289);
+  Near(20, 1048575, 1048576, -1048576, -1048577);
+  Near(21, 2097151, 2097152, -2097152, -2097153);
+  Near(22, 4194303, 4194304, -4194304, -4194305);
+  Near(23, 8388607, 8388608, -8388608, -8388609);
+  Near(24, 16777215, 16777216, -16777216, -16777217);
+  Near(25, 33554431, 33554432, -33554432, -33554433);
+  Near(26, 67108863, 67108864, -67108864, -67108865);
+  Near(27, 134217727, 134217728, -134217728, -134217729);
+  Near(28, 268435455, 268435456, -268435456, -268435457);
+  Near(29, 536870911, 536870912, -536870912, -536870913);
+  Near(30, 1073741823, 1073741824, -1073741824, -1073741825);
+  Near(31, 2147483647, 2147483648, -2147483648, -2147483649);
+  Near(32, 4294967295, 4294967296, -4294967296, -4294967297);
+  Near(33, 8589934591, 8589934592, -8589934592, -8589934593);
+  Near(34, 17179869183, 17179869184, -17179869184, -17179869185);
+  Near(35, 34359738367, 34359738368, -34359738368, -34359738369);
+  Near(36, 68719476735, 68719476736, -68719476736, -68719476737);
+  Near(37, 137438953471, 137438953472, -137438953472, -137438953473);
+  Near(38, 274877906943, 274877906944, -274877906944, -274877906945);
+  Near(39, 549755813887, 549755813888, -549755813888, -549755813889);
+  Near(40, 1099511627775, 1099511627776, -1099511627776, -1099511627777);
+  Near(41, 2199023255551, 2199023255552, -2199023255552, -2199023255553);
+  Near(42, 4398046511103, 4398046511104, -4398046511104, -4398046511105);
+  Near(43, 8796093022207, 8796093022208, -8796093022208, -8796093022209);
+  Near(44, 17592186044415, 17592186044416, -17592186044416, -17592186044417);
+  Near(45, 35184372088831, 35184372088832, -35184372088832, -35184372088833);
+  Near(46, 70368744177663, 70368744177664, -70368744177664, -70368744177665);
+  Near(47, 140737488355327, 140737488355328, -140737488355328, -140737488355329);
+  Near(48, 281474976710655, 281474976710656, -281474976710656, -281474976710657);
+  Near(49, 562949953421311, 562949953421312, -562949953421312, -562949953421313);
+  Near(50, 1125899906842623, 1125899906842624, -1125899906842624, -1125899906842625);
+  Near(51, 2251799813685247, 2251799813685248, -2251799813685248, -2251799813685249);
+  Near(52, 4503599627370495, 4503599627370496, -4503599627370496, -4503599627370497);
+  Near(53, 9007199254740991, 9007199254740992, -9007199254740992, -9007199254740993);
+  Near(54, 18014398509481983, 18014398509481984, -18014398509481984, -18014398509481985);
+  Near(55, 36028797018963967, 36028797018963968, -36028797018963968, -36028797018963969);
+  Near(56, 72057594037927935, 72057594037927936, -72057594037927936, -72057594037927937);
+  Near(57, 144115188075855871, 144115188075855872, -144115188075855872, -144115188075855873);
+  Near(58, 288230376151711743, 288230376151711744, -288230376151711744, -288230376151711745);
+  Near(59, 576460752303423487, 576460752303423488, -576460752303423488, -576460752303423489);
+  Near(60, 1152921504606846975, 1152921504606846976, -1152921504606846976, -1152921504606846977);
+  Near(61, 2305843009213693951, 2305843009213693952, -2305843009213693952, -2305843009213693953);
+  Near(62, 4611686018427387903, 4611686018427387904, -4611686018427387904, -4611686018427387905);
+  Loaded(9223372036854775807, '9223372036854775807');
+  Loaded(Low(Int64), '-9223372036854775808');
+  Loaded(2147450880, '2147450880');
+  Loaded(4294934528, '4294934528');
+  Loaded(1234567890123456789, '1234567890123456789');
+  Loaded(-2147516416, '-2147516416');
+  Loaded(-2147516417, '-2147516417');
+  Loaded(-3511627779, '-3511627779');
+  Loaded(-4000000000, '-4000000000');
+  Loaded(-4294934528, '-4294934528');
+  Loaded(-4294967295, '-4294967295');
+  Loaded(-1234567890123456789, '-1234567890123456789');
 end;
 
 { A division and a shift in a calculation of which only the lower bits are needed }
@@ -351,6 +440,340 @@ end;
 function RightRemainder(A, B, Rest: Int64): Boolean;
 begin
   Result := (Magnitude(Rest) < Magnitude(B)) and ((Rest = 0) or ((Rest < 0) = (A < 0)));
+end;
+
+{ Numbers of a signed type whose range has no negative ones }
+
+type
+  TNatural = 0..High(Int64);
+  TPositive = 1..High(Int64);
+  TPositiveLong = 1..High(LongInt);
+
+function LessThanNatural(A: Int64; B: TNatural): Boolean;
+begin
+  Result := A < B;
+end;
+
+function LessThanPositive(A: Int64; B: TPositive): Boolean;
+begin
+  Result := A < B;
+end;
+
+function PositiveMore(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B > A;
+end;
+
+function PositiveAtMost(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B <= A;
+end;
+
+function PositiveMoreThanLong(B: TPositive; A: LongInt): Boolean;
+begin
+  Result := B > A;
+end;
+
+{ the same inlined, where a variable takes the place of the parameter }
+{$push}{$inline on}
+function InlinedLess(A: Int64; B: TPositive): Boolean; inline;
+begin
+  Result := A < B;
+end;
+
+function InlinedDiv(A: Int64; B: TPositive): Int64; inline;
+begin
+  Result := A div B;
+end;
+
+function InlinedMod(A: Int64; B: TPositive): Int64; inline;
+begin
+  Result := A mod B;
+end;
+{$pop}
+
+{ the same with a variable whose value the compiler knows }
+{$push}{$optimization constprop}
+function LessThanKnown(A: Int64): Boolean;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A < B;
+end;
+
+function KnownAtLeast(A: Int64): Boolean;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := B >= A;
+end;
+
+function DivKnown(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A div B;
+end;
+
+function ModKnown(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  B := 7;
+  Result := A mod B;
+end;
+{$pop}
+
+{ the same where an optimization puts something else in the place of the variable }
+{$push}{$inline on}{$optimization loopunroll}
+type
+  generic TReplaced<TNumber, TPositiveNumber> = class
+  public type
+    PPositiveNumber = ^TPositiveNumber;
+  public
+    class var Shared, Other: TPositiveNumber;
+    class function Value: TPositiveNumber; static; inline;
+    { one load for two comparisons }
+    class function LessThanLoaded(A: TNumber; B: PPositiveNumber): Boolean; static;
+    { one address for two loads }
+    class function LessThanShared(A: TNumber): Boolean; static;
+    { the result of an inlined function }
+    class function LessThanValue(A: TNumber): Boolean; static;
+    class function DivValue(A: TNumber): TNumber; static;
+    { a difference of two such numbers }
+    class function DifferenceLess(A, B: TPositiveNumber): Boolean; static;
+    class function SharedMinusOtherMinusOneLess: Boolean; static;
+    class function CheckedDifference(A, B: TPositiveNumber): Int64; static;
+  end;
+
+class function TReplaced.Value: TPositiveNumber;
+begin
+  Result := Shared;
+end;
+
+class function TReplaced.LessThanLoaded(A: TNumber; B: PPositiveNumber): Boolean;
+begin
+  Result := (B^ > 5) and (A < B^);
+end;
+
+class function TReplaced.LessThanShared(A: TNumber): Boolean;
+begin
+  if Shared = 9 then
+    Exit(False);
+  Result := A < Shared;
+end;
+
+class function TReplaced.LessThanValue(A: TNumber): Boolean;
+begin
+  Result := A < Value;
+end;
+
+class function TReplaced.DivValue(A: TNumber): TNumber;
+begin
+  Result := A div Value;
+end;
+
+class function TReplaced.DifferenceLess(A, B: TPositiveNumber): Boolean;
+begin
+  Result := A - B < A;
+end;
+
+class function TReplaced.SharedMinusOtherMinusOneLess: Boolean;
+begin
+  Result := Shared - Other - 1 < Shared;
+end;
+
+{$push}{$Q+}
+class function TReplaced.CheckedDifference(A, B: TPositiveNumber): Int64;
+begin
+  Result := A - B;
+end;
+{$pop}
+
+{ constants in the copies of an unrolled loop }
+function CountMoreLong(A: LongInt): LongInt;
+var
+  B: TPositiveLong;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    if A < B then
+      Inc(Result);
+end;
+
+function SumOfQuotientsLong(A: LongInt): LongInt;
+var
+  B: TPositiveLong;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    Result := Result + A div B;
+end;
+
+{$if defined(CPU64) or defined(CPUWASM)}
+{ a 32-bit processor has no loop with a counter of 64 bits }
+function CountMore(A: Int64): LongInt;
+var
+  B: TPositive;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    if A < B then
+      Inc(Result);
+end;
+
+function SumOfQuotients(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    Result := Result + A div B;
+end;
+{$endif}
+{$pop}
+
+type
+  TReplacedInt64 = specialize TReplaced<Int64, TPositive>;
+  TReplacedLongInt = specialize TReplaced<LongInt, TPositiveLong>;
+
+{ a bit-packed number, whose highest bit is no sign }
+type
+  TPacked = bitpacked record
+    Large: 0..10000000000;
+    Flag: Boolean;
+    Small: 0..100000;
+  end;
+
+procedure PackedNumbers(const R: TPacked; A: Int64; B: LongInt); noinline;
+begin
+  CheckInt('the bit-packed 9000000000 - 7', R.Large + A, 8999999993);
+  CheckInt('-7 < the bit-packed 9000000000', Ord(A < R.Large), 1);
+  CheckInt('the bit-packed 9000000000 div -7', R.Large div A, -1285714285);
+  CheckInt('the bit-packed 70000 - 7', R.Small + B, 69993);
+  CheckInt('-7 < the bit-packed 70000', Ord(B < R.Small), 1);
+{$ifndef CPUSPARC32}
+  CheckInt('the bit-packed 70000 div -7', R.Small div B, -10000);
+{$endif CPUSPARC32}
+end;
+
+{ the quotient and the remainder of two such numbers are signed numbers }
+function QuotientMore(A, B: TPositive; C: LongInt): Boolean;
+begin
+  Result := A div B > C;
+end;
+
+function RemainderMore(A, B: TPositive; C: LongInt): Boolean;
+begin
+  Result := A mod B > C;
+end;
+
+function QuotientOfWordMore(A: TPositive; B: LongWord; C: LongInt): Boolean;
+begin
+  Result := A div B > C;
+end;
+
+function MinusPositive(B: TPositive): Int64;
+begin
+  Result := -B;
+end;
+
+function MinusPositiveLong(B: TPositiveLong): Int64;
+begin
+  Result := -B;
+end;
+
+procedure Ranges;
+const
+  Signed: array[0..5] of Int64 = (Low(Int64), -4294967297, -7, 0, 7, High(Int64));
+  Positive: array[0..3] of Int64 = (1, 7, 4294967296, High(Int64));
+var
+  I, J: LongInt;
+  A, B, Quotient: Int64;
+  What: string;
+  R: TPacked;
+begin
+  R.Large := 9000000000;
+  R.Flag := False;
+  R.Small := 70000;
+  PackedNumbers(R, -7, -7);
+  CheckInt('100 div 7 > -7', Ord(QuotientMore(100, 7, -7)), 1);
+  CheckInt('100 mod 7 > -7', Ord(RemainderMore(100, 7, -7)), 1);
+  CheckInt('100 div a LongWord 7 > -7', Ord(QuotientOfWordMore(100, 7, -7)), 1);
+  for I := Low(Signed) to High(Signed) do
+    for J := Low(Positive) to High(Positive) do
+    begin
+      A := Signed[I];
+      B := Positive[J];
+      What := IntToStr(A) + ' and the positive ' + IntToStr(B);
+      { which is smaller, found without a comparison of the two }
+      CheckInt(What + ', <', Ord(LessThanPositive(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', < from 0', Ord(LessThanNatural(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', < inlined', Ord(InlinedLess(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      Quotient := InlinedDiv(A, B);
+      if not RightRemainder(A, B, A - Quotient * B) then
+        Fail(What + ', div inlined', IntToStr(Quotient), 'the quotient');
+      CheckInt(What + ', mod inlined', InlinedMod(A, B), A - Quotient * B);
+      CheckInt(What + ', > turned round', Ord(PositiveMore(B, A)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', <= turned round', Ord(PositiveAtMost(B, A)), Ord((A >= 0) and (QWord(B) <= QWord(A))));
+      if A = LongInt(A) then
+        CheckInt(What + ', > a LongInt', Ord(PositiveMoreThanLong(B, LongInt(A))),
+          Ord((A < 0) or (QWord(A) < QWord(B))));
+    end;
+  for I := Low(Signed) to High(Signed) do
+  begin
+    A := Signed[I];
+    What := IntToStr(A) + ' and a known 7';
+    CheckInt(What + ', <', Ord(LessThanKnown(A)), Ord((A < 0) or (QWord(A) < 7)));
+    CheckInt(What + ', >= turned round', Ord(KnownAtLeast(A)), Ord((A < 0) or (QWord(A) <= 7)));
+    Quotient := DivKnown(A);
+    if not RightRemainder(A, 7, A - Quotient * 7) then
+      Fail(What + ', div', IntToStr(Quotient), 'the quotient');
+    CheckInt(What + ', mod', ModKnown(A), A - Quotient * 7);
+  end;
+  TReplacedInt64.Shared := 7;
+  TReplacedInt64.Other := 7;
+  TReplacedLongInt.Shared := 7;
+  TReplacedLongInt.Other := 7;
+  for I := 0 to 1 do
+  begin
+    { -36 and 36 }
+    A := 72 * I - 36;
+    What := IntToStr(A);
+    CheckInt(What + ' < a loaded 7', Ord(TReplacedInt64.LessThanLoaded(A, @TReplacedInt64.Shared)), 1 - I);
+    CheckInt(What + ' < a shared 7', Ord(TReplacedInt64.LessThanShared(A)), 1 - I);
+    CheckInt(What + ' < the value 7', Ord(TReplacedInt64.LessThanValue(A)), 1 - I);
+    CheckInt(What + ' div the value 7', TReplacedInt64.DivValue(A), 10 * I - 5);
+{$if defined(CPU64) or defined(CPUWASM)}
+    CheckInt(What + ' < 1 to 3', CountMore(A), 3 - 3 * I);
+    CheckInt(What + ' div 1 to 3', SumOfQuotients(A), 132 * I - 66);
+{$endif}
+    What := What + ' as a LongInt';
+    CheckInt(What + ' < a loaded 7', Ord(TReplacedLongInt.LessThanLoaded(A, @TReplacedLongInt.Shared)), 1 - I);
+    CheckInt(What + ' < a shared 7', Ord(TReplacedLongInt.LessThanShared(A)), 1 - I);
+    CheckInt(What + ' < the value 7', Ord(TReplacedLongInt.LessThanValue(A)), 1 - I);
+{$ifndef CPUSPARC32}
+    CheckInt(What + ' div the value 7', TReplacedLongInt.DivValue(A), 10 * I - 5);
+    CheckInt(What + ' div 1 to 3', SumOfQuotientsLong(A), 132 * I - 66);
+{$endif CPUSPARC32}
+    CheckInt(What + ' < 1 to 3', CountMoreLong(A), 3 - 3 * I);
+  end;
+  CheckInt('1 - 7 < 1', Ord(TReplacedInt64.DifferenceLess(1, 7)), 1);
+  CheckInt('7 - 7 - 1 < 7', Ord(TReplacedInt64.SharedMinusOtherMinusOneLess), 1);
+  CheckInt('1 - 7 with a check', TReplacedInt64.CheckedDifference(1, 7), -6);
+  CheckInt('1 - 7 < 1 as a LongInt', Ord(TReplacedLongInt.DifferenceLess(1, 7)), 1);
+  CheckInt('7 - 7 - 1 < 7 as a LongInt', Ord(TReplacedLongInt.SharedMinusOtherMinusOneLess), 1);
+  CheckInt('1 - 7 as a LongInt with a check', TReplacedLongInt.CheckedDifference(1, 7), -6);
+  for J := Low(Positive) to High(Positive) do
+  begin
+    B := Positive[J];
+    CheckInt('the negated ' + IntToStr(B), MinusPositive(B), Int64(QWord(0) - QWord(B)));
+    if B <= High(LongInt) then
+      CheckInt('the negated LongInt ' + IntToStr(B), MinusPositiveLong(LongInt(B)), Int64(QWord(0) - QWord(B)));
+  end;
 end;
 
 type
@@ -687,6 +1110,8 @@ end;
 begin
   Narrowed;
 {$if FPC_FULLVERSION >= 30300}
+  Loads;
+  Ranges;
   Checked;
   Constants;
 {$endif}
