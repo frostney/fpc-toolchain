@@ -285,7 +285,7 @@ Notes:
   same, at `-O2`), `andself` (x86_64 Linux, macOS and Windows, at `-O2` with `-CpCOREAVX2`),
   `notsmall` (wasm32-wasip1, at `-O2`), `emptyset` and `calcconst` (thirteen targets of Linux, macOS, Windows and
   WASI, at `-O2` and `-O3`), `crossvalue` (ARM, MIPS, PowerPC, SPARC, m68k, LoongArch and 64-bit
-  RISC-V Linux, and wasm32-wasip1, at `-O4`),
+  RISC-V Linux, and wasm32-wasip1, at `-O4`), `isomod` (fourteen targets of Linux, macOS, Windows and WASI, at `-O2`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -361,11 +361,12 @@ Notes:
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
   `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
-  issues #239, #254 and #261). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
-  `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed records at odd addresses, and
-  stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042, issues #196, #210 and #212).
-  `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
-  operators (3.2.4's patches 0031 and 0033, issues #185
+  issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
+  divides by a type without negative numbers (patch 0391, issues #262 and #269). `zeroext` stores numbers that are cut
+  to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns
+  packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and
+  0042, issues #196, #210 and #212). `classvar` passes and returns records with a class variable, and counts the calls
+  of such a variable's management operators (3.2.4's patches 0031 and 0033, issues #185
   and #192). `tlspic` counts in the thread variables of a program and a unit (patch 0339, issue #220).
   `edge64` lets the linker put `Int64` variables across places where the high part of an address changes on MIPS (patch
   0340 and 3.2.4's patch 0045, issue #221).
@@ -407,10 +408,11 @@ Notes:
   The row `arm-linux:thumb1`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_THUMB1` (3.3.1
   only), builds programs as Thumb code for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`, processors before Thumb-2, with
   `-O-`, `-O2` and `-O3`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of
-  their own). They also run as ARM code for `ARMV4T` and as Thumb-2 code for `ARMV7A`. Except for these two and
-  `ARMV6M`, the row also loads a library built with `-Cg`. The row fails when a number is wrong, the
-  code does not assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches
-  0369 to 0378 and 0380 to 0388, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
+  their own). They also run as ARM code for `ARMV4T` and as Thumb-2 code for `ARMV7A` and `ARMV7R`. Except for these
+  three and `ARMV6M`, the row also loads a library built with `-Cg`. The row fails when a number is wrong, the code does
+  not assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches 0369 to 0378,
+  0380 to 0388, 0392 and 0393, issues #259 and #262). It needs `readelf` and `libc6-dev-armel-cross`, and fails without
+  them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with

@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:34:36 -0400
+Subject: [PATCH] arm: abs with overflow checks clears the overflow flag before
+ it checks it
+
+A move with S keeps the V flag of an earlier comparison, so abs of a number that is not negative
+could report an overflow.
+---
+ compiler/arm/narminl.pas | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/arm/narminl.pas b/compiler/arm/narminl.pas
+index 977841cf..b8b3e72f 100644
+--- a/compiler/arm/narminl.pas
++++ b/compiler/arm/narminl.pas
+@@ -475,7 +475,11 @@ implementation
+         location.register:=cg.getintregister(current_asmdata.CurrAsmList,opsize);
+ 
+         cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
+-        current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_MOV,location.register,left.location.register), PF_S));
++        { a move keeps the overflow flag of an instruction before it, an addition of 0 clears it }
++        if cs_check_overflow in current_settings.localswitches then
++          current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg_const(A_ADD,location.register,left.location.register,0), PF_S))
++        else
++          current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_MOV,location.register,left.location.register), PF_S));
+ 
+         if GenerateThumb2Code then
+           current_asmdata.CurrAsmList.concat(taicpu.op_cond(A_IT,C_MI));

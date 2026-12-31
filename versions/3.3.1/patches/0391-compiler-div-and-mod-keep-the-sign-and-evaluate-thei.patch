@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:51 -0400
+Subject: [PATCH] compiler: div and mod keep the sign and evaluate their
+ operands once
+
+- A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as unsigned. Together
+  with an operand that can be negative, the division could be calculated without a sign, on x86_64
+  only for some operands. Both operands now get the whole signed type.
+- ISO mod was built from comparisons, a negation and further mod nodes, each with a copy of the
+  operands. A function in an operand was called two or three times, and the remainder was calculated
+  from different values. An operand that is not a constant or a local variable now goes into a temp
+  first. The remainder is the usual one, plus the divisor if it is negative: negating the left operand
+  gave a wrong result for the lowest number of its type. It has the whole signed type, as a type such
+  as low(int64)..-1 does not hold it.
+- x mod 1 and x mod -1 are 0, but a function in x is now still called.
+---
+ compiler/nmat.pas   | 69 ++++++++++++++++++++++++++++++---------------
+ compiler/nutils.pas | 31 ++++++++++++++++++++
+ 2 files changed, 77 insertions(+), 23 deletions(-)
+
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 17cca18a..0b989bd1 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -161,6 +161,19 @@ implementation
+             (v<=torddef(resultdef).high);
+         end;
+ 
++      { 0, after the code of a left operand that does more than give a number }
++      function no_remainder: tnode;
++        begin
++          if might_have_sideeffects(left) then
++            begin
++              result:=internalstatements(statements);
++              addstatement(statements,left.getcopy);
++              addstatement(statements,cordconstnode.create(0,left.resultdef,true));
++            end
++          else
++            result:=cordconstnode.create(0,left.resultdef,true);
++        end;
++
+       begin
+         result:=nil;
+         if has_calculated_const(left) or has_calculated_const(right) then
+@@ -179,7 +192,7 @@ implementation
+               begin
+                 case nodetype of
+                   modn:
+-                    result := cordconstnode.create(0,left.resultdef,true);
++                    result := no_remainder;
+                   divn:
+                     result := left.getcopy;
+                   else
+@@ -233,7 +246,7 @@ implementation
+             else if (rv=-1) and
+               (nodetype=modn) then
+               begin
+-                result:=cordconstnode.create(0,left.resultdef,true);
++                result:=no_remainder;
+                 exit;
+               end;
+             if (nodetype=divn) and (left.nodetype=divn) and is_constintnode(tmoddivnode(left).right) and
+@@ -316,11 +329,10 @@ implementation
+ 
+     function tmoddivnode.pass_typecheck:tnode;
+       var
+-        else_block,
+         hp,t : tnode;
+         rd,ld : torddef;
+-        else_statements,
+         statements : tstatementnode;
++        left_data,right_data,
+         result_data : ttempcreatenode;
+         nd : torddef;
+       begin
+@@ -485,6 +497,15 @@ implementation
+               resultdef:=right.resultdef;
+            end;
+ 
++         { a signed type whose range has no negative numbers, such as 1..high(int64), counts
++           as unsigned: with a signed operand, both get the whole type }
++         if is_signed(left.resultdef)<>is_signed(right.resultdef) then
++           begin
++             resultdef:=get_signed_inttype(resultdef);
++             inserttypeconv(left,resultdef);
++             inserttypeconv(right,resultdef);
++           end;
++
+          result:=simplify(false);
+          if assigned(result) then
+            exit;
+@@ -506,8 +527,13 @@ implementation
+ 
+          if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
+            begin
++             { a range without 0 or positive numbers does not hold the result }
++             if is_signed(resultdef) then
++               resultdef:=get_signed_inttype(resultdef);
+              result:=internalstatements(statements);
+-             else_block:=internalstatements(else_statements);
++             { the operands are copied several times below }
++             left_data:=evaluate_once(left,statements);
++             right_data:=evaluate_once(right,statements);
+              result_data:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
+ 
+              { right <=0? }
+@@ -517,25 +543,22 @@ implementation
+                nil
+                ));
+ 
+-             { prepare else block }
+-             { result:=(-left) mod right }
+-             addstatement(else_statements,cassignmentnode.create(ctemprefnode.create(result_data),cmoddivnode.create(modn,cunaryminusnode.create(left.getcopy),right.getcopy)));
+-             { result<>0? }
+-             addstatement(else_statements,cifnode.create_internal(caddnode.create_internal(unequaln,ctemprefnode.create(result_data),cordconstnode.create(0,resultdef,false)),
+-               { then: result:=right-result }
+-               cassignmentnode.create_internal(ctemprefnode.create(result_data),caddnode.create_internal(subn,right.getcopy,ctemprefnode.create(result_data))),
+-               nil
+-               ));
+-
++             { result:=left mod right }
+              addstatement(statements,result_data);
+-             { if left>=0 }
+-             addstatement(statements,cifnode.create_internal(caddnode.create_internal(gten,left.getcopy,cordconstnode.create(0,resultdef,false)),
+-               { then: result:=left mod right }
+-               cassignmentnode.create_internal(ctemprefnode.create(result_data),cmoddivnode.create(modn,left.getcopy,right.getcopy)),
+-               { else block }
+-               else_block
+-               ));
+-
++             addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(result_data),cmoddivnode.create(modn,left.getcopy,right.getcopy)));
++             { a negative left gives a negative or no remainder. Negating left
++               instead fails for the lowest number, which has no negative }
++             if is_signed(resultdef) then
++               addstatement(statements,cifnode.create_internal(caddnode.create_internal(ltn,ctemprefnode.create(result_data),cordconstnode.create(0,resultdef,false)),
++                 { then: result:=result+right }
++                 cassignmentnode.create_internal(ctemprefnode.create(result_data),caddnode.create_internal(addn,ctemprefnode.create(result_data),right.getcopy)),
++                 nil
++                 ));
++
++             if assigned(left_data) then
++               addstatement(statements,ctempdeletenode.create(left_data));
++             if assigned(right_data) then
++               addstatement(statements,ctempdeletenode.create(right_data));
+              addstatement(statements,ctempdeletenode.create_normal_temp(result_data));
+              addstatement(statements,ctemprefnode.create(result_data));
+            end;
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index d53fac24..45de32ce 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -241,6 +241,14 @@ interface
+     { returns true if n is guranteed not to return an ordinal zero }
+     function node_not_zero(n : tnode) : Boolean;
+ 
++    { returns true if the ordinal n is a constant or a local variable, possibly converted: a copy of it costs nothing and
++      gives the same value }
++    function is_const_or_local(n : tnode) : boolean;
++
++    { stores the value of n in a temp unless is_const_or_local(n), and replaces n by a reference to the temp, so that copies
++      of n do not evaluate it again. Returns the temp, which the caller has to delete, or nil }
++    function evaluate_once(var n : tnode; var statements : tstatementnode) : ttempcreatenode;
++
+ 
+ implementation
+ 
+@@ -1928,4 +1936,27 @@ implementation
+            ((n.nodetype=orn) and (node_not_zero(taddnode(n).left) or node_not_zero(taddnode(n).right)));
+        end;
+ 
++
++     function is_const_or_local(n : tnode) : boolean;
++       begin
++         while (n.nodetype=typeconvn) and (ttypeconvnode(n).convtype in [tc_equal,tc_int_2_int]) do
++           n:=ttypeconvnode(n).left;
++         result:=(n.nodetype=ordconstn) or
++           ((n.nodetype=loadn) and
++            (tloadnode(n).symtableentry.typ in [localvarsym,paravarsym]) and
++            not(might_have_sideeffects(n)));
++       end;
++
++
++     function evaluate_once(var n : tnode; var statements : tstatementnode) : ttempcreatenode;
++       begin
++         result:=nil;
++         if is_const_or_local(n) then
++           exit;
++         result:=ctempcreatenode.create(n.resultdef,n.resultdef.size,tt_persistent,true);
++         addstatement(statements,result);
++         addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(result),n));
++         n:=ctemprefnode.create(result);
++       end;
++
+ end.
