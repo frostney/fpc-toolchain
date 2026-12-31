@@ -1707,7 +1707,7 @@ The second mistake: with `-Cg`, `compiler/arm/cgcpu.pas` took the constant with 
 offset of a GOT entry, so a program ended with runtime error 216. 3.2.4 has neither: it keeps no thread variables in TLS
 sections on ARM. The smoke rows `arm-linux:tlslib` and `<target>:tlspic` check the two.
 
-A library of Thumb code (`-CIthumb`) that has thread variables still does not link.
+A library of Thumb code (`-CIthumb`) needs patches 0367 and 0368 as well.
 
 ## Int64 variables beside a 32 KB boundary on MIPS
 
@@ -1943,6 +1943,26 @@ These commits are newer than the base. The smoke row is `<target>:semwait` (`SMO
 machine's time. No row runs the 32-bit part of 0366, since the program needs the C library and no build host is 32-bit,
 nor the way for a C library without `sem_clockwait`, such as musl and a glibc before 2.30.
 3.2.4 has neither class. It has the fault of the event on 32-bit systems, and is left as it is for now.
+
+## Thumb code on 32-bit ARM Linux
+
+0367 and 0368 (issue #258) make `-CIthumb` usable for programs and libraries:
+
+- 0367: the compiler's own ELF assembler has no encodings for much of Thumb code. A program stopped with internal error
+  2005091102, or got wrong calls. `compiler/options.pas` now takes the external assembler for Thumb code, and says so if
+  `-Aelf` asked for the own one. The distance to the descriptor of a thread variable gets the bit that tells the linker
+  that Thumb code reads it. In assembler source, the symbol for it is now a thread variable and not a function. Before,
+  the assembler refused a library, or code with `-Cg`, that has thread variables. This hit ARM code with `-Aas` too.
+- 0368: with `-Cg`, a routine added the program counter to `r12` with an instruction that Thumb code does not have, and
+  with 8 instead of 4 for the distance of the program counter. Two rules of the peephole optimizer made invalid
+  instructions of the new ones. A `case` with a jump table stopped the compiler with internal error 2013082101 or
+  2013082102. Thumb-2 code now has the table, and older Thumb code compares instead. Thumb-2 code had the absolute
+  address of an ordinary variable, and now takes it from the GOT.
+
+The smoke row `arm-linux:tlslib` builds its program and library as Thumb code too (`SMOKE_THUMB`), for `ARMV5TE` and
+`ARMV7A`, with and without `-Cg`. With `-Cg`, it looks for absolute addresses in the code, but not in Thumb code before
+Thumb-2: there, the jumps from an exported name and from an interface to the routine still have one. That code also
+computes some values wrongly, and code for `ARMV4T` returns wrongly from a call through a pointer (all issue #259).
 
 ## Updating the series
 

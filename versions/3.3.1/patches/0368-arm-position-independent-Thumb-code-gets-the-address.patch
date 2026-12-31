@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:36:47 -0400
+Subject: [PATCH] arm: position-independent Thumb code gets the address of the
+ GOT
+
+The compiler added PC to R12 with an instruction that Thumb does not have,
+and Thumb-1 cannot load a constant to R12. PC is also 4 and not 8 bytes ahead
+in Thumb code. Two rules of the optimizer made invalid instructions of the
+new ones: one let the add change the flags, the other let a Thumb-1 store use
+R12.
+
+A case with a jump table stopped the compiler with an internal error. The
+table of Thumb-2 holds distances and works as it is. Before Thumb-2 it holds
+addresses, so the compiler now compares there instead.
+
+With Thumb-2, a load or store of an ordinary variable took its address from a
+constant in the code and not from the GOT.
+---
+ compiler/arm/aoptcpu.pas    |  2 ++
+ compiler/arm/cgcpu.pas      | 43 ++++++++++++++++++++++++++++++++++---
+ compiler/arm/narmset.pas    |  9 ++++----
+ compiler/armgen/aoptarm.pas |  4 ++--
+ 4 files changed, 49 insertions(+), 9 deletions(-)
+
+diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
+index 09a471a4..0f14b7ee 100644
+--- a/compiler/arm/aoptcpu.pas
++++ b/compiler/arm/aoptcpu.pas
+@@ -3167,6 +3167,8 @@ Implementation
+             (taicpu(p).oper[1]^.typ=top_reg) and
+             (not MatchOperand(taicpu(p).oper[0]^, NR_STACK_POINTER_REG)) and
+             (not MatchOperand(taicpu(p).oper[1]^, NR_STACK_POINTER_REG)) and
++            { only the add that keeps the flags can read PC }
++            (not MatchOperand(taicpu(p).oper[1]^, NR_PC)) and
+             (not RegInUsedRegs(NR_DEFAULTFLAGS,UsedRegs)) then
+             begin
+               DebugMsg('Peephole AddSub2*s done', p);
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 0dcf1900..690074b9 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -2428,6 +2428,7 @@ unit cgcpu;
+         l : TAsmLabel;
+         regs : tcpuregisterset;
+         r: byte;
++        hreg : tregister;
+       begin
+         if (cs_create_pic in current_settings.moduleswitches) and
+            (pi_needs_got in current_procinfo.flags) and
+@@ -2451,11 +2452,29 @@ unit cgcpu;
+             ref.symbol:=l;
+             ref.base:=NR_PC;
+             ref.symboldata:=current_procinfo.aktlocaldata.last;
+-            list.concat(Taicpu.op_reg_ref(A_LDR,NR_R12,ref));
++            if GenerateThumbCode then
++              begin
++                { Thumb-1 can only load a constant to R0 to R7 }
++                hreg:=getintregister(list,OS_ADDR);
++                list.concat(Taicpu.op_reg_ref(A_LDR,hreg,ref));
++                list.concat(Taicpu.op_reg_reg(A_MOV,NR_R12,hreg));
++              end
++            else
++              list.concat(Taicpu.op_reg_ref(A_LDR,NR_R12,ref));
+             current_asmdata.getaddrlabel(l);
+-            current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_32bit,l,current_asmdata.RefAsmSymbol('_GLOBAL_OFFSET_TABLE_',AT_DATA),-8));
++            { PC is 8 bytes after an ARM instruction and 4 after a Thumb one }
++            if GenerateARMCode then
++              r:=8
++            else
++              r:=4;
++            current_procinfo.aktlocaldata.concat(tai_const.Create_rel_sym_offset(aitconst_32bit,l,
++              current_asmdata.RefAsmSymbol('_GLOBAL_OFFSET_TABLE_',AT_DATA),-r));
+             cg.a_label(list,l);
+-            list.concat(Taicpu.op_reg_reg_reg(A_ADD,NR_R12,NR_PC,NR_R12));
++            if GenerateARMCode then
++              list.concat(Taicpu.op_reg_reg_reg(A_ADD,NR_R12,NR_PC,NR_R12))
++            else
++              { Thumb adds PC only to the register itself }
++              list.concat(Taicpu.op_reg_reg(A_ADD,NR_R12,NR_PC));
+             list.concat(Taicpu.op_reg_reg(A_MOV,current_procinfo.got,NR_R12));
+ 
+             { Deallocate registers }
+@@ -5147,6 +5166,7 @@ unit cgcpu;
+         tmpreg : tregister;
+         tmpref : treference;
+         l : tasmlabel;
++        usegot : boolean;
+       begin
+         tmpreg:=NR_NO;
+ 
+@@ -5199,6 +5219,9 @@ unit cgcpu;
+             tmpreg:=getintregister(list,OS_INT);
+             if assigned(ref.symbol) then
+               begin
++                usegot:=(cs_create_pic in current_settings.moduleswitches) and
++                  (tf_pic_uses_got in target_info.flags) and
++                  not(ref.refaddr in [addr_gottpoff,addr_tpoff,addr_tlsgd,addr_tlsdesc,addr_dtpoff]);
+                 current_asmdata.getjumplabel(l);
+                 cg.a_label(current_procinfo.aktlocaldata,l);
+                 tmpref.symboldata:=current_procinfo.aktlocaldata.last;
+@@ -5216,6 +5239,8 @@ unit cgcpu;
+ 
+                     current_procinfo.aktlocaldata.concat(tai_const.Create_type_sym(aitconst_tpoff,ref.symbol));
+                   end
++                else if usegot then
++                  current_procinfo.aktlocaldata.concat(tai_const.Create_type_sym(aitconst_got,ref.symbol))
+                 else
+                   current_procinfo.aktlocaldata.concat(tai_const.create_sym_offset(ref.symbol,ref.offset));
+ 
+@@ -5224,6 +5249,18 @@ unit cgcpu;
+                 tmpref.base:=NR_R15;
+                 list.concat(taicpu.op_reg_ref(A_LDR,tmpreg,tmpref));
+ 
++                if usegot then
++                  begin
++                    { the constant is the place of the symbol's GOT entry }
++                    Include(current_procinfo.flags,pi_needs_got);
++                    reference_reset(tmpref,4,[]);
++                    tmpref.base:=current_procinfo.got;
++                    tmpref.index:=tmpreg;
++                    list.concat(taicpu.op_reg_ref(A_LDR,tmpreg,tmpref));
++                    if ref.offset<>0 then
++                      a_op_const_reg(list,OP_ADD,OS_ADDR,ref.offset,tmpreg);
++                  end;
++
+                 { in case of LDF/STF, we got rid of the NR_R15 }
+                 if is_pc(ref.base) then
+                   ref.base:=NR_NO;
+diff --git a/compiler/arm/narmset.pas b/compiler/arm/narmset.pas
+index c67e0537..741fad69 100644
+--- a/compiler/arm/narmset.pas
++++ b/compiler/arm/narmset.pas
+@@ -144,7 +144,9 @@ implementation
+ 
+     function tarmcasenode.has_jumptable : boolean;
+       begin
+-        has_jumptable:=true;
++        { a table of addresses, as Thumb-1 needs it, is not position independent }
++        has_jumptable:=not(GenerateThumbCode and
++          (cs_create_pic in current_settings.moduleswitches));
+       end;
+ 
+ 
+@@ -228,9 +230,8 @@ implementation
+ 
+         if GenerateThumb2Code then
+           begin
+-            if cs_create_pic in current_settings.moduleswitches then
+-              internalerror(2013082101);
+-            { adjust index }
++            { the table holds distances, so it is position independent.
++              adjust index }
+             cg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_SUB,OS_ADDR,min_,indexreg,indexreg);
+             { create reference and generate jump table }
+             reference_reset(href,4,[]);
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 9456d406..b96967f8 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -491,8 +491,8 @@ Implementation
+ {$ifdef ARM}
+             and not (getsupreg(taicpu(p).oper[0]^.reg) in [RS_PC, RS_R14, RS_STACK_POINTER_REG])
+             and (getsupreg(taicpu(p).oper[1]^.reg) <> RS_PC)
+-            { Thumb does not support references with base and index one being SP }
+-            and (not(GenerateThumbCode) or (getsupreg(taicpu(p).oper[1]^.reg) <> RS_STACK_POINTER_REG))
++            { Thumb-1 loads and stores R0 to R7 only, and with an address in these registers }
++            and (not(GenerateThumbCode) or (getsupreg(taicpu(p).oper[1]^.reg) <= RS_R7))
+ {$endif ARM}
+ {$ifdef AARCH64}
+             and (getsupreg(taicpu(p).oper[0]^.reg) <> RS_STACK_POINTER_REG)

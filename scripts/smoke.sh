@@ -32,7 +32,8 @@
 # On a host its build lists in SMOKE_FRAMEINFO, the row <host>:frameinfo (selectable with --targets) builds a program
 # with debug information (smoke-frameinfo/) and compares .debug_frame with what the code does to the stack (#194).
 # With --emulators on Linux, the row arm-linux:tlslib (selectable with --targets) loads a library for 32-bit ARM that has
-# thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB.
+# thread variables and calls it in two threads (smoke-tlslib/), when the build lists the target in SMOKE_TLSLIB. If it
+# also lists it in SMOKE_THUMB, the row does the same with Thumb code (issue #258).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # On a host its build lists in SMOKE_GENHEADER, the row <host>:genheader (selectable with --targets) compiles a unit
@@ -772,12 +773,18 @@ if case ",$lehosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
 fi
 
 # the thread variables of a library for 32-bit ARM Linux: smoke-tlslib/tlshost.pas loads smoke-tlslib/tlslib.pas under
-# QEMU and calls it in two threads. The library is built without and with -Cg. Both need the C library of the target
-# and GCC's libgcc_s, which the C library loads as a thread ends (Ubuntu's packages libc6-dev-armel-cross and
-# libgcc-s1-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the build lists it
+# QEMU and calls it in two threads. The library is built without and with -Cg, and when SMOKE_THUMB lists the target
+# also as Thumb code, for a processor before Thumb-2 and for one with it. With -Cg, the code must not have absolute
+# addresses (readelf looks for them); Thumb code before Thumb-2 still has some (issue #259) and is not checked. All need
+# the C library of the target and GCC's libgcc_s, which the C library loads as a thread ends (Ubuntu's packages
+# libc6-dev-armel-cross and libgcc-s1-armel-cross). Runs with --emulators on Linux hosts that have the target's units when the build lists it
 # in SMOKE_TLSLIB, and fails without these packages or QEMU; --targets selects it by its row name, arm-linux:tlslib.
 tl=arm-linux:tlslib
 tltargets=$(sed -n 's/^SMOKE_TLSLIB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+tlforms='plain pic'
+case ",$(sed -n 's/^SMOKE_THUMB=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)," in
+  *,arm-linux,*) tlforms="$tlforms thumb thumbpic thumb2 thumb2pic" ;;
+esac
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
    case ",$tltargets," in *,arm-linux,*) true ;; *) false ;; esac &&
    { [ -z "$only" ] || case ",$only," in *",$tl,"*) true ;; *) false ;; esac; }; then
@@ -788,8 +795,10 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ] || [ ! -e "$sys/lib/libgcc_s.so.1" ]; then
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross, libgcc-s1-armel-cross)"
   else
-    for w in plain pic; do
-      wo=(); [ $w = plain ] || wo=(-Cg)
+    for w in $tlforms; do
+      wo=()
+      case $w in *pic) wo=(-Cg) ;; esac
+      case $w in thumb2*) wo+=(-CpARMV7A -CIthumb) ;; thumb*) wo+=(-CpARMV5TE -CIthumb) ;; esac
       mkdir -p "$d/$w"
       # shellcheck disable=SC2086
       for s in tlslib tlshost; do
@@ -804,7 +813,14 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
              grep -q "tlslib ok" <<< "$txt"; }; then
         r=FAIL; detail="$w: $(head -n 1 <<< "$txt" | cut -c1-120)"; break
       fi
-      detail='tlslib ok (plain pic)'
+      case $w in pic|thumb2pic)
+        if ! LC_ALL=C readelf -rW "$d/$w/tlslib.o" > "$d/$w.relocs" 2>&1; then
+          r=FAIL; detail="$w: readelf: $(head -n 1 "$d/$w.relocs" | cut -c1-100)"; break
+        fi
+        txt=$(awk '/^Relocation section/ { s = $3 } s ~ /rel\.text/ && $3 == "R_ARM_ABS32" { print $5; exit }' "$d/$w.relocs")
+        if [ -n "$txt" ]; then r=FAIL; detail="$w: the code has the absolute address of $txt" ; break; fi ;;
+      esac
+      detail="tlslib ok ($tlforms)"
     done
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$tl" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"

@@ -398,9 +398,11 @@ Notes:
   (3.3.1's patch 0338, 3.2.4's patch 0044, issue #219). Without the patch it fails on aarch64.
   The row `arm-linux:tlslib`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_TLSLIB` (3.3.1
   only), builds a library that has thread variables and a program that loads it (`scripts/smoke-tlslib/`), without and
-  with `-Cg`, and runs them under QEMU. The row fails when the library cannot be loaded or a variable has a wrong value
-  in one of two threads (3.3.1's patch 0339, issue #220). It needs the C library and `libgcc_s` of the target, Ubuntu's
-  packages `libc6-dev-armel-cross` and `libgcc-s1-armel-cross`, and fails without them.
+  with `-Cg`, and as Thumb code when `SMOKE_THUMB` lists the target (patches 0367 and 0368, issue #258), and runs them
+  under QEMU. The row fails when the library cannot be loaded, a variable has a wrong value in one of two threads
+  (3.3.1's patch 0339, issue #220), or ARM or Thumb-2 code with `-Cg` has an absolute address. It needs `readelf`, the
+  C library and `libgcc_s` of the target, Ubuntu's packages `libc6-dev-armel-cross` and `libgcc-s1-armel-cross`, and
+  fails without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with
