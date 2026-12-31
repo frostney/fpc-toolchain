@@ -59,10 +59,14 @@ function SmokeDescend(Kilobytes: LongInt): LongInt; cdecl;
 { 1 with -Ct }
 function SmokeStackChecking: LongInt; cdecl;
 
+{ Calls itself Depth times and then raises an exception (Kind is 0), takes a backtrace (1) or writes one (2). Returns
+  how many callers were found, 0 when another exception came, or -1 when errno changed. For 2 it returns Depth }
+function SmokeWalk(Depth, Kind: LongInt): LongInt; cdecl;
+
 implementation
 
 uses
-  {$ifdef unix}cwstring,{$endif}
+  {$ifdef unix}BaseUnix, cwstring,{$endif}
   SysUtils, Classes, smokethreadvars, smokeplainvars;
 
 const
@@ -339,6 +343,71 @@ begin
       Result := -1;
   end;
 end;
+
+type
+  EWalk = class(Exception);
+
+threadvar
+  WalkCalls: LongInt;
+
+{ every routine keeps a frame }
+{$push}{$optimization nostackframe}
+
+function WalkDeep(Depth, Kind: LongInt): LongInt;
+var
+  Frames: array[0..63] of CodePointer;
+  Output: Text;
+begin
+  Result := 0;
+  if Depth > 0 then
+  begin
+    Result := WalkDeep(Depth - 1, Kind);
+    { not a jump to itself }
+    Inc(WalkCalls);
+    Exit;
+  end;
+  case Kind of
+    0:
+      raise EWalk.Create('walk');
+    1:
+      Result := CaptureBacktrace(0, 64, @Frames[0]);
+    2:
+    begin
+      Assign(Output, {$ifdef unix}'/dev/null'{$else}'NUL'{$endif});
+      Rewrite(Output);
+      dump_stack(Output, get_frame);
+      Close(Output);
+    end;
+  end;
+end;
+
+function SmokeWalk(Depth, Kind: LongInt): LongInt; cdecl;
+begin
+{$ifdef unix}
+  { asking the system for memory sets errno on Linux, so let the thread's heap have some }
+  try
+    raise EWalk.Create('walk');
+  except
+  end;
+  fpseterrno(ESysEXDEV);
+{$endif}
+  try
+    Result := WalkDeep(Depth, Kind);
+    if Kind = 2 then
+      Exit(Depth);
+  except
+    on EWalk do
+      Result := ExceptFrameCount;
+    on Exception do
+      Exit(0);
+  end;
+{$ifdef unix}
+  if fpgeterrno <> ESysEXDEV then
+    Result := -1;
+{$endif}
+end;
+
+{$pop}
 
 var
   I: LongInt;

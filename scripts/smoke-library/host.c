@@ -15,9 +15,16 @@
    - reports a stack overflow, on the main thread and on threads that this program starts with stacks of different
      sizes, and nothing else as one, also on a stack that is not the thread's. The routine that overflows has stack
      checking in every build. On Windows that adds no checks: the system finds the overflow at the stack's guard page
+   - finds the callers of a raise and of a backtrace, on a thread's own stack and on a coroutine's, whose first frame may
+     point to the end of that stack, and does not change errno by that
    and prints "library ok". Before each check it prints its name, so that the log of a crash names the check. On Windows
    it also prints the place of most crashes, but not when the stack was full. */
 #define _GNU_SOURCE
+#ifdef __APPLE__
+/* for ucontext.h */
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#endif
 #define _CRT_SECURE_NO_WARNINGS
 #include <errno.h>
 #include <stdarg.h>
@@ -38,6 +45,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 #ifdef __linux__
@@ -52,6 +60,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <ucontext.h>
 #endif
 
 #if defined(__linux__) && defined(__x86_64__)
@@ -328,6 +337,7 @@ typedef struct {
   int (*thread_overflow)(void);
   int (*descend)(int kilobytes);
   int (*stack_checking)(void);
+  int (*walk)(int depth, int kind);
   int (*c_variables)(void);
 } library;
 
@@ -377,6 +387,7 @@ static library load(void) {
   *(void **)&l.thread_overflow = symbol(l.handle, "SmokeThreadOverflow");
   *(void **)&l.descend = symbol(l.handle, "SmokeDescend");
   *(void **)&l.stack_checking = symbol(l.handle, "SmokeStackChecking");
+  *(void **)&l.walk = symbol(l.handle, "SmokeWalk");
 #ifdef OWN_THREAD_BLOCKS
   *(void **)&l.c_variables = symbol(l.handle, "SmokeCVariables");
 #endif
@@ -713,6 +724,102 @@ static void check_overflow(void) {
   run_on_other_stack();
   overflow(&l);
   run_thread(other_stack_first, &l);
+  unload(&l);
+}
+
+/* ---- the frames of the callers ---- */
+
+/* a raise finds at most 16 callers */
+static void walk(library *l, const char *where) {
+  static const int expected[] = { 16, 20, 20 };
+  for (int kind = 0; kind < 3; kind++) {
+    int found = l->walk(20, kind);
+    if (found < expected[kind]) fail("walk %d %s returned %d", kind, where, found);
+  }
+}
+
+static library *walk_library;
+/* the end of the coroutine's stack, or 0 to leave the frame alone */
+static char *walk_end;
+
+/* The first routine on a coroutine's stack. What its frame has for a caller is up to who made the stack */
+static void walk_on_coroutine(void) {
+  void *volatile *frame = __builtin_frame_address(0);
+  void *saved = *frame;
+  walk(walk_library, "on a coroutine");
+#if !defined(_WIN64)
+  *frame = walk_end;
+  walk(walk_library, "to the end of a coroutine's stack");
+#ifdef _WIN32
+  *frame = walk_end - 4;
+  walk(walk_library, "to the last word of a coroutine's stack");
+#endif
+#endif
+  *frame = saved;
+}
+
+#ifdef _WIN32
+static void *walk_fiber;
+static VOID CALLBACK find_end(PVOID unused) {
+  (void)unused;
+  walk_end = ((NT_TIB *)NtCurrentTeb())->StackBase;
+  SwitchToFiber(walk_fiber);
+}
+static VOID CALLBACK walk_on_fiber(PVOID unused) {
+  (void)unused;
+  walk_on_coroutine();
+  SwitchToFiber(walk_fiber);
+}
+static void walk_elsewhere(void) {
+  void *fibers[100], *fiber;
+  int count = 0;
+  if (!(walk_fiber = ConvertThreadToFiber(NULL))) fail("no fiber");
+  /* until one lies below memory that can't be read. The next one of this size gets its place */
+  for (;;) {
+    MEMORY_BASIC_INFORMATION above;
+    if (!(fiber = CreateFiber(65536, find_end, NULL))) fail("no fiber");
+    SwitchToFiber(fiber);
+    if (!VirtualQuery(walk_end, &above, sizeof above)) fail("VirtualQuery");
+    if (above.State != MEM_COMMIT || count == 100) break;
+    fibers[count++] = fiber;
+  }
+  DeleteFiber(fiber);
+  if (!(fiber = CreateFiber(65536, walk_on_fiber, NULL))) fail("no fiber");
+  SwitchToFiber(fiber);
+  DeleteFiber(fiber);
+  while (count > 0) DeleteFiber(fibers[--count]);
+  ConvertFiberToThread();
+}
+#elif defined(__GLIBC__) || defined(__APPLE__)
+static void walk_elsewhere(void) {
+  static ucontext_t from, coroutine;
+  size_t size = 1 << 20, page = (size_t)sysconf(_SC_PAGESIZE);
+  char *stack = mmap(NULL, size + 2 * page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (stack == MAP_FAILED || mprotect(stack + page, size, PROT_READ | PROT_WRITE) != 0) fail("no stack");
+  walk_end = stack + page + size;
+  if (getcontext(&coroutine) != 0) fail("getcontext");
+  coroutine.uc_stack.ss_sp = stack + page;
+  coroutine.uc_stack.ss_size = size;
+  coroutine.uc_link = &from;
+  makecontext(&coroutine, walk_on_coroutine, 0);
+  if (swapcontext(&from, &coroutine) != 0) fail("swapcontext");
+  munmap(stack, size + 2 * page);
+}
+#else
+static void walk_elsewhere(void) { }
+#endif
+
+static void walk_in_thread(void *l) {
+  walk_elsewhere();
+  walk(l, "after a coroutine");
+}
+
+static void check_walks(void) {
+  library l = load();
+  walk_library = &l;
+  walk(&l, "on the main thread");
+  run_thread(walk_in_thread, &l);
+  walk_in_thread(&l);
   unload(&l);
 }
 
@@ -1347,6 +1454,7 @@ int main(int argc, char **argv) {
   CHECK(check_passing_on());
   CHECK(check_thread_vars());
   CHECK(check_overflow());
+  CHECK(check_walks());
   CHECK(check_levels());
   CHECK(check_detached_threads());
   CHECK(check_blocks());

@@ -72,6 +72,7 @@ commit as 0408, and 0057 is the port of 0409.
 | 0055 | none | On m68k, the same shift left its parameter on the stack, so another call could get wrong arguments ([#267](https://github.com/frostney/fpc-toolchain/issues/267)). Our 3.3.1's patch 0397. |
 | 0056 | `0d1f9e2ccd` | `ToArray` of a collection in `Generics.Collections` crashed with an access violation when its enumerator could not be made, for example without memory, and the exception was lost ([#268](https://github.com/frostney/fpc-toolchain/issues/268)). |
 | 0057 | none | On ARM Linux, a program that links the C library ended without it: what C code printed to a file or a pipe was lost, and `atexit` functions did not run ([#283](https://github.com/frostney/fpc-toolchain/issues/283)). Our 3.3.1's patch 0409. |
+| 0058 | none | A raise, `CaptureBacktrace` and `dump_stack` on a stack that the program made itself, such as a coroutine's, could crash the program, since they read what the frame of its first routine points to ([#287](https://github.com/frostney/fpc-toolchain/issues/287)). Our 3.3.1's patch 0410. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

@@ -2207,6 +2207,36 @@ A program now ends there as on x86_64: an `atexit` function can change the exit 
 The smoke row `<target>:cexit` (`SMOKE_CEXIT`) prints from an `atexit` function, for arm-linux under QEMU. 3.2.4 has the
 fix as its patch 0057. SPARC Linux has the same fault and keeps it (issue #285).
 
+## Backtraces on another stack
+
+0410 (issue #287): a raise, `CaptureBacktrace` and `dump_stack` follow the frame pointers of their callers, and did so up
+to `StackTop`. On a stack that the program made itself, such as a coroutine's, the frame of the first routine can point
+to anything, for example to the first byte above that stack. A raise then crashed the program, or an access violation
+replaced the exception.
+
+On the thread's own stack, the walk still goes to its end. On another one, it asks the system whether the next page can
+be read, before it reads a frame there:
+
+| System | The question | Refused, for example by a seccomp filter |
+|---|---|---|
+| Linux, FreeBSD, NetBSD, DragonFly | the system call `rt_sigprocmask` or `sigprocmask` with an operation that does not exist and the page as the mask. `EFAULT`: it can't be read, also when it is there without read access. `EINVAL`: it can | any other answer ends the walk |
+| macOS | the same through the C library's `sigprocmask` | the same |
+| Windows | none: the limits of a fiber's stack are known | |
+| Linux on MIPS, OpenBSD, an RTL built with `FPC_USE_LIBC` for the others | none, the old limit stays | |
+
+The question changes no signal mask and leaves `errno` as it was. A filter that ends the process for this call ends it
+without the walk too, since the RTL and the C library make it for other reasons. Its answers end the walk only.
+
+A thread that C code started in a program has a stack that the RTL did not know. Such a thread now asks for its limits
+once, as in a library. On Windows, the walk read the word at the end of the stack on i386, and on x86_64 after a routine
+without unwind data.
+
+Backtraces on a stack above `StackTop`, such as a coroutine's in a thread, were empty. They now have their callers.
+
+The smoke row `<target>:stackwalk` (`SMOKE_STACKWALK`) walks from a signal handler with a stack of its own, whose first
+frame points to that stack's end. The row `<host>:library` does the same on a coroutine, on Windows a fiber. 3.2.4 has
+the fix as its patch 0058, but asks for each page in a library and in threads that C code started.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
