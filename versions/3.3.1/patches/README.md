@@ -2141,10 +2141,12 @@ keeps them.
 ## Ranges without negative numbers
 
 A signed type whose range starts at 0 or higher, such as `1..High(Int64)`, counts as unsigned in the compiler (issue
-#269). 0391 corrects its divisions, and 0406 two more operations:
+#269). 0391 corrects its divisions, and 0406 the rest:
 
 - A comparison with an `Int64` that can be negative was made without the sign on most processors, so -7 was not less
   than 1. Such an operand now gets the whole signed type.
+- That type is only a mark on the load of a variable. An inlined routine lost the mark when an argument took the place
+  of its parameter, so there the comparison, `div` and `mod` were wrong again. The argument now gets the mark, too.
 - On 32-bit PowerPC, the negated number lost its sign when it became an `Int64`.
 
 The row `<target>:arith` compares and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4 has the

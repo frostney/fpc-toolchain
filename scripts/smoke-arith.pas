@@ -12,7 +12,8 @@
     missed some or reported others. PowerPC64 divided a QWord by a large constant wrongly (3.3.1's patches 0398 to 0405,
     issues #75 and #266).
   - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
-    looking at the sign. On 32-bit PowerPC, its negation lost the sign (0406 of 3.3.1, issue #269).
+    looking at the sign, and divided so in an inlined routine. On 32-bit PowerPC, its negation lost the sign (0406 of
+    3.3.1, issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147483649 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
@@ -123,81 +124,6 @@ begin
   Loaded(-4294967295, '-4294967295');
   Loaded(-4294967296, '-4294967296');
   Loaded(-1234567890123456789, '-1234567890123456789');
-end;
-
-{ Numbers of a signed type whose range has no negative ones }
-
-type
-  TNatural = 0..High(Int64);
-  TPositive = 1..High(Int64);
-  TPositiveLong = 1..High(LongInt);
-
-function LessThanNatural(A: Int64; B: TNatural): Boolean;
-begin
-  Result := A < B;
-end;
-
-function LessThanPositive(A: Int64; B: TPositive): Boolean;
-begin
-  Result := A < B;
-end;
-
-function PositiveMore(B: TPositive; A: Int64): Boolean;
-begin
-  Result := B > A;
-end;
-
-function PositiveAtMost(B: TPositive; A: Int64): Boolean;
-begin
-  Result := B <= A;
-end;
-
-function PositiveMoreThanLong(B: TPositive; A: LongInt): Boolean;
-begin
-  Result := B > A;
-end;
-
-function MinusPositive(B: TPositive): Int64;
-begin
-  Result := -B;
-end;
-
-function MinusPositiveLong(B: TPositiveLong): Int64;
-begin
-  Result := -B;
-end;
-
-procedure Ranges;
-const
-  Signed: array[0..5] of Int64 = (Low(Int64), -4294967297, -7, 0, 7, High(Int64));
-  Positive: array[0..3] of Int64 = (1, 7, 4294967296, High(Int64));
-var
-  I, J: LongInt;
-  A, B: Int64;
-  What: string;
-begin
-  for I := Low(Signed) to High(Signed) do
-    for J := Low(Positive) to High(Positive) do
-    begin
-      A := Signed[I];
-      B := Positive[J];
-      What := IntToStr(A) + ' and the positive ' + IntToStr(B);
-      { which is smaller, found without a comparison of the two }
-      CheckInt(What + ', <', Ord(LessThanPositive(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
-      CheckInt(What + ', < from 0', Ord(LessThanNatural(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
-      CheckInt(What + ', > turned round', Ord(PositiveMore(B, A)), Ord((A < 0) or (QWord(A) < QWord(B))));
-      CheckInt(What + ', <= turned round', Ord(PositiveAtMost(B, A)), Ord((A >= 0) and (QWord(B) <= QWord(A))));
-      if A = LongInt(A) then
-        CheckInt(What + ', > a LongInt', Ord(PositiveMoreThanLong(B, LongInt(A))),
-          Ord((A < 0) or (QWord(A) < QWord(B))));
-    end;
-  for J := Low(Positive) to High(Positive) do
-  begin
-    B := Positive[J];
-    CheckInt('the negated ' + IntToStr(B), MinusPositive(B), Int64(QWord(0) - QWord(B)));
-    if B <= High(LongInt) then
-      CheckInt('the negated LongInt ' + IntToStr(B), MinusPositiveLong(LongInt(B)), Int64(QWord(0) - QWord(B)));
-  end;
 end;
 
 { A division and a shift in a calculation of which only the lower bits are needed }
@@ -415,6 +341,98 @@ end;
 function RightRemainder(A, B, Rest: Int64): Boolean;
 begin
   Result := (Magnitude(Rest) < Magnitude(B)) and ((Rest = 0) or ((Rest < 0) = (A < 0)));
+end;
+
+{ Numbers of a signed type whose range has no negative ones }
+
+type
+  TNatural = 0..High(Int64);
+  TPositive = 1..High(Int64);
+  TPositiveLong = 1..High(LongInt);
+
+function LessThanNatural(A: Int64; B: TNatural): Boolean;
+begin
+  Result := A < B;
+end;
+
+function LessThanPositive(A: Int64; B: TPositive): Boolean;
+begin
+  Result := A < B;
+end;
+
+function PositiveMore(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B > A;
+end;
+
+function PositiveAtMost(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B <= A;
+end;
+
+function PositiveMoreThanLong(B: TPositive; A: LongInt): Boolean;
+begin
+  Result := B > A;
+end;
+
+{ the same inlined, where a variable takes the place of the parameter }
+{$push}{$inline on}
+function InlinedLess(A: Int64; B: TPositive): Boolean; inline;
+begin
+  Result := A < B;
+end;
+
+function InlinedDiv(A: Int64; B: TPositive): Int64; inline;
+begin
+  Result := A div B;
+end;
+{$pop}
+
+function MinusPositive(B: TPositive): Int64;
+begin
+  Result := -B;
+end;
+
+function MinusPositiveLong(B: TPositiveLong): Int64;
+begin
+  Result := -B;
+end;
+
+procedure Ranges;
+const
+  Signed: array[0..5] of Int64 = (Low(Int64), -4294967297, -7, 0, 7, High(Int64));
+  Positive: array[0..3] of Int64 = (1, 7, 4294967296, High(Int64));
+var
+  I, J: LongInt;
+  A, B, Quotient: Int64;
+  What: string;
+begin
+  for I := Low(Signed) to High(Signed) do
+    for J := Low(Positive) to High(Positive) do
+    begin
+      A := Signed[I];
+      B := Positive[J];
+      What := IntToStr(A) + ' and the positive ' + IntToStr(B);
+      { which is smaller, found without a comparison of the two }
+      CheckInt(What + ', <', Ord(LessThanPositive(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', < from 0', Ord(LessThanNatural(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', < inlined', Ord(InlinedLess(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      Quotient := InlinedDiv(A, B);
+      if not RightRemainder(A, B, A - Quotient * B) then
+        Fail(What + ', div inlined', IntToStr(Quotient), 'the quotient');
+      CheckInt(What + ', > turned round', Ord(PositiveMore(B, A)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', <= turned round', Ord(PositiveAtMost(B, A)), Ord((A >= 0) and (QWord(B) <= QWord(A))));
+      if A = LongInt(A) then
+        CheckInt(What + ', > a LongInt', Ord(PositiveMoreThanLong(B, LongInt(A))),
+          Ord((A < 0) or (QWord(A) < QWord(B))));
+    end;
+  for J := Low(Positive) to High(Positive) do
+  begin
+    B := Positive[J];
+    CheckInt('the negated ' + IntToStr(B), MinusPositive(B), Int64(QWord(0) - QWord(B)));
+    if B <= High(LongInt) then
+      CheckInt('the negated LongInt ' + IntToStr(B), MinusPositiveLong(LongInt(B)), Int64(QWord(0) - QWord(B)));
+  end;
 end;
 
 type
