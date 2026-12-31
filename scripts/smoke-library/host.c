@@ -15,8 +15,8 @@
    - reports a stack overflow, on the main thread and on threads that this program starts with stacks of different
      sizes, and nothing else as one, also on a stack that is not the thread's. The routine that overflows has stack
      checking in every build. On Windows that adds no checks: the system finds the overflow at the stack's guard page
-   and prints "library ok". Before each check it prints its name, and on Windows where the process crashed, so that the
-   log of a failure names its place. */
+   and prints "library ok". Before each check it prints its name, so that the log of a crash names the check. On Windows
+   it also prints the place of the crash, unless the stack was full. */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
 #include <errno.h>
@@ -81,44 +81,54 @@ static void fail(const char *format, ...) {
 /* where the library was loaded last */
 static char *library_start, *library_end;
 
-/* appends the address as module+offset, without a lock of the loader or of the C library: the thread that crashed can
-   hold either */
+/* appends the address as module+offset. GetModuleHandleEx would take the loader's lock, which the thread that crashed
+   or another one can hold */
 static void add_place(char *text, size_t size, void *address) {
   size_t used = strlen(text);
   char name[MAX_PATH] = "";
   MEMORY_BASIC_INFORMATION memory;
-  if (VirtualQuery(address, &memory, sizeof memory) && memory.State == MEM_COMMIT && memory.Type == MEM_IMAGE &&
-      GetMappedFileNameA(GetCurrentProcess(), address, name, sizeof name))
+  int loaded = VirtualQuery(address, &memory, sizeof memory) && memory.State == MEM_COMMIT && memory.Type == MEM_IMAGE;
+  if (loaded && GetMappedFileNameA(GetCurrentProcess(), address, name, sizeof name))
     snprintf(text + used, size - used, " %s+0x%llx", strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name,
              (unsigned long long)((char *)address - (char *)memory.AllocationBase));
   else
     snprintf(text + used, size - used, " %p%s", address,
-             (char *)address >= library_start && (char *)address < library_end ? " (in the unloaded library)" : "");
+             !loaded && (char *)address >= library_start && (char *)address < library_end
+                 ? " (in the unloaded library)" : "");
 }
 
 static LONG CALLBACK report_crash(EXCEPTION_POINTERS *crash) {
   /* not on the stack, which can be almost full */
   static char text[8000];
   static void *frames[60];
-  static volatile LONG reports;
+  static volatile LONG reporter;
   EXCEPTION_RECORD *record = crash->ExceptionRecord;
   size_t used;
   DWORD written;
+  LONG reported_by;
   int count;
   switch (record->ExceptionCode) {
     /* a stack overflow is not here: the library handles it, and without room for that no handler runs at all */
     case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_IN_PAGE_ERROR:
     case EXCEPTION_ILLEGAL_INSTRUCTION: case EXCEPTION_PRIV_INSTRUCTION: case EXCEPTION_DATATYPE_MISALIGNMENT:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO: case EXCEPTION_INT_OVERFLOW: case EXCEPTION_FLT_DENORMAL_OPERAND:
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO: case EXCEPTION_FLT_INEXACT_RESULT: case EXCEPTION_FLT_INVALID_OPERATION:
+    case EXCEPTION_FLT_OVERFLOW: case EXCEPTION_FLT_STACK_CHECK: case EXCEPTION_FLT_UNDERFLOW:
+    case 0xC00002B4: case 0xC00002B5: /* the same from SSE instructions */
       break;
     default:
       return EXCEPTION_CONTINUE_SEARCH;
   }
-  if (InterlockedIncrement(&reports) != 1) return EXCEPTION_CONTINUE_SEARCH;
+  reported_by = InterlockedCompareExchange(&reporter, (LONG)GetCurrentThreadId(), 0);
+  /* when a second thread crashes, it would end the process before the first has written its report. But that one goes
+     on if it crashes in here */
+  if (reported_by != 0 && reported_by != (LONG)GetCurrentThreadId()) Sleep(2000);
+  if (reported_by != 0) return EXCEPTION_CONTINUE_SEARCH;
   snprintf(text, sizeof text, "library CRASH: exception %08lx in thread %lu during %s, at", record->ExceptionCode,
            GetCurrentThreadId(), check);
   add_place(text, sizeof text, record->ExceptionAddress);
   used = strlen(text);
-  if (record->NumberParameters >= 2)
+  if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR)
     snprintf(text + used, sizeof text - used, ", %s %p",
              record->ExceptionInformation[0] == 8   ? "executing"
              : record->ExceptionInformation[0] == 0 ? "reading"
@@ -626,8 +636,8 @@ static void descend_far(void *data) {
   overflow(l);
 }
 
-/* The stack check keeps 16 or 32 KB free, but on a small stack less. On Windows, where the system finds an overflow, it
-   keeps them on every stack. 32 KB are too small for some systems */
+/* The stack check keeps 16 or 32 KB free, but on a small stack less. On Windows, the room
+   that the library asks for is not smaller on a small stack. 32 KB are too small for some systems */
 static size_t small_stack(void) {
 #ifdef _WIN32
   return 64 << 10;
@@ -652,7 +662,7 @@ static void *main_fiber;
 static VOID CALLBACK other_stack(PVOID unused) {
   /* A program that calls the library on a fiber of its own asks for the room to handle an overflow. On threads the
      library does. Without it, Windows leaves about 12 KB, and one exception takes more than that where the system uses
-     AMX, whose registers alone take 11 KB: the process ends without a message */
+     AMX, whose registers alone take more than 11 KB: the process ends without a message */
   ULONG room = 32 << 10;
   (void)unused;
   if (!SetThreadStackGuarantee(&room)) fail("SetThreadStackGuarantee: error %lu", GetLastError());
