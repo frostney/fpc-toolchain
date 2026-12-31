@@ -14,7 +14,8 @@
      compiler reads it through
    - reports a stack overflow, with stack checking (-Ct), on the main thread and on threads that this program starts
      with stacks of different sizes, and nothing else as one, also on a stack that is not the thread's
-   and prints "library ok". */
+   and prints "library ok". Before each check it prints its name, and on Windows where the process crashed, so that the
+   log of a failure names its place. */
 #define _GNU_SOURCE
 #define _CRT_SECURE_NO_WARNINGS
 #include <errno.h>
@@ -58,17 +59,78 @@
 #endif
 
 static const char *path;
+/* the check that runs, printed at once: a crash leaves nothing else behind */
+static const char *check = "none";
+#define CHECK(call) (check = #call, printf("%s\n", check), fflush(stdout), call)
 
 static void fail(const char *format, ...) {
   va_list arguments;
   va_start(arguments, format);
-  printf("library FAIL: ");
+  printf("library FAIL in %s: ", check);
   vprintf(format, arguments);
   printf("\n");
   va_end(arguments);
   fflush(stdout);
   _Exit(1);
 }
+
+#ifdef _WIN32
+/* ---- where the process crashes ---- */
+
+/* where the library was loaded last */
+static char *library_start, *library_end;
+
+/* appends the address as module+offset, without a lock of the loader or of the C library: the thread that crashed can
+   hold either */
+static void add_place(char *text, size_t size, void *address) {
+  size_t used = strlen(text);
+  char name[MAX_PATH] = "";
+  MEMORY_BASIC_INFORMATION memory;
+  if (VirtualQuery(address, &memory, sizeof memory) && memory.State == MEM_COMMIT && memory.Type == MEM_IMAGE &&
+      GetMappedFileNameA(GetCurrentProcess(), address, name, sizeof name))
+    snprintf(text + used, size - used, " %s+0x%llx", strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name,
+             (unsigned long long)((char *)address - (char *)memory.AllocationBase));
+  else
+    snprintf(text + used, size - used, " %p%s", address,
+             (char *)address >= library_start && (char *)address < library_end ? " (in the unloaded library)" : "");
+}
+
+static LONG CALLBACK report_crash(EXCEPTION_POINTERS *crash) {
+  /* not on the stack, which can be almost full */
+  static char text[8000];
+  static void *frames[60];
+  static volatile LONG reports;
+  EXCEPTION_RECORD *record = crash->ExceptionRecord;
+  size_t used;
+  DWORD written;
+  int count;
+  switch (record->ExceptionCode) {
+    /* a stack overflow is not here: the library handles it, and without room for that no handler runs at all */
+    case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_IN_PAGE_ERROR:
+    case EXCEPTION_ILLEGAL_INSTRUCTION: case EXCEPTION_PRIV_INSTRUCTION: case EXCEPTION_DATATYPE_MISALIGNMENT:
+      break;
+    default:
+      return EXCEPTION_CONTINUE_SEARCH;
+  }
+  if (InterlockedIncrement(&reports) != 1) return EXCEPTION_CONTINUE_SEARCH;
+  snprintf(text, sizeof text, "library CRASH: exception %08lx in thread %lu during %s, at", record->ExceptionCode,
+           GetCurrentThreadId(), check);
+  add_place(text, sizeof text, record->ExceptionAddress);
+  used = strlen(text);
+  if (record->NumberParameters >= 2)
+    snprintf(text + used, sizeof text - used, ", %s %p",
+             record->ExceptionInformation[0] == 8   ? "executing"
+             : record->ExceptionInformation[0] == 0 ? "reading"
+                                                    : "writing",
+             (void *)record->ExceptionInformation[1]);
+  strcat(text, "; stack:");
+  count = CaptureStackBackTrace(0, sizeof frames / sizeof *frames, frames, NULL);
+  for (int i = 0; i < count; i++) add_place(text, sizeof text, frames[i]);
+  if (strlen(text) + 2 < sizeof text) strcat(text, "\n");
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, (DWORD)strlen(text), &written, NULL);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
 
 /* ---- floating-point control: everything but the flags that say what happened ---- */
 
@@ -273,6 +335,12 @@ static library load(void) {
 #ifdef _WIN32
   l.handle = (void *)LoadLibraryA(path);
   if (!l.handle) fail("LoadLibrary: error %lu", GetLastError());
+  {
+    MODULEINFO info;
+    if (!GetModuleInformation(GetCurrentProcess(), (HMODULE)l.handle, &info, sizeof info)) fail("GetModuleInformation");
+    library_start = info.lpBaseOfDll;
+    library_end = library_start + info.SizeOfImage;
+  }
 #else
   l.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (!l.handle) fail("%s", dlerror());
@@ -580,7 +648,12 @@ static library *other_stack_library;
 #if defined(_WIN32)
 static void *main_fiber;
 static VOID CALLBACK other_stack(PVOID unused) {
+  /* Who creates a fiber has to ask for the room that the library needs to handle an overflow. For a thread the library
+     does. Without it, Windows leaves about 12 KB, and one exception takes more than that on a processor with AMX,
+     whose registers alone are 11 KB: the process ends without a word */
+  ULONG room = 32 << 10;
   (void)unused;
+  if (!SetThreadStackGuarantee(&room)) fail("SetThreadStackGuarantee: error %lu", GetLastError());
   overflow(other_stack_library);
   SwitchToFiber(main_fiber);
 }
@@ -1248,20 +1321,23 @@ static void check_blocks(void) { }
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   path = argv[1];
-  expect_no_text_relocations();
-  load_and_unload("the default");
-  run_thread(own_settings, NULL);
-  check_keys();
-  check_first_calls();
-  check_record();
-  check_standard_error();
-  check_crowd();
-  check_passing_on();
-  check_thread_vars();
-  check_overflow();
-  check_levels();
-  check_detached_threads();
-  check_blocks();
+#ifdef _WIN32
+  AddVectoredExceptionHandler(1, report_crash);
+#endif
+  CHECK(expect_no_text_relocations());
+  CHECK(load_and_unload("the default"));
+  CHECK(run_thread(own_settings, NULL));
+  CHECK(check_keys());
+  CHECK(check_first_calls());
+  CHECK(check_record());
+  CHECK(check_standard_error());
+  CHECK(check_crowd());
+  CHECK(check_passing_on());
+  CHECK(check_thread_vars());
+  CHECK(check_overflow());
+  CHECK(check_levels());
+  CHECK(check_detached_threads());
+  CHECK(check_blocks());
   printf("library ok\n");
   return 0;
 }
