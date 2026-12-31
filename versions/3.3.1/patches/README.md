@@ -2089,11 +2089,11 @@ the fault and keeps it.
 B) div C` goes to a number of 32 bits or less, the compiler tried to calculate it in 32 bits, on all of them but
 PowerPC64. That is right for a sum or a product alone, whose lower bits do not depend on the upper ones, but not for a
 division. `(2000000000 + 2000000000) div 4` was -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function
-as the divisor was called twice. On the other processors, the same happened in an inlined function with `Int64`
-parameters that got 32-bit numbers, and on AVR and Z80 in 8 bits in one with `Word` parameters that got `Byte` numbers.
-Now both operands of the division must be numbers of the smaller size themselves. On every processor, a shift to the
-left in an expression such as `(A shl N) and $ffff` was calculated in 32 bits as well, so `(1 shl 40) and $ffff` was 256
-on most of them. It now keeps its 64 bits unless its count is a constant below 32.
+as the XX happened in an inlined function with `Int64` parameters that got 32-bit numbers, and on AVR and Z80 in 8 bits
+in one with `Word` parameters that got `Byte` numbers. Now both operands of the division must be numbers of the smaller
+size themselves. On every processor, a shift to the left in an expression such as `(A shl N) and $ffff` was calculated
+in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It now keeps its 64 bits unless its count is a
+constant below 32.
 
 0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
 keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
