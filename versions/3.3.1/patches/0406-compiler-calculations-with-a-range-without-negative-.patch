@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 00:37:36 -0400
+Subject: [PATCH] compiler: calculations with a range without negative numbers
+ keep the sign
+
+A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as unsigned.
+- Compared with an int64 that can be negative, the numbers were compared without a sign, so -7 was
+  not less than 1. The operand now gets the whole signed type. So do both operands of a subtraction,
+  whose result can be negative.
+- The new type of an operand of the same size was only a mark on its node. Each pass that replaced the
+  node lost it: inlining, constant propagation, common subexpressions, shared addresses and loop
+  unrolling. A comparison, div and mod then ignored the sign again. Now the operand gets a conversion
+  node of its own, which makes no code.
+- On 32-bit PowerPC, the negated number was extended to an int64 without its sign.
+---
+ compiler/nadd.pas            | 16 ++++++++++------
+ compiler/ncnv.pas            | 28 ++++++++++++++++++++++++++++
+ compiler/nmat.pas            |  4 ++--
+ compiler/powerpc/nppcmat.pas |  2 ++
+ 4 files changed, 42 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 7816789a..02c4ed3b 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2936,10 +2936,14 @@ const
+              { is there a signed 64 bit type ? }
+              else if ((torddef(rd).ordtype=s64bit) or (torddef(ld).ordtype=s64bit)) then
+                begin
+-                  if (torddef(ld).ordtype<>s64bit) then
+-                   inserttypeconv(left,s64inttype);
+-                  if (torddef(rd).ordtype<>s64bit) then
+-                   inserttypeconv(right,s64inttype);
++                  { a range without negative numbers, such as 1..high(int64), counts as unsigned:
++                    with a signed operand, and in a subtraction, it gets the whole type }
++                  if (torddef(ld).ordtype<>s64bit) or
++                     (not is_signed(ld) and (is_signed(rd) or (nodetype=subn))) then
++                   inserttypeconv_sign(left,s64inttype);
++                  if (torddef(rd).ordtype<>s64bit) or
++                     (not is_signed(rd) and (is_signed(ld) or (nodetype=subn))) then
++                   inserttypeconv_sign(right,s64inttype);
+                end
+              { is there a unsigned 64 bit type ? }
+              else if ((torddef(rd).ordtype=u64bit) or (torddef(ld).ordtype=u64bit)) then
+@@ -3021,8 +3025,8 @@ const
+ {$endif}
+                     (nodetype=subn) then
+                    begin
+-                     inserttypeconv(right,sinttype);
+-                     inserttypeconv(left,sinttype);
++                     inserttypeconv_sign(right,sinttype);
++                     inserttypeconv_sign(left,sinttype);
+                    end
+                  else
+                    begin
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 9f73b4d1..6cf5e500 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -317,6 +317,11 @@ interface
+     procedure inserttypeconv(var p:tnode;def:tdef);
+     procedure inserttypeconv_explicit(var p:tnode;def:tdef);
+     procedure inserttypeconv_internal(var p:tnode;def:tdef);
++    { converts the integer p, an operand, to the integer type def. A type such as
++      1..high(int64) counts as unsigned. If def has the same size and is signed,
++      inserttypeconv only changes the resultdef of p, and each pass that replaces
++      p loses that. This gives p a node of its own then, without code }
++    procedure inserttypeconv_sign(var p:tnode;def:tdef);
+     procedure arrayconstructor_to_set(var p : tnode);inline;
+     function arrayconstructor_to_set(p:tnode;freep:boolean):tnode;
+     function arrayconstructor_can_be_set(p:tnode):boolean;
+@@ -421,6 +426,29 @@ implementation
+       end;
+ 
+ 
++    procedure inserttypeconv_sign(var p:tnode;def:tdef);
++
++      var
++        fileinfo: tfileposinfo;
++      begin
++        if (p.nodetype<>ordconstn) and
++           (p.resultdef.typ=orddef) and
++           (torddef(p.resultdef).ordtype=torddef(def).ordtype) and
++           (is_signed(p.resultdef)<>is_signed(def)) then
++          begin
++            fileinfo:=p.fileinfo;
++            p:=ctypeconvnode.create_internal(p,def);
++            { without a type of conversion, the type check would remove the node }
++            ttypeconvnode(p).convtype:=tc_equal;
++            exclude(p.flags,nf_explicit);
++            p.fileinfo:=fileinfo;
++            typecheckpass(p);
++          end
++        else
++          inserttypeconv(p,def);
++      end;
++
++
+ {*****************************************************************************
+                     Array constructor to Set Conversion
+ *****************************************************************************}
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index f6042a49..55da9be6 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -506,8 +506,8 @@ implementation
+          if is_signed(left.resultdef)<>is_signed(right.resultdef) then
+            begin
+              resultdef:=get_signed_inttype(resultdef);
+-             inserttypeconv(left,resultdef);
+-             inserttypeconv(right,resultdef);
++             inserttypeconv_sign(left,resultdef);
++             inserttypeconv_sign(right,resultdef);
+            end;
+ 
+          result:=simplify(false);
+diff --git a/compiler/powerpc/nppcmat.pas b/compiler/powerpc/nppcmat.pas
+index 04ad39c0..cc5ab446 100644
+--- a/compiler/powerpc/nppcmat.pas
++++ b/compiler/powerpc/nppcmat.pas
+@@ -492,6 +492,8 @@ implementation
+                   else
+                     op := A_NEGO_;
+                   location.loc := LOC_REGISTER;
++                  { the operand's own type can be one without negative numbers }
++                  location.size := def_cgsize(resultdef);
+                 end
+               else
+                 begin

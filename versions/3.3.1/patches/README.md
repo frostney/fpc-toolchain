@@ -2156,14 +2156,16 @@ A signed type whose range starts at 0 or higher, such as `1..High(Int64)`, count
 #269). 0391 corrects its divisions, and 0406 the rest:
 
 - A comparison with an `Int64` that can be negative was made without the sign on most processors, so -7 was not less
-  than 1. Such an operand now gets the whole signed type.
-- That type is only a mark on the load of a variable. An inlined routine lost the mark when an argument took the place
-  of its parameter, so there the comparison, `div` and `mod` were wrong again. So did constant propagation (`-O3` and
-  `-O4`), when the value of the variable was known. The argument or the constant now gets the mark, too.
+  than 1. Such an operand now gets the whole signed type. So do the operands of a subtraction, whose result can be
+  negative: with 1 and 7, `A - B < A` was false.
+- That type was only a mark on the node of the operand, in 0391 as well. When an optimization put another node in its
+  place, the mark was lost, and the comparison, `div` or `mod` was wrong again. Inlining did so at every level, common
+  subexpressions and the shared address of a global variable from `-O2` on, and constant propagation and loop unrolling
+  with `-O3` or `-O4`. The operand now has a conversion node of its own, which makes no code.
 - On 32-bit PowerPC, the negated number lost its sign when it became an `Int64`.
 
-The row `<target>:arith` compares and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4 has the
-same faults and keeps them.
+The row `<target>:arith` compares, subtracts and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4
+has the same faults and keeps them.
 
 ## Constants on PowerPC64
 

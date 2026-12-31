@@ -13,8 +13,8 @@
     processor and for Int64 and QWord on all. Many processors missed some or reported others. PowerPC64 divided a QWord
     by 2^64 - 2 and other constants of the form 2^64 - 2^N wrongly (3.3.1's patches 0398 to 0405, issues #75 and #266).
   - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
-    looking at the sign, and divided so in an inlined routine or when the compiler knew its value. On 32-bit PowerPC,
-    its negation lost the sign (0406 of 3.3.1, issue #269).
+    looking at the sign. After some optimizations it was also divided so. A negative difference of two such numbers
+    counted as a large one. On 32-bit PowerPC, the negation lost the sign (0406 of 3.3.1, issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
@@ -105,25 +105,79 @@ begin
     Fail('the constant ' + Wanted, IntToStr(Got), Wanted);
 end;
 
+{ numbers next to 2^Bits and -(2^Bits) }
+procedure Near(Bits: LongInt; Below, Power, MinusPower, BelowMinusPower: Int64);
+var
+  Wanted: Int64;
+begin
+  Wanted := Int64(1) shl Bits;
+  CheckInt('the constant ' + IntToStr(Wanted - 1), Below, Wanted - 1);
+  CheckInt('the constant ' + IntToStr(Wanted), Power, Wanted);
+  CheckInt('the constant ' + IntToStr(-Wanted), MinusPower, -Wanted);
+  CheckInt('the constant ' + IntToStr(-Wanted - 1), BelowMinusPower, -Wanted - 1);
+end;
+
 procedure Loads;
 begin
-  Loaded(32768, '32768');
+  Near(15, 32767, 32768, -32768, -32769);
+  Near(16, 65535, 65536, -65536, -65537);
+  Near(17, 131071, 131072, -131072, -131073);
+  Near(18, 262143, 262144, -262144, -262145);
+  Near(19, 524287, 524288, -524288, -524289);
+  Near(20, 1048575, 1048576, -1048576, -1048577);
+  Near(21, 2097151, 2097152, -2097152, -2097153);
+  Near(22, 4194303, 4194304, -4194304, -4194305);
+  Near(23, 8388607, 8388608, -8388608, -8388609);
+  Near(24, 16777215, 16777216, -16777216, -16777217);
+  Near(25, 33554431, 33554432, -33554432, -33554433);
+  Near(26, 67108863, 67108864, -67108864, -67108865);
+  Near(27, 134217727, 134217728, -134217728, -134217729);
+  Near(28, 268435455, 268435456, -268435456, -268435457);
+  Near(29, 536870911, 536870912, -536870912, -536870913);
+  Near(30, 1073741823, 1073741824, -1073741824, -1073741825);
+  Near(31, 2147483647, 2147483648, -2147483648, -2147483649);
+  Near(32, 4294967295, 4294967296, -4294967296, -4294967297);
+  Near(33, 8589934591, 8589934592, -8589934592, -8589934593);
+  Near(34, 17179869183, 17179869184, -17179869184, -17179869185);
+  Near(35, 34359738367, 34359738368, -34359738368, -34359738369);
+  Near(36, 68719476735, 68719476736, -68719476736, -68719476737);
+  Near(37, 137438953471, 137438953472, -137438953472, -137438953473);
+  Near(38, 274877906943, 274877906944, -274877906944, -274877906945);
+  Near(39, 549755813887, 549755813888, -549755813888, -549755813889);
+  Near(40, 1099511627775, 1099511627776, -1099511627776, -1099511627777);
+  Near(41, 2199023255551, 2199023255552, -2199023255552, -2199023255553);
+  Near(42, 4398046511103, 4398046511104, -4398046511104, -4398046511105);
+  Near(43, 8796093022207, 8796093022208, -8796093022208, -8796093022209);
+  Near(44, 17592186044415, 17592186044416, -17592186044416, -17592186044417);
+  Near(45, 35184372088831, 35184372088832, -35184372088832, -35184372088833);
+  Near(46, 70368744177663, 70368744177664, -70368744177664, -70368744177665);
+  Near(47, 140737488355327, 140737488355328, -140737488355328, -140737488355329);
+  Near(48, 281474976710655, 281474976710656, -281474976710656, -281474976710657);
+  Near(49, 562949953421311, 562949953421312, -562949953421312, -562949953421313);
+  Near(50, 1125899906842623, 1125899906842624, -1125899906842624, -1125899906842625);
+  Near(51, 2251799813685247, 2251799813685248, -2251799813685248, -2251799813685249);
+  Near(52, 4503599627370495, 4503599627370496, -4503599627370496, -4503599627370497);
+  Near(53, 9007199254740991, 9007199254740992, -9007199254740992, -9007199254740993);
+  Near(54, 18014398509481983, 18014398509481984, -18014398509481984, -18014398509481985);
+  Near(55, 36028797018963967, 36028797018963968, -36028797018963968, -36028797018963969);
+  Near(56, 72057594037927935, 72057594037927936, -72057594037927936, -72057594037927937);
+  Near(57, 144115188075855871, 144115188075855872, -144115188075855872, -144115188075855873);
+  Near(58, 288230376151711743, 288230376151711744, -288230376151711744, -288230376151711745);
+  Near(59, 576460752303423487, 576460752303423488, -576460752303423488, -576460752303423489);
+  Near(60, 1152921504606846975, 1152921504606846976, -1152921504606846976, -1152921504606846977);
+  Near(61, 2305843009213693951, 2305843009213693952, -2305843009213693952, -2305843009213693953);
+  Near(62, 4611686018427387903, 4611686018427387904, -4611686018427387904, -4611686018427387905);
+  Loaded(9223372036854775807, '9223372036854775807');
+  Loaded(Low(Int64), '-9223372036854775808');
   Loaded(2147450880, '2147450880');
-  Loaded(2147483647, '2147483647');
-  Loaded(2147483648, '2147483648');
   Loaded(4294934528, '4294934528');
-  Loaded(4294967295, '4294967295');
   Loaded(1234567890123456789, '1234567890123456789');
-  Loaded(-32769, '-32769');
-  Loaded(-2147483648, '-2147483648');
-  Loaded(-2147483649, '-2147483649');
   Loaded(-2147516416, '-2147516416');
   Loaded(-2147516417, '-2147516417');
   Loaded(-3511627779, '-3511627779');
   Loaded(-4000000000, '-4000000000');
   Loaded(-4294934528, '-4294934528');
   Loaded(-4294967295, '-4294967295');
-  Loaded(-4294967296, '-4294967296');
   Loaded(-1234567890123456789, '-1234567890123456789');
 end;
 
@@ -472,6 +526,119 @@ begin
 end;
 {$pop}
 
+{ the same where an optimization puts something else in the place of the variable }
+{$push}{$inline on}{$optimization loopunroll}
+type
+  generic TReplaced<TNumber, TPositiveNumber> = class
+  public type
+    PPositiveNumber = ^TPositiveNumber;
+  public
+    class var Shared, Other: TPositiveNumber;
+    class function Value: TPositiveNumber; static; inline;
+    { one load for two comparisons }
+    class function LessThanLoaded(A: TNumber; B: PPositiveNumber): Boolean; static;
+    { one address for two loads }
+    class function LessThanShared(A: TNumber): Boolean; static;
+    { the result of an inlined function }
+    class function LessThanValue(A: TNumber): Boolean; static;
+    class function DivValue(A: TNumber): TNumber; static;
+    { a difference of two such numbers }
+    class function DifferenceLess(A, B: TPositiveNumber): Boolean; static;
+    class function SharedMinusOtherMinusOneLess: Boolean; static;
+    class function CheckedDifference(A, B: TPositiveNumber): Int64; static;
+  end;
+
+class function TReplaced.Value: TPositiveNumber;
+begin
+  Result := Shared;
+end;
+
+class function TReplaced.LessThanLoaded(A: TNumber; B: PPositiveNumber): Boolean;
+begin
+  Result := (B^ > 5) and (A < B^);
+end;
+
+class function TReplaced.LessThanShared(A: TNumber): Boolean;
+begin
+  if Shared = 9 then
+    Exit(False);
+  Result := A < Shared;
+end;
+
+class function TReplaced.LessThanValue(A: TNumber): Boolean;
+begin
+  Result := A < Value;
+end;
+
+class function TReplaced.DivValue(A: TNumber): TNumber;
+begin
+  Result := A div Value;
+end;
+
+class function TReplaced.DifferenceLess(A, B: TPositiveNumber): Boolean;
+begin
+  Result := A - B < A;
+end;
+
+class function TReplaced.SharedMinusOtherMinusOneLess: Boolean;
+begin
+  Result := Shared - Other - 1 < Shared;
+end;
+
+{$push}{$Q+}
+class function TReplaced.CheckedDifference(A, B: TPositiveNumber): Int64;
+begin
+  Result := A - B;
+end;
+{$pop}
+
+{ constants in the copies of an unrolled loop }
+function CountMoreLong(A: LongInt): LongInt;
+var
+  B: TPositiveLong;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    if A < B then
+      Inc(Result);
+end;
+
+function SumOfQuotientsLong(A: LongInt): LongInt;
+var
+  B: TPositiveLong;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    Result := Result + A div B;
+end;
+
+{$if defined(CPU64) or defined(CPUWASM)}
+{ a 32-bit processor has no loop with a counter of 64 bits }
+function CountMore(A: Int64): LongInt;
+var
+  B: TPositive;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    if A < B then
+      Inc(Result);
+end;
+
+function SumOfQuotients(A: Int64): Int64;
+var
+  B: TPositive;
+begin
+  Result := 0;
+  for B := 1 to 3 do
+    Result := Result + A div B;
+end;
+{$endif}
+{$pop}
+
+type
+  TReplacedInt64 = specialize TReplaced<Int64, TPositive>;
+  TReplacedLongInt = specialize TReplaced<LongInt, TPositiveLong>;
+
 function MinusPositive(B: TPositive): Int64;
 begin
   Result := -B;
@@ -522,6 +689,39 @@ begin
       Fail(What + ', div', IntToStr(Quotient), 'the quotient');
     CheckInt(What + ', mod', ModKnown(A), A - Quotient * 7);
   end;
+  TReplacedInt64.Shared := 7;
+  TReplacedInt64.Other := 7;
+  TReplacedLongInt.Shared := 7;
+  TReplacedLongInt.Other := 7;
+  for I := 0 to 1 do
+  begin
+    { -36 and 36 }
+    A := 72 * I - 36;
+    What := IntToStr(A);
+    CheckInt(What + ' < a loaded 7', Ord(TReplacedInt64.LessThanLoaded(A, @TReplacedInt64.Shared)), 1 - I);
+    CheckInt(What + ' < a shared 7', Ord(TReplacedInt64.LessThanShared(A)), 1 - I);
+    CheckInt(What + ' < the value 7', Ord(TReplacedInt64.LessThanValue(A)), 1 - I);
+    CheckInt(What + ' div the value 7', TReplacedInt64.DivValue(A), 10 * I - 5);
+{$if defined(CPU64) or defined(CPUWASM)}
+    CheckInt(What + ' < 1 to 3', CountMore(A), 3 - 3 * I);
+    CheckInt(What + ' div 1 to 3', SumOfQuotients(A), 132 * I - 66);
+{$endif}
+    What := What + ' as a LongInt';
+    CheckInt(What + ' < a loaded 7', Ord(TReplacedLongInt.LessThanLoaded(A, @TReplacedLongInt.Shared)), 1 - I);
+    CheckInt(What + ' < a shared 7', Ord(TReplacedLongInt.LessThanShared(A)), 1 - I);
+    CheckInt(What + ' < the value 7', Ord(TReplacedLongInt.LessThanValue(A)), 1 - I);
+{$ifndef CPUSPARC32}
+    CheckInt(What + ' div the value 7', TReplacedLongInt.DivValue(A), 10 * I - 5);
+    CheckInt(What + ' div 1 to 3', SumOfQuotientsLong(A), 132 * I - 66);
+{$endif CPUSPARC32}
+    CheckInt(What + ' < 1 to 3', CountMoreLong(A), 3 - 3 * I);
+  end;
+  CheckInt('1 - 7 < 1', Ord(TReplacedInt64.DifferenceLess(1, 7)), 1);
+  CheckInt('7 - 7 - 1 < 7', Ord(TReplacedInt64.SharedMinusOtherMinusOneLess), 1);
+  CheckInt('1 - 7 with a check', TReplacedInt64.CheckedDifference(1, 7), -6);
+  CheckInt('1 - 7 < 1 as a LongInt', Ord(TReplacedLongInt.DifferenceLess(1, 7)), 1);
+  CheckInt('7 - 7 - 1 < 7 as a LongInt', Ord(TReplacedLongInt.SharedMinusOtherMinusOneLess), 1);
+  CheckInt('1 - 7 as a LongInt with a check', TReplacedLongInt.CheckedDifference(1, 7), -6);
   for J := Low(Positive) to High(Positive) do
   begin
     B := Positive[J];
