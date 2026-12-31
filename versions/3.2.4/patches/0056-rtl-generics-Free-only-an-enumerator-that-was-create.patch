@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thorsten Engler <gitlab@thorsten.engler.id.au>
+Date: Fri, 25 Dec 2026 02:46:05 +1000
+Subject: [PATCH] rtl-generics: Free only an enumerator that was created in
+ ToArray
+
+---
+ .../rtl-generics/src/generics.collections.pas |  4 +-
+ .../src/inc/generics.dictionaries.inc         |  6 +-
+ .../tests/tests.generics.bugs.pas             | 60 +++++++++++++++++++
+ 3 files changed, 64 insertions(+), 6 deletions(-)
+
+diff --git a/packages/rtl-generics/src/generics.collections.pas b/packages/rtl-generics/src/generics.collections.pas
+index 8c312261..d389401b 100644
+--- a/packages/rtl-generics/src/generics.collections.pas
++++ b/packages/rtl-generics/src/generics.collections.pas
+@@ -1521,9 +1521,8 @@ begin
+   Result := nil;
+   SetLength(Result, ACount);
+ 
++  LEnumerator := GetEnumerator;
+   try
+-    LEnumerator := GetEnumerator;
+-
+     i := 0;
+     while LEnumerator.MoveNext do
+     begin
+@@ -1545,6 +1544,7 @@ var
+   LEnumerator: TEnumerator<T>;
+   LBuffer: TList<T>;
+ begin
++  LEnumerator := nil;
+   LBuffer := TList<T>.Create;
+   try
+     LEnumerator := GetEnumerator;
+diff --git a/packages/rtl-generics/src/inc/generics.dictionaries.inc b/packages/rtl-generics/src/inc/generics.dictionaries.inc
+index a071d37d..000571ca 100644
+--- a/packages/rtl-generics/src/inc/generics.dictionaries.inc
++++ b/packages/rtl-generics/src/inc/generics.dictionaries.inc
+@@ -302,9 +302,8 @@ begin
+   Result := nil;
+   SetLength(Result, GetCount);
+ 
++  LEnumerator := GetEnumerator;
+   try
+-    LEnumerator := GetEnumerator;
+-
+     i := 0;
+     while LEnumerator.MoveNext do
+     begin
+@@ -1390,9 +1389,8 @@ var
+ begin
+   SetLength(Result, GetCount);
+ 
++  LEnumerator := GetEnumerator;
+   try
+-    LEnumerator := GetEnumerator;
+-
+     i := 0;
+     while LEnumerator.MoveNext do
+     begin
+diff --git a/packages/rtl-generics/tests/tests.generics.bugs.pas b/packages/rtl-generics/tests/tests.generics.bugs.pas
+index ee253221..bcc0d818 100644
+--- a/packages/rtl-generics/tests/tests.generics.bugs.pas
++++ b/packages/rtl-generics/tests/tests.generics.bugs.pas
+@@ -44,10 +44,41 @@ type
+     Procedure TestDictionaryWithStringKeys;
+     Procedure TestListIndexOf;
+     Procedure TestContainsValue;
++    Procedure TestToArrayWithoutEnumerator;
+   end;
+ 
+ implementation
+ 
++type
++  ENoEnumerator = class(Exception);
++
++  TNoEnumerator = class(TEnumerable<Integer>)
++  protected
++    function DoGetEnumerator: TEnumerator<Integer>; override;
++  public
++    function ToArrayOf(ACount: SizeInt): TArray<Integer>;
++  end;
++
++{ leaves something other than nil where the next routine has its variables }
++procedure FillStack;
++var
++  Filler: array[0..4095] of Byte;
++begin
++  FillChar(Filler, SizeOf(Filler), $11);
++end;
++
++function TNoEnumerator.DoGetEnumerator: TEnumerator<Integer>;
++begin
++  Result := nil;
++  raise ENoEnumerator.Create('no enumerator');
++end;
++
++function TNoEnumerator.ToArrayOf(ACount: SizeInt): TArray<Integer>;
++begin
++  FillStack;
++  Result := ToArrayImpl(ACount);
++end;
++
+ { TTestBugs }
+ 
+ procedure TTestBugs.Test_QuadraticProbing_InfinityLoop;
+@@ -148,6 +179,35 @@ begin
+   end;
+ end;
+ 
++procedure TTestBugs.TestToArrayWithoutEnumerator;
++{ the exception of GetEnumerator has to come out of ToArray, and nothing that
++  was never created may be freed }
++var
++  Source: TNoEnumerator;
++  Seen: string;
++begin
++  Source := TNoEnumerator.Create;
++  try
++    Seen := '';
++    try
++      FillStack;
++      Source.ToArray;
++    except
++      on E: Exception do
++        Seen := 'ToArray: ' + E.ClassName;
++    end;
++    try
++      Source.ToArrayOf(2);
++    except
++      on E: Exception do
++        Seen := Seen + ', ToArrayImpl: ' + E.ClassName;
++    end;
++    AssertEquals('ToArray: ENoEnumerator, ToArrayImpl: ENoEnumerator', Seen);
++  finally
++    Source.Free;
++  end;
++end;
++
+ begin
+   RegisterTest(TTestBugs);
+ end.

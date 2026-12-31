@@ -2178,6 +2178,15 @@ has the same faults and keeps them.
 its upper half of ones, so -3511627779 became 783339517. The function that loads the lower half reported that the upper
 half was right when it was 0. The row `<target>:arith` loads such constants. 3.2.4 has the same fault and keeps it.
 
+## ToArray of a collection without an enumerator
+
+0408 (issue #268) is upstream's `0d1f9e2ccd`, which is newer than the base. `ToArray` of a collection in
+`Generics.Collections` frees its enumerator in a `finally` block, also when `GetEnumerator` had raised an exception and
+there was none. The program then crashed with an access violation, and the exception was lost. The enumerator of a
+dictionary's keys or values is an object, so refused memory was enough. The smoke row `<target>:toarray`
+(`SMOKE_TOARRAY`) raises an exception in `GetEnumerator` and refuses each allocation of `ToArray` for four collections.
+3.2.4 has the fix as its patch 0056.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
