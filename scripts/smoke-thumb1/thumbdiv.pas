@@ -1,6 +1,6 @@
 { thumbdiv.pas: a part of the smoke row arm-linux:thumb1 (SMOKE_THUMB1 in toolchain.conf). div, mod and Abs, also with
   overflow checks. In Thumb-2 code for a processor whose Thumb code has a divide instruction, such as ARMv7-R and
-  ARMv7-M, mod evaluated its operands two to four times, a division by 0 gave 0, and with $Q+ a quotient that fits was
+  ARMv7-M, mod evaluated each operand two or more times, a division by 0 gave 0, and with $Q+ a quotient that fits was
   reported as an overflow after a comparison (patch 0392, issue #262). Abs with $Q+ reported one too, as ARM code and as
   Thumb-2 code (patch 0393, issue #262).
   Prints "thumbdiv ok", or what went wrong and exits with 1. }
@@ -95,6 +95,30 @@ begin
 end;
 {$pop}
 
+{ smaller code has its own way to calculate the remainder of a division by a power of 2 }
+{$push}{$optimization size}
+function SmallEighth(A: LongInt): LongInt; noinline;
+begin
+  Result := A mod 8;
+end;
+
+function SmallHalf: LongInt; noinline;
+begin
+  Result := Next mod 2;
+end;
+{$pop}
+
+{ the optimizer knows that the divisor is 0, and must not remove the error with the division }
+{$push}{$optimization level4}
+function KnownZero(A: LongInt): LongInt; noinline;
+var
+  B: LongInt;
+begin
+  B := 0;
+  Result := A mod B;
+end;
+{$pop}
+
 procedure Operands;
 begin
   Calls := 0;
@@ -109,6 +133,9 @@ begin
   Calls := 0;
   Check('Next mod 8', Next mod 8, 0);
   Check('the calls of Next mod 8', Calls, 1);
+  Calls := 0;
+  Check('Next mod 2 in small code', SmallHalf, 1);
+  Check('the calls of Next mod 2 in small code', Calls, 1);
 end;
 
 procedure Values;
@@ -118,6 +145,7 @@ begin
   Check('7 mod -3', Remainder(7, -3), 1);
   Check('Low(LongInt) mod -1', CheckedRemainder(Low(LongInt), -1, 0), 0);
   Check('-7 mod 8', Remainder(-7, 8), -7);
+  Check('-7 mod 8 in small code', SmallEighth(-7), -7);
   Check('a checked div', CheckedQuotient(100, 7, 5), 14);
   Check('a checked mod', CheckedRemainder(100, 7, 5), 2);
   Check('a checked div of a negative number', CheckedQuotient(-100, 7, -5), -14);
@@ -139,7 +167,9 @@ begin
       1: Check('5 div 0', Quotient(5, 0), 0);
       2: Check('5 mod 0', Remainder(5, 0), 0);
       3: Check('5 div 0 of longwords', LongInt(QuotientOfWords(5, 0)), 0);
-      4: Check('Abs(Low(LongInt))', CheckedAbs(Low(LongInt), 0), 0);
+      4: Check('5 mod a 0 that the compiler knows', KnownZero(5), 0);
+      5: Check('Abs(Low(LongInt))', CheckedAbs(Low(LongInt), 0), 0);
+      6: Check('Low(LongInt) div -1', CheckedQuotient(Low(LongInt), -1, 0), 0);
     end;
   except
     on EDivByZero do
@@ -147,8 +177,8 @@ begin
     on EIntOverflow do
       Got := 2;
   end;
-  if What = 4 then
-    Check('the exception of Abs(Low(LongInt))', Got, 2)
+  if What >= 5 then
+    Check('the exception of Abs(Low(LongInt)) or Low(LongInt) div -1', Got, 2)
   else
     Check('the exception of a division by 0', Got, 1);
 end;
@@ -159,8 +189,12 @@ begin
   try
     Operands;
     Values;
-    for I := 1 to 4 do
+    for I := 1 to 5 do
       Raises(I);
+{$ifdef CPUARMV7R}
+    { other ARM processors do not report it }
+    Raises(6);
+{$endif CPUARMV7R}
   except
     on E: Exception do
     begin

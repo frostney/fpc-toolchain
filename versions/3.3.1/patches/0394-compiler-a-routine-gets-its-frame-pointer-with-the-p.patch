@@ -6,9 +6,10 @@ Subject: [PATCH] compiler: a routine gets its frame pointer with the processor
 
 ARM Thumb code before Thumb-2 has another frame pointer than other code. It was chosen when the
 compiler started with a routine. While a specialized generic of another unit is parsed, the settings
-are those of that unit, and the choice also went into global variables: the routine that used the
-generic, and the generic itself, set up R7 and used R11. The choice is now made again when the code
-is generated, unless the routine already uses another register, such as the stack pointer.
+are those of that unit, and the choice also went into global variables. The routine that used the
+generic set up R7 and used R11. The generic had R7 as its frame pointer, and the compiler also put
+variables in R7. The choice is now made again when the code is generated, unless the routine already
+uses another register, such as the stack pointer.
 ---
  compiler/procinfo.pas | 4 ++++
  compiler/psub.pas     | 8 ++++++++

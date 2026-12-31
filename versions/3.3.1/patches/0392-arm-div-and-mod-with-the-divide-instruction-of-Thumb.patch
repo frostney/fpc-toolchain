@@ -1,23 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 20:34:57 -0400
+Date: Wed, 30 Dec 2026 21:36:51 -0400
 Subject: [PATCH] arm: div and mod with the divide instruction of Thumb-2 code
 
 ARMv7-R, ARMv7-M and ARMv7E-M have sdiv and udiv in Thumb-2 code:
 - mod evaluated its operands two to four times;
 - a division by 0 gave 0, it now calls FPC_DIVBYZERO as elsewhere;
 - with $Q+, the overflow check read a flag that sdiv does not set. It now reports
-  low(longint) div -1, and nothing else.
+  low(longint) div -1, and nothing else;
+- with -Os, a signed number mod a power of 2 gave the result for an unsigned one.
+On every ARM processor, x mod 2 with -Os evaluated x twice.
 The code for x div -1, which an earlier pass replaces by a negation, calculated -x-1.
 ---
- compiler/arm/narmmat.pas | 88 ++++++++++++++++++++++++++++++++--------
- 1 file changed, 71 insertions(+), 17 deletions(-)
+ compiler/arm/narmmat.pas | 108 ++++++++++++++++++++++++++++++++-------
+ 1 file changed, 89 insertions(+), 19 deletions(-)
 
 diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
-index 7e68533d..7c70239d 100644
+index 7e68533d..b0295bcb 100644
 --- a/compiler/arm/narmmat.pas
 +++ b/compiler/arm/narmmat.pas
-@@ -61,13 +61,44 @@ implementation
+@@ -61,15 +61,51 @@ implementation
        ncon,ncnv,ncal,ninl,
        cpubase,cpuinfo,
        ncgutil,
@@ -36,7 +38,6 @@ index 7e68533d..7c70239d 100644
 +          statements : tstatementnode;
 +          lefttemp,righttemp,resulttemp : ttempcreatenode;
 +          oldlocalswitches : tlocalswitches;
-+          quotient : tnode;
 +        begin
 +          result:=internalstatements(statements);
 +          lefttemp:=evaluate_once(left,statements);
@@ -46,9 +47,12 @@ index 7e68533d..7c70239d 100644
 +          { the remainder always fits, also when the quotient does not (low(longint) mod -1) }
 +          oldlocalswitches:=current_settings.localswitches;
 +          exclude(current_settings.localswitches,cs_check_overflow);
-+          quotient:=cmoddivnode.create(divn,left.getcopy,right.getcopy);
++          { a statement of its own: as a factor of a divisor known to be 0, the
++            division and its error would be optimized away }
 +          addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(resulttemp),
-+            caddnode.create_internal(subn,left,caddnode.create_internal(muln,right,quotient))));
++            cmoddivnode.create(divn,left.getcopy,right.getcopy)));
++          addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(resulttemp),
++            caddnode.create_internal(subn,left,caddnode.create_internal(muln,right,ctemprefnode.create(resulttemp)))));
 +          current_settings.localswitches:=oldlocalswitches;
 +          left:=nil;
 +          right:=nil;
@@ -62,8 +66,13 @@ index 7e68533d..7c70239d 100644
 +
        var
          power  : longint;
++        statements : tstatementnode;
++        lefttemp,resulttemp : ttempcreatenode;
++        remainder : tnode;
        begin
-@@ -88,7 +119,12 @@ implementation
+         {We can handle all cases of constant division}
+         if not(cs_check_overflow in current_settings.localswitches) and
+@@ -88,22 +124,28 @@ implementation
          else if ((GenerateThumbCode or GenerateThumb2Code) and (CPUARM_HAS_THUMB_IDIV in cpu_capabilities[current_settings.cputype])) and
            (nodetype=divn) and
            not(is_64bit(resultdef)) then
@@ -77,7 +86,11 @@ index 7e68533d..7c70239d 100644
          else if ((GenerateThumbCode or GenerateThumb2Code) and (CPUARM_HAS_THUMB_IDIV in cpu_capabilities[current_settings.cputype])) and
            (nodetype=modn) and
            not(is_64bit(resultdef)) then
-@@ -97,13 +133,12 @@ implementation
+           begin
+-            if (right.nodetype=ordconstn) and
++            { the remainder of a negative number is negative }
++            if not(is_signed(resultdef)) and
++              (right.nodetype=ordconstn) and
                ispowerof2(tordconstnode(right).value,power) and
                (tordconstnode(right).value<=256) and
                (tordconstnode(right).value>0) then
@@ -96,7 +109,28 @@ index 7e68533d..7c70239d 100644
              firstpass(result);
            end
          else if (nodetype=modn) and
-@@ -136,6 +171,8 @@ implementation
+@@ -112,10 +154,19 @@ implementation
+           (tordconstnode(right).value=2) then
+           begin
+             // result:=(0-(left and 1)) and (1+(sarlongint(left,31) shl 1))
+-            result:=caddnode.create_internal(andn,caddnode.create_internal(subn,cordconstnode.create(0,sinttype,false),caddnode.create_internal(andn,left,cordconstnode.create(1,sinttype,false))),
++            result:=internalstatements(statements);
++            lefttemp:=evaluate_once(left,statements);
++            remainder:=caddnode.create_internal(andn,caddnode.create_internal(subn,cordconstnode.create(0,sinttype,false),caddnode.create_internal(andn,left,cordconstnode.create(1,sinttype,false))),
+                                          caddnode.create_internal(addn,cordconstnode.create(1,sinttype,false),
+                                                               cshlshrnode.create(shln,cinlinenode.create(in_sar_x_y,false,ccallparanode.create(cordconstnode.create(31,sinttype,false),ccallparanode.Create(left.getcopy,nil))),cordconstnode.create(1,sinttype,false))));
+             left:=nil;
++            resulttemp:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
++            addstatement(statements,resulttemp);
++            addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(resulttemp),remainder));
++            if assigned(lefttemp) then
++              addstatement(statements,ctempdeletenode.create(lefttemp));
++            addstatement(statements,ctempdeletenode.create_normal_temp(resulttemp));
++            addstatement(statements,ctemprefnode.create(resulttemp));
+             firstpass(result);
+           end
+         else
+@@ -136,6 +187,8 @@ implementation
          resultreg  : tregister;
          size       : Tcgsize;
          so : tshifterop;
@@ -105,7 +139,7 @@ index 7e68533d..7c70239d 100644
  
         procedure genOrdConstNodeDiv;
           begin
-@@ -149,8 +186,9 @@ implementation
+@@ -149,8 +202,9 @@ implementation
                 if cs_check_overflow in current_settings.localswitches then
                   cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
  
@@ -117,7 +151,7 @@ index 7e68533d..7c70239d 100644
               end
             else if ispowerof2(tordconstnode(right).value,power) then
               begin
-@@ -260,9 +298,31 @@ implementation
+@@ -260,9 +314,31 @@ implementation
  
                  if is_signed(left.resultdef) or
                     is_signed(right.resultdef) then
@@ -150,7 +184,7 @@ index 7e68533d..7c70239d 100644
                end;
            end
          else
-@@ -299,12 +359,6 @@ implementation
+@@ -299,12 +375,6 @@ implementation
  
              location.register:=resultreg;
            end;
