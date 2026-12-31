@@ -338,30 +338,30 @@ Notes:
   0300, 0305 and 0306, issues #161, #168 and #169). `exceptexpr` uses specialized routines and anonymous functions in
   `except` blocks (patch 0303, issue #164). `withanon` uses the members of a `with` statement in anonymous functions
   (patch 0304, issue #166). `genexpr` uses generics with their type arguments at every place of an expression in mode
-  Delphi, also in a `with` statement, and compares names that a generic also has (patch 0336, issue #215). `fficall` and
-  `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`, which makes the calls with `libffi`, and
-  `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165). `inneranon` uses the variables of a
-  routine in named routines inside its anonymous functions (patch 0308, issue #170). `fpargs` passes floating-point
-  numbers and records of them in the registers of the C ABI (patch 0309, issue #171). `variantrec` uses records with
-  variants whose type is from a unit, in loops and as parameters (patch 0310, issue #173). `cargs` passes numbers and
-  records on the stack and returns small ones, as the C ABIs say, and uses the numbers of a packed record; it also
-  checks that a call leaves nothing on the stack (patches 0311, 0315, 0316, 0318, 0327, 0341 and 0343, issues #174,
-  #177, #178, #183, #204, #228 and #230). `rttialign` reads the managed fields of records, the parameter types of method
-  types, the length of short strings, the kind of `Currency` types, the properties of a class and the methods of a
-  record without fields (patches 0312 and 0319, issues #172 and #187). `dynstart` checks that a program that starts
-  through a dynamic linker stores the linker's exit routine (patch 0313, issue #175). `elemreg` writes to the elements
-  of small arrays, alone, in records and in loops, and to parts of objects, short strings and records of three bytes
-  (patch 0314, issues #176 and #191). `keepvalue` uses a double after it became the single again that it was made from,
-  and `keepavx` does so in code for AVX (patch 0346, issue #238). `ssemove` and `ssethread` keep numbers in SSE
-  registers across calls that the compiler adds: the one that copies a larger record and the one that looks up a thread
-  variable (patch 0348, issue #242). `shland` shifts numbers to the left and clears bits with `and` (patch 0349, issue
-  #243), and `andconst` does so with two `and` after each other, before a comparison and between two shifts (patches
-  0350 and 0353, issue #244). `bitjump` and `bitfirst` test bits of a number in two conditions in a row (patch 0351,
-  issue #245). `andself` computes `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246).
-  `notsmall` uses `not` of small numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element
-  is in `[]` (patch 0355, issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue
-  #251). `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and
-  0390, issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
+  Delphi, also in a `with` statement, and compares names that a generic also has (patch 0336, issue #215). `fficall` and `ffiprop` are the programs of `rtticall` and `rttiprop` with `ffi.manager`,
+  which makes the calls with `libffi`, and `fficdecl` is `fficall` with the convention `cdecl` (patch 0307, issue #165).
+  `inneranon` uses the variables of a routine in named routines inside its anonymous functions (patch 0308, issue
+  #170). `fpargs` passes floating-point numbers and records of them in the registers of the C ABI (patch 0309, issue
+  #171). `variantrec` uses records with variants whose type is from a unit, in loops and as parameters (patch 0310,
+  issue #173). `cargs` passes numbers and records on the stack and returns small ones, as the C ABIs say, and uses the
+  numbers of a packed record; it also checks that a call leaves nothing on the stack (patches 0311, 0315, 0316, 0318,
+  0327, 0341 and 0343, issues #174, #177, #178, #183, #204, #228 and #230). `rttialign` reads
+  the managed fields of records, the parameter types of method types, the length of short strings, the kind of
+  `Currency` types, the properties of a class and the methods of a record without fields (patches 0312 and 0319, issues
+  #172 and #187). `dynstart` checks that a program that starts through a dynamic linker stores the linker's exit routine
+  (patch 0313, issue #175). `elemreg` writes to the elements of small arrays, alone, in records and in loops, and to
+  parts of objects, short strings and records of three bytes (patch 0314, issues #176 and #191). `keepvalue` uses a
+  double after it became the single again that it was made from, and `keepavx` does so in code for AVX (patch 0346,
+  issue #238). `ssemove` and `ssethread` keep numbers in SSE registers across calls that the compiler adds: the one that
+  copies a larger record and the one that looks up a thread variable (patch 0348, issue #242). `shland`
+  shifts numbers to the left and clears bits with `and` (patch 0349, issue #243), and `andconst` does
+  so with two `and` after each other, before a comparison and between two shifts (patches 0350 and 0353, issue #244).
+  `bitjump` and `bitfirst` test bits of a number in two conditions in a row (patch 0351, issue #245). `andself` computes
+  `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small
+  numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
+  issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
+  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
+  issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
   divides by a type without negative numbers (patch 0391, issues #262 and #269). `zeroext` stores numbers that are cut
   to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns
   packed records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and
@@ -440,8 +440,8 @@ Notes:
   `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.
-  Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails
-  when its row is missing or did not run.
+  Such a row fails on any compile, link or run failure, whatever the target's class, and the host's own target fails when
+  its row is missing or did not run.
 - `smoke.yml` installs published releases from their public URLs, next to the other version's newest release,
   after each release (`build.yml` runs it), weekly and on demand.
 
@@ -454,8 +454,8 @@ uses `actions/cache` as a step.
 1. **resolve**: take `version` (else `toolchain.lock`), map the runner to a host, check every requested target
    against that version's `targets.tsv`, pick the release (a pinned build, else the newest of that version),
    compute the cache key (repository, tag, host, sorted targets, the `SHA256SUMS` of `archives` when given, the
-   installers, and the workspace). A dry run's build is tagged `<version>-b0` like every other dry run of that version,
-   so its `SHA256SUMS` tell the builds apart.
+   installers, and the workspace). A dry run's build is tagged `<version>-b0` like every other dry run of that version, so its
+   `SHA256SUMS` tell the builds apart.
 2. **cache**: `actions/cache` on the install directory, which sits in the runner tool cache
    (`$RUNNER_TOOL_CACHE/fpc-toolchain/<tag>/<host>-<hash>`, the hash of the targets, of the `SHA256SUMS` of
    `archives` when given, and of `install.sh` and `install.ps1`). Self-hosted runners keep it across jobs. An install
