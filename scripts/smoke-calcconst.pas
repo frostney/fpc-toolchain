@@ -123,14 +123,11 @@ begin
   Result := (A - A) - QWord(1) > 5;
 end;
 
-{ this one did not compile; the PowerPC code generators do not take an operation
-  with two constants, which is a fault of their own }
-{$ifndef CPUPOWERPC}
+{ this one did not compile }
 function Wraps(A: QWord): QWord; noinline;
 begin
   Result := (A - A) - QWord(18446744071562067968);
 end;
-{$endif}
 
 const
   FIFTH = QWord(3689348814741910322);
@@ -156,9 +153,7 @@ begin
   Check('((A - A) - 3) div 5', MinusItself(7), FIFTH);
   Check('((A xor A) - 3) div 5', XorItself(7), FIFTH);
   Check('(A - A) - 1 > 5', Ord(Greater(7)), 1);
-{$ifndef CPUPOWERPC}
   Check('(A - A) - 18446744071562067968', Wraps(7), 2147483648);
-{$endif}
   if Failed then
     Halt(1);
   WriteLn('calcconst ok');

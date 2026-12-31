@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Tue, 29 Dec 2026 16:28:53 -0400
+Subject: [PATCH] mips: replace both equal operands, and keep the address of a
+ store
+
+The peephole optimizer removes a move and uses its source in the next
+instruction. When both operands of that instruction were the moved register,
+as in w-w, only the first was replaced. When a register was stored to the
+address in itself, the store lost its value.
+---
+ compiler/mips/aoptcpu.pas | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/compiler/mips/aoptcpu.pas b/compiler/mips/aoptcpu.pas
+index f42e3bd3..68e48327 100644
+--- a/compiler/mips/aoptcpu.pas
++++ b/compiler/mips/aoptcpu.pas
+@@ -344,6 +344,8 @@ unit aoptcpu;
+     begin
+       result:=(next.opcode in storeops) and
+         MatchOperand(next.oper[0]^,taicpu(p).oper[0]^.reg) and
++        { a store of Rx to the address in Rx needs Rx }
++        (next.oper[1]^.ref^.base<>taicpu(p).oper[0]^.reg) and
+         { Ry cannot be modified between move and store }
+         (not RegModifiedBetween(taicpu(p).oper[1]^.reg,p,next)) and
+         Assigned(FindRegDealloc(taicpu(p).oper[0]^.reg,tai(next.next)));
+@@ -364,6 +366,9 @@ unit aoptcpu;
+         (next.oper[1]^.typ=top_ref) and
+         (next.oper[1]^.ref^.refaddr<>addr_full) and
+         (next.oper[1]^.ref^.base=taicpu(p).oper[0]^.reg) and
++        { a store of Rx to the address in Rx needs Rx }
++        not((next.opcode in [A_SB,A_SH,A_SW]) and
++            MatchOperand(next.oper[0]^,taicpu(p).oper[0]^.reg)) and
+         (not RegModifiedBetween(taicpu(p).oper[1]^.reg,p,next)) and
+         Assigned(FindRegDealloc(taicpu(p).oper[0]^.reg,tai(next.next)));
+       if result then
+@@ -586,6 +591,9 @@ unit aoptcpu;
+                           if MatchOperand(taicpu(next).oper[1]^,taicpu(p).oper[0]^.reg) then
+                             begin
+                               taicpu(next).loadreg(1,taicpu(p).oper[1]^.reg);
++                              { Rx can be both sources, as in x-x }
++                              if MatchOperand(taicpu(next).oper[2]^,taicpu(p).oper[0]^.reg) then
++                                taicpu(next).loadreg(2,taicpu(p).oper[1]^.reg);
+                               asml.remove(p);
+                               p.free;
+                               p:=next;
+@@ -610,6 +618,9 @@ unit aoptcpu;
+                           if MatchOperand(taicpu(next).oper[1]^,taicpu(p).oper[0]^.reg) then
+                             begin
+                               taicpu(next).loadreg(1,taicpu(p).oper[1]^.reg);
++                              { Rx can be both sources, as in x-x }
++                              if MatchOperand(taicpu(next).oper[2]^,taicpu(p).oper[0]^.reg) then
++                                taicpu(next).loadreg(2,taicpu(p).oper[1]^.reg);
+                               asml.remove(p);
+                               p.free;
+                               p:=next;
+@@ -676,6 +687,9 @@ unit aoptcpu;
+                     (taicpu(p).oper[0]^.reg=taicpu(next).oper[1]^.ref^.base) and
+                     (taicpu(next).oper[1]^.ref^.offset=0) and
+                     (taicpu(next).oper[1]^.ref^.symbol=nil) and
++                    { a store of Rx to the address in Rx needs Rx }
++                    not((taicpu(next).opcode in [A_SB,A_SH,A_SW]) and
++                        MatchOperand(taicpu(next).oper[0]^,taicpu(p).oper[0]^.reg)) and
+                     (
+                       Assigned(FindRegDealloc(taicpu(p).oper[0]^.reg,tai(next.next))) or
+                       (

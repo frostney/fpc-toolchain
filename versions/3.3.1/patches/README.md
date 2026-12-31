@@ -1812,7 +1812,7 @@ number in one of them was lost: a variable from `-O2` on, and an intermediate re
 and Windows. The run-time library and the packages for i386 are the same with and without the patch, because they keep
 numbers in the FPU registers. The usual path of the thread variable lookup in the run-time library uses no SSE register.
 So the smoke row `<target>:ssethread` (`SMOKE_SSETHREAD`) puts a function in front of it that overwrites them.
-`<target>:ssemove` (`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the same code.
+`<target>:ssemove` (`SMOKE_SSEMOVE`) copies a record. 3.2.4 has the fix as its patch 0052.
 
 ## A shift to the left and `and` on x86_64
 
@@ -1893,6 +1893,38 @@ the new constant gets the mark `tnf_calculated`. An operation with a marked cons
 a value that constant propagation finds. `SizeOf`, `High` and similar of a variable stay constant expressions of the
 source. The mark is not stored in a PPU, whose format stays the same. The smoke row is `<target>:calcconst`
 (`SMOKE_CALCCONST`).
+
+## Wrong numbers with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k
+
+0357 to 0362 (issue #239) come from a comparison of programs that a generator had written, at `-O2` and `-O4` and
+without optimization:
+
+- 0357, m68k: at `-O4`, `Trunc` of a number that the optimizer knows gave code that did not assemble. The function has a
+  32-bit result there, but the known value kept 64 bits.
+- 0358, MIPS: `W - W` was not 0. The peephole optimizer replaced only one of two equal operands. The same rule lost the
+  value of a pointer that is stored at its own address.
+- 0359, 32-bit PowerPC: two right shifts after each other, as in `(B shr 3) shr 4`, stopped the compiler with internal
+  error 2019050941.
+- 0360, PowerPC64: a `Double` stored as a `Single` was cut instead of rounded, also without optimization, because `stfs`
+  does not round. A negated `LongWord` kept bits above its 32. A product with `High(QWord)`, or another constant of
+  which all bits are set, negated a register without a value.
+- 0361, RISC-V: a routine wrote its temporary values over the floating-point registers that it had saved for its caller.
+  Such a routine now leaves room for all of them, 96 bytes, also when it saves fewer. Two rules of the peephole
+  optimizer no longer lose the value of a pointer that is stored at its own address, as in 0358. No program that this
+  made wrong is known.
+- 0362, SPARC64: the product of two `LongInt` values, the remainder of two `LongWord` values and `LongWord(S)` of a
+  negative `ShortInt` or `SmallInt` kept bits above their 32. On SPARC and SPARC64, the optimizer moved a `Single` into
+  a register that is half of a `Double` still in use, and `mod` without overflow checks tested an overflow flag that an
+  earlier instruction had set.
+
+0363 (issue #254) is for PowerPC and PowerPC64: an operation with two constants stopped the compiler with an access
+violation. Such an operation is left when a routine with constant parameters is inlined and the result overflows: patch
+0196 then leaves the calculation to run time. `load_left_right` in `compiler/ppcgen/ngppcadd.pas` now loads the first
+constant into a register.
+
+The smoke row `<target>:crossvalue` (`SMOKE_CROSSVALUE`) has a short routine for each. No row runs the part of 0361 for
+32-bit RISC-V: it is for `-CfFD`, and the RTL does not compile for that yet (internal error 2017070902).
+3.2.4 has 0358, 0360 and 0362 as its patches 0049 to 0051, and does not have the other faults.
 
 ## Updating the series
 

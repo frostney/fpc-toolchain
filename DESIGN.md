@@ -283,7 +283,7 @@ Notes:
   `shland` and `andconst` (the targets of `ssemove`, at `-O2`), `bitjump` (the same, at `-O1`), `bitfirst` (the
   same, at `-O2`), `andself` (x86_64 Linux, macOS and Windows, at `-O2` with `-CpCOREAVX2`),
   `notsmall` (wasm32-wasip1, at `-O2`), `emptyset` and `calcconst` (thirteen targets of Linux, macOS, Windows and
-  WASI, at `-O2` and `-O3`),
+  WASI, at `-O2` and `-O3`), `crossvalue` (MIPS, PowerPC, SPARC, m68k and 64-bit RISC-V Linux, at `-O4`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
@@ -357,7 +357,8 @@ Notes:
   `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
-  `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
+  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, issues #239 and
+  #254). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
   `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed records at odd addresses, and
   stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042, issues #196, #210 and #212).
   `classvar` passes and returns records with a class variable, and counts the calls of such a variable's management
@@ -420,7 +421,8 @@ Notes:
   `rttiprop` (patch 0017), `exceptexpr` (patch 0018), `onefield` (patches 0020, 0034 and 0035), `variantrec`
   (patch 0022), `cargs` (patches 0023, 0026, 0027, 0029, 0039 and 0046), `rttialign` (patches 0024 and 0030), `dynstart`
   (patch 0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
-  (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), and `fficall`,
+  (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), `crossvalue`
+  (patches 0049 to 0051), and `fficall`,
   `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only.
