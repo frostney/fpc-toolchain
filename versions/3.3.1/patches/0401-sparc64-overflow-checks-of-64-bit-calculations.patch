@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] sparc64: overflow checks of 64-bit calculations
+
+The checks read the condition codes of the lower 32 bits. mulx sets none, so a product is calculated
+by the helpers that other processors use.
+---
+ compiler/sparcgen/cgsparc.pas | 13 ++++++++++++-
+ compiler/sparcgen/ncpuadd.pas | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index 50ffd0fa..84f976d0 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -1012,13 +1012,24 @@ implementation
+                      (torddef(def).ordtype in [u64bit,u16bit,u32bit,u8bit,uchar,
+                                                pasbool1,pasbool8,pasbool16,pasbool32,pasbool64]))) then
+                 begin
+-                  ai:=TAiCpu.Op_sym(A_Bxx,hl);
++{$ifdef SPARC64}
++                  { the 32 bit condition codes only describe the lower half }
++                  if def.size=8 then
++                    ai:=TAiCpu.Op_reg_sym(A_Bxx,NR_XCC,hl)
++                  else
++{$endif SPARC64}
++                    ai:=TAiCpu.Op_sym(A_Bxx,hl);
+                   ai.SetCondition(C_VC);
+                   list.Concat(ai);
+                   { Delay slot }
+                   list.Concat(TAiCpu.Op_none(A_NOP));
+                 end
+               else
++{$ifdef SPARC64}
++              if def.size=8 then
++                a_jmp_cond64(list,OC_AE,hl)
++              else
++{$endif SPARC64}
+                 a_jmp_cond(list,OC_AE,hl);
+             end;
+           LOC_FLAGS:
+diff --git a/compiler/sparcgen/ncpuadd.pas b/compiler/sparcgen/ncpuadd.pas
+index fa361db1..74add5cf 100644
+--- a/compiler/sparcgen/ncpuadd.pas
++++ b/compiler/sparcgen/ncpuadd.pas
+@@ -59,6 +59,9 @@ interface
+       cgbase,cgsparc,cgcpu,cgutils,
+       cpuinfo,cpupara,
+       ncon,nset,nadd,symconst,
++{$ifdef SPARC64}
++      symtype,symdef,ncnv,ncal,
++{$endif SPARC64}
+       hlcgobj,ncgutil,cgobj;
+ 
+ {*****************************************************************************
+@@ -513,7 +516,36 @@ interface
+ 
+ 
+     function tsparcaddnode.pass_1: tnode;
++{$ifdef SPARC64}
++      var
++        procname: string[40];
++        productdef: tdef;
++{$endif SPARC64}
+       begin
++{$ifdef SPARC64}
++        { mulx tells nothing about the upper half of the product }
++        if (nodetype=muln) and is_64bitint(resultdef) and needoverflowcheck then
++          begin
++            productdef:=resultdef;
++            { a parameter of type currency would be converted }
++            if is_currency(productdef) then
++              begin
++                left:=ctypeconvnode.create_internal(left,s64inttype);
++                right:=ctypeconvnode.create_internal(right,s64inttype);
++              end;
++            if is_signed(productdef) then
++              procname:='fpc_mul_int64_checkoverflow'
++            else
++              procname:='fpc_mul_qword_checkoverflow';
++            result:=ctypeconvnode.create_internal(ccallnode.createintern(procname,
++              ccallparanode.create(right,ccallparanode.create(left,nil))),productdef);
++            if nf_is_currency in flags then
++              include(result.flags,nf_is_currency);
++            left:=nil;
++            right:=nil;
++            exit;
++          end;
++{$endif SPARC64}
+         result:=inherited pass_1;
+         if not assigned(result) then
+           begin

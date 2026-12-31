@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] compiler: abs reports an overflow for the lowest number and
+ no other
+
+The check used the overflow flag of the last subtraction, which some processors do not set for it. It
+now tests the result: only the lowest number has a negative one.
+---
+ compiler/ncginl.pas | 34 +++++++++++++++++++++++++++-------
+ 1 file changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/compiler/ncginl.pas b/compiler/ncginl.pas
+index 44b7a026..047dc799 100644
+--- a/compiler/ncginl.pas
++++ b/compiler/ncginl.pas
+@@ -774,7 +774,27 @@ implementation
+ {$if not(defined(cpu64bitalu)) and not defined(cpuhighleveltarget)}
+         tempreg64: tregister64;
+ {$endif not(defined(cpu64bitalu)) and not defined(cpuhighleveltarget)}
++{$ifdef cpuhighleveltarget}
+         ovloc: tlocation;
++{$else cpuhighleveltarget}
++        hl: tasmlabel;
++
++      { Only the lowest number has no absolute value: it is the only one whose
++        result is negative. Not each code generator has an overflow check for
++        the subtraction, and some check a flag that it does not set }
++      procedure check_result(opsize: tcgsize; reg: tregister);
++        begin
++          if not(cs_check_overflow in current_settings.localswitches) then
++            exit;
++          current_asmdata.getjumplabel(hl);
++          cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
++          cg.a_cmp_const_reg_label(current_asmdata.CurrAsmList,opsize,OC_GTE,0,reg,hl);
++          cg.a_reg_dealloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
++          hlcg.g_call_system_proc(current_asmdata.CurrAsmList,'fpc_overflow',[],nil).resetiftemp;
++          cg.a_label(current_asmdata.CurrAsmList,hl);
++        end;
++{$endif cpuhighleveltarget}
++
+       begin
+         secondpass(left);
+         hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,left.resultdef,false);
+@@ -790,13 +810,8 @@ implementation
+             tempreg64.reghi:=left.location.register64.reghi;
+             tempreg64.reglo:=left.location.register64.reghi;
+             cg64.a_op64_reg_reg(current_asmdata.CurrAsmList,OP_XOR,def_cgsize(resultdef),tempreg64,location.register64);
+-            if cs_check_overflow in current_settings.localswitches then
+-              begin
+-                cg64.a_op64_reg_reg_reg_checkoverflow(current_asmdata.CurrAsmList,OP_SUB,def_cgsize(resultdef),tempreg64,location.register64,location.register64,true,ovloc);
+-                hlcg.g_overflowcheck_loc(current_asmdata.CurrAsmList,Location,resultdef,ovloc);
+-              end
+-            else
+-              cg64.a_op64_reg_reg_reg(current_asmdata.CurrAsmList,OP_SUB,def_cgsize(resultdef),tempreg64,location.register64,location.register64);
++            cg64.a_op64_reg_reg_reg(current_asmdata.CurrAsmList,OP_SUB,def_cgsize(resultdef),tempreg64,location.register64,location.register64);
++            check_result(OS_S32,location.register64.reghi);
+           end
+         else
+ {$endif not(defined(cpu64bitalu)) and not defined(cpuhighleveltarget)}
+@@ -809,13 +824,18 @@ implementation
+             hlcg.a_op_const_reg_reg(current_asmdata.CurrAsmList,OP_SAR,left.resultdef,left.resultdef.size*8-1,left.location.register,tempreg1);
+             hlcg.a_op_reg_reg_reg(current_asmdata.CurrAsmList,OP_XOR,left.resultdef,left.location.register,tempreg1,tempreg2);
+ 
++{$ifdef cpuhighleveltarget}
+             if cs_check_overflow in current_settings.localswitches then
+               begin
+                 hlcg.a_op_reg_reg_reg_checkoverflow(current_asmdata.CurrAsmlist,OP_SUB,resultdef,tempreg1,tempreg2,location.register,true,ovloc);
+                 hlcg.g_overflowcheck_loc(current_asmdata.CurrAsmList,Location,resultdef,ovloc);
+               end
+             else
++{$endif cpuhighleveltarget}
+               hlcg.a_op_reg_reg_reg(current_asmdata.CurrAsmlist,OP_SUB,resultdef,tempreg1,tempreg2,location.register);
++{$ifndef cpuhighleveltarget}
++            check_result(def_cgsize(resultdef),location.register);
++{$endif cpuhighleveltarget}
+           end;
+       end;
+ 

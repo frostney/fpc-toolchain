@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 21:36:52 -0400
+Subject: [PATCH] compiler: inc and dec check for overflow
+
+The addition that they are replaced by is marked as internal to avoid messages about its types. The
+overflow check leaves out internal nodes, so $Q+ reported nothing. Only the range check reported a
+number that is smaller than the registers of the processor.
+---
+ compiler/ninl.pas | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 0103721e..a02fbb3d 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -5157,7 +5157,8 @@ implementation
+ 
+      function tinlinenode.getaddsub_for_incdec : tnode;
+        var
+-         hp,hpp,resultnode  : tnode;
++         hp,hpp,resultnode,
++         addsubnode : tnode;
+          tempnode: ttempcreatenode;
+          newstatement: tstatementnode;
+          newblock: tblocknode;
+@@ -5266,6 +5267,18 @@ implementation
+          node_reset_pass1_write(hpp);
+          do_typecheckpass(hpp);
+ 
++         { the addition or subtraction is only internal to avoid messages about
++           its types. The overflow check leaves out internal nodes, but this one
++           is a calculation of the program }
++         if not(nf_internal in flags) then
++           begin
++             addsubnode:=hpp;
++             while addsubnode.nodetype=typeconvn do
++               addsubnode:=ttypeconvnode(addsubnode).left;
++             if addsubnode.nodetype in [addn,subn] then
++               exclude(addsubnode.flags,nf_internal);
++           end;
++
+          addstatement(newstatement,cassignmentnode.create(resultnode,hpp));
+ 
+          { firstpass it }

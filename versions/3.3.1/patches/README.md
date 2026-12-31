@@ -2091,6 +2091,33 @@ call with such a shift as an argument could get wrong values for its other argum
 The row `<target>:arith` (`SMOKE_ARITH`) covers all three. 3.2.4 carries the fixes as 0053 to 0055; there, only a
 division of `LongWord` numbers was wrong.
 
+## Overflow checks
+
+With `$Q+`, a calculation raises `EIntOverflow` if the exact result does not fit its type. 0398 to 0405 (issues #75 and
+#266) make this true for each operation on each processor of the builds:
+
+- 0398, for all processors: `Inc` and `Dec` of a number as wide as the processor's registers reported nothing.
+- 0399, for all processors: `Abs` checked the flag of a subtraction, which some processors do not set. Only the lowest
+  number has no absolute value, and it is now the only one reported.
+- 0400, wasm32: an unsigned `0 + 0` was reported, and so were most products, while others that do not fit were missed
+  (issue #75). `Low(LongInt) div -1` ended the module with a trap.
+- 0401, SPARC64: 64-bit additions and subtractions checked the flags of the lower 32 bits, and products nothing. A
+  product now goes through the helper that other processors use.
+- 0402, MIPS: an addition or subtraction of `Int64` numbers was reported when it fits only with the carry of the lower
+  half.
+- 0403, PowerPC: an addition or subtraction of `QWord` numbers missed an overflow that comes from the carry.
+- 0404, PowerPC64: a division by a constant was reported when an earlier comparison had set the overflow flag. Also
+  without checks, a `QWord` divided by a constant above 2^63, such as 2^64 - 2, was divided by a power of 2 instead.
+- 0405: `Low(...) div -1` is reported on RISC-V and LoongArch, for a `LongInt` on ARM without a divide instruction, and
+  for an `Int64` on 32-bit processors. The test for a divisor of 0 was left out for a number that is not 0 before it is
+  cut off to a smaller type, such as `Word(B or $10000)`.
+
+On x86, `Low(...) div -1` may raise `EDivByZero`, because the processor reports both errors in the same way. `Sqr` of an
+integer is a routine of the RTL, which is built without checks. The row `<target>:arith` covers the patches with numbers
+from the ends of `LongInt`, `LongWord`, `Int64` and `QWord`. It leaves out errors that QEMU cannot report: a product
+that does not fit on MIPS, and a division by -1 on MIPS and m68k. 3.2.4 has several of these faults and others, and
+keeps them.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
