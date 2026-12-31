@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 14:37:11 +0000
+Subject: [PATCH] ARM Linux: a program that links the C library ends through
+ its exit
+
+_haltproc of cprt0.as ended the process with the system call exit_group on
+aarch64-linux and arm-linux. The C library did not write its buffers, so what
+C code printed to a file or a pipe was lost, and atexit functions and the end
+functions of shared libraries did not run. It now calls exit, as gprt0.as of
+arm-linux does. On x86_64 and i386 programs already end through the C library.
+---
+ rtl/linux/aarch64/cprt0.as | 4 ++--
+ rtl/linux/arm/cprt0.as     | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/rtl/linux/aarch64/cprt0.as b/rtl/linux/aarch64/cprt0.as
+index 218b05aa..13eed2df 100644
+--- a/rtl/linux/aarch64/cprt0.as
++++ b/rtl/linux/aarch64/cprt0.as
+@@ -68,8 +68,8 @@ _haltproc:
+ 	adrp	x0,:got:operatingsystem_result
+ 	ldr	x0,[x0,#:got_lo12:operatingsystem_result]
+ 	ldr	w0,[x0]
+-	mov	w8,#94 // syscall_nr_exit_group
+-	svc	#0
++	/* The C library writes its buffers and runs the atexit functions */
++	bl	exit
+ 	b	_haltproc
+ 
+ 	/* Define a symbol for the first piece of initialized data. */
+diff --git a/rtl/linux/arm/cprt0.as b/rtl/linux/arm/cprt0.as
+index 40755fe4..36e70b25 100644
+--- a/rtl/linux/arm/cprt0.as
++++ b/rtl/linux/arm/cprt0.as
+@@ -108,8 +108,8 @@ _haltproc:
+ _haltproc_eabi:
+         ldr r0,=operatingsystem_result
+         ldrb r0,[r0]
+-        mov r7,#248
+-        swi 0x0
++        /* The C library writes its buffers and runs the atexit functions */
++        bl exit
+         b _haltproc_eabi
+ 
+         /* Define a symbol for the first piece of initialized data.  */
