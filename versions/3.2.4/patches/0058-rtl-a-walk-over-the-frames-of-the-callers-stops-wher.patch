@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 14:38:14 -0400
+Date: Thu, 31 Dec 2026 15:12:31 -0400
 Subject: [PATCH] rtl: a walk over the frames of the callers stops where the
  stack cannot be read
 
@@ -20,6 +20,10 @@ it keeps the old limit.
 
 A library, and a thread that C code started, does not know its stack, so it asks for each page
 there. Backtraces on a stack above StackTop were empty and now have their callers.
+
+On PowerPC the return address is in the caller's frame, and StackTop can be above the end of the
+stack, so there the walk asks on every stack. On SPARC64 StackTop is now the address that the stack
+pointer stands for, not its value, which is 2047 less.
 
 Windows knows the limits of each fiber's stack. There the walk read the word at StackTop and the
 one above it on i386, and on x86_64 the word at StackTop after a routine without unwind data.
@@ -110,7 +114,7 @@ index 53df3e33..bd8cc62c 100644
        prev_frame:=curr_frame;
        get_caller_stackinfo(curr_frame,curr_addr);
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index a0acd6c4..be35f71f 100644
+index a0acd6c4..ce783639 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -98,6 +98,22 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
@@ -136,14 +140,15 @@ index a0acd6c4..be35f71f 100644
  { checks whether the given suggested size for the stack of the current
   thread is acceptable. If this is the case, returns it unaltered.
   Otherwise it should return an acceptable value.
-@@ -876,6 +892,101 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+@@ -876,6 +892,111 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
                           Stack check code
  *****************************************************************************}
  
 +{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
 +threadvar
-+  { whether C code started the thread. StackLength is then not that of its stack }
-+  ForeignStack : Boolean;
++  { whether the thread is not the main one, and whether C code started it. StackLength
++    is then not that of its stack }
++  ThreadStack, ForeignStack : Boolean;
 +{$endif FPC_SYSTEM_HAS_SYSCANREAD}
 +
 +procedure StartStackWalk(out walk : TStackWalk);
@@ -156,6 +161,15 @@ index a0acd6c4..be35f71f 100644
 +    library does not know the stacks of the program's threads }
 +  walk.OwnStack:=not IsLibrary and not ForeignStack and (walk.Low<walk.High) and
 +    (ptruint(walk.High-walk.Low)<=StackLength div 2);
++{$if defined(CPUPOWERPC)}
++  { StackTop can be above the end of the stack, and the return address is in the
++    caller's frame, which can be above StackTop }
++  walk.OwnStack:=false;
++{$endif defined(CPUPOWERPC)}
++  { StackTop is where the thread was in InitThread, so a frame that begins below
++    it can be read to its end }
++  if ThreadStack then
++    inc(walk.High,{$ifdef CPUSPARC64}16{$else}2{$endif}*sizeof(Pointer));
 +  if not walk.OwnStack then
 +    begin
 +      walk.Low:=Pointer(ptruint(walk.Low) and not ptruint(4095));
@@ -238,7 +252,7 @@ index a0acd6c4..be35f71f 100644
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1173,14 +1284,16 @@ function CaptureBacktrace(skipframes,count:sizeint;frames:PCodePointer):sizeint;
+@@ -1173,14 +1294,16 @@ function CaptureBacktrace(skipframes,count:sizeint;frames:PCodePointer):sizeint;
    curr_frame,prev_frame: pointer;
    curr_addr: codepointer;
    i: sizeint;
@@ -256,7 +270,7 @@ index a0acd6c4..be35f71f 100644
      begin
        if (curr_addr=nil) or
           (curr_frame=nil) then
-@@ -1281,17 +1394,19 @@ procedure RunError(w : word);[alias: 'FPC_RUNERROR'];noreturn;
+@@ -1281,17 +1404,19 @@ procedure RunError(w : word);[alias: 'FPC_RUNERROR'];noreturn;
    i : Longint;
    prevfp : Pointer;
    is_dev : boolean;
@@ -278,22 +292,28 @@ index a0acd6c4..be35f71f 100644
         prevfp:=fp;
         get_caller_stackinfo(fp,addr);
 diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
-index 33af1ecf..aa046b08 100644
+index 33af1ecf..1727b89b 100644
 --- a/rtl/inc/thread.inc
 +++ b/rtl/inc/thread.inc
-@@ -68,6 +68,10 @@
+@@ -68,6 +68,16 @@
          { Stack checking }
          StackLength:= CheckInitialStkLen(stkLen);
          StackBottom:=Sptr - StackLength;
++{$ifdef CPUSPARC64}
++        { the stack pointer is STACK_BIAS below the address that it stands for }
++        inc(StackBottom,STACK_BIAS);
++{$endif CPUSPARC64}
 +{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
-+        { cthreads calls this for a thread that it did not start }
-+        ForeignStack:=stkLen>=1000000000;
++        ThreadStack:=true;
++        { cthreads calls this for a thread that it did not start, which can then
++          call it too }
++        ForeignStack:=ForeignStack or (stkLen>=1000000000);
 +{$endif FPC_SYSTEM_HAS_SYSCANREAD}
  {$endif FPC_HAS_FEATURE_STACKCHECK}
          ThreadID := CurrentTM.GetCurrentThreadID();
        end;
 diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
-index 97c38812..f75ebb06 100644
+index 97c38812..a658a558 100644
 --- a/rtl/linux/system.pp
 +++ b/rtl/linux/system.pp
 @@ -109,6 +109,12 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
@@ -330,6 +350,19 @@ index 97c38812..f75ebb06 100644
  // signal handler is arch dependant due to processorexception to language
  // exception translation
  
+@@ -457,7 +477,12 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+ {$endif}
+   IsConsole := TRUE;
+   StackLength := CheckInitialStkLen(initialStkLen);
++{$ifdef CPUSPARC64}
++  { the stack pointer is STACK_BIAS below the address that it stands for }
++  StackBottom := pointer(((ptruint(initialstkptr) + STACK_BIAS) or (page_size - 1)) + 1 - StackLength);
++{$else CPUSPARC64}
+   StackBottom := pointer((ptruint(initialstkptr) or (page_size - 1)) + 1 - StackLength);
++{$endif CPUSPARC64}
+ {$ifdef LAST_PAGE_GENERATES_SIGNAL}
+   StackBottom:=StackBottom + page_size;
+ {$endif}
 diff --git a/rtl/win64/seh64.inc b/rtl/win64/seh64.inc
 index fa3b7814..c6b8b670 100644
 --- a/rtl/win64/seh64.inc

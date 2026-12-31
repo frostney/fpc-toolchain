@@ -29,9 +29,6 @@ type
     Size: PtrUInt;
 {$endif}
   end;
-  TWalk = (wRaise, wCapture, wDump);
-  TFailure = class
-  end;
 
 {$ifdef darwin}
 function sigaltstack(New, Old: Pointer): LongInt; cdecl; external 'c';
@@ -39,68 +36,12 @@ function sigaltstack(New, Old: Pointer): LongInt; cdecl; external 'c';
 
 var
   Stack: Pointer;
-  Calls: LongInt = 0;
-  Lines: LongInt;
+  Handled: Boolean = False;
 
-procedure CountLines(var F: TextRec);
-var
-  I: SizeInt;
-begin
-  for I := 0 to F.BufPos - 1 do
-    if F.BufPtr^[I] = #10 then
-      Inc(Lines);
-  F.BufPos := 0;
-end;
+{$I smoke-library/smokewalk.inc}
 
 { every routine keeps a frame }
 {$push}{$optimization nostackframe}
-
-function Deep(Level: LongInt; Walk: TWalk): LongInt;
-var
-  Frames: array[0..63] of CodePointer;
-  Output: Text;
-  Handle: THandle;
-begin
-  Result := 0;
-  if Level > 0 then
-  begin
-    Result := Deep(Level - 1, Walk);
-    { not a jump to itself }
-    Inc(Calls);
-    Exit;
-  end;
-  case Walk of
-    wRaise:
-      raise TFailure.Create;
-    wCapture:
-      Result := CaptureBacktrace(0, 64, @Frames[0]);
-    wDump:
-    begin
-      Assign(Output, '/dev/null');
-      Rewrite(Output);
-      TextRec(Output).InOutFunc := @CountLines;
-      TextRec(Output).FlushFunc := @CountLines;
-      { dump_stack writes only a few lines to a device }
-      Handle := TextRec(Output).Handle;
-      TextRec(Output).Handle := THandle(-1);
-      Lines := 0;
-      dump_stack(Output, get_frame);
-      Result := Lines;
-      TextRec(Output).Handle := Handle;
-      Close(Output);
-    end;
-  end;
-end;
-
-function Count(Level: LongInt; Walk: TWalk): LongInt;
-begin
-  try
-    Result := Deep(Level, Walk);
-  except
-    on TFailure do
-      Result := RaiseList^.FrameCount;
-  end;
-end;
 
 procedure Check(const Where: string);
 var
@@ -112,7 +53,7 @@ begin
   begin
     Level := Times * Depth;
     fpseterrno(ESysEXDEV);
-    Found := Count(Level, Walk);
+    Found := WalkCount(Level, Walk);
     Expected := Level + 1;
     if (Walk = wRaise) and (Expected > RaiseMaxFrameCount) then
       Expected := RaiseMaxFrameCount;
@@ -129,21 +70,26 @@ begin
   end;
 end;
 
-procedure OnSignal(Signal: cint; Info: PSigInfo; Context: PSigContext); cdecl;
+{ checks with a frame here that points to another address }
+procedure CheckBent(Place: Pointer; const Where: string);
 var
   Frame: PPointer;
   Saved: Pointer;
 begin
-  Check('on a stack of the program''s own');
   Frame := PPointer(get_frame) + Link;
   Saved := Frame^;
-  { the address after the stack, and the last one in it }
-  Frame^ := Stack + Size - Link * SizeOf(Pointer);
-  Check('to the end of such a stack');
-  Dec(Frame^, SizeOf(Pointer));
-  Check('to the last word of such a stack');
+  Frame^ := Place;
+  Check(Where);
   Frame^ := Saved;
-  Calls := -1;
+end;
+
+procedure OnSignal(Signal: cint; Info: PSigInfo; Context: PSigContext); cdecl;
+begin
+  Check('on a stack of the program''s own');
+  { the address after the stack, and the last one in it }
+  CheckBent(Stack + Size - Link * SizeOf(Pointer), 'to the end of such a stack');
+  CheckBent(Stack + Size - (Link + 1) * SizeOf(Pointer), 'to the last word of such a stack');
+  Handled := True;
 end;
 
 {$pop}
@@ -154,12 +100,13 @@ var
   Action: SigActionRec;
 begin
   { asking the system for memory sets errno on Linux, so let the heap have some }
-  Count(0, wRaise);
+  WalkCount(0, wRaise);
   Check('on the program''s stack');
   Memory := fpmmap(nil, Size + 2 * Guard, PROT_NONE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
   Stack := Memory + Guard;
   if (Memory = MAP_FAILED) or (fpmprotect(Stack, Size, PROT_READ or PROT_WRITE) <> 0) then
     Halt(2);
+  CheckBent(Memory, 'with a frame that points to unreadable memory');
   FillChar(SignalStack, SizeOf(SignalStack), 0);
   SignalStack.Start := Stack;
   SignalStack.Size := Size;
@@ -173,7 +120,7 @@ begin
   if fpsigaction(SIGUSR1, @Action, nil) <> 0 then
     Halt(4);
   Action.sa_flags := Action.sa_flags or SA_ONSTACK;
-  if (fpsigaction(SIGUSR1, @Action, nil) <> 0) or (fpkill(fpgetpid, SIGUSR1) <> 0) or (Calls <> -1) then
+  if (fpsigaction(SIGUSR1, @Action, nil) <> 0) or (fpkill(fpgetpid, SIGUSR1) <> 0) or not Handled then
     Halt(5);
   WriteLn('stackwalk ok');
 end.

@@ -344,77 +344,21 @@ begin
   end;
 end;
 
-type
-  EWalk = class(Exception);
+{$I smokewalk.inc}
 
-threadvar
-  WalkCalls, Lines: LongInt;
-
-procedure CountLines(var F: TextRec);
-var
-  I: SizeInt;
-begin
-  for I := 0 to F.BufPos - 1 do
-    if F.BufPtr^[I] = #10 then
-      Inc(Lines);
-  F.BufPos := 0;
-end;
-
-{ every routine keeps a frame }
+{ keeps a frame }
 {$push}{$optimization nostackframe}
-
-function WalkDeep(Depth, Kind: LongInt): LongInt;
-var
-  Frames: array[0..63] of CodePointer;
-  Output: Text;
-  Handle: THandle;
-begin
-  Result := 0;
-  if Depth > 0 then
-  begin
-    Result := WalkDeep(Depth - 1, Kind);
-    { not a jump to itself }
-    Inc(WalkCalls);
-    Exit;
-  end;
-  case Kind of
-    0:
-      raise EWalk.Create('walk');
-    1:
-      Result := CaptureBacktrace(0, 64, @Frames[0]);
-    2:
-    begin
-      Assign(Output, {$ifdef unix}'/dev/null'{$else}'NUL'{$endif});
-      Rewrite(Output);
-      TextRec(Output).InOutFunc := @CountLines;
-      TextRec(Output).FlushFunc := @CountLines;
-      { dump_stack writes only a few lines to a device }
-      Handle := TextRec(Output).Handle;
-      TextRec(Output).Handle := THandle(-1);
-      Lines := 0;
-      dump_stack(Output, get_frame);
-      Result := Lines;
-      TextRec(Output).Handle := Handle;
-      Close(Output);
-    end;
-  end;
-end;
 
 function SmokeWalk(Depth, Kind: LongInt): LongInt; cdecl;
 begin
 {$ifdef unix}
   { asking the system for memory sets errno on Linux, so let the thread's heap have some }
-  try
-    raise EWalk.Create('walk');
-  except
-  end;
+  WalkCount(0, wRaise);
   fpseterrno(ESysEXDEV);
 {$endif}
   try
-    Result := WalkDeep(Depth, Kind);
+    Result := WalkCount(Depth, TWalk(Kind));
   except
-    on EWalk do
-      Result := ExceptFrameCount;
     on Exception do
       Exit(0);
   end;

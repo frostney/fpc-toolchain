@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 14:38:14 -0400
+Date: Thu, 31 Dec 2026 15:12:30 -0400
 Subject: [PATCH] rtl: a walk over the frames of the callers stops where the
  stack cannot be read
 
@@ -21,6 +21,10 @@ it keeps the old limit.
 A thread that C code started in a program has a stack of a size that the RTL did not know. It asks
 the system once, as a library does, or for each page on the BSDs, where nobody tells it the size.
 Backtraces on a stack above StackTop were empty and now have their callers.
+
+On PowerPC the return address is in the caller's frame, and StackTop can be above the end of the
+stack, so there the walk asks on every stack. On SPARC64 StackTop is now the address that the stack
+pointer stands for, not its value, which is 2047 less.
 
 Windows knows the limits of each fiber's stack. There the walk read the word at StackTop and the
 one above it on i386, and on x86_64 the word at StackTop after a routine without unwind data.
@@ -108,7 +112,7 @@ index f30b6a0f..f162756d 100644
            prev_frame:=curr_frame;
            get_caller_stackinfo(curr_frame,curr_addr);
 diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
-index ca24699f..f9ec9f88 100644
+index ca24699f..e8430513 100644
 --- a/rtl/inc/system.inc
 +++ b/rtl/inc/system.inc
 @@ -119,6 +119,22 @@ var
@@ -150,7 +154,7 @@ index ca24699f..f9ec9f88 100644
    HostStackOwn : Boolean;
    HostStackAsked : Boolean;
    HostStackBottom : Pointer;
-@@ -1154,6 +1171,110 @@ begin
+@@ -1154,6 +1171,123 @@ begin
  end;
  {$endif FPC_HAS_FEATURE_STACKCHECK}
  
@@ -168,6 +172,11 @@ index ca24699f..f9ec9f88 100644
 +      bottom:=HostStackBottom;
 +      length:=HostStackLength;
 +      walk.High:=bottom+length;
++{$ifndef FPC_SYSTEM_HAS_SYSTHREADSTACK}
++      { for a thread that the library started, this goes a bit past the end }
++      if HostStackOwn then
++        length:=0;
++{$endif FPC_SYSTEM_HAS_SYSTHREADSTACK}
 +    end
 +  { StackBottom of a thread is a bit below the end of its stack, and another
 +    stack can follow there. So only the upper half counts as the thread's }
@@ -175,8 +184,16 @@ index ca24699f..f9ec9f88 100644
 +    begin
 +      length:=length div 2;
 +      bottom:=bottom+length;
++      { StackTop is where the thread was in InitThread, so a frame that begins
++        below it can be read to its end }
++      inc(walk.High,{$ifdef CPUSPARC64}16{$else}2{$endif}*sizeof(Pointer));
 +    end;
 +  walk.OwnStack:=InStack(Sptr,bottom,length);
++{$if defined(CPUPOWERPC)}
++  { StackTop can be above the end of the stack, and the return address is in the
++    caller's frame, which can be above StackTop }
++  walk.OwnStack:=false;
++{$endif defined(CPUPOWERPC)}
 +  if walk.OwnStack then
 +    walk.Low:=Sptr
 +  else
@@ -261,7 +278,7 @@ index ca24699f..f9ec9f88 100644
  { be compatible with old code }
  {$ifdef FPC_NO_GENERIC_STACK_CHECK}
  {$define NO_GENERIC_STACK_CHECK}
-@@ -1540,14 +1661,16 @@ var
+@@ -1540,14 +1674,16 @@ var
    curr_frame,prev_frame: pointer;
    curr_addr: codepointer;
    i: sizeint;
@@ -279,7 +296,7 @@ index ca24699f..f9ec9f88 100644
      begin
        if (curr_addr=nil) or
           (curr_frame=nil) then
-@@ -1645,17 +1768,19 @@ var
+@@ -1645,17 +1781,19 @@ var
    i : ObjpasInt;
    prevfp : Pointer;
    is_dev : boolean;
@@ -301,12 +318,17 @@ index ca24699f..f9ec9f88 100644
         prevfp:=fp;
         get_caller_stackinfo(fp,addr);
 diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
-index bafcbe0c..1feb818e 100644
+index bafcbe0c..1665079d 100644
 --- a/rtl/inc/thread.inc
 +++ b/rtl/inc/thread.inc
-@@ -77,6 +77,18 @@ Var
+@@ -76,7 +76,23 @@ Var
+           begin
              StackLength:= CheckInitialStkLen(stkLen);
              StackBottom:=Sptr - StackLength;
++{$ifdef CPUSPARC64}
++            { the stack pointer is STACK_BIAS below the address that it stands for }
++            inc(StackBottom,STACK_BIAS);
++{$endif CPUSPARC64}
              HostStackOwn:=true;
 +{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
 +            { StackLength is not that of a thread that C code started. Ask once,
@@ -324,7 +346,7 @@ index bafcbe0c..1feb818e 100644
  {$endif FPC_HAS_FEATURE_STACKCHECK}
        end;
 diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
-index 78d639e4..4ccaa3bb 100644
+index 78d639e4..3447f09a 100644
 --- a/rtl/linux/system.pp
 +++ b/rtl/linux/system.pp
 @@ -101,6 +101,11 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
@@ -360,6 +382,19 @@ index 78d639e4..4ccaa3bb 100644
  // signal handler is arch dependant due to processorexception to language
  // exception translation
  
+@@ -807,7 +826,12 @@ begin
+ {$endif}
+   IsConsole := TRUE;
+   StackLength := CheckInitialStkLen(initialStkLen);
++{$ifdef CPUSPARC64}
++  { the stack pointer is STACK_BIAS below the address that it stands for }
++  StackBottom := pointer(ptruint(((ptruint(initialstkptr) + STACK_BIAS) or (page_size - 1)) + 1 - StackLength));
++{$else CPUSPARC64}
+   StackBottom := pointer(ptruint((ptruint(initialstkptr) or (page_size - 1)) + 1 - StackLength));
++{$endif CPUSPARC64}
+ {$ifdef LAST_PAGE_GENERATES_SIGNAL}
+   StackBottom:=StackBottom + page_size;
+ {$endif}
 diff --git a/rtl/win64/seh64.inc b/rtl/win64/seh64.inc
 index 86ae02b4..af54a8a9 100644
 --- a/rtl/win64/seh64.inc

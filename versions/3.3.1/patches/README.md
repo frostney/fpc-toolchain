@@ -2228,10 +2228,20 @@ The question changes no signal mask and leaves `errno` as it was. A filter that 
 answering it ends it here too. Glibc makes the same call when a thread starts, and the RTL after a signal.
 
 A thread that C code started in a program has a stack that the RTL did not know. On Linux and macOS, such a thread now
-asks for its limits once, as in a library. On FreeBSD, NetBSD and DragonFly, nobody tells them, so the walk asks for each
-page there. It also does on the lower half of the stack of a thread that the program started, since the RTL knows that
-stack's end only roughly, and in the threads that a library started itself. Where a filter refuses the question,
-backtraces end early in these cases.
+asks for its limits once, as in a library. In these cases, the walk also asks for each page on the thread's own stack:
+
+- on FreeBSD, NetBSD and DragonFly, in a thread that C code started, also in each thread of a host that calls a library,
+  since nobody tells the limits;
+- on the lower half of the stack of a thread that the program started, since the RTL knows that stack's end only
+  roughly, and in the threads that a library started itself;
+- on PowerPC, everywhere: a routine's return address is in the frame of its caller, and `StackTop` can be above the end
+  of the stack.
+
+Where a filter refuses the question, backtraces end early in these cases. A C thread that calls `InitThread` itself
+before anything else of the RTL is taken for one that the program started, with the length that it passes.
+
+On SPARC64, `StackTop` was the value of the stack pointer, which is 2047 below the address that it stands for. It is now
+that address, so a check for the last word does not cost callers.
 
 On a processor that can't read a misaligned address, such as SPARC, a misaligned frame ends the walk on another stack. On
 Windows, the walk read the word at the end of the stack on i386, and on x86_64 after a routine without unwind data.
@@ -2241,8 +2251,9 @@ Backtraces on a stack above `StackTop`, such as a coroutine's in a thread, were 
 The smoke row `<target>:stackwalk` (`SMOKE_STACKWALK`) walks from a signal handler with a stack of its own, whose first
 frame points to that stack's end or its last word. The row `<host>:library` does the same on a coroutine, on Windows a
 fiber, and on a thread's own stack. On x86_64 Windows, it also starts from a routine without unwind data at a stack's
-end. No row runs on a BSD or on SPARC. 3.2.4 has the fix as its patch 0058, but asks for each page in a library and in
-threads that C code started, and no smoke row covers its two changes for Windows.
+end. No row runs on a BSD or on SPARC. 3.2.4 has the fix as its patch 0058, but asks for each page in a library, in
+threads that C code started and on the lower half of the main thread's stack. Its `stackwalk` row does not cover the
+last word of a thread's own stack, threads that C code started or its two changes for Windows.
 
 ## Updating the series
 
