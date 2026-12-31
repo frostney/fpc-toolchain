@@ -11,6 +11,9 @@
     fit, and only then. With overflow checks alone that is so for a type as wide as a register or wider. Many processors
     missed some or reported others. PowerPC64 divided a QWord by a large constant wrongly (3.3.1's patches 0398 to 0405,
     issues #75 and #266).
+  - A number of a type such as 1..High(Int64), whose range has no negative numbers, was compared with an Int64 without
+    looking at the sign. On 32-bit PowerPC, its negation lost the sign (0406 of 3.3.1, issue #269).
+  - PowerPC64 loaded some constants from -4294967295 to -2147483649 as positive numbers (0407 of 3.3.1, issue #271).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}
 program arith;
@@ -90,6 +93,111 @@ end;
 function LowestMod(A: LongInt): LongInt;
 begin
   Result := Low(LongInt) mod A;
+end;
+
+{ Constants in the code }
+
+procedure Loaded(Got: Int64; const Wanted: string);
+begin
+  if IntToStr(Got) <> Wanted then
+    Fail('the constant ' + Wanted, IntToStr(Got), Wanted);
+end;
+
+procedure Loads;
+begin
+  Loaded(32768, '32768');
+  Loaded(2147450880, '2147450880');
+  Loaded(2147483647, '2147483647');
+  Loaded(2147483648, '2147483648');
+  Loaded(4294934528, '4294934528');
+  Loaded(4294967295, '4294967295');
+  Loaded(1234567890123456789, '1234567890123456789');
+  Loaded(-32769, '-32769');
+  Loaded(-2147483648, '-2147483648');
+  Loaded(-2147483649, '-2147483649');
+  Loaded(-2147516416, '-2147516416');
+  Loaded(-2147516417, '-2147516417');
+  Loaded(-3511627779, '-3511627779');
+  Loaded(-4000000000, '-4000000000');
+  Loaded(-4294934528, '-4294934528');
+  Loaded(-4294967295, '-4294967295');
+  Loaded(-4294967296, '-4294967296');
+  Loaded(-1234567890123456789, '-1234567890123456789');
+end;
+
+{ Numbers of a signed type whose range has no negative ones }
+
+type
+  TNatural = 0..High(Int64);
+  TPositive = 1..High(Int64);
+  TPositiveLong = 1..High(LongInt);
+
+function LessThanNatural(A: Int64; B: TNatural): Boolean;
+begin
+  Result := A < B;
+end;
+
+function LessThanPositive(A: Int64; B: TPositive): Boolean;
+begin
+  Result := A < B;
+end;
+
+function PositiveMore(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B > A;
+end;
+
+function PositiveAtMost(B: TPositive; A: Int64): Boolean;
+begin
+  Result := B <= A;
+end;
+
+function PositiveMoreThanLong(B: TPositive; A: LongInt): Boolean;
+begin
+  Result := B > A;
+end;
+
+function MinusPositive(B: TPositive): Int64;
+begin
+  Result := -B;
+end;
+
+function MinusPositiveLong(B: TPositiveLong): Int64;
+begin
+  Result := -B;
+end;
+
+procedure Ranges;
+const
+  Signed: array[0..5] of Int64 = (Low(Int64), -4294967297, -7, 0, 7, High(Int64));
+  Positive: array[0..3] of Int64 = (1, 7, 4294967296, High(Int64));
+var
+  I, J: LongInt;
+  A, B: Int64;
+  What: string;
+begin
+  for I := Low(Signed) to High(Signed) do
+    for J := Low(Positive) to High(Positive) do
+    begin
+      A := Signed[I];
+      B := Positive[J];
+      What := IntToStr(A) + ' and the positive ' + IntToStr(B);
+      { which is smaller, found without a comparison of the two }
+      CheckInt(What + ', <', Ord(LessThanPositive(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', < from 0', Ord(LessThanNatural(A, B)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', > turned round', Ord(PositiveMore(B, A)), Ord((A < 0) or (QWord(A) < QWord(B))));
+      CheckInt(What + ', <= turned round', Ord(PositiveAtMost(B, A)), Ord((A >= 0) and (QWord(B) <= QWord(A))));
+      if A = LongInt(A) then
+        CheckInt(What + ', > a LongInt', Ord(PositiveMoreThanLong(B, LongInt(A))),
+          Ord((A < 0) or (QWord(A) < QWord(B))));
+    end;
+  for J := Low(Positive) to High(Positive) do
+  begin
+    B := Positive[J];
+    CheckInt('the negated ' + IntToStr(B), MinusPositive(B), Int64(QWord(0) - QWord(B)));
+    if B <= High(LongInt) then
+      CheckInt('the negated LongInt ' + IntToStr(B), MinusPositiveLong(LongInt(B)), Int64(QWord(0) - QWord(B)));
+  end;
 end;
 
 { A division and a shift in a calculation of which only the lower bits are needed }
@@ -582,6 +690,8 @@ end;
 begin
   Narrowed;
 {$if FPC_FULLVERSION >= 30300}
+  Loads;
+  Ranges;
   Checked;
   Constants;
 {$endif}

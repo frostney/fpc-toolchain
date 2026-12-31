@@ -364,8 +364,9 @@ Notes:
   `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
   issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, and
   divides by a type without negative numbers (patch 0391, issues #262 and #269). `arith` divides and shifts numbers near
-  the ends of their types (patches 0395 to 0397, issues #265, #267 and #270), and does each operation with overflow
-  checks (patches 0398 to 0405, issues #75 and #266). `zeroext` stores numbers that are cut to 8
+  the ends of their types (patches 0395 to 0397, issues #265, #267 and #270), does each operation with overflow checks
+  (patches 0398 to 0405, issues #75 and #266), compares numbers of types without negative ones (patch 0406, issue #269),
+  and loads constants (patch 0407, issue #271). `zeroext` stores numbers that are cut to 8
   or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,
   issues #196, #210 and #212). `classvar` passes and returns records with a class variable, and counts the calls of such

@@ -2138,6 +2138,24 @@ product that does not fit and on MIPS and m68k a 32-bit division by -1, whose tr
 32-bit division of negative numbers, whose quotient QEMU gets wrong. 3.2.4 has several of these faults and others, and
 keeps them.
 
+## Ranges without negative numbers
+
+A signed type whose range starts at 0 or higher, such as `1..High(Int64)`, counts as unsigned in the compiler (issue
+#269). 0391 corrects its divisions, and 0406 two more operations:
+
+- A comparison with an `Int64` that can be negative was made without the sign on most processors, so -7 was not less
+  than 1. Such an operand now gets the whole signed type.
+- On 32-bit PowerPC, the negated number lost its sign when it became an `Int64`.
+
+The row `<target>:arith` compares and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4 has the
+same faults and keeps them.
+
+## Constants on PowerPC64
+
+0407 (issue #271): a constant from -4294967295 to -2147483649 whose lower 16 bits are `$8000` or more was loaded without
+its upper half of ones, so -3511627779 became 783339517. The function that loads the lower half reported that the upper
+half was right when it was 0. The row `<target>:arith` loads such constants. 3.2.4 has the same fault and keeps it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
