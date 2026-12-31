@@ -1964,9 +1964,9 @@ The smoke row `arm-linux:tlslib` builds its program and library as Thumb code to
 
 ## Thumb code before Thumb-2
 
-0369 to 0387 (issue #259) correct Thumb code (`-CIthumb`) for processors that do not have Thumb-2. The compiler takes
+0369 to 0388 (issue #259) correct Thumb code (`-CIthumb`) for processors that do not have Thumb-2. The compiler takes
 `-CIthumb` for `ARMV4T`, `ARMV5T`, `ARMV5TE`, `ARMV5TEJ`, `ARMV6Z` and `ARMV6M` (Cortex-M0) there. Where a fault also
-reaches other code, the list says so:
+reaches other code, the list says so. 3.2.4 has several of these faults and keeps them.
 
 - 0369: an address of a register, a second register and an offset lost the offset, so a program read or wrote the wrong
   element of an array. In `compiler/arm/cgcpu.pas`, the sum with the offset went into a register that nothing used.
@@ -1985,7 +1985,8 @@ reaches other code, the list says so:
   from the stack, and ARM code called through a pointer with `mov pc`. This also hit Thumb code on newer processors,
   since the units of this toolchain for `arm-linux` are ARM code for ARMv4T: a comparison routine that `TFPList.Sort`
   called crashed. ARM code for ARMv4T now has `bx lr` after the `ldm` at the end of a routine, one instruction more. The
-  assembler routines of the RTL do the same. Code for ARMv4 and from ARMv5T on is as before.
+  assembler routines of the RTL do the same. Code for ARMv4 and from ARMv5T on is as before. The peephole optimizer now
+  knows that the flags are lost behind such a `bx`, as it did for the `mov pc`.
 - 0377: the second name of an exported routine, and an interface that calls a method, are a jump to the routine. With
   `-Cg`, Thumb code has the place of the routine from the GOT there, not its absolute address.
 - 0378: the RTL routine that 0372 uses missed an overflow when the first factor was shifted out before the last bit of
@@ -2012,10 +2013,14 @@ reaches other code, the list says so:
   both halves.
 - 0387: a parameter in a stack frame that needs a register for its address was written to the wrong place, because the
   register allocator took the target of a load for a register that the instruction reads.
+- 0388: with `$Q+`, `C + $FFFFFFFF` with a `LongWord` was calculated as `C - 1`, whose carry says something else. A sum
+  that fits was reported as an overflow, and one that does not fit was not. This also hit Thumb-2 code for ARMv7, with
+  more constants. ARM code was right.
 
-The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0387, a library
+The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0388, a library
 for 0377, and four older smoke programs that found some of these faults, for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`,
-and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. No row runs a program of 0379: linking for
+and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. It also runs the programs as ARM code for
+`ARMV4T` and as Thumb-2 code for `ARMV7A`. No row runs a program of 0379: linking for
 these consoles needs devkitARM.
 
 A run-time library for Linux that is itself Thumb code for these processors compiles, but programs do not link with it:
@@ -2024,15 +2029,16 @@ this toolchain are ARM code, which Thumb code can call.
 
 ## `Currency` from an inlined function
 
-0388 and 0389 (issue #261) correct calculations with a `Currency` that an inlined function returns, at every level. They
-are for processors where `Currency` is a 64-bit integer, which are all but i386 and x86_64. Of these, AArch64 was right.
+0389 and 0390 (issue #261) correct calculations with a `Currency` that an inlined function returns, at every level. They
+are for targets where `Currency` is a 64-bit integer: all processors but i386, i8086 and x86_64, and x86_64 for 64-bit
+Windows. Of these, AArch64 and 64-bit Windows were right.
 
-- 0388: `Price * 16`, with `Price` an `inline` function that returns 12.3456, gave 1975296.0000 instead of 197.5296, or
+- 0389: `Price * 16`, with `Price` an `inline` function that returns 12.3456, gave 1975296.0000 instead of 197.5296, or
   the compiler stopped with internal error 200709171. It also stopped at a quotient, such as `Price / 2`, and at a
   conversion to a floating-point number, such as `Abs(Price)` or an assignment to a `Double`. The compiler takes such a
   value as an `Int64`, and wrote that type into the call. An inlined call has the type of its function, which did not
   fit then, or its result was scaled a second time. The value is now converted.
-- 0389: `-Price` stopped the compiler with an internal error if `Price` was a constant after inlining. The constant is
+- 0390: `-Price` stopped the compiler with an internal error if `Price` was a constant after inlining. The constant is
   now negated.
 
 The `crossvalue` row covers both. 3.2.4 does not have the faults.

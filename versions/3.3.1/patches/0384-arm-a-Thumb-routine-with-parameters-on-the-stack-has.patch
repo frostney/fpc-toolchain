@@ -7,8 +7,11 @@ Subject: [PATCH] arm: a Thumb routine with parameters on the stack has a stack
 ---
  compiler/arm/cgcpu.pas | 30 +++++++++----------
  compiler/arm/cpupi.pas | 65 ++++++++++++++++++++++++++++++++++++++----
+ compiler/nbas.pas      |  2 +-
+ compiler/ncal.pas      |  2 +-
  compiler/nflw.pas      | 17 +++++++++--
- 3 files changed, 89 insertions(+), 23 deletions(-)
+ compiler/nld.pas       |  2 +-
+ 6 files changed, 92 insertions(+), 26 deletions(-)
 
 diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
 index 3fd10263..562c65d5 100644
@@ -198,6 +201,32 @@ index 262cceea..790923cd 100644
            result:=stackframesize
          else
            begin
+diff --git a/compiler/nbas.pas b/compiler/nbas.pas
+index ab26cb01..f08618e1 100644
+--- a/compiler/nbas.pas
++++ b/compiler/nbas.pas
+@@ -1557,7 +1557,7 @@ implementation
+           firstpass(tempinfo^.withnode);
+         if assigned(tempinfo^.tempinitcode) then
+           firstpass(tempinfo^.tempinitcode);
+-        inc(current_procinfo.estimatedtempsize,size);
++        inc(current_procinfo.estimatedtempsize,align(size,8));
+         { if a temp. create node is loaded from a ppu, it could be that the unit was compiled with other settings which
+           enabled a certain type to be stored in a register while the current settings do not support this, so correct this here
+           if needed
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index cae4c940..f868abb0 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -5203,7 +5203,7 @@ implementation
+ 
+          { the return value might be stored on the current stack by allocating a temp. }
+          if not(paramanager.ret_in_param(procdefinition.returndef,procdefinition)) then
+-           inc(current_procinfo.estimatedtempsize,procdefinition.returndef.size);
++           inc(current_procinfo.estimatedtempsize,align(procdefinition.returndef.size,8));
+ 
+          { Create destination (temp or assignment-variable reuse) for function result if it not yet set }
+          maybe_create_funcret_node;
 diff --git a/compiler/nflw.pas b/compiler/nflw.pas
 index b183fee7..6f001dcd 100644
 --- a/compiler/nflw.pas
@@ -239,6 +268,19 @@ index b183fee7..6f001dcd 100644
 +         { the variable for the exception object }
 +         if assigned(excepTSymtable) then
 +           inc(current_procinfo.estimatedtempsize,align(voidpointertype.size,8));
+       end;
+ 
+ 
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 4f2d7343..258eb565 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -1523,7 +1523,7 @@ implementation
+           tarraydef(resultdef).elementdef:=search_system_type('TVARREC').typedef;
+         expectloc:=LOC_CREFERENCE;
+ 
+-        inc(current_procinfo.estimatedtempsize,(tarraydef(resultdef).highrange+1)*tarraydef(resultdef).elementdef.size);
++        inc(current_procinfo.estimatedtempsize,align((tarraydef(resultdef).highrange+1)*tarraydef(resultdef).elementdef.size,8));
        end;
  
  

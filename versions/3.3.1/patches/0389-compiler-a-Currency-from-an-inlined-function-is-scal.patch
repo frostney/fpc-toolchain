@@ -1,13 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 19:30:58 -0400
-Subject: [PATCH] compiler: a Currency from an inlined function is scaled once,
- and it converts to a floating-point number
+Date: Wed, 30 Dec 2026 20:03:44 -0400
+Subject: [PATCH] compiler: a Currency from an inlined function is scaled once
+ and converts to a float
 
-Where Currency is a 64-bit integer, a product, a quotient and a conversion to a floating-point number take the value as
-an Int64. They set the type of the operand's node, also when the operand was a call. A call that is inlined later has to
-give the type of its function: the compiler stopped with internal error 200709171, or scaled the result a second time.
-The operand is now converted, and the call keeps its type.
+Where Currency is a 64-bit integer, a product, a quotient and a conversion to a floating-point
+number take the value as an Int64. They set the type of the operand's node, also when the operand
+was a call. A call that is inlined later has to give the type of its function: the compiler stopped
+with internal error 200709171, or scaled the result a second time. The operand is now converted, and
+the call keeps its type.
 ---
  compiler/arm/narmcnv.pas         |  2 +-
  compiler/loongarch64/ncpucnv.pas |  5 ++++-

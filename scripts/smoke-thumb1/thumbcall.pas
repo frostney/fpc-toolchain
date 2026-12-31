@@ -1,7 +1,8 @@
 { thumbcall.pas: a part of the smoke row arm-linux:thumb1 (SMOKE_THUMB1 in toolchain.conf). Thumb code calls through a
   pointer and returns, and the ARM code of the run time library calls it back, on processors before Thumb-2. ARMv4T has
-  no BLX, and only BX changes between Thumb and ARM code there (patches 0373 and 0376, issue #259). Prints "thumbcall
-  ok", or what went wrong and exits with 1. }
+  no BLX, and only BX changes between Thumb and ARM code there (patches 0373 and 0376, issue #259). The row also builds
+  it as ARM code, where a call that depends on a condition must not be followed by code that depends on the same flags.
+  Prints "thumbcall ok", or what went wrong and exits with 1. }
 {$mode objfpc}
 program thumbcall;
 
@@ -10,6 +11,7 @@ uses
 
 type
   TOperation = function(A, B: LongInt): LongInt;
+  TPlain = function: LongInt;
   TBase = class
     function Value(N: LongInt): LongInt; virtual;
   end;
@@ -60,6 +62,46 @@ begin
   Result := Action(N) + 1;
 end;
 
+{ these two change the flags in different ways }
+function Six: LongInt; noinline;
+begin
+  Result := 0;
+  if Bad <= 1000 then
+    Result := 6;
+end;
+
+function SixToo: LongInt; noinline;
+begin
+  Result := 6;
+  if Bad > 1000 then
+    Result := 5;
+end;
+
+function IfAssigned(P: TPlain; X: LongInt): LongInt; noinline;
+begin
+  if Assigned(P) then
+    X := P();
+  Result := X;
+end;
+
+function CountCall(P: TPlain; A, N: LongInt): LongInt; noinline;
+begin
+  if A <> 0 then
+  begin
+    P();
+    Inc(N);
+  end;
+  Result := N;
+end;
+
+function Either(P, Q: TPlain; A: LongInt): LongInt; noinline;
+begin
+  if A > 3 then
+    Result := P()
+  else
+    Result := Q() + 10;
+end;
+
 { the run time library calls it }
 function Compare(A, B: Pointer): Integer;
 begin
@@ -89,6 +131,14 @@ var
 begin
   Check('a call through a pointer', Apply(@Add, 5, 3), 16);
   Check('another one', Apply(@Subtract, 5, 3), 4);
+  Check('a call if the pointer is assigned', IfAssigned(@Six, 5), 6);
+  Check('the same with another routine', IfAssigned(@SixToo, 5), 6);
+  Check('no call for nil', IfAssigned(nil, 5), 5);
+  Check('a call and an addition', CountCall(@Six, 1, 1), 2);
+  Check('the same with another routine', CountCall(@SixToo, 1, 1), 2);
+  Check('neither of them', CountCall(@Six, 0, 1), 1);
+  Check('the first of two calls', Either(@Six, @SixToo, 4), 6);
+  Check('the second of two calls', Either(@Six, @SixToo, 3), 16);
   Item := TDerived.Create;
   Check('a virtual method', Item.Value(7), 21);
   Check('a method pointer', Run(@Item.Value, 7), 22);

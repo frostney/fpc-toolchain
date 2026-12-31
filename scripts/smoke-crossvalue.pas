@@ -246,7 +246,8 @@ begin
 end;
 {$endif}
 
-{ All processors with Currency as a 64-bit integer, but AArch64: a Currency from an inlined function }
+{ All processors with Currency as a 64-bit integer, WebAssembly included, but AArch64: a Currency from an inlined
+  function }
 function Price: Currency; inline;
 begin
   Result := 12.3456;

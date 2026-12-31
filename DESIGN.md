@@ -360,7 +360,7 @@ Notes:
   `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
-  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0388 and 0389,
+  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
   issues #239, #254 and #261). `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182).
   `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed records at odd addresses, and
   stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042, issues #196, #210 and #212).
@@ -407,9 +407,10 @@ Notes:
   The row `arm-linux:thumb1`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_THUMB1` (3.3.1
   only), builds programs as Thumb code for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`, processors before Thumb-2, with
   `-O-`, `-O2` and `-O3`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of
-  their own). Except for `ARMV6M`, it also loads a library built with `-Cg`. The row fails when a number is wrong, the
+  their own). They also run as ARM code for `ARMV4T` and as Thumb-2 code for `ARMV7A`. Except for these two and
+  `ARMV6M`, the row also loads a library built with `-Cg`. The row fails when a number is wrong, the
   code does not assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches
-  0369 to 0378 and 0380 to 0387, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
+  0369 to 0378 and 0380 to 0388, issue #259). It needs `readelf` and `libc6-dev-armel-cross`, and fails without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with

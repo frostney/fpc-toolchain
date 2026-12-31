@@ -1,11 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 19:30:58 -0400
+Date: Wed, 30 Dec 2026 20:03:44 -0400
 Subject: [PATCH] compiler: a Currency that is known only after inlining is
  negated
 
-"-Price", with Price an inlined function with a constant result, left an operation on a constant that the code generators
-of ARM, m68k, MIPS, PowerPC64 and SPARC do not know: they stopped with an internal error. The constant is now negated.
+"-Price", with Price an inlined function with a constant result, left an operation on a constant
+that the code generators of ARM, m68k, MIPS, PowerPC64 and SPARC do not know: they stopped with an
+internal error. The constant is now negated.
 ---
  compiler/nmat.pas | 17 +++++++++++++++++
  1 file changed, 17 insertions(+)

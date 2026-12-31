@@ -830,13 +830,14 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$tl" "$c" "$l" "$r" "$detail" >&2
 fi
 
-# Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults,
-# and four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and
-# ARMv6-M, with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M,
-# whose code the units' ARM code can call only there). Then thumbhost.pas loads the library thumblib.pas, whose code
-# must not have absolute addresses when it is built with -Cg; not for ARMv6-M, whose systems load no libraries. That
-# needs the C library, as the row above does. Runs with --emulators on Linux hosts that have the target's units when
-# the build lists it in SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
+# Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults, and
+# four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M,
+# with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
+# ARM code can call only there). They also run as ARM code for ARMv4T, whose calls and returns changed with them, and as
+# Thumb-2 code for ARMv7-A. For the first three processors, thumbhost.pas then loads the library thumblib.pas, whose
+# code must not have absolute addresses when it is built with -Cg; ARMv6-M has no systems that load libraries. That
+# needs the C library, as the row above does. Runs with --emulators on Linux hosts that have the target's units when the
+# build lists it in SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
 th=arm-linux:thumb1
 thtargets=$(sed -n 's/^SMOKE_THUMB1=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
@@ -849,27 +850,28 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
   else
-    for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max; do
+    for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max ARMV4T:ti925t:arm ARMV7A:max:thumb2; do
+      p=${w%%:*}; k=${w#*:}; k=${k%%:*}; i=thumb; [ "${w##*:}" != arm ] || i=arm
       for o in O- O2 O3; do
         for s in thumb{ref,not,rol,mul,call,byte,word,int64,frame,signal} \
                  smoke-{a64calls,notsmall,optvalue,strength}; do
-          v=${w%:*}-$o; mkdir -p "$d/$v"
+          v=$p-$i-$o; mkdir -p "$d/$v"
           # $fpc is a command and its options: split it on purpose
           # shellcheck disable=SC2086
-          if ! (cd "$d" && limit 300 $fpc -Parm -Tlinux "-Cp${w%:*}" -CIthumb "-$o" -FU"$d/$v" -FE"$d/$v" $s.pas \
+          if ! (cd "$d" && limit 300 $fpc -Parm -Tlinux "-Cp$p" "-CI$i" "-$o" -FU"$d/$v" -FE"$d/$v" $s.pas \
                 > "$v-$s.log" 2>&1); then
             c=FAIL; l=-; r=-; detail="$v $s: $(grep -m1 -iE 'error|fatal' "$d/$v-$s.log" | cut -c1-120)"; break 3
           fi
-          if ! { txt=$(limit 60 "$q" -cpu "${w#*:}" "$d/$v/$s" 2>&1) && grep -q "${s#smoke-} ok" <<< "$txt"; }; then
+          if ! { txt=$(limit 60 "$q" -cpu "$k" "$d/$v/$s" 2>&1) && grep -q "${s#smoke-} ok" <<< "$txt"; }; then
             r=FAIL; detail="$v $s: $(head -n 1 <<< "$txt" | cut -c1-120)"; break 3
           fi
         done
       done
-      detail="thumb1 ok (ARMV4T ARMV5TE ARMV6Z ARMV6M)"
-      case $w in ARMV6M:*) continue ;; esac
+      detail="thumb1 ok (ARMV4T ARMV5TE ARMV6Z ARMV6M; ARMV4T as ARM code; ARMV7A)"
+      case $w in ARMV6M:* | *:arm | *:thumb2) continue ;; esac
       # shellcheck disable=SC2086
       if ! (cd "$d" && for s in thumblib thumbhost; do
-              limit 300 $fpc -Parm -Tlinux "-Cp${w%:*}" -CIthumb -Cg -O2 "-XR$sys" "-Fl$sys/lib" -FU"$d/$v" \
+              limit 300 $fpc -Parm -Tlinux "-Cp$p" -CIthumb -Cg -O2 "-XR$sys" "-Fl$sys/lib" -FU"$d/$v" \
                 -FE"$d/$v" $s.pas || exit; done) > "$d/$v-library.log" 2>&1; then
         c=FAIL; l=-; r=-; detail="$v library: $(grep -m1 -iE 'error|fatal' "$d/$v-library.log" | cut -c1-120)"; break
       fi
