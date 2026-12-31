@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 19:56:25 -0400
+Subject: [PATCH] arm: adding a large constant in Thumb code reports an
+ overflow only when there is one
+
+---
+ compiler/arm/cgcpu.pas | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index da27c19f..84e2f94d 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -179,6 +179,7 @@ unit cgcpu;
+         procedure a_op_reg_reg(list: TAsmList; Op: TOpCG; size: TCGSize; src,dst: TRegister);override;
+         procedure a_op_const_reg(list: TAsmList; op: TOpCg; size: tcgsize; a: tcgint; dst: tregister);override;
+         procedure a_op_const_reg_reg(list: TAsmList; op: TOpCg; size: tcgsize; a: tcgint; src, dst: tregister); override;
++        procedure a_op_const_reg_reg_checkoverflow(list: TAsmList; op: TOpCg; size: tcgsize; a: tcgint; src, dst: tregister;setflags : boolean;var ovloc : tlocation);override;
+ 
+         procedure g_flags2reg(list: TAsmList; size: TCgSize; const f: TResFlags; reg: TRegister); override;
+ 
+@@ -4292,7 +4293,8 @@ unit cgcpu;
+         {$endif DUMMY}
+       begin
+         //!!! ovloc.loc:=LOC_VOID;
+-        if {$ifopt R+}(a<>-2147483648) and{$endif} {!!!!!! not setflags and } is_thumb_imm(-a) then
++        { a subtraction of -a gives the same number, but its carry says something else }
++        if {$ifopt R+}(a<>-2147483648) and{$endif} not(cgsetflags) and is_thumb_imm(-a) then
+           case op of
+             OP_ADD:
+               begin
+@@ -4418,6 +4420,17 @@ unit cgcpu;
+       end;
+ 
+ 
++    procedure tthumbcgarm.a_op_const_reg_reg_checkoverflow(list: TAsmList; op: TOpCg; size: tcgsize; a: tcgint; src, dst: tregister;setflags : boolean;var ovloc : tlocation);
++      var
++        oldsetflags : boolean;
++      begin
++        oldsetflags:=cgsetflags;
++        cgsetflags:=cgsetflags or setflags;
++        inherited a_op_const_reg_reg_checkoverflow(list,op,size,a,src,dst,setflags,ovloc);
++        cgsetflags:=oldsetflags;
++      end;
++
++
+     procedure tthumbcgarm.g_flags2reg(list: TAsmList; size: TCgSize; const f: TResFlags; reg: TRegister);
+       var
+         l1,l2 : tasmlabel;
+@@ -4664,7 +4677,8 @@ unit cgcpu;
+         l1 : longint;
+       begin
+         ovloc.loc:=LOC_VOID;
+-        if (a<>-2147483648) and is_shifter_const(-a,shift) then
++        { a subtraction of -a gives the same number, but its carry says something else }
++        if (a<>-2147483648) and not(cgsetflags or setflags) and is_shifter_const(-a,shift) then
+           case op of
+             OP_ADD:
+               begin

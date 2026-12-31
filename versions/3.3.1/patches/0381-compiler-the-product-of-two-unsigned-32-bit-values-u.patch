@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:24 -0400
+Subject: [PATCH] compiler: the product of two unsigned 32-bit values used as
+ an Int64 is signed
+
+---
+ compiler/nadd.pas | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index e808b032..970801af 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -4786,6 +4786,9 @@ const
+ 
+             right := ccallparanode.create(right,ccallparanode.create(left,nil));
+             result := ccallnode.createintern(procname,right);
++            { the product of two values without a sign can be used as an Int64 }
++            if not is_currency(productdef) then
++              result := ctypeconvnode.create_internal(result,productdef);
+             left := nil;
+             right := nil;
+           end

@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:37:01 -0400
+Subject: [PATCH] arm: the carry of a 64-bit addition in Thumb code reaches the
+ upper half
+
+---
+ compiler/arm/aoptcpu.pas    |  6 ++++--
+ compiler/arm/cgcpu.pas      | 25 +++++++++++++++----------
+ compiler/armgen/aoptarm.pas | 24 ++++++++++++++++++++++--
+ 3 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
+index cda6387a..04681111 100644
+--- a/compiler/arm/aoptcpu.pas
++++ b/compiler/arm/aoptcpu.pas
+@@ -907,7 +907,8 @@ Implementation
+              RefsEqual(taicpu(p).oper[1]^.ref^,taicpu(hp1).oper[1]^.ref^) and
+              (taicpu(p).oper[0]^.reg<>taicpu(hp1).oper[1]^.ref^.index) and
+              (taicpu(p).oper[0]^.reg<>taicpu(hp1).oper[1]^.ref^.base) and
+-             (taicpu(hp1).oper[1]^.ref^.addressmode=AM_OFFSET) then
++             (taicpu(hp1).oper[1]^.ref^.addressmode=AM_OFFSET) and
++             ((taicpu(hp1).oper[0]^.reg=taicpu(p).oper[0]^.reg) or not(MoveDestroysFlags(p,hp1))) then
+             begin
+               { the register of p is read at hp1 or, once hp1 is gone, behind it }
+               AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs);
+@@ -1109,7 +1110,8 @@ Implementation
+              (taicpu(hp1).oper[1]^.ref^.addressmode=AM_OFFSET) and
+              not(RegModifiedBetween(taicpu(p).oper[0]^.reg, p, hp1)) and
+              ((taicpu(hp1).oper[1]^.ref^.index=NR_NO) or not (RegModifiedBetween(taicpu(hp1).oper[1]^.ref^.index, p, hp1))) and
+-             ((taicpu(hp1).oper[1]^.ref^.base=NR_NO) or not (RegModifiedBetween(taicpu(hp1).oper[1]^.ref^.base, p, hp1))) then
++             ((taicpu(hp1).oper[1]^.ref^.base=NR_NO) or not (RegModifiedBetween(taicpu(hp1).oper[1]^.ref^.base, p, hp1))) and
++             ((taicpu(hp1).oper[0]^.reg=taicpu(p).oper[0]^.reg) or not(MoveDestroysFlags(p,hp1))) then
+             begin
+               { the register of p is read at hp1 or, once hp1 is gone, behind it }
+               AllocRegBetween(taicpu(p).oper[0]^.reg,p,hp1,UsedRegs);
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index afdd6402..da27c19f 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -5517,12 +5517,14 @@ unit cgcpu;
+               cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+               list.concat(taicpu.op_reg_reg(A_ADD,regdst.reglo,regsrc.reglo));
+               list.concat(setoppostfix(taicpu.op_reg_reg(A_ADC,regdst.reghi,regsrc.reghi),PF_S));
++              dealloc_flags(list);
+             end;
+           OP_SUB:
+             begin
+               cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+               list.concat(taicpu.op_reg_reg(A_SUB,regdst.reglo,regsrc.reglo));
+               list.concat(setoppostfix(taicpu.op_reg_reg(A_SBC,regdst.reghi,regsrc.reghi),PF_S));
++              dealloc_flags(list);
+             end;
+           else
+             internalerror(2003083105);
+@@ -5532,7 +5534,8 @@ unit cgcpu;
+ 
+     procedure tthumbcg64farm.a_op64_const_reg(list: TAsmList; op: TOpCG; size: tcgsize; value: int64; reg: tregister64);
+       var
+-        tmpreg : tregister;
++        tmpreg,
++        tmpreghi : tregister;
+       begin
+         case op of
+           OP_AND,OP_OR,OP_XOR:
+@@ -5542,6 +5545,9 @@ unit cgcpu;
+             end;
+           OP_ADD:
+             begin
++              { loading a constant can change the carry, so both are loaded before }
++              tmpreghi:=cg.getintregister(list,OS_32);
++              cg.a_load_const_reg(list,OS_32,aint(hi(value)),tmpreghi);
+               if (aint(lo(value))>=0) and (aint(lo(value))<=255) then
+                 begin
+                   cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+@@ -5554,17 +5560,18 @@ unit cgcpu;
+                   cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+                   list.concat(taicpu.op_reg_reg(A_ADD,reg.reglo,tmpreg));
+                 end;
+-
+-               tmpreg:=cg.getintregister(list,OS_32);
+-               cg.a_load_const_reg(list,OS_32,aint(hi(value)),tmpreg);
+-               list.concat(setoppostfix(taicpu.op_reg_reg(A_ADC,reg.reghi,tmpreg),PF_S));
++              list.concat(setoppostfix(taicpu.op_reg_reg(A_ADC,reg.reghi,tmpreghi),PF_S));
++              dealloc_flags(list);
+             end;
+           OP_SUB:
+             begin
++              { loading a constant can change the carry, so both are loaded before }
++              tmpreghi:=cg.getintregister(list,OS_32);
++              cg.a_load_const_reg(list,OS_32,aint(hi(value)),tmpreghi);
+               if (aint(lo(value))>=0) and (aint(lo(value))<=255) then
+                 begin
+                   cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+-                  list.concat(taicpu.op_reg_const(A_SUB,reg.reglo,aint(lo(value))))
++                  list.concat(taicpu.op_reg_const(A_SUB,reg.reglo,aint(lo(value))));
+                 end
+               else
+                 begin
+@@ -5573,10 +5580,8 @@ unit cgcpu;
+                   cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+                   list.concat(taicpu.op_reg_reg(A_SUB,reg.reglo,tmpreg));
+                 end;
+-
+-              tmpreg:=cg.getintregister(list,OS_32);
+-              cg.a_load_const_reg(list,OS_32,hi(value),tmpreg);
+-              list.concat(setoppostfix(taicpu.op_reg_reg(A_SBC,reg.reghi,tmpreg),PF_S));
++              list.concat(setoppostfix(taicpu.op_reg_reg(A_SBC,reg.reghi,tmpreghi),PF_S));
++              dealloc_flags(list);
+             end;
+           else
+             internalerror(2003083106);
+diff --git a/compiler/armgen/aoptarm.pas b/compiler/armgen/aoptarm.pas
+index 2dfc22f4..3070e353 100644
+--- a/compiler/armgen/aoptarm.pas
++++ b/compiler/armgen/aoptarm.pas
+@@ -56,6 +56,10 @@ Type
+     function OptPass1SXTB(var p: tai): Boolean;
+     function OptPass1SXTH(var p: tai): Boolean;
+ 
++    { returns true if a load at hp1, behind p, cannot become a move between two registers because the flags are in
++      use: Thumb-1 has no move between R0 to R7 that keeps them, the assembler takes an addition of 0 }
++    function MoveDestroysFlags(p, hp1: tai): Boolean;
++
+     function OptPass1LDR(var p: tai): Boolean; virtual;
+     function OptPass1STR(var p: tai): Boolean; virtual;
+     function OptPass1And(var p: tai): Boolean; virtual;
+@@ -1336,6 +1340,20 @@ Implementation
+     end;
+ 
+ 
++  function TARMAsmOptimizer.MoveDestroysFlags(p, hp1: tai): Boolean;
++    begin
++      Result:=false;
++{$ifdef ARM}
++      if GenerateThumbCode then
++        begin
++          TransferUsedRegs(TmpUsedRegs);
++          UpdateUsedRegsBetween(TmpUsedRegs,tai(p.next),hp1);
++          Result:=RegInUsedRegs(NR_DEFAULTFLAGS,TmpUsedRegs);
++        end;
++{$endif ARM}
++    end;
++
++
+   function TARMAsmOptimizer.OptPass1LDR(var p : tai) : Boolean;
+     var
+       hp1: tai;
+@@ -1396,7 +1414,8 @@ Implementation
+               else if
+                 (getregtype(taicpu(p).oper[0]^.reg) = R_INTREGISTER) and
+                 (getregtype(taicpu(hp1).oper[0]^.reg) = R_INTREGISTER) and
+-                (getsubreg(taicpu(p).oper[0]^.reg) = getsubreg(taicpu(hp1).oper[0]^.reg)) then
++                (getsubreg(taicpu(p).oper[0]^.reg) = getsubreg(taicpu(hp1).oper[0]^.reg)) and
++                not(MoveDestroysFlags(p,hp1)) then
+                 begin
+                   DebugMsg(SPeepholeOptimization + 'Changed second ldr' + oppostfix2str[taicpu(hp1).oppostfix] + ' to mov (load/load -> load/move)', hp1);
+                   taicpu(hp1).opcode := A_MOV;
+@@ -1469,7 +1488,8 @@ Implementation
+                   end
+                 else if (getregtype(SrcReg) = R_INTREGISTER) and
+                   (getregtype(DstReg) = R_INTREGISTER) and
+-                  (getsubreg(SrcReg) = getsubreg(DstReg)) then
++                  (getsubreg(SrcReg) = getsubreg(DstReg)) and
++                  not(MoveDestroysFlags(p,hp1)) then
+                   begin
+                     NewOp:=A_NONE;
+                     if taicpu(hp1).oppostfix=PF_None then

@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 17:09:59 -0400
+Subject: [PATCH] arm: Thumb code in a library jumps to an exported routine
+ through the GOT
+
+---
+ compiler/arm/hlcgcpu.pas | 111 +++++++++++++++++++++++++--------------
+ 1 file changed, 72 insertions(+), 39 deletions(-)
+
+diff --git a/compiler/arm/hlcgcpu.pas b/compiler/arm/hlcgcpu.pas
+index 6561796e..f8c93c1a 100644
+--- a/compiler/arm/hlcgcpu.pas
++++ b/compiler/arm/hlcgcpu.pas
+@@ -36,6 +36,9 @@ interface
+ 
+   type
+     tbasehlcgarm = class(thlcg2ll)
++     protected
++      procedure a_jmp_thumb(list: TAsmList; const name: TSymStr);
++     public
+       procedure g_intf_wrapper(list: TAsmList; procdef: tprocdef; const labelname: string; ioffset: longint);override;
+     end;
+ 
+@@ -49,13 +52,79 @@ interface
+ implementation
+ 
+   uses
+-    globals,verbose,
++    globals,verbose,systems,
+     procinfo,fmodule,
+     symconst,
+     aasmbase,aasmtai,aasmcpu, cpuinfo,
+     hlcgobj,
+     cgbase, cgutils, cpubase, cgobj, cgcpu;
+ 
++  { jumps to name without a change of LR or of a register that holds a parameter }
++  procedure tbasehlcgarm.a_jmp_thumb(list: TAsmList; const name: TSymStr);
++
++    procedure load_const(l: tasmlabel; reg: tregister);
++      var
++        tmpref : treference;
++      begin
++        reference_reset(tmpref,4,[]);
++        tmpref.symbol:=l;
++        tmpref.base:=NR_PC;
++        list.concat(taicpu.op_reg_ref(A_LDR,reg,tmpref));
++      end;
++
++    var
++      sym : tasmsymbol;
++      gotref : treference;
++      l,lgot,lpc : tasmlabel;
++      pic : boolean;
++      regs : tcpuregisterset;
++    begin
++      sym:=current_asmdata.RefAsmSymbol(name,AT_FUNCTION);
++      { a library must not hold the address itself in its code }
++      pic:=(cs_create_pic in current_settings.moduleswitches) and
++        (tf_pic_uses_got in target_info.flags);
++      regs:=[RS_R0];
++      if pic then
++        include(regs,RS_R1);
++      list.concat(taicpu.op_regset(A_PUSH,R_INTREGISTER,R_SUBWHOLE,regs));
++      current_asmdata.getjumplabel(l);
++      if pic then
++        begin
++          current_asmdata.getjumplabel(lgot);
++          current_asmdata.getaddrlabel(lpc);
++          load_const(lgot,NR_R0);
++          load_const(l,NR_R1);
++          cg.a_label(list,lpc);
++          list.concat(taicpu.op_reg_reg(A_ADD,NR_R0,NR_PC));
++          reference_reset_base(gotref,voidpointertype,NR_R0,0,ctempposinvalid,sizeof(pint),[]);
++          gotref.index:=NR_R1;
++          list.concat(taicpu.op_reg_ref(A_LDR,NR_R0,gotref));
++        end
++      else
++        load_const(l,NR_R0);
++      list.concat(taicpu.op_reg_reg(A_MOV,NR_R12,NR_R0));
++      list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,regs));
++      list.concat(taicpu.op_reg(A_BX,NR_R12));
++
++      { append the constants }
++      list.Concat(tai_align.Create(4));
++      if pic then
++        begin
++          list.Concat(tai_label.create(lgot));
++          { PC is 4 bytes after a Thumb instruction }
++          list.concat(tai_const.Create_rel_sym_offset(aitconst_32bit,lpc,
++            current_asmdata.RefAsmSymbol('_GLOBAL_OFFSET_TABLE_',AT_DATA),-4));
++          list.Concat(tai_label.create(l));
++          list.concat(tai_const.Create_type_sym(aitconst_got,sym));
++        end
++      else
++        begin
++          list.Concat(tai_label.create(l));
++          list.concat(tai_const.Create_sym(sym));
++        end;
++    end;
++
++
+   procedure tbasehlcgarm.g_intf_wrapper(list: TAsmList; procdef: tprocdef; const labelname: string; ioffset: longint);
+ 
+     procedure loadvmttor12;
+@@ -153,8 +222,6 @@ implementation
+ 
+     var
+       make_global : boolean;
+-      tmpref : treference;
+-      l : TAsmLabel;
+     begin
+       if not(procdef.proctypeoption in [potype_function,potype_procedure]) then
+         Internalerror(200006137);
+@@ -197,23 +264,7 @@ implementation
+       else if GenerateThumbCode then
+         begin
+           { bl cannot be used here because it destroys lr }
+-
+-          list.concat(taicpu.op_regset(A_PUSH,R_INTREGISTER,R_SUBWHOLE,[RS_R0]));
+-
+-          { create consts entry }
+-          reference_reset(tmpref,4,[]);
+-          current_asmdata.getjumplabel(l);
+-          current_procinfo.aktlocaldata.Concat(tai_align.Create(4));
+-          cg.a_label(current_procinfo.aktlocaldata,l);
+-          tmpref.symboldata:=current_procinfo.aktlocaldata.last;
+-          current_procinfo.aktlocaldata.concat(tai_const.Create_sym(current_asmdata.RefAsmSymbol(procdef.mangledname,AT_FUNCTION)));
+-
+-          tmpref.symbol:=l;
+-          tmpref.base:=NR_PC;
+-          cg.a_load_ref_reg(list,OS_ADDR,OS_ADDR,tmpref,NR_R0);
+-          list.concat(taicpu.op_reg_reg(A_MOV,NR_R12,NR_R0));
+-          list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,[RS_R0]));
+-          list.concat(taicpu.op_reg(A_BX,NR_R12));
++          a_jmp_thumb(list,procdef.mangledname);
+         end
+       else
+         list.concat(taicpu.op_sym(A_B,current_asmdata.RefAsmSymbol(procdef.mangledname,AT_FUNCTION)));
+@@ -229,28 +280,10 @@ implementation
+   { tthumbhlcgcpu }
+ 
+   procedure tthumbhlcgcpu.a_jmp_external_name(list: TAsmList; const externalname: TSymStr);
+-    var
+-      tmpref : treference;
+-      l : tasmlabel;
+     begin
+       { there is no branch instruction on thumb which allows big distances and which leaves LR as it is
+         and which allows to switch the instruction set }
+-
+-      { create const entry }
+-      reference_reset(tmpref,4,[]);
+-      current_asmdata.getjumplabel(l);
+-      tmpref.symbol:=l;
+-      tmpref.base:=NR_PC;
+-      list.concat(taicpu.op_regset(A_PUSH,R_INTREGISTER,R_SUBWHOLE,[RS_R0]));
+-      list.concat(taicpu.op_reg_ref(A_LDR,NR_R0,tmpref));
+-      list.concat(taicpu.op_reg_reg(A_MOV,NR_R12,NR_R0));
+-      list.concat(taicpu.op_regset(A_POP,R_INTREGISTER,R_SUBWHOLE,[RS_R0]));
+-      list.concat(taicpu.op_reg(A_BX,NR_R12));
+-
+-      { append const entry }
+-      list.Concat(tai_align.Create(4));
+-      list.Concat(tai_label.create(l));
+-      list.concat(tai_const.Create_sym(current_asmdata.RefAsmSymbol(externalname,AT_FUNCTION)));
++      a_jmp_thumb(list,externalname);
+     end;
+ 
+ 

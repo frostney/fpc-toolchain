@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 17:17:39 -0400
+Subject: [PATCH] rtl: a multiplication without a processor instruction reports
+ each overflow
+
+---
+ rtl/inc/generic.inc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/rtl/inc/generic.inc b/rtl/inc/generic.inc
+index dc54692d..500d6839 100644
+--- a/rtl/inc/generic.inc
++++ b/rtl/inc/generic.inc
+@@ -1451,6 +1451,9 @@ end;
+             f1 := f1 shl 1;
+             bitpos := bitpos shl 1;
+           end;
++        { f1 can lose its last bit before the last bit of f2 is reached }
++        if f1overflowed and (bitpos<>0) and (f2>=bitpos) then
++          FPC_Overflow();
+       end;
+ {$endif FPC_SYSTEM_HAS_MUL_BYTE}
+ 
+@@ -1560,6 +1563,9 @@ end;
+             f1:=f1 shl 1;
+             bitpos:=bitpos shl 1;
+           end;
++        { f1 can lose its last bit before the last bit of f2 is reached }
++        if f1overflowed and (bitpos<>0) and (f2>=bitpos) then
++          FPC_Overflow();
+       end;
+ {$endif FPC_SYSTEM_HAS_MUL_WORD}
+ 
+@@ -1670,6 +1676,9 @@ end;
+             f1:=f1 shl 1;
+             bitpos:=bitpos shl 1;
+           end;
++        { f1 can lose its last bit before the last bit of f2 is reached }
++        if f1overflowed and (bitpos<>0) and (f2>=bitpos) then
++          FPC_Overflow();
+       end;
+ {$endif FPC_SYSTEM_HAS_MUL_DWORD}
+ 

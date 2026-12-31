@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:54:52 -0400
+Subject: [PATCH] arm: a call through a pointer returns to Thumb code on ARMv4T
+
+---
+ compiler/arm/cgcpu.pas | 23 ++++++++++++++++++-----
+ 1 file changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 4c962c6b..9ef37860 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -665,15 +665,28 @@ unit cgcpu;
+ 
+ 
+     procedure tbasecgarm.a_call_reg(list : TAsmList;reg: tregister);
++      var
++        l1,l2 : tasmlabel;
+       begin
+-        { check not really correct: should only be used for non-Thumb cpus }
+-        if not(CPUARM_HAS_BLX in cpu_capabilities[current_settings.cputype]) then
++        if CPUARM_HAS_BLX in cpu_capabilities[current_settings.cputype] then
++          list.concat(taicpu.op_reg(A_BLX, reg))
++        else if GenerateThumbCode then
+           begin
+-            list.concat(taicpu.op_reg_reg(A_MOV,NR_R14,NR_PC));
+-            list.concat(taicpu.op_reg_reg(A_MOV,NR_PC,reg));
++            { a mov from pc leaves bit 0 of lr clear, so the called routine would
++              return to ARM code; bl sets it: the routine returns to the branch }
++            current_asmdata.getjumplabel(l1);
++            current_asmdata.getjumplabel(l2);
++            list.concat(taicpu.op_sym(A_BL,l1));
++            a_jmp_always(list,l2);
++            a_label(list,l1);
++            list.concat(taicpu.op_reg(A_BX,reg));
++            a_label(list,l2);
+           end
+         else
+-          list.concat(taicpu.op_reg(A_BLX, reg));
++          begin
++            list.concat(taicpu.op_reg_reg(A_MOV,NR_R14,NR_PC));
++            list.concat(taicpu.op_reg_reg(A_MOV,NR_PC,reg));
++          end;
+ {
+         the compiler does not properly set this flag anymore in pass 1, and
+         for now we only need it after pass 2 (I hope) (JM)

@@ -1960,9 +1960,72 @@ nor the way for a C library without `sem_clockwait`, such as musl and a glibc be
   address of an ordinary variable, and now takes it from the GOT.
 
 The smoke row `arm-linux:tlslib` builds its program and library as Thumb code too (`SMOKE_THUMB`), for `ARMV5TE` and
-`ARMV7A`, with and without `-Cg`. With `-Cg`, it looks for absolute addresses in the code, but not in Thumb code before
-Thumb-2: there, the jumps from an exported name and from an interface to the routine still have one. That code also
-computes some values wrongly, and code for `ARMV4T` returns wrongly from a call through a pointer (all issue #259).
+`ARMV7A`, with and without `-Cg`. With `-Cg`, it looks for absolute addresses in the code.
+
+## Thumb code before Thumb-2
+
+0369 to 0388 (issue #259) correct Thumb code (`-CIthumb`) for processors that do not have Thumb-2. The compiler takes
+`-CIthumb` for `ARMV4T`, `ARMV5T`, `ARMV5TE`, `ARMV5TEJ`, `ARMV6Z` and `ARMV6M` (Cortex-M0) there. Where a fault also
+reaches other code, the list says so. 3.2.4 has several of these faults and keeps them.
+
+- 0369: an address of a register, a second register and an offset lost the offset, so a program read or wrote the wrong
+  element of an array. In `compiler/arm/cgcpu.pas`, the sum with the offset went into a register that nothing used.
+- 0370: `not` of an 8-bit or 16-bit number was not cut to its size, as on WebAssembly before 0354.
+- 0371: a rotation to the left went to the right. The code computed the other distance and then did not use it.
+- 0372: with `$Q+`, a multiplication of 32-bit numbers did not report an overflow, because the `mul` of these processors
+  gives only the lower half. The compiler now calls a routine of the RTL for it, as for other processors without such an
+  instruction.
+- 0373: a call through a pointer on ARMv4T, which has no `blx`, set a return address without the bit for Thumb code. The
+  program crashed on the way back.
+- 0374: a byte that is read again after it was stored became an `and` with a constant, which these processors do not
+  have before ARMv6. The assembler stopped, also in the `system` unit.
+- 0375: a `ShortInt` that becomes a `Word` used `sxtb16`. The processors of the M profile, ARMv7-M included, do not have
+  it, nor does ARMv6 in Thumb code. The assembler stopped.
+- 0376: on ARMv4T only `bx` changes between ARM and Thumb code, but routines returned by loading the program counter
+  from the stack, and ARM code called through a pointer with `mov pc`. This also hit Thumb code on newer processors,
+  since the units of this toolchain for `arm-linux` are ARM code for ARMv4T: a comparison routine that `TFPList.Sort`
+  called crashed. ARM code for ARMv4T now has `bx lr` after the `ldm` at the end of a routine, one instruction more. The
+  assembler routines of the RTL do the same. Code for ARMv4 and from ARMv5T on is as before. The peephole optimizer now
+  knows that the flags are lost behind such a `bx`, as it did for the `mov pc`.
+- 0377: the second name of an exported routine, and an interface that calls a method, are a jump to the routine. With
+  `-Cg`, Thumb code has the place of the routine from the GOT there, not its absolute address.
+- 0378: the RTL routine that 0372 uses missed an overflow when the first factor was shifted out before the last bit of
+  the second: `65536 * 65536` gave 0. This is code for all processors, and the same routines for 8 and 16 bits had the
+  fault. It is used where a processor has no fitting instruction, such as the 68000 and AVR.
+- 0379: `arm-gba` and `arm-nds` were built for ARMv4, which has no `bx`, so their units could not return to Thumb code.
+  Both consoles have an ARM7TDMI, an ARMv4T, which is now the default. `-Cp` still chooses another one.
+- 0380: on Linux, a signal in Thumb code, such as a read through `nil`, ended the program with exit status 217 instead
+  of an exception: the RTL looked at a name that nothing defines. Its handler now also leaves Thumb state, or an IT
+  block, before it goes on. This corrects Thumb-2 code too.
+- 0381: the product of two `LongWord` values that is used as an `Int64` was compared as if it had no sign, so
+  `63 * 63 < -1` was true. It is in the part of the compiler for all processors that call a routine for this product.
+  Of the processors that were tested, only those with Thumb code before Thumb-2 were wrong.
+- 0382: `A := A and A` behind a copy into `A` lost the copy. The peephole optimizer took each instruction with two
+  operands for one that does not read the first one.
+- 0383: `not` of a `Boolean64` used an `orr` with three registers. The assembler stopped.
+- 0384: a routine with parameters on the stack gets the size of its stack frame before its code is there, and the
+  estimate was too small for records of 5 to 7 bytes, among others. The routine wrote over its return address. The
+  estimate now counts what it left out, exception frames included, and if it is still too small, the compiler stops with
+  an internal error. Other routines get the size that they use, which is smaller than before.
+- 0385: `A := -A` of an `Int64` set `A` to 0 before it read it.
+- 0386: the carry of a 64-bit addition or subtraction was lost. The assembler writes a move between two of the registers
+  R0 to R7 as an addition of 0, which changes the flags, and the peephole optimizer or a large constant put one between
+  both halves.
+- 0387: a parameter in a stack frame that needs a register for its address was written to the wrong place, because the
+  register allocator took the target of a load for a register that the instruction reads.
+- 0388: with `$Q+`, `C + $FFFFFFFF` with a `LongWord` was calculated as `C - 1`, whose carry says something else. A sum
+  that fits was reported as an overflow, and one that does not fit was not. This also hit Thumb-2 code for ARMv7, with
+  more constants. ARM code was right.
+
+The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0388, a library
+for 0377, and four older smoke programs that found some of these faults, for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`,
+and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. It also runs the programs as ARM code for
+`ARMV4T` and as Thumb-2 code for `ARMV7A`. No row runs a program of 0379: linking for
+these consoles needs devkitARM.
+
+A run-time library for Linux that is itself Thumb code for these processors compiles, but programs do not link with it:
+`rtl/arm/thumb.inc` has neither the access to thread variables nor the atomic operations that Linux needs. The units of
+this toolchain are ARM code, which Thumb code can call.
 
 ## Updating the series
 

@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:43 -0400
+Subject: [PATCH] arm: a Thumb routine with parameters on the stack has a stack
+ frame that is large enough
+
+---
+ compiler/arm/cgcpu.pas | 30 +++++++++----------
+ compiler/arm/cpupi.pas | 65 ++++++++++++++++++++++++++++++++++++++----
+ compiler/nbas.pas      |  2 +-
+ compiler/ncal.pas      |  2 +-
+ compiler/nflw.pas      | 17 +++++++++--
+ compiler/nld.pas       |  2 +-
+ 6 files changed, 92 insertions(+), 26 deletions(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 3fd10263..562c65d5 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -2131,7 +2131,8 @@ unit cgcpu;
+                 localsize:=align(localsize+stackmisalignment,current_settings.alignment.localalignmax)-stackmisalignment;
+                 if stack_parameters and (pi_estimatestacksize in current_procinfo.flags) then
+                   begin
+-                    if localsize>tcpuprocinfo(current_procinfo).stackframesize then
++                    { the estimated size includes the saved registers }
++                    if tcpuprocinfo(current_procinfo).used_stackframe_size+registerarea>tcpuprocinfo(current_procinfo).stackframesize then
+                       internalerror(2014030901)
+                     else
+                       localsize:=tcpuprocinfo(current_procinfo).stackframesize-registerarea;
+@@ -3796,8 +3797,9 @@ unit cgcpu;
+               // if (regs<>[]) or (pi_do_call in current_procinfo.flags) then
+               include(regs,RS_R14);
+ 
+-            { safely estimate stack size }
+-            if localsize+current_settings.alignment.localalignmax+4>508 then
++            { safely estimate stack size, with parameters on the stack it is the size estimated before }
++            if (localsize+current_settings.alignment.localalignmax+4>508) or
++               (stack_parameters and (tcpuprocinfo(current_procinfo).stackframesize>508)) then
+               begin
+                 include(rg[R_INTREGISTER].used_in_proc,RS_R4);
+                 include(regs,RS_R4);
+@@ -3836,12 +3838,9 @@ unit cgcpu;
+                   if yes, the previously estimated stacksize must be used }
+                 if stack_parameters then
+                   begin
+-                    if localsize>tcpuprocinfo(current_procinfo).stackframesize then
+-                      begin
+-                        writeln(localsize);
+-                        writeln(tcpuprocinfo(current_procinfo).stackframesize);
+-                        internalerror(2013040601);
+-                      end
++                    { the estimated size includes the saved registers }
++                    if localsize+longint(registerarea)>tcpuprocinfo(current_procinfo).stackframesize then
++                      internalerror(2013040601)
+                     else
+                       localsize:=tcpuprocinfo(current_procinfo).stackframesize-registerarea;
+                   end
+@@ -3908,19 +3907,18 @@ unit cgcpu;
+             LocalSize:=current_procinfo.calc_stackframe_size;
+             if stack_parameters then
+               localsize:=tcpuprocinfo(current_procinfo).stackframesize-registerarea
+-            else
++            { without locals, g_proc_entry aligns the stack only for calls }
++            else if (LocalSize<>0) or
++               (pi_do_call in current_procinfo.flags) or
++               (po_assembler in current_procinfo.procdef.procoptions) then
+               localsize:=align(localsize+stackmisalignment,current_settings.alignment.localalignmax)-stackmisalignment;
+ 
+             if (current_procinfo.framepointer=NR_STACK_POINTER_REG) or
+                (target_info.system in systems_darwin) then
+               begin
+-                if (LocalSize<>0) or
+-                   ((stackmisalignment<>0) and
+-                    ((pi_do_call in current_procinfo.flags) or
+-                     (po_assembler in current_procinfo.procdef.procoptions))) then
++                if LocalSize<>0 then
+                   begin
+-                    if LocalSize=0 then
+-                    else if LocalSize<=508 then
++                    if LocalSize<=508 then
+                       list.concat(taicpu.op_reg_reg_const(A_ADD,NR_STACK_POINTER_REG,NR_STACK_POINTER_REG,LocalSize))
+                     else if LocalSize<=1016 then
+                       begin
+diff --git a/compiler/arm/cpupi.pas b/compiler/arm/cpupi.pas
+index 262cceea..790923cd 100644
+--- a/compiler/arm/cpupi.pas
++++ b/compiler/arm/cpupi.pas
+@@ -45,6 +45,9 @@ unit cpupi;
+           // procedure after_pass1;override;
+           procedure set_first_temp_offset;override;
+           function calc_stackframe_size:longint;override;
++          { the part of the stack frame that is in use for sure once the code is generated and the registers are
++            allocated, for frames that calc_stackframe_size only estimates }
++          function used_stackframe_size:longint;
+           procedure init_framepointer; override;
+           procedure generate_parameter_info;override;
+           procedure allocate_got_register(list : TAsmList);override;
+@@ -64,12 +67,47 @@ unit cpupi;
+        cgutils,
+        cgobj,
+        defutil,
+-       aasmcpu;
++       aasmcpu,
++       node,nbas,nutils;
++
++    { adds the size of the values that a statement calculates on its way to arg^, statements inside of it do not count }
++    function add_intermediate_values(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          statementn:
++            result:=fen_norecurse_false;
++          addn,subn,muln,divn,modn,andn,orn,xorn,shln,shrn,notn,unaryminusn,derefn,vecn:
++            if assigned(n.resultdef) and (n.resultdef.typ in [orddef,enumdef,floatdef,pointerdef]) then
++              inc(plongint(arg)^,Align(n.resultdef.size,4));
++          else
++            ;
++        end;
++      end;
++
++
++    { sets arg^ to the size of the intermediate values of the statement that has the most of them }
++    function max_intermediate_values(var n: tnode; arg: pointer): foreachnoderesult;
++      var
++        size: longint;
++      begin
++        result:=fen_false;
++        if n.nodetype=statementn then
++          begin
++            size:=0;
++            if assigned(tstatementnode(n).left) then
++              foreachnodestatic(pm_preprocess,tstatementnode(n).left,@add_intermediate_values,@size);
++            if size>plongint(arg)^ then
++              plongint(arg)^:=size;
++          end;
++      end;
++
+ 
+     procedure tcpuprocinfo.set_first_temp_offset;
+       var
+         localsize : aint;
+-        i : longint;
++        i,
++        valuesize : longint;
+       begin
+         { We allocate enough space to save all registers because we can't determine
+           the necessary space because the used registers aren't known before
+@@ -109,7 +147,7 @@ unit cpupi;
+             localsize:=0;
+             for i:=0 to procdef.localst.SymList.Count-1 do
+               if tsym(procdef.localst.SymList[i]).typ=localvarsym then
+-                inc(localsize,tabstractnormalvarsym(procdef.localst.SymList[i]).getsize);
++                inc(localsize,Align(tabstractnormalvarsym(procdef.localst.SymList[i]).getsize,8));
+             inc(stackframesize,localsize);
+ 
+             localsize:=0;
+@@ -121,7 +159,7 @@ unit cpupi;
+                   else if is_open_string(tabstractnormalvarsym(procdef.parast.SymList[i]).vardef) then
+                     inc(localsize,256)
+                   else
+-                    inc(localsize,tabstractnormalvarsym(procdef.parast.SymList[i]).getsize);
++                    inc(localsize,Align(tabstractnormalvarsym(procdef.parast.SymList[i]).getsize,8));
+                 end;
+ 
+             inc(stackframesize,localsize);
+@@ -137,11 +175,25 @@ unit cpupi;
+ 
+             inc(stackframesize,estimatedtempsize);
+ 
++            { the registers may not suffice for the intermediate values of an expression and the parameters
++              that a call gets in R0 to R3 }
++            valuesize:=0;
++            foreachnodestatic(code,@max_intermediate_values,@valuesize);
++            if pi_do_call in flags then
++              inc(valuesize,16);
++            inc(stackframesize,valuesize);
++
+             stackframesize:=Align(stackframesize,8);
+           end;
+       end;
+ 
+ 
++    function tcpuprocinfo.used_stackframe_size:longint;
++      begin
++        result:=Align(tg.direction*tg.lasttemp,max(current_settings.alignment.localalignmin,4));
++      end;
++
++
+     function tcpuprocinfo.calc_stackframe_size:longint;
+       var
+          firstfloatreg,lastfloatreg,
+@@ -149,7 +201,10 @@ unit cpupi;
+          floatsavesize : aword;
+          regs: tcpuregisterset;
+       begin
+-        if GenerateThumbCode or (pi_estimatestacksize in flags) then
++        if GenerateThumbCode then
++          { g_proc_entry and g_proc_exit take the estimated size if there are parameters on the stack }
++          result:=used_stackframe_size
++        else if pi_estimatestacksize in flags then
+           result:=stackframesize
+         else
+           begin
+diff --git a/compiler/nbas.pas b/compiler/nbas.pas
+index ab26cb01..f08618e1 100644
+--- a/compiler/nbas.pas
++++ b/compiler/nbas.pas
+@@ -1557,7 +1557,7 @@ implementation
+           firstpass(tempinfo^.withnode);
+         if assigned(tempinfo^.tempinitcode) then
+           firstpass(tempinfo^.tempinitcode);
+-        inc(current_procinfo.estimatedtempsize,size);
++        inc(current_procinfo.estimatedtempsize,align(size,8));
+         { if a temp. create node is loaded from a ppu, it could be that the unit was compiled with other settings which
+           enabled a certain type to be stored in a register while the current settings do not support this, so correct this here
+           if needed
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index cae4c940..f868abb0 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -5203,7 +5203,7 @@ implementation
+ 
+          { the return value might be stored on the current stack by allocating a temp. }
+          if not(paramanager.ret_in_param(procdefinition.returndef,procdefinition)) then
+-           inc(current_procinfo.estimatedtempsize,procdefinition.returndef.size);
++           inc(current_procinfo.estimatedtempsize,align(procdefinition.returndef.size,8));
+ 
+          { Create destination (temp or assignment-variable reuse) for function result if it not yet set }
+          maybe_create_funcret_node;
+diff --git a/compiler/nflw.pas b/compiler/nflw.pas
+index b183fee7..6f001dcd 100644
+--- a/compiler/nflw.pas
++++ b/compiler/nflw.pas
+@@ -2855,9 +2855,18 @@ implementation
+       end;
+ 
+ 
++    { the size of the temps that tcgexceptionstatehandler.get_exception_temps takes }
++    function exception_frame_size: longint;
++      begin
++        result:=align(rec_jmp_buf.size,8)+align(ossinttype.size,8);
++        if assigned(rec_exceptaddr) then
++          inc(result,align(rec_exceptaddr.size,8));
++      end;
++
++
+     procedure ttryexceptnode.adjust_estimated_stack_size;
+       begin
+-        inc(current_procinfo.estimatedtempsize,rec_jmp_buf.size*2);
++        inc(current_procinfo.estimatedtempsize,exception_frame_size*2);
+       end;
+ 
+ 
+@@ -2954,7 +2963,7 @@ implementation
+ 
+     procedure ttryfinallynode.adjust_estimated_stack_size;
+       begin
+-        inc(current_procinfo.estimatedtempsize,rec_jmp_buf.size);
++        inc(current_procinfo.estimatedtempsize,exception_frame_size);
+       end;
+ 
+ 
+@@ -3026,6 +3035,10 @@ implementation
+ 
+          if assigned(right) then
+            firstpass(right);
++
++         { the variable for the exception object }
++         if assigned(excepTSymtable) then
++           inc(current_procinfo.estimatedtempsize,align(voidpointertype.size,8));
+       end;
+ 
+ 
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 4f2d7343..258eb565 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -1523,7 +1523,7 @@ implementation
+           tarraydef(resultdef).elementdef:=search_system_type('TVARREC').typedef;
+         expectloc:=LOC_CREFERENCE;
+ 
+-        inc(current_procinfo.estimatedtempsize,(tarraydef(resultdef).highrange+1)*tarraydef(resultdef).elementdef.size);
++        inc(current_procinfo.estimatedtempsize,align((tarraydef(resultdef).highrange+1)*tarraydef(resultdef).elementdef.size,8));
+       end;
+ 
+ 

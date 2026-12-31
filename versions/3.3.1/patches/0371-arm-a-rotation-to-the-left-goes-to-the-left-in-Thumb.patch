@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 16:54:52 -0400
+Subject: [PATCH] arm: a rotation to the left goes to the left in Thumb code
+
+---
+ compiler/arm/cgcpu.pas | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 8a0ee293..4c962c6b 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -4228,7 +4228,7 @@ unit cgcpu;
+               tmpreg:=getintregister(list,OS_32);
+               a_load_const_reg(list,OS_32,32,tmpreg);
+               list.concat(taicpu.op_reg_reg(A_SUB,tmpreg,src));
+-              list.concat(setoppostfix(taicpu.op_reg_reg(A_ROR,dst,src),PF_S));
++              list.concat(setoppostfix(taicpu.op_reg_reg(A_ROR,dst,tmpreg),PF_S));
+             end;
+           else
+             begin

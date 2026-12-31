@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 18:36:44 -0400
+Subject: [PATCH] arm: a 64-bit negation in Thumb code can have the result in
+ the same registers
+
+---
+ compiler/arm/cgcpu.pas | 21 ++++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 562c65d5..afdd6402 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -5475,17 +5475,32 @@ unit cgcpu;
+       end;
+ 
+ 
++    { ends the use of the carry, but an overflow check behind the operation still reads it }
++    procedure dealloc_flags(list: TAsmList);
++      begin
++        if not(cs_check_overflow in current_settings.localswitches) then
++          cg.a_reg_dealloc(list,NR_DEFAULTFLAGS);
++      end;
++
++
+     procedure tthumbcg64farm.a_op64_reg_reg(list: TAsmList; op: TOpCG; size: tcgsize; regsrc, regdst: tregister64);
++      var
++        tmpreg64: tregister64;
+       begin
+         case op of
+           OP_NEG:
+             begin
++              { regsrc and regdst can be the same registers, and an overflow check reads the flags behind the SBC, so
++                the value is moved before }
++              tmpreg64.reglo:=cg.getintregister(list,OS_32);
++              tmpreg64.reghi:=cg.getintregister(list,OS_32);
++              a_load64_reg_reg(list,regsrc,tmpreg64);
+               list.concat(setoppostfix(taicpu.op_reg_const(A_MOV,regdst.reglo,0),PF_S));
+               list.concat(setoppostfix(taicpu.op_reg_const(A_MOV,regdst.reghi,0),PF_S));
+               cg.a_reg_alloc(list,NR_DEFAULTFLAGS);
+-              list.concat(taicpu.op_reg_reg(A_SUB,regdst.reglo,regsrc.reglo));
+-              list.concat(setoppostfix(taicpu.op_reg_reg(A_SBC,regdst.reghi,regsrc.reghi),PF_S));
+-              cg.a_reg_dealloc(list,NR_DEFAULTFLAGS);
++              list.concat(taicpu.op_reg_reg(A_SUB,regdst.reglo,tmpreg64.reglo));
++              list.concat(setoppostfix(taicpu.op_reg_reg(A_SBC,regdst.reghi,tmpreg64.reghi),PF_S));
++              dealloc_flags(list);
+             end;
+           OP_NOT:
+             begin
