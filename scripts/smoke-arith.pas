@@ -222,10 +222,12 @@ begin
   Inc(A, 5000000000);
 end;
 
-{ the highest number of the operands' type is not the one of LongInt or Int64 }
+{ the highest or the lowest number of the operands' type is not the one of LongInt or Int64 }
 type
   TMostlyNegative = Low(LongInt)..5;
   TMostlyNegativeInt64 = Low(Int64)..5;
+  TFromMinus1000 = -1000..High(LongInt);
+  TUpToFiveBillion = -5000000000..5000000000;
 
 function DivMostlyNegative(A, B: TMostlyNegative): Int64; noinline;
 begin
@@ -233,6 +235,16 @@ begin
 end;
 
 function DivMostlyNegativeInt64(A, B: TMostlyNegativeInt64): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
+function DivFromMinus1000(A: LongInt; B: TFromMinus1000): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
+function DivUpToFiveBillion(A, B: TUpToFiveBillion): Int64; noinline;
 begin
   Result := A div B;
 end;
@@ -556,8 +568,10 @@ begin
     CheckInt('Inc of the QWord 2^63 - 1 by 5000000000', Int64(Q), Low(Int64) + 4999999999);
 {$ifndef CPUSPARC32}
     CheckInt('-6 div -1 of numbers up to 5', DivMostlyNegative(-6, -1), 6);
+    CheckInt('-1000 div -1 of numbers from -1000', DivFromMinus1000(-1000, -1), 1000);
 {$endif CPUSPARC32}
     CheckInt('-6 div -1 of Int64 numbers up to 5', DivMostlyNegativeInt64(-6, -1), 6);
+    CheckInt('-5000000000 div -1', DivUpToFiveBillion(-5000000000, -1), 5000000000);
     I := -5;
     IncInt64(I, QWord(Low(Int64)));
     CheckInt('Inc of -5 by the QWord 2^63', I, High(Int64) - 4);
@@ -601,6 +615,17 @@ begin
   end;
   if not Raised then
     Fail('Low(LongInt) div -1 of numbers up to 5', IntToStr(I), 'reported as an overflow');
+  Raised := False;
+  try
+    I := DivFromMinus1000(Low(LongInt), -1);
+  except
+    on EIntOverflow do
+      Raised := True;
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Low(LongInt) div -1 of numbers from -1000', IntToStr(I), 'reported as an overflow');
 {$endif}
 {$endif}
 {$if defined(FPC_CURRENCY_IS_INT64) and not defined(FPC_COMP_IS_INT64_ONLY)}

@@ -2136,10 +2136,11 @@ What `$Q+` still does not report, or reports differently:
   `$R+`.
 - `Inc` and `Dec` of a `QWord` with a step that can be negative, or of an `Int64` with a `QWord` step, are not checked.
   `$R+` reports only some of them. Nor is `Sqr` of an integer, a routine of the RTL, which is built without checks.
-- `Q + 5000000000` with a `QWord` is calculated as an `Int64`, because the constant is one, so it is reported when it
-  passes 2^63, although it fits.
-- On x86_64 and AArch64, a product of numbers of a type such as `1..High(Int64)`, whose range has no negative numbers,
-  is not reported when it fits a `QWord`: 2 times `High(Int64)` is -2.
+- A `QWord` and a signed number, or a constant such as 5000000000, are calculated as two `Int64` numbers. So `Q +
+  5000000000` is reported when it passes 2^63, although it fits, but not when it passes 2^64: `High(QWord) + 5000000000`
+  is 4999999999.
+- Numbers of a type such as `1..High(Int64)`, whose range has no negative numbers, count as unsigned. A sum or a product
+  of two of them, or an `Inc`, that fits a `QWord` is not always reported: 2 times `High(Int64)` is -2.
 - On x86, `Low(...) div -1` and `Low(...) mod -1` can raise `EDivByZero`, because the processor reports both errors in
   the same way. On wasm32, a division by 0 ends the module, with and without checks.
 

@@ -1,20 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 21:36:53 -0400
+Date: Thu, 31 Dec 2026 00:37:36 -0400
 Subject: [PATCH] compiler: low(inttype) div -1 is an overflow on every
  processor
 
 With $Q+ it is now reported on RISC-V and LoongArch, for a longint on ARM and m68k processors
-without a divide instruction, and for an int64 where a helper divides.
+without a divide instruction, and for an int64 where a helper divides. The number is the lowest of
+the whole type, not of the range of the operands.
 low(inttype) mod -1 is 0 and no overflow, but some processors reported it.
 The check for a divisor of 0 was left out for a number that is not 0 before it is cut off to a smaller
 type, as a condition compared a size with itself.
 ---
  compiler/arm/narmmat.pas  | 10 ++++++
  compiler/m68k/n68kmat.pas |  9 ++++++
- compiler/nmat.pas         | 64 +++++++++++++++++++++++++++++++++++++++
+ compiler/nmat.pas         | 67 +++++++++++++++++++++++++++++++++++++++
  compiler/nutils.pas       |  2 +-
- 4 files changed, 84 insertions(+), 1 deletion(-)
+ 4 files changed, 87 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
 index b0295bcb..1207e8ec 100644
@@ -72,7 +73,7 @@ index f4556dbc..8e56337d 100644
     const
       divudivs: array[boolean] of tasmop = (A_DIVU,A_DIVS);
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 0b989bd1..a40ca495 100644
+index 0b989bd1..f6042a49 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
 @@ -54,6 +54,10 @@ interface
@@ -86,7 +87,7 @@ index 0b989bd1..a40ca495 100644
         end;
         tmoddivnodeclass = class of tmoddivnode;
  
-@@ -808,9 +812,58 @@ implementation
+@@ -808,9 +812,61 @@ implementation
        end;
  
  
@@ -106,7 +107,10 @@ index 0b989bd1..a40ca495 100644
 +        statements: tstatementnode;
 +        leftdata, rightdata, resultdata: ttempcreatenode;
 +        division: tnode;
++        wholetype: torddef;
 +      begin
++        { the range of the operands can start at another number }
++        wholetype:=get_signed_inttype(resultdef);
 +        result:=internalstatements(statements);
 +        leftdata:=evaluate_once(left,statements);
 +        rightdata:=evaluate_once(right,statements);
@@ -115,8 +119,8 @@ index 0b989bd1..a40ca495 100644
 +        { right is -1 more rarely than left the lowest number }
 +        addstatement(statements,cifnode.create_internal(
 +          caddnode.create_internal(andn,
-+            caddnode.create_internal(equaln,right.getcopy,cordconstnode.create(-1,resultdef,false)),
-+            caddnode.create_internal(equaln,left.getcopy,cordconstnode.create(torddef(resultdef).low,resultdef,false))),
++            caddnode.create_internal(equaln,right.getcopy,cordconstnode.create(-1,wholetype,false)),
++            caddnode.create_internal(equaln,left.getcopy,cordconstnode.create(wholetype.low,wholetype,false))),
 +          ccallnode.createintern('fpc_overflow',nil),
 +          nil));
 +        division:=cmoddivnode.create(divn,left,right);
@@ -145,7 +149,7 @@ index 0b989bd1..a40ca495 100644
           firstpass(left);
           firstpass(right);
           if codegenerror then
-@@ -821,6 +874,17 @@ implementation
+@@ -821,6 +877,17 @@ implementation
           if assigned(result) then
             exit;
  
