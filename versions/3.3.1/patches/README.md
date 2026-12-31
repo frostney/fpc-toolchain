@@ -2050,13 +2050,15 @@ The `crossvalue` row covers both. 3.2.4 does not have the faults.
 - 0391, for all processors, a sign that got lost: a type such as `1..High(Int64)` has no negative numbers, so the
   compiler takes it for an unsigned one, although it is a part of a signed type. With an operand that can be negative
   and one of such a type, `div` and `mod` could calculate without a sign. `-20 div 7` was 2635249153387078799 on
-  PowerPC64, and on i386 some of these divisions raised `EDivByZero`. Only x86_64 was always right. Both operands now
-  get the whole signed type.
+  PowerPC64, and on i386 some of these divisions raised `EDivByZero`. On x86_64, only
+  some expressions were wrong: with an `A` of 20 of such a type and a `B` of -7, `(A div B) = -2` was `False`. Both
+  operands now get the whole signed type.
 - 0391, for all processors, the mode switch `isomod`, which the modes `iso` and `extendedpascal` set: `mod` evaluated
   each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The compiler
   builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is not a
   constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was negated; it
-  is now the usual remainder, plus the divisor if that is negative. In every mode, `Next mod 1` and `Next mod -1` did
+  is now the usual remainder, plus the divisor if that is negative. With a left operand of a type such as
+  `Low(Int64)..-1`, which does not hold the result, `-21 mod 7` gave 7. In every mode, `Next mod 1` and `Next mod -1` did
   not call `Next`.
 - 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated
   each operand two or more times in every mode, unless the divisor is a power of 2. A division by 0 gave 0, which is

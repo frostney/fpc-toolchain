@@ -5,21 +5,22 @@ Subject: [PATCH] compiler: div and mod keep the sign and evaluate their
  operands once
 
 - A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as unsigned. Together
-  with an operand that can be negative, the division was calculated without a sign on all processors
-  but x86_64. Both operands now get the whole signed type.
+  with an operand that can be negative, the division could be calculated without a sign, on x86_64
+  only for some operands. Both operands now get the whole signed type.
 - ISO mod was built from comparisons, a negation and further mod nodes, each with a copy of the
   operands. A function in an operand was called two or three times, and the remainder was calculated
   from different values. An operand that is not a constant or a local variable now goes into a temp
   first. The remainder is the usual one, plus the divisor if it is negative: negating the left operand
-  gave a wrong result for the lowest number of its type.
+  gave a wrong result for the lowest number of its type. It has the whole signed type, as a type such
+  as low(int64)..-1 does not hold it.
 - x mod 1 and x mod -1 are 0, but a function in x is now still called.
 ---
- compiler/nmat.pas   | 66 +++++++++++++++++++++++++++++----------------
- compiler/nutils.pas | 31 +++++++++++++++++++++
- 2 files changed, 74 insertions(+), 23 deletions(-)
+ compiler/nmat.pas   | 69 ++++++++++++++++++++++++++++++---------------
+ compiler/nutils.pas | 31 ++++++++++++++++++++
+ 2 files changed, 77 insertions(+), 23 deletions(-)
 
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 17cca18a..81426644 100644
+index 17cca18a..0b989bd1 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
 @@ -161,6 +161,19 @@ implementation
@@ -89,9 +90,13 @@ index 17cca18a..81426644 100644
           result:=simplify(false);
           if assigned(result) then
             exit;
-@@ -507,7 +528,9 @@ implementation
+@@ -506,8 +527,13 @@ implementation
+ 
           if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
             begin
++             { a range without 0 or positive numbers does not hold the result }
++             if is_signed(resultdef) then
++               resultdef:=get_signed_inttype(resultdef);
               result:=internalstatements(statements);
 -             else_block:=internalstatements(else_statements);
 +             { the operands are copied several times below }
@@ -100,7 +105,7 @@ index 17cca18a..81426644 100644
               result_data:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
  
               { right <=0? }
-@@ -517,25 +540,22 @@ implementation
+@@ -517,25 +543,22 @@ implementation
                 nil
                 ));
  

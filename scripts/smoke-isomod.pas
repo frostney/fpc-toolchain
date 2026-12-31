@@ -2,9 +2,9 @@
 { smoke-isomod.pas: the smoke row <target>:isomod (SMOKE_ISOMOD in toolchain.conf). With the mode switch isomod, which
   the modes iso and extendedpascal set, mod gives a number that is not negative. It evaluated each operand two or three
   times on every processor, so a function was called again and the result was a mixture of its values. The lowest number
-  of a type gave a wrong result (patch 0391, issue #262). A mode switch counts only at the start of a program, so this
-  is not in crossvalue. A divisor of a type such as 1..High(Int64) made the division one without a sign, also for div
-  (patch 0391, issue #269).
+  of a type gave a wrong result, and so did a left operand of a type without 0, such as Low(Int64)..-1 (patch 0391,
+  issue #262). A mode switch counts only at the start of a program, so this is not in crossvalue. A divisor of a type
+  such as 1..High(Int64) made the division one without a sign, also for div (patch 0391, issue #269).
   Prints "isomod ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch isomod}{$Q-,R-}
 program isomod;
@@ -13,6 +13,8 @@ type
   PLongInt = ^LongInt;
   TPositive = 1..High(LongInt);
   TPositiveInt64 = 1..High(Int64);
+  TNegative = Low(LongInt)..-1;
+  TNegativeInt64 = Low(Int64)..-1;
 
 var
   Failures: LongInt;
@@ -79,6 +81,16 @@ begin
   Result := A mod B;
 end;
 
+function OfNegative(A: TNegative; B: LongInt): LongInt; noinline;
+begin
+  Result := A mod B;
+end;
+
+function OfNegativeInt64(A: TNegativeInt64; B: Int64): Int64; noinline;
+begin
+  Result := A mod B;
+end;
+
 function Quotient(A: LongInt; B: TPositive): LongInt; noinline;
 begin
   Result := A div B;
@@ -110,6 +122,9 @@ begin
   Check('the lowest Int64 mod 7', OfInt64(Low(Int64), 7), 6, 0);
   Check('a divisor from 1 on', OfPositive(-20, 7), 1, 0);
   Check('an Int64 divisor from 1 on', OfPositiveInt64(-20, 7), 1, 0);
+  Check('a number up to -1', OfNegative(-21, 7), 0, 0);
+  Check('an Int64 up to -1', OfNegativeInt64(-21, 7), 0, 0);
+  Check('an Int64 up to -1 with a remainder', OfNegativeInt64(-20, 7), 1, 0);
   Check('-20 div a number from 1 on', Quotient(-20, 7), -2, 0);
   Check('-20 div an Int64 from 1 on', QuotientOfInt64(-20, 7), -2, 0);
   Check('an Int64 from 1 on div -7', QuotientOfPositive(20, -7), -2, 0);
