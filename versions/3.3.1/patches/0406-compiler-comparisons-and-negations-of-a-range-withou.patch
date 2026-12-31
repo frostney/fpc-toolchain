@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 23:23:17 -0400
+Date: Wed, 30 Dec 2026 23:23:30 -0400
 Subject: [PATCH] compiler: comparisons and negations of a range without
  negative numbers keep the sign
 
@@ -11,9 +11,10 @@ A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as un
   took the place of the parameter, also for div and mod. The argument now gets the mark, too.
 - On 32-bit PowerPC, the negated number was extended to an int64 without its sign.
 ---
- compiler/nadd.pas            | 8 ++++++--
- compiler/powerpc/nppcmat.pas | 2 ++
- 2 files changed, 8 insertions(+), 2 deletions(-)
+ compiler/nadd.pas            |  8 ++++++--
+ compiler/ncal.pas            | 27 +++++++++++++++++++++++++++
+ compiler/powerpc/nppcmat.pas |  2 ++
+ 3 files changed, 35 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
 index ea4dbaaf..8f7a6902 100644
@@ -35,6 +36,68 @@ index ea4dbaaf..8f7a6902 100644
                     inserttypeconv(right,s64inttype);
                 end
               { is there a unsigned 64 bit type ? }
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index f868abb0..0132fafd 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -5343,16 +5343,41 @@ implementation
+                        INLINING SUPPORT
+ **************************************************************************}
+ 
++    { A conversion between ranges of one integer type leaves no node, it only gives the load the new
++      type (see do_inserttypeconv). What replaces the load gets this type too when the sign differs:
++      it decides how a comparison or a division is made. }
++    procedure keep_type_of_load(var n: tnode; def: tdef);
++      begin
++        if not is_integer(def) or
++           not is_integer(n.resultdef) or
++           (torddef(def).ordtype<>torddef(n.resultdef).ordtype) or
++           (is_signed(def)=is_signed(n.resultdef)) then
++          exit;
++        { a conversion may still have to check the range of its own type }
++        if n.nodetype=typeconvn then
++          begin
++            n:=ctypeconvnode.create_internal(n,def);
++            ttypeconvnode(n).convtype:=tc_equal;
++            exclude(n.flags,nf_explicit);
++            typecheckpass(n);
++          end
++        else
++          n.resultdef:=def;
++      end;
++
++
+     function tcallnode.replaceparaload(var n: tnode; arg: pointer): foreachnoderesult;
+       var
+         paras: tcallparanode;
+         temp: tnode;
++        loaddef: tdef;
+         indexnr : integer;
+       begin
+         result := fen_false;
+         n.fileinfo := pfileposinfo(arg)^;
+         if (n.nodetype = loadn) then
+           begin
++            loaddef:=n.resultdef;
+             case tloadnode(n).symtableentry.typ of
+               paravarsym :
+                 begin
+@@ -5368,6 +5393,7 @@ implementation
+                       n.free;
+                       n:=temp;
+                       typecheckpass(n);
++                      keep_type_of_load(n,loaddef);
+                       result := fen_true;
+                     end;
+                 end;
+@@ -5386,6 +5412,7 @@ implementation
+                   n.free;
+                   n:=temp;
+                   typecheckpass(n);
++                  keep_type_of_load(n,loaddef);
+                   result := fen_true;
+                 end;
+               else
 diff --git a/compiler/powerpc/nppcmat.pas b/compiler/powerpc/nppcmat.pas
 index 04ad39c0..cc5ab446 100644
 --- a/compiler/powerpc/nppcmat.pas
