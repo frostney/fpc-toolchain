@@ -7,13 +7,13 @@ The addition that they are replaced by is marked as internal to avoid messages a
 overflow check leaves out internal nodes, so $Q+ reported nothing. Only the range check reported a
 number that is smaller than the registers of the processor. A step with the other sign, such as a
 negative one for a qword, is still not checked, as the addition of an int64 would report results that
-fit.
+fit. A step of a signed type that is not negative, such as sizeof(...), is converted to a qword.
 With the check, a compiler built with -Co stopped after each link for macOS, because it added the
 sizes of the segments to High(QWord).
 ---
  compiler/link.pas |  2 ++
- compiler/ninl.pas | 40 +++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 41 insertions(+), 1 deletion(-)
+ compiler/ninl.pas | 47 ++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 48 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/link.pas b/compiler/link.pas
 index d6adc11d..df773e80 100644
@@ -29,7 +29,7 @@ index d6adc11d..df773e80 100644
            begin
              blockread(f,machloadcmd,sizeof(machloadcmd));
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index 0103721e..706d6129 100644
+index 0103721e..6e1ef24e 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
 @@ -5156,12 +5156,35 @@ implementation
@@ -69,15 +69,22 @@ index 0103721e..706d6129 100644
         begin
           newblock := internalstatements(newstatement);
           { extra parameter? }
-@@ -5183,6 +5206,7 @@ implementation
+@@ -5183,6 +5206,14 @@ implementation
               hpp:=cordconstnode.create(1,hdef,false)
             end;
           typecheckpass(hpp);
 +         mixedsigns:=has_mixed_64bit_signs(tcallparanode(left).left.resultdef,hpp);
++         { a step of a signed type that is not negative, such as sizeof(...), would also make
++           the calculation one of int64 }
++         if not mixedsigns and
++            is_64bitint(tcallparanode(left).left.resultdef) and
++            (torddef(tcallparanode(left).left.resultdef).ordtype=u64bit) and
++            is_integer(hpp.resultdef) then
++           inserttypeconv_internal(hpp,u64inttype);
  
           { make sure we don't call functions part of the left node twice (and generally }
           { optimize the code generation)                                                }
-@@ -5266,6 +5290,20 @@ implementation
+@@ -5266,6 +5297,20 @@ implementation
           node_reset_pass1_write(hpp);
           do_typecheckpass(hpp);
  

@@ -2,7 +2,8 @@
   overflow checks. In Thumb-2 code for a processor whose Thumb code has a divide instruction, such as ARMv7-R and
   ARMv7-M, mod evaluated each operand two or more times unless the divisor is a power of 2, a division by 0 gave 0, and
   with $Q+ a quotient that fits was reported as an overflow after a comparison (patch 0392, issue #262). Abs with $Q+
-  reported one too, as ARM code and as Thumb-2 code (patch 0393, issue #262).
+  reported one too, as ARM code and as Thumb-2 code (patch 0393, issue #262). Without a divide instruction,
+  Low(LongInt) div -1 with $Q+ was not reported (patch 0405, issue #266).
   Prints "thumbdiv ok", or what went wrong and exits with 1. }
 {$mode objfpc}
 program thumbdiv;

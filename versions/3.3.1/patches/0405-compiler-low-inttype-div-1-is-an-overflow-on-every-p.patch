@@ -72,7 +72,7 @@ index f4556dbc..8e56337d 100644
     const
       divudivs: array[boolean] of tasmop = (A_DIVU,A_DIVS);
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 81426644..1c16e7b0 100644
+index 0b989bd1..a40ca495 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
 @@ -54,6 +54,10 @@ interface
@@ -86,7 +86,7 @@ index 81426644..1c16e7b0 100644
         end;
         tmoddivnodeclass = class of tmoddivnode;
  
-@@ -805,9 +809,58 @@ implementation
+@@ -808,9 +812,58 @@ implementation
        end;
  
  
@@ -145,7 +145,7 @@ index 81426644..1c16e7b0 100644
           firstpass(left);
           firstpass(right);
           if codegenerror then
-@@ -818,6 +871,17 @@ implementation
+@@ -821,6 +874,17 @@ implementation
           if assigned(result) then
             exit;
  
