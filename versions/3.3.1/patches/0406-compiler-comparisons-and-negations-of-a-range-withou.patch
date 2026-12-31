@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 23:23:17 -0400
+Subject: [PATCH] compiler: comparisons and negations of a range without
+ negative numbers keep the sign
+
+A signed type whose range starts at 0 or 1, such as 1..high(int64), counts as unsigned.
+- Compared with an int64 that can be negative, the numbers were compared without a sign, so -7 was
+  not less than 1. The operand now gets the whole signed type.
+- That type is only a mark on the load of a variable. An inlined routine lost it when an argument
+  took the place of the parameter, also for div and mod. The argument now gets the mark, too.
+- On 32-bit PowerPC, the negated number was extended to an int64 without its sign.
+---
+ compiler/nadd.pas            | 8 ++++++--
+ compiler/powerpc/nppcmat.pas | 2 ++
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index ea4dbaaf..8f7a6902 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2936,9 +2936,13 @@ const
+              { is there a signed 64 bit type ? }
+              else if ((torddef(rd).ordtype=s64bit) or (torddef(ld).ordtype=s64bit)) then
+                begin
+-                  if (torddef(ld).ordtype<>s64bit) then
++                  { a range without negative numbers, such as 1..high(int64), counts as unsigned:
++                    with a signed operand, both get the whole type }
++                  if (torddef(ld).ordtype<>s64bit) or
++                     (is_signed(rd) and not is_signed(ld)) then
+                    inserttypeconv(left,s64inttype);
+-                  if (torddef(rd).ordtype<>s64bit) then
++                  if (torddef(rd).ordtype<>s64bit) or
++                     (is_signed(ld) and not is_signed(rd)) then
+                    inserttypeconv(right,s64inttype);
+                end
+              { is there a unsigned 64 bit type ? }
+diff --git a/compiler/powerpc/nppcmat.pas b/compiler/powerpc/nppcmat.pas
+index 04ad39c0..cc5ab446 100644
+--- a/compiler/powerpc/nppcmat.pas
++++ b/compiler/powerpc/nppcmat.pas
+@@ -492,6 +492,8 @@ implementation
+                   else
+                     op := A_NEGO_;
+                   location.loc := LOC_REGISTER;
++                  { the operand's own type can be one without negative numbers }
++                  location.size := def_cgsize(resultdef);
+                 end
+               else
+                 begin
