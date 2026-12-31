@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 15:12:31 -0400
+Subject: [PATCH] rtl: a walk over the frames of the callers stops where the
+ stack cannot be read
+
+A raise, CaptureBacktrace and dump_stack followed the frame pointers up to StackTop. On a stack
+that the program made itself, such as a coroutine's, nothing says where to stop: the frame of its
+first routine can point to anything, for example to the first byte above that stack. A raise then
+crashed the program, or another exception replaced the one raised.
+
+On the thread's own stack the walk goes up to its end, and no longer reads past the last word
+there. On another stack it now asks the kernel for each further page of 4 KB, whether it can be
+read, before it reads a frame there: sigprocmask with an operation that does not exist changes no
+mask, and the kernel copies the mask first. It answers EFAULT when it can't read the address, also
+in a page without read access, and EINVAL otherwise. Any other answer, as from a sandbox that
+refuses the call, ends the walk. errno stays as it was. Linux (not MIPS, whose walk also reads
+code), macOS, FreeBSD, NetBSD and DragonFly do this. OpenBSD's kernel gets the mask by value, so
+it keeps the old limit.
+
+A library, and a thread that C code started, does not know its stack, so it asks for each page
+there. Backtraces on a stack above StackTop were empty and now have their callers.
+
+On PowerPC the return address is in the caller's frame, and StackTop can be above the end of the
+stack, so there the walk asks on every stack. On SPARC64 StackTop is now the address that the stack
+pointer stands for, not its value, which is 2047 less.
+
+Windows knows the limits of each fiber's stack. There the walk read the word at StackTop and the
+one above it on i386, and on x86_64 the word at StackTop after a routine without unwind data.
+
+This is 3.3.1's patch 0410. There the RTL asks for the limits of such a stack once.
+
+diff --git a/rtl/bsd/system.pp b/rtl/bsd/system.pp
+index 1cd7da4f..450932bb 100644
+--- a/rtl/bsd/system.pp
++++ b/rtl/bsd/system.pp
+@@ -76,6 +76,12 @@
+ {$endif defined(CPUARM) or defined(CPUM68K)}
+ 
+ 
++{ OpenBSD's kernel gets the mask itself, not its address. The other systems' C
++  library can read the mask before the kernel does }
++{$if defined(darwin) or not (defined(openbsd) or defined(FPC_USE_LIBC))}
++{$define FPC_SYSTEM_HAS_SYSCANREAD}
++{$endif}
++
+ {$ifdef FPC_HAS_INDIRECT_ENTRY_INFORMATION}
+ {$define FPC_SYSTEM_HAS_OSSETUPENTRYINFORMATION}
+ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+@@ -195,6 +201,20 @@ function  reenable_signal(sig : longint) : boolean;
+   seterrno(olderrno);
+ end;
+ 
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++function SysCanRead(page : Pointer) : Boolean;
++var
++  olderrno: cint;
++begin
++  olderrno:=geterrno;
++  { There is no such operation, so this changes no mask. The kernel copies the
++    mask first: EFAULT when it can't read the page, else EINVAL. Any other answer,
++    such as a sandbox that refuses the call, tells nothing }
++  SysCanRead:=(fpsigprocmask(-1,page,nil)=-1) and (geterrno=ESysEINVAL);
++  seterrno(olderrno);
++end;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
+ {$ifdef DEBUG}
+   { Declare InstallDefaultSignalHandler as forward to be able
+     to test aclling fpsigaction again within SignalToRunError
+diff --git a/rtl/i386/i386.inc b/rtl/i386/i386.inc
+index 64dc6f73..737ec56b 100644
+--- a/rtl/i386/i386.inc
++++ b/rtl/i386/i386.inc
+@@ -1016,7 +1016,7 @@ function get_caller_addr(framebp:pointer;addr:pointer=nil):pointer;
+ {$if defined(win32)}
+ { Windows has StackTop always properly set }
+ begin
+-  if assigned(framebp) and (framebp<=StackTop) and (framebp>=Sptr) then
++  if assigned(framebp) and (framebp<=StackTop-8) and (framebp>=Sptr) then
+     Result:=PPointer(framebp+4)^
+   else
+     Result:=nil;
+@@ -1037,7 +1037,7 @@ function get_caller_frame(framebp:pointer;addr:pointer=nil):pointer;
+ {$if defined(win32)}
+ { Windows has StackTop always properly set }
+ begin
+-  if assigned(framebp) and (framebp<=StackTop) and (framebp>=Sptr) then
++  if assigned(framebp) and (framebp<=StackTop-8) and (framebp>=Sptr) then
+     Result:=PPointer(framebp)^
+   else
+     Result:=nil;
+diff --git a/rtl/inc/except.inc b/rtl/inc/except.inc
+index 53df3e33..bd8cc62c 100644
+--- a/rtl/inc/except.inc
++++ b/rtl/inc/except.inc
+@@ -92,6 +92,7 @@ procedure ReleaseExceptionObject;
+   prev_frame,
+   curr_frame  : Pointer;
+   curr_addr   : CodePointer;
++  walk        : TStackWalk;
+ begin
+ {$ifdef excdebug}
+   writeln ('In PushExceptObject');
+@@ -113,8 +114,9 @@ procedure ReleaseExceptionObject;
+   framecount:=0;
+   { The frame pointer of this procedure is used as initial stack bottom value. }
+   prev_frame:=get_frame;
++  StartStackWalk(walk);
+   while (framecount<RaiseMaxFrameCount) and (curr_frame > prev_frame) and
+-        (curr_frame<StackTop) do
++        CanReadFrame(walk,curr_frame) do
+     Begin
+       prev_frame:=curr_frame;
+       get_caller_stackinfo(curr_frame,curr_addr);
+diff --git a/rtl/inc/system.inc b/rtl/inc/system.inc
+index a0acd6c4..ce783639 100644
+--- a/rtl/inc/system.inc
++++ b/rtl/inc/system.inc
+@@ -98,6 +98,22 @@ procedure SetupEntryInformation(constref info: TEntryInformation);[public,alias:
+ end;
+ {$endif FPC_HAS_INDIRECT_ENTRY_INFORMATION}
+ 
++{ A walk over the frames of the calling thread, from the callee to its callers }
++type
++  TStackWalk=record
++    { the addresses that a frame can be read at. When the thread runs on another
++      stack than its own, further pages are added as the walk gets there }
++    Low, High : Pointer;
++    OwnStack : Boolean;
++  end;
++procedure StartStackWalk(out walk : TStackWalk); forward;
++function CanReadFrame(var walk : TStackWalk; frame : Pointer) : Boolean; forward;
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++{ Whether the page of 4 KB at this address can be read. Asks the system, does not
++  read it, and does not change errno }
++function SysCanRead(page : Pointer) : Boolean; forward;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
+ { checks whether the given suggested size for the stack of the current
+  thread is acceptable. If this is the case, returns it unaltered.
+  Otherwise it should return an acceptable value.
+@@ -876,6 +892,111 @@ function fpc_safecallcheck(res : hresult) : hresult;[public,alias:'FPC_SAFECALLC
+                          Stack check code
+ *****************************************************************************}
+ 
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++threadvar
++  { whether the thread is not the main one, and whether C code started it. StackLength
++    is then not that of its stack }
++  ThreadStack, ForeignStack : Boolean;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
++procedure StartStackWalk(out walk : TStackWalk);
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++begin
++  walk.Low:=Sptr;
++  walk.High:=StackTop;
++  { StackBottom of a thread is a bit below the end of its stack, and another
++    stack can follow there. So only the upper half counts as the thread's. A
++    library does not know the stacks of the program's threads }
++  walk.OwnStack:=not IsLibrary and not ForeignStack and (walk.Low<walk.High) and
++    (ptruint(walk.High-walk.Low)<=StackLength div 2);
++{$if defined(CPUPOWERPC)}
++  { StackTop can be above the end of the stack, and the return address is in the
++    caller's frame, which can be above StackTop }
++  walk.OwnStack:=false;
++{$endif defined(CPUPOWERPC)}
++  { StackTop is where the thread was in InitThread, so a frame that begins below
++    it can be read to its end }
++  if ThreadStack then
++    inc(walk.High,{$ifdef CPUSPARC64}16{$else}2{$endif}*sizeof(Pointer));
++  if not walk.OwnStack then
++    begin
++      walk.Low:=Pointer(ptruint(walk.Low) and not ptruint(4095));
++      walk.High:=walk.Low+4096;
++    end;
++end;
++{$else FPC_SYSTEM_HAS_SYSCANREAD}
++begin
++  walk.Low:=nil;
++  walk.High:=StackTop;
++  walk.OwnStack:=true;
++end;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
++{ Whether get_caller_stackinfo can read this frame. The frame of the first routine
++  on a coroutine's stack can point to anything, such as the first byte above that
++  stack, and nobody knows where a stack that the program made itself ends }
++function CanReadFrame(var walk : TStackWalk; frame : Pointer) : Boolean;
++const
++  { where the frame's caller and return address are }
++{$if defined(CPUSPARC64)}
++  FirstByte=STACK_BIAS+112;
++  LastByte=STACK_BIAS+127;
++{$elseif defined(CPUSPARC)}
++  FirstByte=56;
++  LastByte=63;
++{$elseif defined(CPURISCV) or defined(CPULOONGARCH64)}
++  FirstByte=-2*sizeof(Pointer);
++  LastByte=-1;
++{$elseif defined(CPUARM) and not defined(DARWIN)}
++  FirstByte=-12;
++  LastByte={$ifdef CPUTHUMB2}3{$else}-1{$endif};
++{$elseif defined(CPUMIPS)}
++  { the code of the routine says it }
++  FirstByte=0;
++  LastByte=-1;
++{$else}
++  FirstByte=0;
++  LastByte=2*sizeof(Pointer)-1;
++{$endif}
++
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++  function CanRead(first, last : Pointer) : Boolean;
++  begin
++    CanRead:=false;
++    if last<first then
++      exit;
++    first:=Pointer(ptruint(first) and not ptruint(4095));
++    last:=Pointer(ptruint(last) and not ptruint(4095));
++    if ((first<walk.Low) or (first>=walk.High)) and not SysCanRead(first) then
++      exit;
++    if (last<>first) and ((last<walk.Low) or (last>=walk.High)) and not SysCanRead(last) then
++      exit;
++    walk.Low:=first;
++    walk.High:=last+4096;
++    CanRead:=true;
++  end;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
++begin
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++  if not walk.OwnStack then
++    begin
++{$ifdef FPC_REQUIRES_PROPER_ALIGNMENT}
++      if ptruint(frame+FirstByte) and (sizeof(Pointer)-1)<>0 then
++        exit(false);
++{$endif FPC_REQUIRES_PROPER_ALIGNMENT}
++      CanReadFrame:=CanRead(frame+FirstByte,frame+LastByte);
++{$if defined(CPUPOWERPC)}
++      { the return address is in the caller's frame }
++      if CanReadFrame and assigned(PPointer(frame)^) then
++        CanReadFrame:=CanRead(PPointer(frame)^,PPointer(frame)^+3*sizeof(Pointer)-1);
++{$endif defined(CPUPOWERPC)}
++    end
++  else
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++    CanReadFrame:=(frame<walk.High) and (frame+LastByte<walk.High);
++end;
++
+ { be compatible with old code }
+ {$ifdef FPC_NO_GENERIC_STACK_CHECK}
+ {$define NO_GENERIC_STACK_CHECK}
+@@ -1173,14 +1294,16 @@ function CaptureBacktrace(skipframes,count:sizeint;frames:PCodePointer):sizeint;
+   curr_frame,prev_frame: pointer;
+   curr_addr: codepointer;
+   i: sizeint;
++  walk: TStackWalk;
+ begin
++  StartStackWalk(walk);
+   curr_frame:=get_frame;
+   curr_addr:=get_pc_addr;
+   prev_frame:=curr_frame;
+   get_caller_stackinfo(curr_frame,curr_addr);
+   i:=-skipframes;
+   while (i<count) and (curr_frame>prev_frame) and
+-     (curr_frame<StackTop) do
++     CanReadFrame(walk,curr_frame) do
+     begin
+       if (curr_addr=nil) or
+          (curr_frame=nil) then
+@@ -1281,17 +1404,19 @@ procedure RunError(w : word);[alias: 'FPC_RUNERROR'];noreturn;
+   i : Longint;
+   prevfp : Pointer;
+   is_dev : boolean;
++  walk : TStackWalk;
+ Begin
+ {$ifdef FPC_HAS_FEATURE_EXCEPTIONS}
+   try
+ {$endif FPC_HAS_FEATURE_EXCEPTIONS}
+     { Frame of this procedure acts as StackBottom, fp values below that are invalid. }
+     prevfp:=get_frame;
++    StartStackWalk(walk);
+     i:=0;
+     is_dev:=do_isdevice(textrec(f).Handle);
+     { sanity checks, new frame pointer must be always greater than the old one, further
+       it must point into the stack area, else something went wrong }
+-    while (fp>prevfp) and (fp<StackTop) do
++    while (fp>prevfp) and CanReadFrame(walk,fp) do
+      Begin
+        prevfp:=fp;
+        get_caller_stackinfo(fp,addr);
+diff --git a/rtl/inc/thread.inc b/rtl/inc/thread.inc
+index 33af1ecf..1727b89b 100644
+--- a/rtl/inc/thread.inc
++++ b/rtl/inc/thread.inc
+@@ -68,6 +68,16 @@
+         { Stack checking }
+         StackLength:= CheckInitialStkLen(stkLen);
+         StackBottom:=Sptr - StackLength;
++{$ifdef CPUSPARC64}
++        { the stack pointer is STACK_BIAS below the address that it stands for }
++        inc(StackBottom,STACK_BIAS);
++{$endif CPUSPARC64}
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++        ThreadStack:=true;
++        { cthreads calls this for a thread that it did not start, which can then
++          call it too }
++        ForeignStack:=ForeignStack or (stkLen>=1000000000);
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
+ {$endif FPC_HAS_FEATURE_STACKCHECK}
+         ThreadID := CurrentTM.GetCurrentThreadID();
+       end;
+diff --git a/rtl/linux/system.pp b/rtl/linux/system.pp
+index 97c38812..a658a558 100644
+--- a/rtl/linux/system.pp
++++ b/rtl/linux/system.pp
+@@ -109,6 +109,12 @@ procedure OsSetupEntryInformation(constref info: TEntryInformation); forward;
+ 
+ {$endif FPC_LOAD_SOFTFPU}
+ 
++{ On MIPS a walk also reads the code. The C library's sigprocmask reads the mask
++  itself }
++{$if not defined(CPUMIPS) and not defined(FPC_USE_LIBC)}
++{$define FPC_SYSTEM_HAS_SYSCANREAD}
++{$endif}
++
+ {$I system.inc}
+ 
+ {$ifdef android}
+@@ -337,6 +343,20 @@ function  reenable_signal(sig : longint) : boolean;
+   seterrno(olderrno);
+ end;
+ 
++{$ifdef FPC_SYSTEM_HAS_SYSCANREAD}
++function SysCanRead(page : Pointer) : Boolean;
++var
++  olderrno: cint;
++begin
++  olderrno:=geterrno;
++  { There is no such operation, so this changes no mask. The kernel copies the
++    mask first: EFAULT when it can't read the page, else EINVAL. Any other answer,
++    such as a sandbox that refuses the call, tells nothing }
++  SysCanRead:=(fpsigprocmask(-1,page,nil)=-1) and (geterrno=ESysEINVAL);
++  seterrno(olderrno);
++end;
++{$endif FPC_SYSTEM_HAS_SYSCANREAD}
++
+ // signal handler is arch dependant due to processorexception to language
+ // exception translation
+ 
+@@ -457,7 +477,12 @@ function CheckInitialStkLen(stklen : SizeUInt) : SizeUInt;
+ {$endif}
+   IsConsole := TRUE;
+   StackLength := CheckInitialStkLen(initialStkLen);
++{$ifdef CPUSPARC64}
++  { the stack pointer is STACK_BIAS below the address that it stands for }
++  StackBottom := pointer(((ptruint(initialstkptr) + STACK_BIAS) or (page_size - 1)) + 1 - StackLength);
++{$else CPUSPARC64}
+   StackBottom := pointer((ptruint(initialstkptr) or (page_size - 1)) + 1 - StackLength);
++{$endif CPUSPARC64}
+ {$ifdef LAST_PAGE_GENERATES_SIGNAL}
+   StackBottom:=StackBottom + page_size;
+ {$endif}
+diff --git a/rtl/win64/seh64.inc b/rtl/win64/seh64.inc
+index fa3b7814..c6b8b670 100644
+--- a/rtl/win64/seh64.inc
++++ b/rtl/win64/seh64.inc
+@@ -243,6 +243,10 @@ function GetBacktrace(Context: TContext; StartingFrame: Pointer; out Frames: PPo
+         RuntimeFunction, Context, @HandlerData, @EstablisherFrame, nil)
+     else  { a leaf function }
+     begin
++      { Or the first routine on a stack that the program made itself, without
++        unwind data. Nothing above that stack can be read }
++      if (Context.Rsp<QWord(Sptr)) or (Context.Rsp>QWord(StackTop)-sizeof(Pointer)) then
++        break;
+       Context.Rip:=PQWord(Context.Rsp)^;
+       Inc(Context.Rsp, sizeof(Pointer));
+     end;

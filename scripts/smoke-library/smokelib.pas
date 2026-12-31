@@ -42,6 +42,7 @@ exports
   SmokeOverflow,
   SmokeThreadOverflow,
   SmokeDescend,
-  SmokeStackChecking;
+  SmokeStackChecking,
+  SmokeWalk;
 
 end.

@@ -2207,6 +2207,54 @@ A program now ends there as on x86_64: an `atexit` function can change the exit 
 The smoke row `<target>:cexit` (`SMOKE_CEXIT`) prints from an `atexit` function, for arm-linux under QEMU. 3.2.4 has the
 fix as its patch 0057. SPARC Linux has the same fault and keeps it (issue #285).
 
+## Backtraces on another stack
+
+0410 (issue #287): a raise, `CaptureBacktrace` and `dump_stack` follow the frame pointers of their callers, and did so up
+to `StackTop`. On a stack that the program made itself, such as a coroutine's, the frame of the first routine can point
+to anything, for example to the first byte above that stack. A raise then crashed the program, or an access violation
+replaced the exception.
+
+On the thread's own stack, the walk goes to its end without asking, and no longer reads past the last word there. On
+another one, it asks the system whether the next page can be read, before it reads a frame there:
+
+| System | The question | Refused, for example by a seccomp filter |
+|---|---|---|
+| Linux, FreeBSD, NetBSD, DragonFly | the system call `rt_sigprocmask` or `sigprocmask` with an operation that does not exist and the page as the mask. `EFAULT`: it can't be read, also when it is there without read access. `EINVAL`: it can | any other answer ends the walk |
+| macOS | the same through the C library's `sigprocmask` | the same |
+| Windows | none: the limits of a fiber's stack are known | |
+| Linux on MIPS, OpenBSD, Solaris, Haiku, BeOS, AIX, an RTL built with `FPC_USE_LIBC` for the others except macOS | none, the old limit stays | |
+
+The question changes no signal mask and leaves `errno` as it was. A filter that ends the process for this call instead of
+answering it ends it here too. Glibc makes the same call when a thread starts, and the RTL after a signal.
+
+A thread that C code started in a program has a stack that the RTL did not know. On Linux and macOS, such a thread now
+asks for its limits once, as in a library. In these cases, the walk also asks for each page on the thread's own stack:
+
+- on FreeBSD, NetBSD and DragonFly, in a thread that C code started, also in each thread of a host that calls a library,
+  since nobody tells the limits;
+- on the lower half of the stack of a thread that the program started, since the RTL knows that stack's end only
+  roughly, and in the threads that a library started itself;
+- on PowerPC, everywhere: a routine's return address is in the frame of its caller, and `StackTop` can be above the end
+  of the stack.
+
+Where a filter refuses the question, backtraces end early in these cases. A C thread that calls `InitThread` itself
+before anything else of the RTL is taken for one that the program started, with the length that it passes.
+
+On SPARC64, `StackTop` was the value of the stack pointer, which is 2047 below the address that it stands for. It is now
+that address, so a check for the last word does not cost callers.
+
+On a processor that can't read a misaligned address, such as SPARC, a misaligned frame ends the walk on another stack. On
+Windows, the walk read the word at the end of the stack on i386, and on x86_64 after a routine without unwind data.
+
+Backtraces on a stack above `StackTop`, such as a coroutine's in a thread, were empty. They now have their callers.
+
+The smoke row `<target>:stackwalk` (`SMOKE_STACKWALK`) walks from a signal handler with a stack of its own, whose first
+frame points to that stack's end or its last word. The row `<host>:library` does the same on a coroutine, on Windows a
+fiber, and on a thread's own stack. On x86_64 Windows, it also starts from a routine without unwind data at a stack's
+end. No row runs on a BSD or on SPARC. 3.2.4 has the fix as its patch 0058, but asks for each page in a library, in
+threads that C code started and on the lower half of the main thread's stack. Its `stackwalk` row does not cover the
+last word of a thread's own stack, threads that C code started or its two changes for Windows.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
