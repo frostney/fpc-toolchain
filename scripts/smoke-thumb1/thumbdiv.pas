@@ -211,12 +211,8 @@ begin
   try
     Operands;
     Values;
-    for I := 1 to 5 do
+    for I := 1 to 6 do
       Raises(I);
-{$ifdef CPUARMV7R}
-    { the divide instruction of Thumb code is followed by a check, a call of the run-time library is not }
-    Raises(6);
-{$endif CPUARMV7R}
   except
     on E: Exception do
     begin
