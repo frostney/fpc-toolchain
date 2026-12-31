@@ -4,6 +4,7 @@
   - On 64-bit processors, (A + B) div C was calculated in 32 bits when the result is a LongInt or a LongWord, so a sum
     that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch 0395, 3.2.4's 0053,
     issue #265).
+  - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
   Prints "arith ok", or each wrong value and exits with 1. }
@@ -66,6 +67,33 @@ begin
   Result := (A + B) div Ten;
 end;
 
+function WordsDivThousand(A, B, C: Word): LongInt;
+begin
+  Result := (LongWord(A) * B * C) div 1000;
+end;
+
+function LowestDiv(A: LongInt): LongInt;
+begin
+  Result := Low(LongInt) div A;
+end;
+
+function LowestMod(A: LongInt): LongInt;
+begin
+  Result := Low(LongInt) mod A;
+end;
+
+{ A division and a shift in a calculation of which only the lower bits are needed }
+
+function QuotientBits(A, B, C: Int64): LongInt;
+begin
+  Result := (A + B div C) and 255;
+end;
+
+function ShiftBits(A: Int64; Count: LongInt): LongInt;
+begin
+  Result := (A shl Count) and $ffff;
+end;
+
 { In 32 bits these are other numbers: a 32-bit processor calculates in 32 bits, as Delphi does }
 procedure Narrowed;
 begin
@@ -74,7 +102,13 @@ begin
   CheckInt('(2000000000 + 2000000000) div the constant 4', SumDivFour(2000000000, 2000000000), 1000000000);
   CheckInt('(100000 * 100000) mod 7', ProductMod(100000, 100000, 7), 4);
   CheckInt('(4000000000 + 4000000000) div 8', SumDivWord(4000000000, 4000000000, 8), 1000000000);
+  CheckInt('(3000 * 3000 * 4000) div 1000', WordsDivThousand(3000, 3000, 4000), 36000000);
+  CheckInt('Low(LongInt) div -1', LowestDiv(-1), Low(LongInt));
+  CheckInt('Low(LongInt) mod -1', LowestMod(-1), 0);
 {$endif CPU64}
+  CheckInt('(5 + 2^32 div 2^31) and 255', QuotientBits(5, 4294967296, 2147483648), 7);
+  CheckInt('(1 shl 40) and $ffff', ShiftBits(1, 40), 0);
+  CheckInt('(3 shl 14) and $ffff', ShiftBits(3, 14), 49152);
   CheckInt('(300 + 400) div a function', SumDivTen(300, 400), 70);
   CheckInt('the calls of the function', Calls, 1);
 end;
