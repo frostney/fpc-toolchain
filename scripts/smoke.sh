@@ -855,7 +855,7 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
              ARMV7R:max:thumb2; do
       p=${w%%:*}; k=${w#*:}; k=${k%%:*}; i=thumb; [ "${w##*:}" != arm ] || i=arm
       for o in O- O2 O3; do
-        for s in thumb{ref,not,rol,mul,div,call,byte,word,int64,frame,signal} \
+        for s in thumb{ref,not,rol,mul,div,call,byte,word,int64,frame,signal,generic} \
                  smoke-{a64calls,notsmall,optvalue,strength}; do
           v=$p-$i-$o; mkdir -p "$d/$v"
           # $fpc is a command and its options: split it on purpose

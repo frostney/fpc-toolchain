@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:48:57 -0400
+Subject: [PATCH] compiler: a routine gets its frame pointer with the processor
+ its code is for
+
+ARM Thumb code before Thumb-2 has another frame pointer than other code. It was chosen when the
+compiler started with a routine. While a specialized generic of another unit is parsed, the settings
+are those of that unit, and the choice also went into global variables: the routine that used the
+generic, and the generic itself, set up R7 and used R11. The choice is now made again when the code
+is generated.
+---
+ compiler/psub.pas | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/compiler/psub.pas b/compiler/psub.pas
+index 2a8627be..9b6a5f97 100644
+--- a/compiler/psub.pas
++++ b/compiler/psub.pas
+@@ -2242,6 +2242,11 @@ implementation
+         current_filepos:=entrypos;
+         current_structdef:=procdef.struct;
+ 
++        { on ARM, the frame pointer depends on the processor. A specialized generic from another unit is parsed with the
++          processor of that unit: the choice made then is not valid for the code of this unit }
++        init_framepointer;
++        framepointer:=NR_FRAME_POINTER_REG;
++
+         { store start of user code, it must be a block node, it will be used later one to
+           check variable lifeness }
+         include(code.flags,nf_usercode_entry);
