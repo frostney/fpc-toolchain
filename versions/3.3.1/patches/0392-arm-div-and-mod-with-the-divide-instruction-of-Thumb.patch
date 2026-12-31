@@ -4,12 +4,12 @@ Date: Wed, 30 Dec 2026 21:36:51 -0400
 Subject: [PATCH] arm: div and mod with the divide instruction of Thumb-2 code
 
 ARMv7-R, ARMv7-M and ARMv7E-M have sdiv and udiv in Thumb-2 code:
-- mod evaluated its operands two to four times;
+- mod evaluated its operands two or more times, unless the divisor is a power of 2;
 - a division by 0 gave 0, it now calls FPC_DIVBYZERO as elsewhere;
 - with $Q+, the overflow check read a flag that sdiv does not set. It now reports
   low(longint) div -1, and nothing else;
 - with -Os, a signed number mod a power of 2 gave the result for an unsigned one.
-On every ARM processor, x mod 2 with -Os evaluated x twice.
+In other ARM code, x mod 2 with -Os evaluated x twice.
 The code for x div -1, which an earlier pass replaces by a negation, calculated -x-1.
 ---
  compiler/arm/narmmat.pas | 108 ++++++++++++++++++++++++++++++++-------
