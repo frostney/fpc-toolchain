@@ -2045,19 +2045,24 @@ The `crossvalue` row covers both. 3.2.4 does not have the faults.
 
 ## `div`, `mod` and `Abs`
 
-0391 to 0393 (issue #262) correct them.
+0391 to 0393 (issues #262 and #269) correct them.
 
-- 0391, for all processors: with the mode switch `isomod`, which the modes `iso` and `extendedpascal` set, `mod`
-  evaluated each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The
-  compiler builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is
-  not a constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was
-  negated; it is now the usual remainder, plus the divisor if that is negative. `Next mod 1` did not call `Next` in any
-  mode.
+- 0391, for all processors, a sign that got lost: a type such as `1..High(Int64)` has no negative numbers, so the
+  compiler takes it for an unsigned one, although it is a part of a signed type. With an operand that can be negative
+  and one of such a type, `div` and `mod` could calculate without a sign. `-20 div 7` was 2635249153387078799 on
+  PowerPC64, and on i386 some of these divisions raised `EDivByZero`. Only x86_64 was always right. Both operands now
+  get the whole signed type.
+- 0391, for all processors, the mode switch `isomod`, which the modes `iso` and `extendedpascal` set: `mod` evaluated
+  each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The compiler
+  builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is not a
+  constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was negated; it
+  is now the usual remainder, plus the divisor if that is negative. In every mode, `Next mod 1` and `Next mod -1` did
+  not call `Next`.
 - 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated
-  each operand two or more times in every mode. A division by 0 gave 0, which is what the instruction does; it now
-  raises `EDivByZero`. With `$Q+`, the check read an overflow flag that the instruction does not set, so `div` and `mod`
-  could report an overflow for a result that fits, and `Low(LongInt) div -1` was not reported. With `-Os`, `-7 mod 8`
-  was 1. On all ARM processors, `Next mod 2` with `-Os` called `Next` twice.
+  each operand two or more times in every mode, unless the divisor is a power of 2. A division by 0 gave 0, which is
+  what the instruction does; it now raises `EDivByZero`. With `$Q+`, the check read an overflow flag that the
+  instruction does not set, so `div` and `mod` could report an overflow for a result that fits, and `Low(LongInt) div
+  -1` was not reported. With `-Os`, `-7 mod 8` was 1. In other ARM code, `Next mod 2` with `-Os` called `Next` twice.
 - 0393, for ARM and Thumb-2 code: `Abs` of a `LongInt` with `$Q+` could report an overflow for a number that is not
   negative, because its first instruction kept the overflow flag of an earlier comparison.
 

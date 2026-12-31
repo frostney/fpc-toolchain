@@ -3,13 +3,16 @@
   the modes iso and extendedpascal set, mod gives a number that is not negative. It evaluated each operand two or three
   times on every processor, so a function was called again and the result was a mixture of its values. The lowest number
   of a type gave a wrong result (patch 0391, issue #262). A mode switch counts only at the start of a program, so this
-  is not in crossvalue.
+  is not in crossvalue. A divisor of a type such as 1..High(Int64) made the division one without a sign, also for div
+  (patch 0391, issue #269).
   Prints "isomod ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch isomod}{$Q-,R-}
 program isomod;
 
 type
   PLongInt = ^LongInt;
+  TPositive = 1..High(LongInt);
+  TPositiveInt64 = 1..High(Int64);
 
 var
   Failures: LongInt;
@@ -66,6 +69,31 @@ begin
   Result := A mod B;
 end;
 
+function OfPositive(A: LongInt; B: TPositive): LongInt; noinline;
+begin
+  Result := A mod B;
+end;
+
+function OfPositiveInt64(A: Int64; B: TPositiveInt64): Int64; noinline;
+begin
+  Result := A mod B;
+end;
+
+function Quotient(A: LongInt; B: TPositive): LongInt; noinline;
+begin
+  Result := A div B;
+end;
+
+function QuotientOfInt64(A: Int64; B: TPositiveInt64): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
+function QuotientOfPositive(A: TPositiveInt64; B: Int64): Int64; noinline;
+begin
+  Result := A div B;
+end;
+
 begin
   Number := 100;
   Large := 100;
@@ -80,6 +108,11 @@ begin
   Check('positive variables', OfVariables(20, 7), 6, 0);
   Check('the lowest LongInt mod 7', OfVariables(Low(LongInt), 7), 5, 0);
   Check('the lowest Int64 mod 7', OfInt64(Low(Int64), 7), 6, 0);
+  Check('a divisor from 1 on', OfPositive(-20, 7), 1, 0);
+  Check('an Int64 divisor from 1 on', OfPositiveInt64(-20, 7), 1, 0);
+  Check('-20 div a number from 1 on', Quotient(-20, 7), -2, 0);
+  Check('-20 div an Int64 from 1 on', QuotientOfInt64(-20, 7), -2, 0);
+  Check('an Int64 from 1 on div -7', QuotientOfPositive(20, -7), -2, 0);
   Check('a function mod 1', Next mod 1, 0, 1);
   Check('a sum with a function mod 1', (NextInt64 + 5) mod 1, 0, 1);
   if Failures > 0 then
