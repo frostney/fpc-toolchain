@@ -2020,7 +2020,7 @@ reaches other code, the list says so. 3.2.4 has several of these faults and keep
 The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0388, a library
 for 0377, and four older smoke programs that found some of these faults, for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`,
 and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. It also runs the programs as ARM code for
-`ARMV4T` and as Thumb-2 code for `ARMV7A`. No row runs a program of 0379: linking for
+`ARMV4T` and as Thumb-2 code for `ARMV7A` and `ARMV7R`. No row runs a program of 0379: linking for
 these consoles needs devkitARM.
 
 A run-time library for Linux that is itself Thumb code for these processors compiles, but programs do not link with it:
@@ -2042,6 +2042,24 @@ Windows. Of these, AArch64 and 64-bit Windows were right.
   now negated.
 
 The `crossvalue` row covers both. 3.2.4 does not have the faults.
+
+## `div`, `mod` and `Abs`
+
+0391 to 0393 (issue #262) correct them at every level.
+
+- 0391, for all processors: with the mode switch `isomod`, which the modes `iso` and `extendedpascal` set, `mod`
+  evaluated its operands two to five times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The
+  compiler builds this `mod` from comparisons and further `mod` operations, each with a copy of the operands. An operand
+  that is not a constant or a local variable is now stored first.
+- 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated its
+  operands two to four times in every mode. A division by 0 gave 0, which is what the instruction does; it now raises
+  `EDivByZero`. With `$Q+`, the check read an overflow flag that the instruction does not set, so `div` and `mod` could
+  report an overflow for a result that fits, and `Low(LongInt) div -1` was not reported.
+- 0393, for ARM and Thumb-2 code: `Abs` of a `LongInt` with `$Q+` could report an overflow for a number that is not
+  negative, because its first instruction kept the overflow flag of an earlier comparison.
+
+The smoke row `<target>:isomod` (`SMOKE_ISOMOD`) covers 0391. The row `arm-linux:thumb1` covers 0392 and 0393 with
+`thumbdiv.pas`, and also builds its programs as Thumb-2 code for `ARMV7R`. 3.2.4 has the faults and keeps them.
 
 ## Updating the series
 

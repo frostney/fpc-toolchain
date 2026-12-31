@@ -834,10 +834,11 @@ fi
 # four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M,
 # with -O-, -O2 and -O3, and QEMU runs them as such a processor (as its newest one for ARMv6-M, whose code the units'
 # ARM code can call only there). They also run as ARM code for ARMv4T, whose calls and returns changed with them, and as
-# Thumb-2 code for ARMv7-A. For the first three processors, thumbhost.pas then loads the library thumblib.pas, whose
-# code must not have absolute addresses when it is built with -Cg; ARMv6-M has no systems that load libraries. That
-# needs the C library, as the row above does. Runs with --emulators on Linux hosts that have the target's units when the
-# build lists it in SMOKE_THUMB1; --targets selects it by its row name, arm-linux:thumb1.
+# Thumb-2 code for ARMv7-A and ARMv7-R; only the latter has a divide instruction in Thumb code there (issue #262). For
+# the first three processors, thumbhost.pas then loads the library thumblib.pas, whose code must not have absolute
+# addresses when it is built with -Cg; ARMv6-M has no systems that load libraries. That needs the C library, as the row
+# above does. Runs with --emulators on Linux hosts that have the target's units when the build lists it in SMOKE_THUMB1;
+# --targets selects it by its row name, arm-linux:thumb1.
 th=arm-linux:thumb1
 thtargets=$(sed -n 's/^SMOKE_THUMB1=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
 if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
@@ -850,10 +851,11 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
     c=-; l=-; r=FAIL; detail="needs qemu-arm and $sys/lib (libc6-dev-armel-cross)"
   else
-    for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max ARMV4T:ti925t:arm ARMV7A:max:thumb2; do
+    for w in ARMV4T:ti925t ARMV5TE:arm926 ARMV6Z:arm1176 ARMV6M:max ARMV4T:ti925t:arm ARMV7A:max:thumb2 \
+             ARMV7R:max:thumb2; do
       p=${w%%:*}; k=${w#*:}; k=${k%%:*}; i=thumb; [ "${w##*:}" != arm ] || i=arm
       for o in O- O2 O3; do
-        for s in thumb{ref,not,rol,mul,call,byte,word,int64,frame,signal} \
+        for s in thumb{ref,not,rol,mul,div,call,byte,word,int64,frame,signal} \
                  smoke-{a64calls,notsmall,optvalue,strength}; do
           v=$p-$i-$o; mkdir -p "$d/$v"
           # $fpc is a command and its options: split it on purpose
@@ -867,7 +869,7 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
           fi
         done
       done
-      detail="thumb1 ok (ARMV4T ARMV5TE ARMV6Z ARMV6M; ARMV4T as ARM code; ARMV7A)"
+      detail="thumb1 ok (ARMV4T ARMV5TE ARMV6Z ARMV6M; ARMV4T as ARM code; ARMV7A ARMV7R)"
       case $w in ARMV6M:* | *:arm | *:thumb2) continue ;; esac
       # shellcheck disable=SC2086
       if ! (cd "$d" && for s in thumblib thumbhost; do

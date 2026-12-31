@@ -1,0 +1,78 @@
+{ %OPT=-O2 }
+{ smoke-isomod.pas: the smoke row <target>:isomod (SMOKE_ISOMOD in toolchain.conf). With the mode switch isomod, which
+  the modes iso and extendedpascal set, mod gives a number that is not negative. It evaluated its operands two to five
+  times on every processor, so a function was called again and the result was a mixture of its values (patch 0391,
+  issue #262). A mode switch counts only at the start of a program, so this is not in crossvalue.
+  Prints "isomod ok", or each wrong value and exits with 1. }
+{$mode objfpc}{$modeswitch isomod}{$Q-,R-}
+program isomod;
+
+type
+  PLongInt = ^LongInt;
+
+var
+  Failures: LongInt;
+  Calls: LongInt;
+  Number: LongInt;
+  Large: Int64;
+  Place: PLongInt;
+  Values: array[0..1] of LongInt = (-7, 27);
+
+procedure Check(const What: string; Got, Wanted, WantedCalls: Int64);
+begin
+  if (Got <> Wanted) or (Calls <> WantedCalls) then
+  begin
+    Inc(Failures);
+    WriteLn('wrong: ', What, ' is ', Got, ' after ', Calls, ' calls, not ', Wanted, ' after ', WantedCalls);
+  end;
+  Calls := 0;
+end;
+
+function Next: LongInt; noinline;
+begin
+  Dec(Number, 107);
+  Inc(Calls);
+  Result := Number;
+end;
+
+function NextInt64: Int64; noinline;
+begin
+  Dec(Large, 10000000007);
+  Inc(Calls);
+  Result := Large;
+end;
+
+function Ten: LongInt; noinline;
+begin
+  Inc(Calls);
+  Result := 10;
+end;
+
+function Take: PLongInt; noinline;
+begin
+  Inc(Calls);
+  Result := Place;
+  Inc(Place);
+end;
+
+function OfVariables(A, B: LongInt): LongInt; noinline;
+begin
+  Result := A mod B;
+end;
+
+begin
+  Number := 100;
+  Large := 100;
+  Place := @Values[0];
+  Check('a function mod a constant', Next mod 10, 3, 1);
+  Check('a function mod a function', Next mod Ten, 6, 2);
+  Check('an Int64 mod a function', NextInt64 mod Ten, 3, 2);
+  Check('an Int64 mod a constant', NextInt64 mod 1000, 86, 1);
+  Check('a pointer from a function', Take^ mod 10, 3, 1);
+  Check('variables', OfVariables(-20, 7), 1, 0);
+  Check('variables without a remainder', OfVariables(-21, 7), 0, 0);
+  Check('positive variables', OfVariables(20, 7), 6, 0);
+  if Failures > 0 then
+    Halt(1);
+  WriteLn('isomod ok');
+end.

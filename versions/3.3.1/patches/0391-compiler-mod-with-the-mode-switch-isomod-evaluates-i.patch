@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:34:35 -0400
+Subject: [PATCH] compiler: mod with the mode switch isomod evaluates its
+ operands once
+
+ISO mod is built from comparisons, a negation and further mod nodes, each with a copy of the
+operands. An operand with a function call was called two to five times, and the remainder was
+calculated from different values. An operand that is not a constant or a local variable now goes
+into a temp first.
+---
+ compiler/nmat.pas   |  8 ++++++++
+ compiler/nutils.pas | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 17cca18a..e1658af3 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -321,6 +321,7 @@ implementation
+         rd,ld : torddef;
+         else_statements,
+         statements : tstatementnode;
++        left_data,right_data,
+         result_data : ttempcreatenode;
+         nd : torddef;
+       begin
+@@ -508,6 +509,9 @@ implementation
+            begin
+              result:=internalstatements(statements);
+              else_block:=internalstatements(else_statements);
++             { the operands are copied several times below }
++             left_data:=evaluate_once(left,statements);
++             right_data:=evaluate_once(right,statements);
+              result_data:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
+ 
+              { right <=0? }
+@@ -536,6 +540,10 @@ implementation
+                else_block
+                ));
+ 
++             if assigned(left_data) then
++               addstatement(statements,ctempdeletenode.create(left_data));
++             if assigned(right_data) then
++               addstatement(statements,ctempdeletenode.create(right_data));
+              addstatement(statements,ctempdeletenode.create_normal_temp(result_data));
+              addstatement(statements,ctemprefnode.create(result_data));
+            end;
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index d53fac24..45de32ce 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -241,6 +241,14 @@ interface
+     { returns true if n is guranteed not to return an ordinal zero }
+     function node_not_zero(n : tnode) : Boolean;
+ 
++    { returns true if the ordinal n is a constant or a local variable, possibly converted: a copy of it costs nothing and
++      gives the same value }
++    function is_const_or_local(n : tnode) : boolean;
++
++    { stores the value of n in a temp unless is_const_or_local(n), and replaces n by a reference to the temp, so that copies
++      of n do not evaluate it again. Returns the temp, which the caller has to delete, or nil }
++    function evaluate_once(var n : tnode; var statements : tstatementnode) : ttempcreatenode;
++
+ 
+ implementation
+ 
+@@ -1928,4 +1936,27 @@ implementation
+            ((n.nodetype=orn) and (node_not_zero(taddnode(n).left) or node_not_zero(taddnode(n).right)));
+        end;
+ 
++
++     function is_const_or_local(n : tnode) : boolean;
++       begin
++         while (n.nodetype=typeconvn) and (ttypeconvnode(n).convtype in [tc_equal,tc_int_2_int]) do
++           n:=ttypeconvnode(n).left;
++         result:=(n.nodetype=ordconstn) or
++           ((n.nodetype=loadn) and
++            (tloadnode(n).symtableentry.typ in [localvarsym,paravarsym]) and
++            not(might_have_sideeffects(n)));
++       end;
++
++
++     function evaluate_once(var n : tnode; var statements : tstatementnode) : ttempcreatenode;
++       begin
++         result:=nil;
++         if is_const_or_local(n) then
++           exit;
++         result:=ctempcreatenode.create(n.resultdef,n.resultdef.size,tt_persistent,true);
++         addstatement(statements,result);
++         addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(result),n));
++         n:=ctemprefnode.create(result);
++       end;
++
+ end.

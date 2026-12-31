@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Wed, 30 Dec 2026 20:34:57 -0400
+Subject: [PATCH] arm: div and mod with the divide instruction of Thumb-2 code
+
+ARMv7-R, ARMv7-M and ARMv7E-M have sdiv and udiv in Thumb-2 code:
+- mod evaluated its operands two to four times;
+- a division by 0 gave 0, it now calls FPC_DIVBYZERO as elsewhere;
+- with $Q+, the overflow check read a flag that sdiv does not set. It now reports
+  low(longint) div -1, and nothing else.
+The code for x div -1, which an earlier pass replaces by a negation, calculated -x-1.
+---
+ compiler/arm/narmmat.pas | 88 ++++++++++++++++++++++++++++++++--------
+ 1 file changed, 71 insertions(+), 17 deletions(-)
+
+diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
+index 7e68533d..7c70239d 100644
+--- a/compiler/arm/narmmat.pas
++++ b/compiler/arm/narmmat.pas
+@@ -61,13 +61,44 @@ implementation
+       ncon,ncnv,ncal,ninl,
+       cpubase,cpuinfo,
+       ncgutil,
+-      nadd,pass_1,symdef;
++      nadd,nbas,nld,nutils,pass_1,symdef;
+ 
+ {*****************************************************************************
+                              TARMMODDIVNODE
+ *****************************************************************************}
+ 
+     function tarmmoddivnode.first_moddivint: tnode;
++
++      { left-right*(left div right), with each operand evaluated once }
++      function mod_by_div: tnode;
++        var
++          statements : tstatementnode;
++          lefttemp,righttemp,resulttemp : ttempcreatenode;
++          oldlocalswitches : tlocalswitches;
++          quotient : tnode;
++        begin
++          result:=internalstatements(statements);
++          lefttemp:=evaluate_once(left,statements);
++          righttemp:=evaluate_once(right,statements);
++          resulttemp:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
++          addstatement(statements,resulttemp);
++          { the remainder always fits, also when the quotient does not (low(longint) mod -1) }
++          oldlocalswitches:=current_settings.localswitches;
++          exclude(current_settings.localswitches,cs_check_overflow);
++          quotient:=cmoddivnode.create(divn,left.getcopy,right.getcopy);
++          addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(resulttemp),
++            caddnode.create_internal(subn,left,caddnode.create_internal(muln,right,quotient))));
++          current_settings.localswitches:=oldlocalswitches;
++          left:=nil;
++          right:=nil;
++          if assigned(lefttemp) then
++            addstatement(statements,ctempdeletenode.create(lefttemp));
++          if assigned(righttemp) then
++            addstatement(statements,ctempdeletenode.create(righttemp));
++          addstatement(statements,ctempdeletenode.create_normal_temp(resulttemp));
++          addstatement(statements,ctemprefnode.create(resulttemp));
++        end;
++
+       var
+         power  : longint;
+       begin
+@@ -88,7 +119,12 @@ implementation
+         else if ((GenerateThumbCode or GenerateThumb2Code) and (CPUARM_HAS_THUMB_IDIV in cpu_capabilities[current_settings.cputype])) and
+           (nodetype=divn) and
+           not(is_64bit(resultdef)) then
+-          result:=nil
++          begin
++            result:=nil;
++            { FPC_DIVBYZERO }
++            if not(node_not_zero(right)) then
++              include(current_procinfo.flags,pi_do_call);
++          end
+         else if ((GenerateThumbCode or GenerateThumb2Code) and (CPUARM_HAS_THUMB_IDIV in cpu_capabilities[current_settings.cputype])) and
+           (nodetype=modn) and
+           not(is_64bit(resultdef)) then
+@@ -97,13 +133,12 @@ implementation
+               ispowerof2(tordconstnode(right).value,power) and
+               (tordconstnode(right).value<=256) and
+               (tordconstnode(right).value>0) then
+-              result:=caddnode.create_internal(andn,left,cordconstnode.create(tordconstnode(right).value-1,sinttype,false))
+-            else
+               begin
+-                result:=caddnode.create_internal(subn,left,caddnode.create_internal(muln,right,cmoddivnode.Create(divn,left.getcopy,right.getcopy)));
+-                right:=nil;
+-              end;
+-            left:=nil;
++                result:=caddnode.create_internal(andn,left,cordconstnode.create(tordconstnode(right).value-1,sinttype,false));
++                left:=nil;
++              end
++            else
++              result:=mod_by_div;
+             firstpass(result);
+           end
+         else if (nodetype=modn) and
+@@ -136,6 +171,8 @@ implementation
+         resultreg  : tregister;
+         size       : Tcgsize;
+         so : tshifterop;
++        ovloc : tlocation;
++        hl : tasmlabel;
+ 
+        procedure genOrdConstNodeDiv;
+          begin
+@@ -149,8 +186,9 @@ implementation
+                if cs_check_overflow in current_settings.localswitches then
+                  cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
+ 
+-               current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_MVN,
+-                 resultreg,numerator),toppostfix(ord(cs_check_overflow in current_settings.localswitches)*ord(PF_S))));
++               current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg_const(A_RSB,
++                 resultreg,numerator,0),toppostfix(ord(cs_check_overflow in current_settings.localswitches)*ord(PF_S))));
++               cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef);
+              end
+            else if ispowerof2(tordconstnode(right).value,power) then
+              begin
+@@ -260,9 +298,31 @@ implementation
+ 
+                 if is_signed(left.resultdef) or
+                    is_signed(right.resultdef) then
+-                  cg.a_op_reg_reg_reg(current_asmdata.CurrAsmList,OP_IDIV,OS_INT,right.location.register,left.location.register,location.register)
++                  begin
++                    cg.a_op_reg_reg_reg(current_asmdata.CurrAsmList,OP_IDIV,OS_INT,right.location.register,left.location.register,location.register);
++                    { the instruction does not change the flags, only low(longint) div -1 does not fit }
++                    if (cs_check_overflow in current_settings.localswitches) and
++                       (right.nodetype<>ordconstn) then
++                      begin
++                        cg.a_reg_alloc(current_asmdata.CurrAsmList,NR_DEFAULTFLAGS);
++                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_const(A_CMN,right.location.register,1));
++                        current_asmdata.CurrAsmList.concat(taicpu.op_cond(A_IT,C_EQ));
++                        current_asmdata.CurrAsmList.concat(setcondition(taicpu.op_reg_const(A_CMP,left.location.register,low(longint)),C_EQ));
++                        location_reset(ovloc,LOC_FLAGS,OS_NO);
++                        ovloc.resflags:=F_EQ;
++                        cg.g_overflowCheck_loc(current_asmdata.CurrAsmList,location,resultdef,ovloc);
++                      end;
++                  end
+                 else
+                   cg.a_op_reg_reg_reg(current_asmdata.CurrAsmList,OP_DIV,OS_INT,right.location.register,left.location.register,location.register);
++                { the instruction gives 0 for a division by 0 }
++                if not(node_not_zero(right)) then
++                  begin
++                    current_asmdata.getjumplabel(hl);
++                    cg.a_cmp_const_reg_label(current_asmdata.CurrAsmList,OS_INT,OC_NE,0,right.location.register,hl);
++                    cg.a_call_name(current_asmdata.CurrAsmList,'FPC_DIVBYZERO',false);
++                    cg.a_label(current_asmdata.CurrAsmList,hl);
++                  end;
+               end;
+           end
+         else
+@@ -299,12 +359,6 @@ implementation
+ 
+             location.register:=resultreg;
+           end;
+-
+-        { unsigned division/module can only overflow in case of division by zero }
+-        { (but checking this overflow flag is more convoluted than performing a  }
+-        {  simple comparison with 0)                                             }
+-        if is_signed(right.resultdef) then
+-          cg.g_overflowcheck(current_asmdata.CurrAsmList,location,resultdef);
+       end;
+ 
+ {*****************************************************************************
