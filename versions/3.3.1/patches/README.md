@@ -2072,6 +2072,16 @@ The smoke row `<target>:isomod` (`SMOKE_ISOMOD`) covers 0391. The row `arm-linux
 `thumbdiv.pas`, and also builds its programs as Thumb-2 code for `ARMV7R`. 3.2.4 has the faults of 0391 and 0392 and
 keeps them.
 
+## The frame pointer and generics of other units
+
+0394 (issue #263): on ARM, the frame pointer is `R7` in Thumb code before Thumb-2 and `R11` in other code for Linux. The
+compiler chose it when it started with a routine. While it parses a specialized generic of another unit, the processor
+is that of the generic's unit. The routine that used the generic set up `R7` and used `R11`. The generic had `R7` as its
+frame pointer, and the compiler also put variables in `R7`. A program built with `-CpARMV7A -CIthumb` crashed when it
+used `TBitConverter.From` of the `Types` unit, because the units of `arm-linux` are for an older processor. The compiler
+now chooses again when it generates the code. The row `arm-linux:thumb1` covers it with `thumbgeneric.pas`. 3.2.4 has
+the fault and keeps it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

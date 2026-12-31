@@ -411,8 +411,8 @@ Notes:
   their own). They also run as ARM code for `ARMV4T` and as Thumb-2 code for `ARMV7A` and `ARMV7R`. Except for these
   three and `ARMV6M`, the row also loads a library built with `-Cg`. The row fails when a number is wrong, the code does
   not assemble, a call does not come back or the library's code has an absolute address (3.3.1's patches 0369 to 0378,
-  0380 to 0388, 0392 and 0393, issues #259 and #262). It needs `readelf` and `libc6-dev-armel-cross`, and fails without
-  them.
+  0380 to 0388 and 0392 to 0394, issues #259, #262 and #263). It needs `readelf` and `libc6-dev-armel-cross`, and fails
+  without them.
   The host row `<host>:crecord`, on the hosts a build lists in `SMOKE_CRECORD` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux and macOS), builds a C file with the host's C compiler and a Pascal program with it (`scripts/smoke-crecord/`).
   The two pass 25 types of records to each other by value, in registers, in the last register and on the stack, with
