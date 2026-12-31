@@ -2085,7 +2085,7 @@ the fault and keeps it.
 ## Divisions and shifts of large numbers
 
 0395 (issues #265 and #270): on a 64-bit processor, the sum of two `LongInt` values has 64 bits. If the result of `(A +
-B) div C` goes to a `LongInt`, the compiler tried to calculate it in 32 bits. That is right for a sum or a product
+B) div C` goes to a `LongInt`, the compiler tried to calculate it in 32 bits, on all of them but PowerPC64. That is right for a sum or a product
 alone, whose lower bits do not depend on the upper ones, but not for a division. `(2000000000 + 2000000000) div 4` was
 -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function as the divisor was called twice. Now both
 operands of the division must be 32-bit numbers themselves. On every processor, a shift to the left in an expression

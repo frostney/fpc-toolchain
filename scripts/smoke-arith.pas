@@ -1,9 +1,10 @@
 { %OPT=-O2 }
 { smoke-arith.pas: the smoke row <target>:arith (SMOKE_ARITH in toolchain.conf). Calculations with numbers near the ends
   of their types.
-  - On 64-bit processors, (A + B) div C was calculated in 32 bits when the result is a LongInt or a LongWord, so a sum
-    that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch 0395, 3.2.4's 0053,
-    issue #265).
+  - On most 64-bit processors, not PowerPC64, (A + B) div C was calculated in 32 bits when the result is a LongInt or a
+    LongWord, so a sum that needs more was cut off first. A function as the divisor was called twice (3.3.1's patch
+    0395, issue #265). 3.2.4 had the fault only in divisions without a sign and in calculations such as
+    (A div B) and 255, and called no function twice (0053 of 3.2.4).
   - (A shl N) and $ffff was calculated in 32 bits, so a count from 32 on did not give 0 (0395 of 3.3.1, issue #270).
   - An Int64 shifted right or divided by a power of 2 lost bits of its upper half on SPARC. On m68k, the shift left its
     parameter on the stack, so another call got wrong arguments (0396 and 0397, 3.2.4's 0054 and 0055, issue #267).
