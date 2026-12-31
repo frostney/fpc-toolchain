@@ -5,7 +5,7 @@ Subject: [PATCH] arm, rtl: ARMv4T code changes between ARM and Thumb code when
  it calls and returns
 
 ---
- compiler/arm/aoptcpu.pas  | 15 +++++++++++--
+ compiler/arm/aoptcpu.pas  | 17 ++++++++++++---
  compiler/arm/cgcpu.pas    | 28 +++++++++++++++++++++++-
  compiler/arm/cpubase.pas  | 10 +++++++++
  compiler/arm/narmutil.pas | 15 +++++++++++--
@@ -15,10 +15,10 @@ Subject: [PATCH] arm, rtl: ARMv4T code changes between ARM and Thumb code when
  rtl/arm/setjump.inc       |  5 +++++
  rtl/inc/systemh.inc       |  5 +++++
  rtl/linux/arm/syscall.inc | 45 +++++++++++++++++++++++++++++++++++++++
- 10 files changed, 193 insertions(+), 5 deletions(-)
+ 10 files changed, 194 insertions(+), 6 deletions(-)
 
 diff --git a/compiler/arm/aoptcpu.pas b/compiler/arm/aoptcpu.pas
-index 0f14b7ee..fe635120 100644
+index 0f14b7ee..cda6387a 100644
 --- a/compiler/arm/aoptcpu.pas
 +++ b/compiler/arm/aoptcpu.pas
 @@ -1006,7 +1006,7 @@ Implementation
@@ -51,6 +51,15 @@ index 0f14b7ee..fe635120 100644
            asml.Remove(hp1);
            asml.Remove(hp3);
            asml.Remove(hp4);
+@@ -2557,7 +2568,7 @@ Implementation
+   function MustBeLast(p : tai) : boolean;
+     begin
+       Result:=(p.typ=ait_instruction) and
+-        ((taicpu(p).opcode in [A_BL,A_BLX,A_CMP,A_CMN,A_SWI,A_TEQ,A_TST,A_CMF,A_CMFE {,A_MSR}]) or
++        ((taicpu(p).opcode in [A_BL,A_BLX,A_BX,A_CMP,A_CMN,A_SWI,A_TEQ,A_TST,A_CMF,A_CMFE {,A_MSR}]) or
+          ((taicpu(p).ops>=1) and (taicpu(p).oper[0]^.typ=top_reg) and (taicpu(p).oper[0]^.reg=NR_PC)) or
+          (taicpu(p).oppostfix=PF_S));
+     end;
 diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
 index fd7ab7b3..3fd10263 100644
 --- a/compiler/arm/cgcpu.pas

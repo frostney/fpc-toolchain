@@ -1964,9 +1964,9 @@ The smoke row `arm-linux:tlslib` builds its program and library as Thumb code to
 
 ## Thumb code before Thumb-2
 
-0369 to 0387 (issue #259) correct Thumb code (`-CIthumb`) for processors that do not have Thumb-2. The compiler takes
+0369 to 0388 (issue #259) correct Thumb code (`-CIthumb`) for processors that do not have Thumb-2. The compiler takes
 `-CIthumb` for `ARMV4T`, `ARMV5T`, `ARMV5TE`, `ARMV5TEJ`, `ARMV6Z` and `ARMV6M` (Cortex-M0) there. Where a fault also
-reaches other code, the list says so:
+reaches other code, the list says so. 3.2.4 has several of these faults and keeps them.
 
 - 0369: an address of a register, a second register and an offset lost the offset, so a program read or wrote the wrong
   element of an array. In `compiler/arm/cgcpu.pas`, the sum with the offset went into a register that nothing used.
@@ -1985,7 +1985,8 @@ reaches other code, the list says so:
   from the stack, and ARM code called through a pointer with `mov pc`. This also hit Thumb code on newer processors,
   since the units of this toolchain for `arm-linux` are ARM code for ARMv4T: a comparison routine that `TFPList.Sort`
   called crashed. ARM code for ARMv4T now has `bx lr` after the `ldm` at the end of a routine, one instruction more. The
-  assembler routines of the RTL do the same. Code for ARMv4 and from ARMv5T on is as before.
+  assembler routines of the RTL do the same. Code for ARMv4 and from ARMv5T on is as before. The peephole optimizer now
+  knows that the flags are lost behind such a `bx`, as it did for the `mov pc`.
 - 0377: the second name of an exported routine, and an interface that calls a method, are a jump to the routine. With
   `-Cg`, Thumb code has the place of the routine from the GOT there, not its absolute address.
 - 0378: the RTL routine that 0372 uses missed an overflow when the first factor was shifted out before the last bit of
@@ -2012,10 +2013,14 @@ reaches other code, the list says so:
   both halves.
 - 0387: a parameter in a stack frame that needs a register for its address was written to the wrong place, because the
   register allocator took the target of a load for a register that the instruction reads.
+- 0388: with `$Q+`, `C + $FFFFFFFF` with a `LongWord` was calculated as `C - 1`, whose carry says something else. A sum
+  that fits was reported as an overflow, and one that does not fit was not. This also hit Thumb-2 code for ARMv7, with
+  more constants. ARM code was right.
 
-The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0387, a library
+The smoke row `arm-linux:thumb1` (`SMOKE_THUMB1`) builds ten programs for 0369 to 0376, 0378 and 0380 to 0388, a library
 for 0377, and four older smoke programs that found some of these faults, for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`,
-and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. No row runs a program of 0379: linking for
+and runs them under QEMU as such a processor, with `-O-`, `-O2` and `-O3`. It also runs the programs as ARM code for
+`ARMV4T` and as Thumb-2 code for `ARMV7A`. No row runs a program of 0379: linking for
 these consoles needs devkitARM.
 
 A run-time library for Linux that is itself Thumb code for these processors compiles, but programs do not link with it:
