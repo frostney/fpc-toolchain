@@ -1,8 +1,9 @@
 { %OPT=-O2 }
 { smoke-isomod.pas: the smoke row <target>:isomod (SMOKE_ISOMOD in toolchain.conf). With the mode switch isomod, which
-  the modes iso and extendedpascal set, mod gives a number that is not negative. It evaluated its operands two to five
-  times on every processor, so a function was called again and the result was a mixture of its values (patch 0391,
-  issue #262). A mode switch counts only at the start of a program, so this is not in crossvalue.
+  the modes iso and extendedpascal set, mod gives a number that is not negative. It evaluated each operand two or three
+  times on every processor, so a function was called again and the result was a mixture of its values. The lowest number
+  of a type gave a wrong result (patch 0391, issue #262). A mode switch counts only at the start of a program, so this
+  is not in crossvalue.
   Prints "isomod ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch isomod}{$Q-,R-}
 program isomod;
@@ -60,6 +61,11 @@ begin
   Result := A mod B;
 end;
 
+function OfInt64(A, B: Int64): Int64; noinline;
+begin
+  Result := A mod B;
+end;
+
 begin
   Number := 100;
   Large := 100;
@@ -72,6 +78,10 @@ begin
   Check('variables', OfVariables(-20, 7), 1, 0);
   Check('variables without a remainder', OfVariables(-21, 7), 0, 0);
   Check('positive variables', OfVariables(20, 7), 6, 0);
+  Check('the lowest LongInt mod 7', OfVariables(Low(LongInt), 7), 5, 0);
+  Check('the lowest Int64 mod 7', OfInt64(Low(Int64), 7), 6, 0);
+  Check('a function mod 1', Next mod 1, 0, 1);
+  Check('a sum with a function mod 1', (NextInt64 + 5) mod 1, 0, 1);
   if Failures > 0 then
     Halt(1);
   WriteLn('isomod ok');

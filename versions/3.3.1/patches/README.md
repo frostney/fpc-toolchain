@@ -2045,21 +2045,25 @@ The `crossvalue` row covers both. 3.2.4 does not have the faults.
 
 ## `div`, `mod` and `Abs`
 
-0391 to 0393 (issue #262) correct them at every level.
+0391 to 0393 (issue #262) correct them.
 
 - 0391, for all processors: with the mode switch `isomod`, which the modes `iso` and `extendedpascal` set, `mod`
-  evaluated its operands two to five times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The
-  compiler builds this `mod` from comparisons and further `mod` operations, each with a copy of the operands. An operand
-  that is not a constant or a local variable is now stored first.
-- 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated its
-  operands two to four times in every mode. A division by 0 gave 0, which is what the instruction does; it now raises
-  `EDivByZero`. With `$Q+`, the check read an overflow flag that the instruction does not set, so `div` and `mod` could
-  report an overflow for a result that fits, and `Low(LongInt) div -1` was not reported.
+  evaluated each operand two or three times. `Next mod 10` called `Next` twice, and gave a mixture of both results. The
+  compiler builds this `mod` from comparisons and a further `mod`, each with a copy of the operands. An operand that is
+  not a constant or a local variable is now stored first. `Low(Int64) mod 7` gave 8, because the left operand was
+  negated; it is now the usual remainder, plus the divisor if that is negative. `Next mod 1` did not call `Next` in any
+  mode.
+- 0392, for Thumb-2 code on ARMv7-R, ARMv7-M and ARMv7E-M, whose Thumb code has a divide instruction: `mod` evaluated
+  each operand two or more times in every mode. A division by 0 gave 0, which is what the instruction does; it now
+  raises `EDivByZero`. With `$Q+`, the check read an overflow flag that the instruction does not set, so `div` and `mod`
+  could report an overflow for a result that fits, and `Low(LongInt) div -1` was not reported. With `-Os`, `-7 mod 8`
+  was 1. On all ARM processors, `Next mod 2` with `-Os` called `Next` twice.
 - 0393, for ARM and Thumb-2 code: `Abs` of a `LongInt` with `$Q+` could report an overflow for a number that is not
   negative, because its first instruction kept the overflow flag of an earlier comparison.
 
 The smoke row `<target>:isomod` (`SMOKE_ISOMOD`) covers 0391. The row `arm-linux:thumb1` covers 0392 and 0393 with
-`thumbdiv.pas`, and also builds its programs as Thumb-2 code for `ARMV7R`. 3.2.4 has the faults and keeps them.
+`thumbdiv.pas`, and also builds its programs as Thumb-2 code for `ARMV7R`. 3.2.4 has the faults of 0391 and 0392 and
+keeps them.
 
 ## Updating the series
 

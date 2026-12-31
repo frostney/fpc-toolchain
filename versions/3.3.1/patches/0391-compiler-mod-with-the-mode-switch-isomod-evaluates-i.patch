@@ -1,44 +1,98 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 20:34:35 -0400
+Date: Wed, 30 Dec 2026 21:36:51 -0400
 Subject: [PATCH] compiler: mod with the mode switch isomod evaluates its
  operands once
 
-ISO mod is built from comparisons, a negation and further mod nodes, each with a copy of the
-operands. An operand with a function call was called two to five times, and the remainder was
-calculated from different values. An operand that is not a constant or a local variable now goes
-into a temp first.
+ISO mod was built from comparisons, a negation and further mod nodes, each with a copy of the
+operands. A function in an operand was called two or three times, and the remainder was calculated
+from different values. An operand that is not a constant or a local variable now goes into a temp
+first. The remainder is the usual one, plus the divisor if it is negative: negating the left operand
+gave a wrong result for the lowest number of its type.
+x mod 1 is 0, but a function in x is now still called.
 ---
- compiler/nmat.pas   |  8 ++++++++
- compiler/nutils.pas | 31 +++++++++++++++++++++++++++++++
- 2 files changed, 39 insertions(+)
+ compiler/nmat.pas   | 49 +++++++++++++++++++++++++--------------------
+ compiler/nutils.pas | 31 ++++++++++++++++++++++++++++
+ 2 files changed, 58 insertions(+), 22 deletions(-)
 
 diff --git a/compiler/nmat.pas b/compiler/nmat.pas
-index 17cca18a..e1658af3 100644
+index 17cca18a..eda31c69 100644
 --- a/compiler/nmat.pas
 +++ b/compiler/nmat.pas
-@@ -321,6 +321,7 @@ implementation
+@@ -179,7 +179,14 @@ implementation
+               begin
+                 case nodetype of
+                   modn:
+-                    result := cordconstnode.create(0,left.resultdef,true);
++                    if might_have_sideeffects(left) then
++                      begin
++                        result:=internalstatements(statements);
++                        addstatement(statements,left.getcopy);
++                        addstatement(statements,cordconstnode.create(0,left.resultdef,true));
++                      end
++                    else
++                      result := cordconstnode.create(0,left.resultdef,true);
+                   divn:
+                     result := left.getcopy;
+                   else
+@@ -316,11 +323,10 @@ implementation
+ 
+     function tmoddivnode.pass_typecheck:tnode;
+       var
+-        else_block,
+         hp,t : tnode;
          rd,ld : torddef;
-         else_statements,
+-        else_statements,
          statements : tstatementnode;
 +        left_data,right_data,
          result_data : ttempcreatenode;
          nd : torddef;
        begin
-@@ -508,6 +509,9 @@ implementation
+@@ -507,7 +513,9 @@ implementation
+          if (nodetype=modn) and (mdnf_isomod in moddivnodeflags) then
             begin
               result:=internalstatements(statements);
-              else_block:=internalstatements(else_statements);
+-             else_block:=internalstatements(else_statements);
 +             { the operands are copied several times below }
 +             left_data:=evaluate_once(left,statements);
 +             right_data:=evaluate_once(right,statements);
               result_data:=ctempcreatenode.create(resultdef,resultdef.size,tt_persistent,true);
  
               { right <=0? }
-@@ -536,6 +540,10 @@ implementation
-                else_block
+@@ -517,25 +525,22 @@ implementation
+                nil
                 ));
  
+-             { prepare else block }
+-             { result:=(-left) mod right }
+-             addstatement(else_statements,cassignmentnode.create(ctemprefnode.create(result_data),cmoddivnode.create(modn,cunaryminusnode.create(left.getcopy),right.getcopy)));
+-             { result<>0? }
+-             addstatement(else_statements,cifnode.create_internal(caddnode.create_internal(unequaln,ctemprefnode.create(result_data),cordconstnode.create(0,resultdef,false)),
+-               { then: result:=right-result }
+-               cassignmentnode.create_internal(ctemprefnode.create(result_data),caddnode.create_internal(subn,right.getcopy,ctemprefnode.create(result_data))),
+-               nil
+-               ));
+-
++             { result:=left mod right }
+              addstatement(statements,result_data);
+-             { if left>=0 }
+-             addstatement(statements,cifnode.create_internal(caddnode.create_internal(gten,left.getcopy,cordconstnode.create(0,resultdef,false)),
+-               { then: result:=left mod right }
+-               cassignmentnode.create_internal(ctemprefnode.create(result_data),cmoddivnode.create(modn,left.getcopy,right.getcopy)),
+-               { else block }
+-               else_block
+-               ));
+-
++             addstatement(statements,cassignmentnode.create_internal(ctemprefnode.create(result_data),cmoddivnode.create(modn,left.getcopy,right.getcopy)));
++             { a negative left gives a negative or no remainder. Negating left
++               instead fails for the lowest number, which has no negative }
++             if is_signed(resultdef) then
++               addstatement(statements,cifnode.create_internal(caddnode.create_internal(ltn,ctemprefnode.create(result_data),cordconstnode.create(0,resultdef,false)),
++                 { then: result:=result+right }
++                 cassignmentnode.create_internal(ctemprefnode.create(result_data),caddnode.create_internal(addn,ctemprefnode.create(result_data),right.getcopy)),
++                 nil
++                 ));
++
 +             if assigned(left_data) then
 +               addstatement(statements,ctempdeletenode.create(left_data));
 +             if assigned(right_data) then
