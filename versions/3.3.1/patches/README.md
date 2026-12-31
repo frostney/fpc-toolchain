@@ -2089,9 +2089,10 @@ the fault and keeps it.
 B) div C` goes to a `LongInt`, the compiler tried to calculate it in 32 bits, on all of them but PowerPC64. That is
 right for a sum or a product alone, whose lower bits do not depend on the upper ones, but not for a division.
 `(2000000000 + 2000000000) div 4` was -73741824, and `(100000 * 100000) mod 7` was 3 instead of 4. A function as the
-divisor was called twice. Now both operands of the division must be 32-bit numbers themselves. On every processor, a
-shift to the left in an expression such as `(A shl N) and $ffff` was calculated in 32 bits as well, so `(1 shl 40) and
-$ffff` was 256 on most of them. It now keeps its 64 bits unless its count is a constant below 32.
+divisor was called twice. On AVR and Z80, the same happened in 8 bits with `Byte` numbers. Now both operands of the
+division must be 32-bit numbers themselves. On every processor, a shift to the left in an expression such as `(A shl N)
+and $ffff` was calculated in 32 bits as well, so `(1 shl 40) and $ffff` was 256 on most of them. It now keeps its 64
+bits unless its count is a constant below 32.
 
 0396 and 0397 (issue #267): SPARC and m68k have their own routine in assembler that shifts an `Int64` to the right and
 keeps its sign. The compiler also uses it for a division by a power of 2. On SPARC it shifted the upper half before it
@@ -2161,7 +2162,10 @@ A signed type whose range starts at 0 or higher, such as `1..High(Int64)`, count
 - That type was only a mark on the node of the operand, in 0391 as well. When an optimization put another node in its
   place, the mark was lost, and the comparison, `div` or `mod` was wrong again. Inlining did so at every level, common
   subexpressions and the shared address of a global variable from `-O2` on, and constant propagation and loop unrolling
-  with `-O3` or `-O4`. The operand now has a conversion node of its own, which makes no code.
+  with `-O3` or `-O4`. The operand now has a conversion node of its own, which makes no code. A bit-packed number is
+  loaded with its own type first, so its highest bit is no sign.
+- `div` and `mod` of two such numbers gave a `QWord`. A negative `LongInt` that it was compared with became a `QWord`
+  too, so 14 was not more than -7. The result is now an `Int64`.
 - On 32-bit PowerPC, the negated number lost its sign when it became an `Int64`.
 
 The row `<target>:arith` compares, subtracts and negates such numbers, and the row `<target>:isomod` divides them. 3.2.4
