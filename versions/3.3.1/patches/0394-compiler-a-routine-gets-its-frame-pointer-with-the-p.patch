@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Wed, 30 Dec 2026 20:48:57 -0400
+Date: Wed, 30 Dec 2026 20:50:55 -0400
 Subject: [PATCH] compiler: a routine gets its frame pointer with the processor
  its code is for
 
@@ -8,23 +8,49 @@ ARM Thumb code before Thumb-2 has another frame pointer than other code. It was 
 compiler started with a routine. While a specialized generic of another unit is parsed, the settings
 are those of that unit, and the choice also went into global variables: the routine that used the
 generic, and the generic itself, set up R7 and used R11. The choice is now made again when the code
-is generated.
+is generated, unless the routine already uses another register, such as the stack pointer.
 ---
- compiler/psub.pas | 5 +++++
- 1 file changed, 5 insertions(+)
+ compiler/procinfo.pas | 4 ++++
+ compiler/psub.pas     | 8 ++++++++
+ 2 files changed, 12 insertions(+)
 
+diff --git a/compiler/procinfo.pas b/compiler/procinfo.pas
+index 3d965556..1f68584e 100644
+--- a/compiler/procinfo.pas
++++ b/compiler/procinfo.pas
+@@ -109,6 +109,9 @@ unit procinfo;
+           { register used as frame pointer }
+           framepointer : tregister;
+ 
++          { the frame pointer that was chosen when this object was created }
++          firstframepointer : tregister;
++
+           { register containing currently the got }
+           got : tregister;
+           CurrGOTLabel : tasmlabel;
+@@ -271,6 +274,7 @@ implementation
+         flags:=[];
+         init_framepointer;
+         framepointer:=NR_FRAME_POINTER_REG;
++        firstframepointer:=framepointer;
+         maxpushedparasize:=0;
+         { asmlists }
+         aktproccode:=TAsmList.Create;
 diff --git a/compiler/psub.pas b/compiler/psub.pas
-index 2a8627be..9b6a5f97 100644
+index 2a8627be..2850f736 100644
 --- a/compiler/psub.pas
 +++ b/compiler/psub.pas
-@@ -2242,6 +2242,11 @@ implementation
+@@ -2242,6 +2242,14 @@ implementation
          current_filepos:=entrypos;
          current_structdef:=procdef.struct;
  
-+        { on ARM, the frame pointer depends on the processor. A specialized generic from another unit is parsed with the
-+          processor of that unit: the choice made then is not valid for the code of this unit }
++        { on ARM, the frame pointer depends on the processor. A specialized generic
++          of another unit is parsed with the processor of that unit: the choice
++          made then does not fit the code of this unit. A routine that already
++          got another register, such as the stack pointer, keeps it }
 +        init_framepointer;
-+        framepointer:=NR_FRAME_POINTER_REG;
++        if framepointer=firstframepointer then
++          framepointer:=NR_FRAME_POINTER_REG;
 +
          { store start of user code, it must be a block node, it will be used later one to
            check variable lifeness }
