@@ -285,7 +285,7 @@ Notes:
   same, at `-O2`), `andself` (x86_64 Linux, macOS and Windows, at `-O2` with `-CpCOREAVX2`),
   `notsmall` (wasm32-wasip1, at `-O2`), `emptyset` and `calcconst` (thirteen targets of Linux, macOS, Windows and
   WASI, at `-O2` and `-O3`), `crossvalue` (ARM, MIPS, PowerPC, SPARC, m68k, LoongArch and 64-bit
-  RISC-V Linux, at `-O4`),
+  RISC-V Linux, and wasm32-wasip1, at `-O4`),
   `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
