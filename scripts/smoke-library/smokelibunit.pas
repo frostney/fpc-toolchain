@@ -49,7 +49,8 @@ function SmokeUseThreadVars(Value: LongInt): LongInt; cdecl;
 { Changes several thread variables Count times, in branches and an inner loop }
 function SmokeLoop(Count: LongInt): LongInt; cdecl;
 
-{ Calls a routine with stack checking until the stack is full. Returns 1 when that is reported }
+{ Calls a routine with stack checking, which adds no checks on Windows, until the stack is full. Returns 1 when that is
+  reported }
 function SmokeOverflow: LongInt; cdecl;
 { The same on a thread that the library starts, with 256 KB of stack }
 function SmokeThreadOverflow: LongInt; cdecl;

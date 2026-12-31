@@ -397,6 +397,7 @@ Notes:
   has no frame information, when a library that exports a thread variable does not work, when the library takes more
   than 256 bytes of the C library's thread-local storage, or when the memory of its thread variables does not come back
   or has old values (3.3.1's patches 0204 to 0218, 0221, 0222, 0297 and 0320, issues #117 to #119, #129, #155 and #189).
+  On Windows, `-Ct` adds no checks: the system finds an overflow at the stack's guard page.
   The host row `<host>:libexit`, on the hosts a build lists in `SMOKE_LIBEXIT` (3.3.1 and 3.2.4: x86_64 and aarch64
   Linux), builds a library that gives a handler to C's `atexit` and a C program that loads and unloads it
   (`scripts/smoke-libexit/`). The library is linked by the compiler and by a script (`-s`), but first with a

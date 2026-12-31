@@ -709,7 +709,7 @@ if case ",$lrhosts," in *",$hostcpu-$hostos,"*) true ;; *) false ;; esac &&
       fi
       lib=$(ls "$d/$w/libsmokelib.so" "$d/$w/libsmokelib.dylib" 2>/dev/null | head -n 1)
       if ! { txt=$(limit 120 "$d/host" "$lib" 2>&1) && grep -q "library ok" <<< "$txt"; }; then
-        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-120)"; break
+        r=FAIL; detail="$w: $(echo "$txt" | tail -n 1 | cut -c1-200)"; break
       fi
       detail="library ok ($ways)"
     done
