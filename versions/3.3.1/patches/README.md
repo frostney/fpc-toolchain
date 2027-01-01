@@ -2320,7 +2320,8 @@ scaled yet in a temporary variable, and a `Currency` variable counts as scaled.
 
 0417 leaves a calculation of `Currency` constants to run time when a number does not fit into the 64-bit integer. 0412
 and 0414 made the compiler stop there, also without `$Q+`. A constant that was only converted to `Currency` lost its
-overflow, as in b25. Now such an expression does what it does with variables: it wraps, or `$Q+` reports it.
+overflow, as in b25. Now such an expression does what it does with variables: it wraps, or `$Q+` reports it. 0434
+below refuses it again when it is written with constants.
 
 0418 (issue #299): with `$Q+`, `C * 1`, `C * 0`, `C + 0` and `C - 0` of a `Currency` stopped the compiler on AArch64
 with internal error 2014112304. The code generator makes a move of such an operation, which cannot overflow, and the
@@ -2426,8 +2427,7 @@ the processor reports these errors, and gives the processor's number for infinit
 
 A `Currency` typed constant or initialized variable with such a value is a compile error on all processors. On i386,
 i8086 and x86_64, except 64-bit Windows, an assignment is not changed: the compiler refuses infinity, and stores
-`Low(Currency)` for `0 / 0`. That and constants that are too large are left in the issue. The row `<target>:arith`
-covers the division.
+`Low(Currency)` for `0 / 0`. 0434 below makes that an error too. The row `<target>:arith` covers the division.
 
 ## The overflow check of an operation that is left out
 
@@ -2502,6 +2502,65 @@ sign. With `{$Q+}`, x86_64, AArch64 and LoongArch64 therefore checked a sum or p
 of 64 bits without a sign. The result is an `Int64`, so `4000000000 * 4000000000` came out negative without an error.
 RISC-V 64 stopped with internal error 2025102002. Now both operands become `Int64` numbers first, as in a subtraction.
 3.2.4 misses the overflow too and is not changed.
+
+## Constants above `High(Int64)`
+
+0433 (issue #307): the compiler calculates with constants exactly, up to 2^64 - 1. With `{$Q+}`, `-Low(Int64)` became
+`Low(Int64)` and `High(Int64) + 1` a negative number when they were stored in an `Int64`, without an error. With
+variables, both raise `EIntOverflow`. Now the compiler refuses them with "Overflow in arithmetic operation". An operand
+whose number does not matter, as in `0 * -N` and `-N mod 1`, keeps its overflow check.
+
+What stays:
+
+- **Explicit conversions:** `Int64(QWord($8000000000000000) + 1)` and `Int64($FFFFFFFFFFFFFFFF)` keep their bits, also
+  as the value of a constant or a typed constant.
+- **Steps in between:** `-Low(Int64) - 1` is `High(Int64)`, since the calculation is exact and its result fits.
+- **Without `{$Q+}`:** nothing changes.
+- **Inlined calls:** `-N` with a known `Low(Int64)` raises `EIntOverflow` when the program runs. A sum or product is
+  refused, as before.
+
+`1 * Low(Int64)` was refused although its result fits, with and without `{$Q+}`. It compiles now.
+
+The row `<target>:arith` covers what compiles. `tests/test/tconstovf1.pp` to `tconstovf3.pp` have to be refused.
+3.2.4 is not changed.
+
+## `Currency` constants that do not fit, and the digits of known amounts
+
+0434 (the rest of issue #308) has three parts.
+
+**Constants:** a `Currency` constant that is too large, such as 922337203685478, became `Low(Currency)` without a
+message or stopped the compiler with an internal error. Infinity and NaN could become `Low(Currency)` too. Now they
+are all a compile error: "Range check error while evaluating constants". Only a division by a 0 in the source is left
+to run time where `Currency` is an `Int64`, as 0427 does it. The compiler marks such a constant, since an infinity
+does not tell where it comes from: `C := Infinity` raised `EZeroDivide` on 64-bit Windows with 0427.
+
+**Calculations where `Currency` is a 64-bit integer:** `C := A + A` with `const A = Currency(900000000000000)`, `A * 3`,
+`-Low(Currency)`, and whole numbers such as `C := 1000000000000000` compiled and stored another amount, without a
+message unless the program had `{$Q+}`. 0417 had added the sums: it was for numbers that only inlining finds, but it
+also took constants in the source. Now such a constant is refused on every processor, with and without `{$Q+}`. What
+inlining or constant propagation finds is still left to run time, since that code may never run. Each step is a
+`Currency`, so each has to fit: `-(-Low(Currency))` is refused although `Low(Currency)` fits. `C > High(Int64)` is
+refused too. The number became a `Currency` before the comparison and was another one, so `5 > High(Int64)` was true.
+A source number such as 922337203685477.5809 is a `Double` there, which cannot tell it from `High(Currency)`, and
+compiles. For this, the compiler calculates a product of two `Currency` constants at once. So such a product can be
+the value of a typed constant there, too.
+
+**The lowest amount in the source:** -922337203685477.5808 was one step too high, -922337203685477.5807, with a compiler
+that runs on ARM64. The compiler reads it as the minus of 922337203685477.5808, which is no `Currency`, and converted
+that `Double` to an integer. ARM64 makes `High(Int64)` of it, and x86 `Low(Int64)`, whose minus is right. Now the
+compiler stores `Low(Int64)` itself. -922337203685477.5807 was right and stays, since its digits are read as a
+`Currency`.
+
+**Digits:** on i386, i8086 and x86_64, except 64-bit Windows, a calculation with `Currency` numbers has more digits than
+a `Currency`. The compiler rounded each intermediate result that it knew to four decimals. So `A / B * N` in an `inline`
+function could differ from the same calculation with variables, 0.2850 instead of 0.2842. A divisor such as `Low(Int64)`
+was refused, because it does not fit into a `Currency`. Now a known number keeps its digits until it is stored. At
+`-O4`, the optimizer puts the two constants of `(C + A) + B` together. Their sum may be too large for a `Currency`,
+which was an error too, although the whole calculation can fit. It keeps its digits like what inlining finds.
+
+The row `<target>:arith`, `tests/test/tconstcurr4.pp` and `tconstcurr9.pp` cover the digits, and `tconstcurr10.pp` the
+lowest amount. `tconstcurr1.pp` to `tconstcurr3.pp` and `tconstcurr5.pp` to `tconstcurr8.pp` have to be refused. 3.2.4 is
+not changed.
 
 ## Exceptions without memory
 

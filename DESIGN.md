@@ -80,8 +80,12 @@ The programs of the type `amounts` add, subtract, multiply and divide (`/`) `Cur
 The compiler also calculates constants itself and replaces many operators that have one. `scripts/constant-forms.py`
 writes expressions with one or two operators whose operands are `Currency`, `Int64` or `LongInt` numbers near 0 and at
 the ends of their types: as variables, typed and untyped constants and results of `inline` functions. Each has to give
-the number or the exception that the same expression gives with variables only. Run it before each tag too, and give it
-the last release with `--old`:
+the number or the exception that the same expression gives with variables only. Where constants alone pass the `Int64`
+numbers, the compiler may refuse the expression, or give the exact result if it fits again. Without checks, it may only
+refuse one below `Low(Int64)` or above `High(QWord)`. It may also refuse constants that pass the `Currency` numbers:
+any step where a `Currency` is an `Int64`, and elsewhere a product of two amounts, the result, or a whole number
+beside an amount. Any other refusal is wrong, also of an expression that raises an exception with variables. Run it
+before each tag too, and give it the last release with `--old`:
 
     scripts/constant-forms.py --runner qemu-aarch64-static --old "last=<old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux" \
       -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
@@ -414,8 +418,9 @@ Notes:
   constants with fast math (patch 0423, issue #302), converts a `Single` to `Currency` (patch 0424, issue #303),
   multiplies `Currency` numbers (patch 0425, issue #304), and divides by a 0 in the source (patch 0427, issue #308).
   With overflow checks it calculates `-N - 1` (patch 0428, issue #300). It squares `N mod 1` (patch 0429, issue #301).
-  It calculates with numbers of a range that needs 64 bits (patches 0431 and 0432, issues #297
-  and #312).
+  It calculates with numbers of a range that needs 64 bits (patches 0431 and 0432, issues #297 and #312),
+  and with constants at the ends of `Int64` (patch 0433, issue #307).
+  It calculates with known amounts of `Currency` in `inline` functions (patch 0434, issue #308).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator

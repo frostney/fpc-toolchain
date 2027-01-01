@@ -300,9 +300,9 @@ end;
 var
   Place: Pointer;
 
-{$ifdef CPU64}
+{$if defined(CPU64) and not defined(CPUX86_64)}
 { SPARC64: a LongInt from a known quotient had 2147483648 in its register. With variables, sdiv gives 2147483647.
-  Most 32-bit processors raise an exception instead }
+  x86_64 and most 32-bit processors raise an exception instead }
 {$push}{$Q+}
 function KnownLongIntQuotient: LongInt; noinline;
 var
@@ -349,7 +349,7 @@ begin
   OwnAddress(@Place);
   CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
   InlinedCurrency(7, 9, 1.25, 12.3456);
-{$ifdef CPU64}
+{$if defined(CPU64) and not defined(CPUX86_64)}
   LowestQuotient(Low(LongInt), -1);
 {$endif}
 {$if FPC_FULLVERSION >= 30301}

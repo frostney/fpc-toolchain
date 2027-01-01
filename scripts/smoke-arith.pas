@@ -54,6 +54,12 @@
     range, so its comparison with a number outside was decided without calculating (0431 of 3.3.1, issue #297).
   - With overflow checks, a product of two numbers of a range such as 0..5000000000 could be larger than an Int64
     without an error, and did not compile on RISC-V 64 (0432 of 3.3.1, issue #312).
+  - With overflow checks, 0 * -N and -N mod 1 did not report the overflow of -N, and -Low(Int64) of a constant was
+    Low(Int64). 1 * Low(Int64) did not compile (0433 of 3.3.1, issue #307).
+  - Where Currency is no Int64, a calculation with known amounts in an inlined function lost digits, and 10000 /
+    Low(Int64) did not compile (0434 of 3.3.1, issue #308).
+  - With a compiler that runs on ARM64, the lowest Currency in the source was 0.0001 too high (0434 of 3.3.1,
+    issue #308).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1390,31 +1396,51 @@ begin
   Result := -InlinedNegated(Low(Currency));
 end;
 
-{ these whole numbers are too large for a Currency }
+function InlinedWhole(N: Int64): Currency; inline;
+begin
+  Result := N;
+end;
+
+{ these whole numbers are too large for a Currency. In the source they would be refused }
 function CheckedTooLarge: Currency;
 begin
-  Result := Int64(922337203685478);
+  Result := InlinedWhole(922337203685478);
 end;
 
 function CheckedLowestPlus(C: Currency): Currency;
 begin
-  Result := Low(Int64) + C;
+  Result := InlinedWhole(Low(Int64)) + C;
 end;
 
 {$Q-}
+function InlinedDifference(A, B: Currency): Currency; inline;
+begin
+  Result := A - B;
+end;
+
+function InlinedWholeDiv(N: Int64; A: Currency): Currency; inline;
+begin
+  Result := N div A;
+end;
+
+function InlinedWholeTimes(N: Int64; A: Currency): Currency; inline;
+begin
+  Result := N * A;
+end;
+
 function LowestFrom0: Currency;
 begin
-  Result := 0 - Low(Currency);
+  Result := InlinedDifference(0, Low(Currency));
 end;
 
 function LowestDivAmount: Currency;
 begin
-  Result := Low(Int64) div Currency(1);
+  Result := InlinedWholeDiv(Low(Int64), 1);
 end;
 
 function LowestTimesAmount: Currency;
 begin
-  Result := Low(Int64) * Currency(2);
+  Result := InlinedWholeTimes(Low(Int64), 2);
 end;
 {$pop}
 
@@ -2021,13 +2047,12 @@ begin
   CheckInt('-2.1705 * 1.3 * 10000', Scaled(TimesConstant(-2.1705)), -28216);
 {$if not defined(FPC_CURRENCY_IS_INT64) and (defined(CPUI386) or defined(CPUX86_64))}
   CheckInt('0.0005 / 2 * 3 * 10000', Scaled(QuotientTimes(0.0005, 2, 3)), 8);
-  { with known numbers, the compiler rounds the first product }
   CheckInt('-1.15 * -101.1718 * 25 * 10000', Scaled(TimesTimes(Zero - 1.15, -101.1718, Zero + 25)), 29086892);
 {$endif}
 end;
 
 { A division by a 0 that the compiler sees does what it does with variables. In WebAssembly it ends the program, as on
-  MIPS under QEMU. Where Currency is no Int64, the compiler refuses 2 / 0 or stores another number. }
+  MIPS under QEMU. Where Currency is no Int64, the compiler refuses 2 / 0. }
 {$if (FPC_FULLVERSION >= 30300) and defined(FPC_CURRENCY_IS_INT64) and not defined(CPUWASM) and not defined(CPUMIPS)}
 const
   KnownTwo = Int64(2);
@@ -2213,6 +2238,115 @@ begin
     on EIntOverflow do;
   end;
 end;
+
+{$push}{$Q+}
+const
+  Lowest = Low(Int64);
+  LowestPlusOne = Int64(QWord($8000000000000000) + 1);
+  AllBits = Int64($FFFFFFFFFFFFFFFF);
+  TypedLowestPlusOne: Int64 = Int64(QWord($8000000000000000) + 1);
+  TypedAllBits: Int64 = Int64($FFFFFFFFFFFFFFFF);
+
+function NegatedNumber(N: Int64): Int64; inline;
+begin
+  Result := -N;
+end;
+
+{ each operand -N overflows for the lowest number, although the result is always 0 }
+function AlwaysZero(Index: LongInt; N: Int64): Int64;
+begin
+  case Index of
+    0: Result := 0 * -N;
+    1: Result := -N * 0;
+    2: Result := -N mod 1;
+    3: Result := -N mod -1;
+    4: Result := NegatedNumber(Lowest);
+  end;
+end;
+
+{ An explicit conversion keeps the bits, also with overflow checks. -Low(Int64) is an error when
+  the program runs if only inlining finds it. In the source, the compiler refuses it }
+procedure KnownOverflows;
+const
+  Names: array[0..4] of string = ('0 * -N', '-N * 0', '-N mod 1', '-N mod -1', 'an inlined -Low(Int64)');
+var
+  I: LongInt;
+  N: Int64;
+begin
+  CheckInt('Int64(2^63 + 1)', Int64(QWord($8000000000000000) + 1), -High(Int64));
+  CheckInt('a constant Int64(2^63 + 1)', LowestPlusOne, -High(Int64));
+  CheckInt('a typed constant Int64(2^63 + 1)', TypedLowestPlusOne, -High(Int64));
+  CheckInt('Int64($FFFFFFFFFFFFFFFF)', Int64($FFFFFFFFFFFFFFFF), -1);
+  CheckInt('a constant Int64($FFFFFFFFFFFFFFFF)', AllBits, -1);
+  CheckInt('a typed constant Int64($FFFFFFFFFFFFFFFF)', TypedAllBits, -1);
+  CheckInt('-Low(Int64) - 1', -Lowest - 1, High(Int64));
+  CheckInt('1 * Low(Int64)', 1 * Lowest, Lowest);
+  for I := 0 to High(Names) do
+    try
+      N := AlwaysZero(I, Lowest);
+      Fail(Names[I], IntToStr(N), 'EIntOverflow');
+    except
+      on EIntOverflow do;
+    end;
+  for I := 0 to 3 do
+    CheckInt(Names[I] + ' of 5', AlwaysZero(I, 5), 0);
+end;
+{$pop}
+
+function QuotientTimes(A, B: Currency; N: LongInt): Currency; inline;
+begin
+  Result := A / B * N;
+end;
+
+function ProductTimes(A, B: Currency; N: LongInt): Currency; inline;
+begin
+  Result := A * B * N;
+end;
+
+function Same(C: Currency): Currency; noinline;
+begin
+  Result := C;
+end;
+
+procedure CheckKnown(const What: string; Known, Unknown: Currency);
+begin
+  CheckInt(What + ' of known amounts', Scaled(Known), Scaled(Unknown));
+end;
+
+const
+  WrittenLowest: Currency = -922337203685477.5808;
+
+{$ifndef FPC_CURRENCY_IS_INT64}
+const
+  LowestAmount = Currency(-922337203685477.5808);  { -LowestAmount does not fit into a Currency }
+
+{$endif}
+{ a calculation with known amounts keeps its digits until it is stored, as it does with variables }
+procedure KnownAmounts(N: LongInt);
+var
+  Quotient: Currency;
+begin
+  CheckKnown('1.35 / 118.76 * 25', QuotientTimes(1.35, 118.76, 25), QuotientTimes(Same(1.35), Same(118.76), N));
+  CheckKnown('-2 / 7 * 25', QuotientTimes(-2, 7, 25), QuotientTimes(Same(-2), Same(7), N));
+  CheckKnown('1.0001 / 3 * 25', QuotientTimes(1.0001, 3, 25), QuotientTimes(Same(1.0001), Same(3), N));
+  CheckKnown('-1.15 * -101.1717 * 25', ProductTimes(-1.15, -101.1717, 25),
+    ProductTimes(Same(-1.15), Same(-101.1717), N));
+  CheckKnown('0.0003 * 0.3333 * 25', ProductTimes(0.0003, 0.3333, 25), ProductTimes(Same(0.0003), Same(0.3333), N));
+  { 922337203685477.5808 is no Currency. What the compiler makes of it must not depend on the processor it runs on. }
+  Quotient := -922337203685477.5808;
+  CheckInt('-922337203685477.5808', Scaled(Quotient), Low(Int64));
+  CheckInt('-922337203685477.5808 as a typed constant', Scaled(WrittenLowest), Low(Int64));
+  Quotient := -922337203685477.5807;
+  CheckInt('-922337203685477.5807', Scaled(Quotient), -High(Int64));
+  Quotient := 922337203685477.5807;
+  CheckInt('922337203685477.5807', Scaled(Quotient), High(Int64));
+  Quotient := Currency(10000) / Low(Int64);
+  CheckKnown('10000 / Low(Int64)', Quotient, 0);
+{$ifndef FPC_CURRENCY_IS_INT64}
+  Quotient := LowestAmount / (-LowestAmount);
+  CheckKnown('LowestAmount / -LowestAmount', Quotient, -1);
+{$endif}
+end;
 {$endif}
 
 begin
@@ -2238,6 +2372,8 @@ begin
   NotOfRanges(100, 1000, 100000);
   OutsideRange(100, 5000000000, -5);
   ProductsOfRanges;
+  KnownOverflows;
+  KnownAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}
