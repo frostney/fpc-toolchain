@@ -28,7 +28,9 @@
   - Next mod 1 calls Next and gives 0. As an operand, it stopped the compiler with an internal error, also when an
     inlined function gave the 1 or its operand (0415 of 3.3.1, issue #296).
   - Where Currency is an Int64, Currency(N) * 3 with a whole number N was 10000 times too small or too large (0416 of
-    3.3.1, issue #298).
+    3.3.1, issue #298). A constant too large for such a Currency did not compile, or lost its overflow (0417).
+  - A Currency times 1 or plus 0 stopped the compiler on AArch64 with overflow checks (0418 of 3.3.1 and 0060 of 3.2.4,
+    issue #299).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1364,6 +1366,33 @@ function LowestNegatedTwice: Currency;
 begin
   Result := -InlinedNegated(Low(Currency));
 end;
+
+{ these whole numbers are too large for a Currency }
+function CheckedTooLarge: Currency;
+begin
+  Result := Int64(922337203685478);
+end;
+
+function CheckedLowestPlus(C: Currency): Currency;
+begin
+  Result := Low(Int64) + C;
+end;
+
+{$Q-}
+function LowestFrom0: Currency;
+begin
+  Result := 0 - Low(Currency);
+end;
+
+function LowestDivAmount: Currency;
+begin
+  Result := Low(Int64) div Currency(1);
+end;
+
+function LowestTimesAmount: Currency;
+begin
+  Result := Low(Int64) * Currency(2);
+end;
 {$pop}
 
 procedure Currencies;
@@ -1376,6 +1405,9 @@ begin
   CheckInt('Byte of the Currency 300.5', LowByte(300.5), 44);
   CheckCurrency('(7.5 div 2) * 2 in an inlined function', InlinedTwice(7.5, 2), 6);
   CheckInt('7.5 mod 2 = 1.5 in an inlined function', Ord(InlinedIsRemainder(7.5, 2, 1.5)), 1);
+  CheckCurrency('0 - Low(Currency) without a check', LowestFrom0, Low(Currency));
+  CheckCurrency('Low(Int64) div the Currency 1 without a check', LowestDivAmount, 0);
+  CheckCurrency('Low(Int64) * the Currency 2 without a check', LowestTimesAmount, 0);
   A := 7.5;
   CheckCurrency('7.5 div 2', Quotient(A, 2), 3);
   CheckCurrency('7.5 mod 2', Remainder(A, 2), 1.5);
@@ -1586,6 +1618,24 @@ begin
   end;
   if not Raised then
     Fail('-(-Low(Currency)) in an inlined function', 'a number', 'reported as an overflow');
+  Raised := False;
+  try
+    CheckedTooLarge;
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('922337203685478 as a Currency', 'a number', 'reported as an overflow');
+  Raised := False;
+  try
+    CheckedLowestPlus(1);
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('Low(Int64) + 1 as a Currency', 'a number', 'reported as an overflow');
 {$endif}
 {$if not defined(CPUWASM) and not defined(CPUMIPS) and not defined(CPUM68K)}
   { there a division by 0 ends the program, on MIPS and m68k only under QEMU }
@@ -1687,6 +1737,21 @@ function CheckedSquare(N: LongInt): Currency;
 begin
   Result := Currency(N) * N;
 end;
+
+function CheckedTimes1(C: Currency): Currency;
+begin
+  Result := C * 1;
+end;
+
+function CheckedPlus0(C: Currency): Currency;
+begin
+  Result := C + 0;
+end;
+
+function Checked0Times(N: LongInt): Currency;
+begin
+  Result := Currency(0) * N;
+end;
 {$pop}
 
 procedure ConvertedToCurrency;
@@ -1703,6 +1768,9 @@ begin
   CheckInt('0.5 * (20 * Currency(1)) * 10000', Scaled(TimesConvertedTimesConstant(20, 0.5)), 100000);
 {$endif}
   CheckInt('Currency(7) * 7 * 10000 with a check', Scaled(CheckedSquare(7)), 490000);
+  CheckInt('2.5 * 1 * 10000 with a check', Scaled(CheckedTimes1(2.5)), 25000);
+  CheckInt('(2.5 + 0) * 10000 with a check', Scaled(CheckedPlus0(2.5)), 25000);
+  CheckInt('Currency(0) * 7 * 10000 with a check', Scaled(Checked0Times(7)), 0);
 end;
 
 begin

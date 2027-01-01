@@ -2318,7 +2318,17 @@ did not mark the product as scaled either, so in `Currency(N) * C + 1` or `N * C
 With `$Q+` and optimization, `Currency(N) * N` was 10^8 times too large: the compiler kept the number that it had not
 scaled yet in a temporary variable, and a `Currency` variable counts as scaled.
 
-The row `<target>:arith` covers the five patches, and the row `<target>:isomod` a `Currency` with the mode switch
+0417 leaves a calculation of `Currency` constants to run time when a number does not fit into the 64-bit integer. 0412
+and 0414 made the compiler stop there, also without `$Q+`. A constant that was only converted to `Currency` lost its
+overflow, as in b25. Now such an expression does what it does with variables: it wraps, or `$Q+` reports it.
+
+0418 (issue #299): with `$Q+`, `C * 1`, `C * 0`, `C + 0` and `C - 0` of a `Currency` stopped the compiler on AArch64
+with internal error 2014112304. The code generator makes a move of such an operation, which cannot overflow, and the
+check then found no flags to test. Now there is no check after a move. An `Int64` was not affected, since the compiler
+removes these operations of whole numbers before. With 0416, `Currency(0) * N` became such an operation. 3.2.4 has the
+fault too, and the same fix (0060).
+
+The row `<target>:arith` covers the seven patches, and the row `<target>:isomod` a `Currency` with the mode switch
 `isomod`. The row `<target>:quotuse` converts, adds, multiplies, compares and divides quotients and remainders, each
 with constants, with numbers that an `inline` function knows and with unknown ones. `scripts/quotient-uses.py` writes
 its source, and a much larger set of programs to run before a tag. `scripts/constant-forms.py` compares expressions

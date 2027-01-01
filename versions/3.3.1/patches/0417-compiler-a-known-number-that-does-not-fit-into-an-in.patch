@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 21:26:08 -0400
+Subject: [PATCH] compiler: a known number that does not fit into an int64
+ Currency is left to run time
+
+A constant that was converted to Currency wrapped without a word, also with an overflow check, and a sum,
+difference or product that did not fit stopped the compiler, also without one. Now the calculation runs
+at run time, where it wraps or the overflow check reports it, as for a variable.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 8b9f1121..1dc6628b 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -412,16 +412,23 @@ const
+         operation was not a constant expression in the source: if it overflows,
+         leave it to run time, where it wraps or raises an overflow check error.
+         After constant propagation, do the same if the result does not fit its
+-        type: the code may never run. }
++        type: the code may never run.
++        A number that does not fit into a Currency is always left to run time.
++        The product of two scaled numbers is not such a number yet. }
+       function LeaveToRunTime(const v: Tconstexprint): boolean;
+         begin
+-          result:=forinline and
+-            (v.overflow or
+-             (((not simplifying_inlined_call and
+-                (cs_check_overflow in localswitches) and
+-                is_integer(resultdef)) or
+-               is_currency(resultdef)) and
+-              ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
++          if is_currency(resultdef) and
++             not((nodetype=muln) and ([nf_is_currency]*left.flags*right.flags<>[])) then
++            result:=v.overflow or
++              (v<torddef(resultdef).low) or (v>torddef(resultdef).high)
++          else
++            result:=forinline and
++              (v.overflow or
++               (((not simplifying_inlined_call and
++                  (cs_check_overflow in localswitches) and
++                  is_integer(resultdef)) or
++                 is_currency(resultdef)) and
++                ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
+         end;
+ 
+       function is_range_test(nodel, noder: taddnode; out value: tnode; var cl,cr: Tconstexprint): boolean;
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 71c50e91..84d471f7 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1563,6 +1563,25 @@ implementation
+       end;
+ 
+ 
++    { n converts a constant to a Currency that is an int64: returns whether the number, times 10000, does not fit.
++      It is multiplied at run time then, where it wraps or the overflow check reports it }
++    function exceeds_currency(n: ttypeconvnode): boolean;
++      var
++        v: TConstExprInt;
++      begin
++        result:=false;
++        if (n.resultdef.typ=orddef) and
++           is_currency(n.resultdef) and
++           (nf_is_currency in n.flags) and
++           not(nf_internal in n.flags) and
++           not(nf_is_currency in n.left.flags) then
++          begin
++            v:=tordconstnode(n.left).value*10000;
++            result:=v.overflow or (v<torddef(n.resultdef).low) or (v>torddef(n.resultdef).high);
++          end;
++      end;
++
++
+     function ttypeconvnode.typecheck_int_to_int : tnode;
+       var
+         v : TConstExprInt;
+@@ -1571,7 +1590,7 @@ implementation
+       begin
+         SetCurFlag:=False;
+         result:=nil;
+-        if left.nodetype=ordconstn then
++        if (left.nodetype=ordconstn) and not exceeds_currency(self) then
+          begin
+            v:=tordconstnode(left).value;
+            if is_currency(resultdef) and
+@@ -3965,7 +3984,8 @@ implementation
+                    exit;
+                 end
+               else if (convtype=tc_int_2_int) and
+-                is_currency(resultdef) then
++                is_currency(resultdef) and
++                not exceeds_currency(self) then
+                 begin
+                   v:=tordconstnode(left).value;
+                   if (nf_is_currency in flags) and not(nf_internal in flags) and not(nf_is_currency in left.flags) then
