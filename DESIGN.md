@@ -392,8 +392,9 @@ Notes:
   `N and not N` with an instruction that reads `N` twice (patch 0352, issue #246). `notsmall` uses `not` of small
   numbers (patch 0354, issue #247). `emptyset` asks inlined routines whether an element is in `[]` (patch 0355,
   issue #252), and `calcconst` calculates with `A and 0`, `A - A` and similar (patch 0356, issue #251).
-  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389 and 0390,
-  issues #239, #254 and #261). `isomod` counts how often `mod` calls a function with the mode switch `isomod`, divides
+  `crossvalue` has short routines that were compiled wrongly on other processors (patches 0357 to 0363, 0389, 0390
+  and 0430, issues #239, #254, #261 and #294).
+  `isomod` counts how often `mod` calls a function with the mode switch `isomod`, divides
   by a type without negative numbers, and calculates `mod` of `Currency` numbers (patches 0391 and 0412, issues #262,
   #269 and #272).
   `arith` divides and shifts numbers near the ends of their types (patches 0395 to 0397, issues #265, #267 and #270),

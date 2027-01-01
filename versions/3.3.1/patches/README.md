@@ -2469,6 +2469,19 @@ calculates the square itself. It marks such a number as calculated from a variab
 result, which the call did not have yet. The number now has the type of the parameter, which is the same. 3.2.4 does not
 have the fault. The row `<target>:arith` covers it.
 
+## A known quotient converted to `LongInt`
+
+0430 (issue #294): `Low(LongInt) div -1` is 2147483648, an `Int64`, and as a `LongInt` it is -2147483648. When the
+compiler knew both numbers only after an optimization or from an `inline` function, it loaded 2147483648 into the
+64-bit register of the `LongInt`. SPARC64 then calculated with that number. Now a constant is cut when it is converted
+to a smaller type in its register.
+
+`LongInt(A div B)` with unknown numbers was 2147483647 on SPARC64, since its instruction `sdiv` gives the highest number
+for a quotient that does not fit. Without overflow checks, `sdivx` now divides there, and the result keeps its lower 32
+bits, as on the other 64-bit processors except x86_64, which raises an exception.
+
+The row `<target>:crossvalue` covers both. 3.2.4 is not changed.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

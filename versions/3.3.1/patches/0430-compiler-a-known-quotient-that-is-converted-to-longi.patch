@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 16:19:46 -0400
+Subject: [PATCH] compiler: a known quotient that is converted to longint is
+ cut to 32 bits, also in the register
+
+- A block whose value is an int64 constant, such as an inlined function's, was converted to
+  longint without cutting the constant, so on SPARC64 the register held 2147483648.
+- SPARC64: sdiv gave high(longint) for low(longint) div -1. Without overflow checks, sdivx now
+  divides, and the result keeps its lower 32 bits, low(longint), as on the other processors.
+
+diff --git a/compiler/hlcg2ll.pas b/compiler/hlcg2ll.pas
+index 56bfec22..d6625daf 100644
+--- a/compiler/hlcg2ll.pas
++++ b/compiler/hlcg2ll.pas
+@@ -1201,6 +1201,25 @@ implementation
+                        inc(l.reference.offset,TCGSize2Size[l.size]-TCGSize2Size[dst_cgsize]);
+                        l.reference.alignment:=newalignment(l.reference.alignment,TCGSize2Size[l.size]-TCGSize2Size[dst_cgsize]);
+                      end;
++                   { a load of a constant does not cut it, and a processor whose registers are larger
++                     than dst_size would keep the whole number }
++                   if l.loc=LOC_CONSTANT then
++                     case dst_cgsize of
++                       OS_8:
++                         l.value:=byte(l.value);
++                       OS_S8:
++                         l.value:=shortint(l.value);
++                       OS_16:
++                         l.value:=word(l.value);
++                       OS_S16:
++                         l.value:=smallint(l.value);
++                       OS_32:
++                         l.value:=longword(l.value);
++                       OS_S32:
++                         l.value:=longint(l.value);
++                       else
++                         ;
++                     end;
+ {$ifdef x86}
+                    if not (l.loc in [LOC_SUBSETREG,LOC_CSUBSETREG]) then
+                      begin
+diff --git a/compiler/sparcgen/ncpumat.pas b/compiler/sparcgen/ncpumat.pas
+index 6ab0bef0..9a0b49a3 100644
+--- a/compiler/sparcgen/ncpumat.pas
++++ b/compiler/sparcgen/ncpumat.pas
+@@ -106,7 +106,10 @@ implementation
+          numerator := left.location.register;
+          resultreg := location.register;
+ 
+-         if is_64bit(resultdef) then
++         { sdiv gives high(longint) for low(longint) div -1. sdivx has no such limit, and the lower
++           32 bits of its quotient are low(longint), as on the other processors }
++         if is_64bit(resultdef) or
++            not(cs_check_overflow in current_settings.localswitches) then
+            begin
+              if (nodetype = divn) and
+                 (right.nodetype = ordconstn) and
+@@ -152,7 +155,10 @@ implementation
+                      else
+                        current_asmdata.CurrAsmList.concat(taicpu.op_reg_const_reg(A_MULX,resultreg,right.location.value,resultreg));
+                      current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg_reg(A_SUB,numerator,resultreg,resultreg));
+-                   end;
++                   end
++                 else if not is_64bit(resultdef) and
++                         is_signed(resultdef) then
++                   cg.a_load_reg_reg(current_asmdata.CurrAsmList,OS_INT,def_cgsize(resultdef),resultreg,resultreg);
+                end;
+            end
+          else
