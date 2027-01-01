@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 07:23:15 -0400
+Subject: [PATCH] rtl: a handle whose state cannot be read is not a device
+
+Do_IsDevice did not look at the result of fstat. When the call failed, as it does for a handle that is not valid, the
+type of the file was what an earlier call had left on the stack. If that looked like a pipe, a terminal or a socket,
+dump_stack wrote only the first lines. Now such a handle is not a device. The same code was there for Linux, the BSDs,
+Solaris, AIX, Haiku, BeOS, the Game Boy Advance and the Nintendo DS.
+
+diff --git a/rtl/aix/sysos.inc b/rtl/aix/sysos.inc
+index 2923cee4..5d2f671b 100644
+--- a/rtl/aix/sysos.inc
++++ b/rtl/aix/sysos.inc
+@@ -99,7 +99,10 @@ function do_isdevice(handle:longint):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+    S_IFCHR, S_IFIFO, S_IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/beos/sysos.inc b/rtl/beos/sysos.inc
+index 01b5d4e4..ec6fa778 100644
+--- a/rtl/beos/sysos.inc
++++ b/rtl/beos/sysos.inc
+@@ -135,7 +135,10 @@ Function Do_IsDevice(Handle:Longint):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+ (* S_IFSOCK supposedly not available under BeOS, thus omitted *)
+    S_IFCHR, S_IFIFO: Do_IsDevice := true
+diff --git a/rtl/bsd/sysos.inc b/rtl/bsd/sysos.inc
+index 7e61947f..a59346c1 100644
+--- a/rtl/bsd/sysos.inc
++++ b/rtl/bsd/sysos.inc
+@@ -151,7 +151,10 @@ Function Do_IsDevice(Handle:Longint):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+    S_IFCHR, S_IFIFO, S_IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/gba/sysfile.inc b/rtl/gba/sysfile.inc
+index ba213d0f..c10346fc 100644
+--- a/rtl/gba/sysfile.inc
++++ b/rtl/gba/sysfile.inc
+@@ -77,7 +77,10 @@ function do_isdevice(handle: longint): boolean;
+ var
+   StatRec: TStat;
+ begin
+-  FStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if FStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and _IFMT of
+    _IFCHR, _IFIFO, _IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/haiku/sysos.inc b/rtl/haiku/sysos.inc
+index 78337cf9..c5b47b34 100644
+--- a/rtl/haiku/sysos.inc
++++ b/rtl/haiku/sysos.inc
+@@ -111,7 +111,10 @@ Function Do_IsDevice(Handle:Longint):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+    S_IFCHR, S_IFIFO, S_IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/linux/sysos.inc b/rtl/linux/sysos.inc
+index c390b302..097c1a2c 100644
+--- a/rtl/linux/sysos.inc
++++ b/rtl/linux/sysos.inc
+@@ -140,7 +140,10 @@ Function Do_IsDevice(Handle:THandle):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+    S_IFCHR, S_IFIFO, S_IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/nds/sysfile.inc b/rtl/nds/sysfile.inc
+index 2d94c7d3..7540400c 100644
+--- a/rtl/nds/sysfile.inc
++++ b/rtl/nds/sysfile.inc
+@@ -299,7 +299,10 @@ function do_isdevice(handle: THandle): boolean;
+ var
+   StatRec: TStat;
+ begin
+-  FStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if FStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and _IFMT of
+    _IFCHR, _IFIFO, _IFSOCK: Do_IsDevice := true
+   else
+diff --git a/rtl/solaris/sysos.inc b/rtl/solaris/sysos.inc
+index 11cdece3..b8a81950 100644
+--- a/rtl/solaris/sysos.inc
++++ b/rtl/solaris/sysos.inc
+@@ -100,7 +100,10 @@ function do_isdevice(handle:longint):boolean;
+ var
+   StatRec: Stat;
+ begin
+-  fpFStat (Handle, StatRec);
++  { StatRec is not filled when the call fails }
++  Do_IsDevice := false;
++  if fpFStat (Handle, StatRec) < 0 then
++    exit;
+   case StatRec.st_Mode and S_IFMT of
+    S_IFCHR, S_IFIFO, S_IFSOCK: Do_IsDevice := true
+   else
+diff --git a/tests/test/tdumpstack1.pp b/tests/test/tdumpstack1.pp
+new file mode 100644
+index 00000000..34df908a
+--- /dev/null
++++ b/tests/test/tdumpstack1.pp
+@@ -0,0 +1,68 @@
++{ %target=linux,darwin,freebsd,openbsd,netbsd,dragonfly,solaris,aix }
++
++{ dump_stack writes only a few lines to a terminal, a pipe or another device. To a file whose handle is not valid, it
++  writes all of them, whatever an earlier call left on the stack. }
++
++var
++  Lines: LongInt = 0;
++
++procedure CountLines(var F: TextRec);
++var
++  I: SizeInt;
++begin
++  for I := 0 to F.BufPos - 1 do
++    if F.BufPtr^[I] = #10 then
++      Inc(Lines);
++  F.BufPos := 0;
++end;
++
++procedure FillStack(Value: Word); noinline;
++var
++  Left: array[0..4095] of Word;
++  Kept: ^Word;
++begin
++  FillWord(Left, Length(Left), Value);
++  Kept := @Left[17];
++  if Kept^ <> Value then
++    Halt(1);
++end;
++
++function Dump(Depth: LongInt; Value: Word): LongInt;
++var
++  F: Text;
++  Handle: THandle;
++begin
++  if Depth > 0 then
++  begin
++    Dump := Dump(Depth - 1, Value);
++    { not a jump to itself }
++    Inc(Lines);
++    Exit;
++  end;
++  Assign(F, '/dev/null');
++  Rewrite(F);
++  TextRec(F).InOutFunc := @CountLines;
++  TextRec(F).FlushFunc := @CountLines;
++  Handle := TextRec(F).Handle;
++  TextRec(F).Handle := -1;
++  Lines := 0;
++  FillStack(Value);
++  dump_stack(F, get_frame);
++  Dump := Lines;
++  TextRec(F).Handle := Handle;
++  Close(F);
++end;
++
++var
++  Expected: LongInt;
++begin
++  Expected := Dump(20, 0);
++  { the types of a pipe, a character device and a socket }
++  if Dump(20, $1111) <> Expected then
++    Halt(2);
++  if Dump(20, $2121) <> Expected then
++    Halt(3);
++  if Dump(20, $C1C1) <> Expected then
++    Halt(4);
++  WriteLn('ok');
++end.

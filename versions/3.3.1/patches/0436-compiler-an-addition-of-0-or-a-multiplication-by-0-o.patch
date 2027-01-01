@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 04:07:34 -0400
+Subject: [PATCH] compiler: an addition of 0 or a multiplication by 0 or 1 has
+ no overflow check
+
+The code generator leaves such an operation out, so there is no instruction that sets the flags. The check after it
+then read the flags of an earlier instruction: after a negation, which is compared with the lowest number,
+(-C)+0, 1*(-C) and (-I)*Currency(0) raised EIntOverflow for every result from 0 up. Seen where Currency is an
+Int64, on Windows x64 and SPARC64. For integers these operations are removed before the code generator.
+
+diff --git a/compiler/i386/n386add.pas b/compiler/i386/n386add.pas
+index 0a378047..bbac1660 100644
+--- a/compiler/i386/n386add.pas
++++ b/compiler/i386/n386add.pas
+@@ -145,6 +145,9 @@ interface
+             end;
+         end;
+ 
++        if needs_no_calculation then
++          mboverflow:=false;
++
+         { left and right no register?  }
+         { then one must be demanded    }
+         if (left.location.loc<>LOC_REGISTER) then
+diff --git a/compiler/ncgadd.pas b/compiler/ncgadd.pas
+index 115f03a5..03f2f93f 100644
+--- a/compiler/ncgadd.pas
++++ b/compiler/ncgadd.pas
+@@ -68,6 +68,10 @@ interface
+           procedure second_cmpordinal;virtual;abstract;
+ 
+           function needoverflowcheck: boolean;
++          { whether the operation is an addition or subtraction of 0 or a multiplication by 0 or 1, which
++            cannot overflow. Nearly all processors' code generators leave it out, so that there are no flags
++            to test. Only valid after pass_left_right }
++          function needs_no_calculation: boolean;
+        end;
+ 
+   implementation
+@@ -530,7 +534,8 @@ interface
+ 
+         checkoverflow:=
+           checkoverflow and
+-          needoverflowcheck;
++          needoverflowcheck and
++          not needs_no_calculation;
+ 
+ {$if defined(cpu64bitalu) or defined(cpuhighleveltarget)}
+         case nodetype of
+@@ -724,7 +729,8 @@ interface
+          checkoverflow and
+           (left.resultdef.typ<>pointerdef) and
+           (right.resultdef.typ<>pointerdef) and
+-          (cs_check_overflow in current_settings.localswitches) and not(nf_internal in flags);
++          (cs_check_overflow in current_settings.localswitches) and not(nf_internal in flags) and
++          not needs_no_calculation;
+ 
+        if nodetype<>subn then
+         begin
+@@ -783,6 +789,38 @@ interface
+       end;
+ 
+ 
++    function tcgaddnode.needs_no_calculation: boolean;
++
++      function is_constant(const operand: tlocation; value: longint): boolean;
++        begin
++          result:=operand.loc=LOC_CONSTANT;
++          if result then
++{$ifndef cpu64bitalu}
++            if operand.size in [OS_64,OS_S64] then
++              result:=operand.value64=value
++            else
++{$endif not cpu64bitalu}
++              result:=operand.value=value;
++        end;
++
++      begin
++        case nodetype of
++          addn:
++            result:=is_constant(left.location,0) or is_constant(right.location,0);
++          subn:
++            if nf_swapped in flags then
++              result:=is_constant(left.location,0)
++            else
++              result:=is_constant(right.location,0);
++          muln:
++            result:=is_constant(left.location,0) or is_constant(left.location,1) or
++                    is_constant(right.location,0) or is_constant(right.location,1);
++          else
++            result:=false;
++        end;
++      end;
++
++
+ {*****************************************************************************
+                                 pass_generate_code;
+ *****************************************************************************}
+diff --git a/compiler/x86/nx86add.pas b/compiler/x86/nx86add.pas
+index 787db38d..7e531c6b 100644
+--- a/compiler/x86/nx86add.pas
++++ b/compiler/x86/nx86add.pas
+@@ -2296,6 +2296,8 @@ unit nx86add;
+ {$endif not i8086}
+ 
+        pass_left_right;
++       if needs_no_calculation then
++         checkoverflow:=false;
+ 
+        { do we have to allocate a register? If yes, then three opcode instructions are better, however for sub three op code instructions
+          make no sense if right is a reference }
+diff --git a/tests/test/toverflowconst1.pp b/tests/test/toverflowconst1.pp
+new file mode 100644
+index 00000000..cd6e89e1
+--- /dev/null
++++ b/tests/test/toverflowconst1.pp
+@@ -0,0 +1,34 @@
++{ an addition of 0 or a multiplication by 0 or 1 leaves no calculation, and no overflow check that reads the
++  flags of an earlier one }
++{$mode objfpc}{$Q+}
++program toverflowconst1;
++
++var
++  D, C: Currency;
++  I: LongInt;
++
++procedure Check(const Value: Currency; Code: LongInt);
++begin
++  if C<>Value then
++    halt(Code);
++end;
++
++begin
++  D:=0;
++  I:=-7;
++  C:=(-D)+LongInt(0);
++  Check(0,1);
++  C:=(-D)-LongInt(0);
++  Check(0,2);
++  C:=LongInt(1)*(-D);
++  Check(0,3);
++  C:=(-D)*Currency(0);
++  Check(0,4);
++  C:=(-I)*Currency(0);
++  Check(0,5);
++  D:=-2.5;
++  C:=LongInt(0)+(-D);
++  Check(2.5,6);
++  C:=(-D)*LongInt(1);
++  Check(2.5,7);
++end.

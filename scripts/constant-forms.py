@@ -6,6 +6,9 @@ Currency, Int64 and LongInt operands: each a variable, a typed constant, an unty
 result of an inline function or, for a LongInt, a plain number. The values are 0, 1, -1, 2, 10000, a fraction, and the
 lowest and highest of the type. The operators are the unary minus, +, -, *, /, div and mod.
 
+After a negation, each operand is also added, subtracted and multiplied by a 0 or 1 of each form. The compiler may leave
+such an operation out, and then must not check it for an overflow.
+
   constant-forms.py [--runner CMD] [--suffix .exe] [--jobs N] [--seed N] [--level-two N] [--old NAME=COMMAND ...]
       -- FPC OPTION ...
       builds and runs all expressions with one operator and N random ones with two, at -O- and -O4 and with each
@@ -95,6 +98,14 @@ def groups(level_two, seed):
             for right in OPERANDS:
                 result.append([Expression("%s " + operator + " %s", (left, right), first + second)
                                for first in forms(left) for second in forms(right)])
+    small = [(kind, index) for kind, index in OPERANDS if VALUES[kind][index] in ("0", "1")]
+    for operator in ("+", "-", "*"):
+        for operand in OPERANDS:
+            for other in small:
+                result.append([Expression("(-%s) " + operator + " %s", (operand, other), "v" + form)
+                               for form in forms(other)])
+                result.append([Expression("%s " + operator + " (-%s)", (other, operand), form + "v")
+                               for form in forms(other)])
     chance = random.Random(seed)
     for _ in range(level_two):
         first, second = chance.choice(OPERATORS), chance.choice(OPERATORS)

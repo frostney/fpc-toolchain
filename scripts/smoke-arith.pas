@@ -44,6 +44,9 @@
     3.3.1, issue #304).
   - Where Currency is an Int64, a division by a 0 in the source gave Low(Currency), such as 2 / 0 (0427 of 3.3.1,
     issue #308). With variables it raises an exception or gives the processor's number.
+  - With overflow checks, (-C) + 0 and 1 * (-C) of a Currency raised EIntOverflow on 64-bit Windows and SPARC64, since
+    the check of the operation that is left out read the flags of the negation (0436 of 3.3.1 and 0066 of 3.2.4,
+    issue #316).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1912,6 +1915,55 @@ end;
 {$pop}
 {$endif}
 
+{ the code generator leaves these additions and products out, so they have no check of their own. The negation has one }
+{$push}{$Q+}
+procedure LeftOut;
+var
+  C: Currency;
+  I: LongInt;
+  Step: string;
+
+  procedure Raises(Operation: LongInt; const What: string);
+  begin
+    try
+      case Operation of
+        0: C := (-C) + LongInt(0);
+        1: C := (-C) * LongInt(1);
+        2: C := (-C) * Currency(0);
+      end;
+      Fail(What, 'a number', 'EIntOverflow');
+    except
+      on EIntOverflow do;
+    end;
+  end;
+
+begin
+  I := -5 - LongInt(Zero);
+  C := I * 0.5;
+  Step := '(-C) + 0';
+  try
+    CheckInt(Step, Scaled((-C) + LongInt(0)), 25000);
+    Step := '(-C) - 0';
+    CheckInt(Step, Scaled((-C) - LongInt(0)), 25000);
+    Step := '1 * (-C)';
+    CheckInt(Step, Scaled(LongInt(1) * (-C)), 25000);
+    Step := '(-C) * 0';
+    CheckInt(Step, Scaled((-C) * Currency(0)), 0);
+    Step := '(-I) * Currency(0)';
+    CheckInt(Step, Scaled((-I) * Currency(0)), 0);
+  except
+    on E: Exception do
+      Fail(Step + ' of the Currency -2.5', E.ClassName, 'a number');
+  end;
+{$ifdef FPC_CURRENCY_IS_INT64}
+  PInt64(@C)^ := Low(Int64);
+  Raises(0, '-Low(Currency) + 0');
+  Raises(1, '-Low(Currency) * 1');
+  Raises(2, '-Low(Currency) * 0');
+{$endif}
+end;
+{$pop}
+
 { a Currency is a number times 10000: 79997.5 has 24 bits or fewer, 799975000 more }
 function PlusConstant(C: Currency): Currency;
 begin
@@ -2038,6 +2090,7 @@ begin
 {$if (FPC_FULLVERSION >= 30300) or not defined(CPUSPARC64)}
   NegatedAfterOverflow;
 {$endif}
+  LeftOut;
   ScaledSingles;
   DivisionsByZero;
 {$if FPC_FULLVERSION >= 30300}
