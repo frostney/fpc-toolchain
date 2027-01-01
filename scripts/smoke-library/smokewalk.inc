@@ -19,8 +19,9 @@ begin
   F.BufPos := 0;
 end;
 
-{ Leaves $2121 in the stack below the caller. Read as the type of a file, that is a character device }
-procedure FillStack; noinline;
+{ Leaves $2121 in the stack below the caller. Read as the type of a file, that is a character device. 3.2.4 has no
+  noinline, and inlines only what asks for it }
+procedure FillStack; {$if FPC_FULLVERSION >= 30300}noinline;{$endif}
 var
   Left: array[0..4095] of Word;
 begin
