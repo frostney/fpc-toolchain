@@ -304,7 +304,8 @@ var
 { SPARC64: a LongInt from a known quotient had 2147483648 in its register. With variables, sdiv gives 2147483647.
   Most 32-bit processors raise an exception instead }
 {$push}{$Q+}
-function KnownLongIntQuotient: LongInt; noinline;
+{ 3.2.4 has no noinline, and inlines only what asks for it }
+function KnownLongIntQuotient: LongInt; {$if FPC_FULLVERSION >= 30300}noinline;{$endif}
 var
   A, B: LongInt;
 begin
@@ -319,7 +320,7 @@ begin
 end;
 {$pop}
 
-function LongIntQuotient(A, B: LongInt): LongInt; noinline;
+function LongIntQuotient(A, B: LongInt): LongInt; {$if FPC_FULLVERSION >= 30300}noinline;{$endif}
 begin
   Result := LongInt(A div B);
 end;
