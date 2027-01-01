@@ -84,7 +84,8 @@ the number or the exception that the same expression gives with variables only. 
 numbers, the compiler may refuse the expression, or give the exact result if it fits again. Without checks, it may only
 refuse one below `Low(Int64)` or above `High(QWord)`. It may also refuse constants that pass the `Currency` numbers:
 any step where a `Currency` is an `Int64`, and elsewhere a product of two amounts, the result, or a whole number
-beside an amount. Run it before each tag too, and give it the last release with `--old`:
+beside an amount. Any other refusal is wrong, also of an expression that raises an exception with variables. Run it
+before each tag too, and give it the last release with `--old`:
 
     scripts/constant-forms.py --runner qemu-aarch64-static --old "last=<old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux" \
       -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux

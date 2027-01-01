@@ -2548,10 +2548,12 @@ the value of a typed constant there, too.
 **Digits:** on i386, i8086 and x86_64, except 64-bit Windows, a calculation with `Currency` numbers has more digits than
 a `Currency`. The compiler rounded each intermediate result that it knew to four decimals. So `A / B * N` in an `inline`
 function could differ from the same calculation with variables, 0.2850 instead of 0.2842. A divisor such as `Low(Int64)`
-was refused, because it does not fit into a `Currency`. Now a known number keeps its digits until it is stored.
+was refused, because it does not fit into a `Currency`. Now a known number keeps its digits until it is stored. At
+`-O4`, the optimizer puts the two constants of `(C + A) + B` together. Their sum may be too large for a `Currency`,
+which was an error too, although the whole calculation can fit. It keeps its digits like what inlining finds.
 
-The row `<target>:arith` covers the digits. `tests/test/tconstcurr1.pp` to `tconstcurr3.pp` and `tconstcurr5.pp` to
-`tconstcurr8.pp` have to be refused. 3.2.4 is not changed.
+The row `<target>:arith`, `tests/test/tconstcurr4.pp` and `tconstcurr9.pp` cover the digits. `tconstcurr1.pp` to
+`tconstcurr3.pp` and `tconstcurr5.pp` to `tconstcurr8.pp` have to be refused. 3.2.4 is not changed.
 
 ## Exceptions without memory
 

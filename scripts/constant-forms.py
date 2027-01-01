@@ -251,9 +251,11 @@ class Constant:
         return result
 
     def as_factor(self):
-        """A whole number that multiplies an amount has to be an Int64."""
+        """A whole number that multiplies an amount has to be an Int64, or to fit when a Currency is no Int64."""
         if self.value is not None and not -2**63 <= self.value < 2**63:
             self.past.append(("amount", self.value))
+        if self.value is not None and not -2**63 <= self.value * 10000 < 2**63:
+            self.past.append(("converted", self.value))
         return self
 
     def step(self, other, calculate, whole_factors=False):
@@ -266,7 +268,10 @@ class Constant:
         return Constant(calculate(self.value, other.value) if known else None, kind, self.past)
 
     def __neg__(self):
-        return Constant(None if self.value is None else -self.value, self.kind, self.past)
+        result = Constant(None if self.value is None else -self.value, self.kind, [])
+        self.past += [("minus" if kind == "whole" else kind, value) for kind, value in result.past]
+        result.past = self.past
+        return result
 
     def __add__(self, other):
         return self.step(other, lambda a, b: a + b)
@@ -291,11 +296,12 @@ class Constant:
         return self.step(other, lambda a, b: None if b == 0 else a - b * int(fractions.Fraction(a) / b))
 
 
-def exact(expression):
-    """The whole number of an expression, and the steps that pass the numbers of their type, both from its constants."""
+def exact(expression, known_forms="tun"):
+    """The whole number of an expression, and the steps that pass the numbers of their type, both from the numbers of
+    these forms, its constants."""
     past, numbers = [], {}
     for operand, form in zip(expression.operands, expression.shapes):
-        known, money = form in "tun", operand[0] == "Currency"
+        known, money = form in known_forms, operand[0] == "Currency"
         value = fractions.Fraction(amount(operand)) / 10000
         numbers[name(operand, form)] = Constant(value if known else None, "amount" if money else "whole", past)
     text = expression.text
@@ -308,14 +314,24 @@ def exact(expression):
     return int(result.value) if result.kind == "whole" and result.value is not None else None, past
 
 
-def may_be_refused(past, switches, whole):
-    """Whether the compiler may refuse a calculation with these steps past the numbers of their type.
+def may_be_refused(expression, message, wanted, switches, whole):
+    """Whether the compiler may refuse an expression with this message.
 
-    With no check, one with Int64 numbers wraps, unless it is below the lowest Int64 or needs more than 64 bits. With
-    whole, a Currency is an Int64, so each step has to fit into one. Otherwise only the product of two amounts in the
-    source, the result of the expression and a whole number that becomes a Currency have to."""
-    return any("+" in switches or not -2**63 <= value < 2**64 if kind == "whole" else whole == (kind == "amount")
-               for kind, value in past)
+    It may refuse a division by 0, and a step between constants in the source that passes the numbers of its type. With
+    no check, one with Int64 numbers wraps, unless it is below the lowest Int64 or needs more than 64 bits. With whole,
+    a Currency is an Int64, so each step has to fit into one. Otherwise only the product of two amounts in the source,
+    the result of the expression and a whole number that becomes a Currency have to. What only inlining finds is left
+    to the program, which may never calculate it, but for a sum, a difference or a product of Int64 numbers with a
+    check."""
+    if "ivision by zero" in message:
+        return not NUMBER.fullmatch(wanted)
+    for kind, value in exact(expression)[1]:
+        if kind in ("whole", "minus"):
+            if "+" in switches or not -2**63 <= value < 2**64:
+                return True
+        elif whole == (kind == "amount"):
+            return True
+    return "$Q+" in switches and any(kind == "whole" for kind, _ in exact(expression, "tuni")[1])
 
 
 def agree(expression, result, wanted, switches, whole):
@@ -325,14 +341,16 @@ def agree(expression, result, wanted, switches, whole):
     may_be_refused. One with Int64 numbers can also give the exact result, if that is an Int64 again."""
     if result == wanted:
         return True
-    if result.startswith("refused") or wanted == "EIntOverflow":
+    if result.startswith("refused"):
+        return may_be_refused(expression, result, wanted, switches, whole)
+    if wanted == "EIntOverflow":
         value, past = exact(expression)
-        if may_be_refused(past, switches, whole) if result.startswith("refused") else past and str(value) == result:
+        if past and str(value) == result:
             return True
     if result.startswith(("stops", "does not end")) or wanted.startswith(("stops", "does not end")):
         return False
     failed = not NUMBER.fullmatch(wanted)
-    if result.startswith("refused") or wanted == "ends the program" or result == "ends the program":
+    if wanted == "ends the program" or result == "ends the program":
         return failed and not NUMBER.fullmatch(result)
     if expression.result == "D" and not failed and NUMBER.fullmatch(result):
         return abs(float(result) - float(wanted)) <= 1e-12 * abs(float(wanted))
