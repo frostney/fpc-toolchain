@@ -50,6 +50,10 @@
   - With overflow checks, -N - 1 did not report the overflow of -N for the lowest N (0428 of 3.3.1, issue #300).
   - Sqr and Abs of a number that the compiler calculated from a variable, such as N mod 1, did not compile (0429 of
     3.3.1, issue #301).
+  - The result of a calculation with numbers of a range such as -3000000000..100 was taken for a number of that
+    range, so its comparison with a number outside was decided without calculating (0431 of 3.3.1, issue #297).
+  - With overflow checks, a product of two numbers of a range such as 0..5000000000 could be larger than an Int64
+    without an error, and did not compile on RISC-V 64 (0432 of 3.3.1, issue #312).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2141,6 +2145,74 @@ begin
   CheckInt('Sqr(5 mod 1 + 3) * 2', SquareOfSum(5), 18);
   CheckInt('Abs(5 mod 1 - 3) * 2', AbsOfDifference(5), 6);
 end;
+
+type
+  TBelowHundred = -3000000000..100;
+  TSize = 0..5000000000;
+  TFarBelow = -5000000000..-1;
+
+{$push}{$Q+}{$R+}
+function FiveMoreThanTwice(A: TBelowHundred): Int64; inline;
+begin
+  Result := 5 + A * 2;
+end;
+{$pop}
+
+{ an operator can give a number outside the range of its operands, and the comparison has to see it }
+procedure OutsideRange(A: TBelowHundred; B: TSize; C: TFarBelow);
+begin
+  CheckInt('100 * 2 > 150', Ord(A * 2 > 150), 1);
+  CheckInt('100 + 50 > 100', Ord(A + 50 > 100), 1);
+  CheckInt('100 - -100 > 100', Ord(A - (-A) > 100), 1);
+  CheckInt('100 xor 200 > 100', Ord(A xor 200 > 100), 1);
+  CheckInt('100 or 4096 > 100', Ord(A or 4096 > 100), 1);
+  CheckInt('5000000000 + 5000000000 > 5000000000', Ord(B + B > 5000000000), 1);
+  CheckInt('5000000000 shl 1 > 5000000000', Ord(B shl 1 > 5000000000), 1);
+  CheckInt('-5000000000 < 0', Ord(-B < 0), 1);
+  CheckInt('not 5000000000 < 0', Ord(not B < 0), 1);
+  CheckInt('-(-5) > 0', Ord(-C > 0), 1);
+  CheckInt('Abs(-5) > 0', Ord(Abs(C) > 0), 1);
+  CheckInt('the product as an Int64', A * 2, 200);
+  CheckInt('5 + 100 * 2 with checks', FiveMoreThanTwice(100), 205);
+end;
+
+type
+  TUpTo100 = 0..100;
+  TUpTo1000 = 0..1000;
+  TUpTo100000 = 0..100000;
+
+{ not of a number without a sign is negative, in a small range too }
+procedure NotOfRanges(A: TUpTo100; B: TUpTo1000; C: TUpTo100000);
+begin
+  CheckInt('not 100 < 0', Ord(not A < 0), 1);
+  CheckInt('not 1000 < 0', Ord(not B < 0), 1);
+  CheckInt('not 100000 < 0', Ord(not C < 0), 1);
+end;
+
+{$push}{$Q+}{$R+}
+function ProductOfSizes(A, B: TSize): Int64; noinline;
+begin
+  Result := A * B;
+end;
+
+function SizeTimesThree(A: TSize): Int64;
+begin
+  Result := A * 3;
+end;
+{$pop}
+
+{ the product of two numbers without a sign is an Int64, and its overflow is one of an Int64 }
+procedure ProductsOfRanges;
+begin
+  CheckInt('5000000000 * 3', SizeTimesThree(5000000000), 15000000000);
+  CheckInt('2000000000 * 2000000000', ProductOfSizes(2000000000, 2000000000), 4000000000000000000);
+  try
+    CheckInt('the overflow of 4000000000 * 4000000000', ProductOfSizes(4000000000, 4000000000), 0);
+    Fail('4000000000 * 4000000000', 'not reported', 'EIntOverflow');
+  except
+    on EIntOverflow do;
+  end;
+end;
 {$endif}
 
 begin
@@ -2163,6 +2235,9 @@ begin
   KnownDifferences;
   Negated;
   SquaresOfKnown;
+  NotOfRanges(100, 1000, 100000);
+  OutsideRange(100, 5000000000, -5);
+  ProductsOfRanges;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

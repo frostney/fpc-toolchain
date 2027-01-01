@@ -2482,6 +2482,27 @@ bits, as on the other 64-bit processors except x86_64, which raises an exception
 
 The row `<target>:crossvalue` covers both. 3.2.4 has neither fault.
 
+## Calculations with numbers of a range
+
+0431 (issue #297): a type such as `-3000000000..100` needs 64 bits. A sum of such numbers had this range as its type,
+although it can lie outside. The compiler then knew the answer to a comparison: for 100, `A * 2 > 150` was always
+false. This concerned `+`, `-`, `*`, `and`, `or`, `xor`, `shl`, `shr`, `not`, the negation, `Abs` and the arithmetic
+shifts, at every optimization level. With `{$Q+}{$R+}`, such a result in an `inline` function could be refused as out
+of range. Now the result has the whole type, `Int64` or `QWord`, as a quotient has since 0414.
+
+With smaller ranges, only `not` was wrong. The compiler converts the operands of the other operators to an integer type
+first. In a range without negative numbers, such as `0..100`, `not A < 0` was always false. `not` of a known number had
+the wrong sign. For such ranges, the warning "Comparison might be always false" can go, also where it was right.
+
+The row `<target>:arith` covers it, and `scripts/range-operators.py` calculates with many numbers before a tag. 3.2.4
+has the fault and is not changed.
+
+0432 (issue #312): a number of a range without negative numbers, such as `0..5000000000`, counts as one without a
+sign. With `{$Q+}`, x86_64, AArch64 and LoongArch64 therefore checked a sum or product of two of them for an overflow
+of 64 bits without a sign. The result is an `Int64`, so `4000000000 * 4000000000` came out negative without an error.
+RISC-V 64 stopped with internal error 2025102002. Now both operands become `Int64` numbers first, as in a subtraction.
+3.2.4 misses the overflow too and is not changed.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

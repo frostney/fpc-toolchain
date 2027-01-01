@@ -88,6 +88,13 @@ the last release with `--old`:
 
 It exits with 1 if an expression is wrong that the older compiler has right.
 
+The result of an operator can lie outside the range of its operands. `scripts/range-operators.py` uses 26 operators and
+formulas on numbers of ten ranges, such as `-3000000000..100`, and compares the results with the ends of the range. Each
+has to be right with numbers that an `inline` function knows and with numbers the compiler cannot know. Run it before
+each tag too:
+
+    scripts/range-operators.py run --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
 ## Release assets
 
 | asset | contents |
@@ -407,6 +414,8 @@ Notes:
   constants with fast math (patch 0423, issue #302), converts a `Single` to `Currency` (patch 0424, issue #303),
   multiplies `Currency` numbers (patch 0425, issue #304), and divides by a 0 in the source (patch 0427, issue #308).
   With overflow checks it calculates `-N - 1` (patch 0428, issue #300). It squares `N mod 1` (patch 0429, issue #301).
+  It calculates with numbers of a range that needs 64 bits (patches 0431 and 0432, issues #297
+  and #312).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
