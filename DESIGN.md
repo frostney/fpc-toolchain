@@ -402,8 +402,10 @@ Notes:
   (patch 0412, issue #272), converts a checked calculation to `LongInt` (patch 0413, issue #291), and divides by 1 and
   -1 (patches 0414 and 0415, issues #273 and #296). It also multiplies whole numbers converted to `Currency` (patches
   0416 and 0417, issue #298), uses a 32-bit quotient and a shifted number in a register of 64 bits (patches 0419 to
-  0421, issues #292, #293 and #305), and negates a `Double` after an overflow (patch 0426, issue #306). `quotuse`
-  converts, adds, multiplies, compares and divides quotients and remainders
+  0421, issues #292, #293 and #305), and negates a `Double` after an overflow (patch 0426, issue #306). It subtracts
+  constants with fast math (patch 0423, issue #302), converts a `Single` to `Currency` (patch 0424, issue #303), and
+  multiplies `Currency` numbers (patch 0425, issue #304).
+  `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
   cannot be made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit`
   calls when the program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and
@@ -490,7 +492,7 @@ Notes:
   (patch 0022), `cargs` (patches 0023, 0026, 0027, 0029, 0039 and 0046), `rttialign` (patches 0024 and 0030), `dynstart`
   (patch 0025), `zeroext` (patch 0028), `elemreg` (patch 0032), `classvar` (patches 0031 and 0033), `copysize`
   (patches 0037, 0041 and 0042), `edge64` (patch 0045), `genexpr` (patch 0043), `crossvalue`
-  (patches 0049 to 0051), `arith` (patches 0053 to 0055, 0060, 0061 and 0063), `toarray` (patch 0056), `cexit`
+  (patches 0049 to 0051), `arith` (patches 0053 to 0055 and 0060 to 0063), `toarray` (patch 0056), `cexit`
   (patch 0057), `stackwalk` (patch 0058), `raisenomem` (patch 0065), and `fficall`, `fficdecl` and `ffiprop` (patches 0019 and 0021, issues #167 and #165). A program that needs the C library, such as
   `atomic`, says so in its first line, `{ %NEEDLIBC }`: a build has none for its Linux targets, so of those the program
   is built for the host's own only. `cexit` has a row for arm-linux too, which fails without QEMU and Ubuntu's package

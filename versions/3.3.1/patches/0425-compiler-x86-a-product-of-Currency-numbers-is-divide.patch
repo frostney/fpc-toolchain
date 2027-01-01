@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:48:31 -0400
+Subject: [PATCH] compiler/x86: a product of Currency numbers is divided by the
+ scale after the multiplication
+
+A Currency is a number times 10000, so a product has that factor twice. The
+type check takes it from one operand: a*(b/10000). The x87 rounds that
+quotient, so a product exactly between two Currency numbers could be rounded
+the wrong way: 1.3*A was off by 0.0001 for some A. The code now has (a*b)/10000
+again, as in 3.2.4, and a quotient times a third number gets its factor first.
+A product times a whole number, a*b*n, is divided once too, after both multiplications. 3.2.4 multiplies the
+rounded quotient again, which rounds a few of these results the wrong way.
+
+diff --git a/compiler/x86/nx86add.pas b/compiler/x86/nx86add.pas
+index dda7669e..787db38d 100644
+--- a/compiler/x86/nx86add.pas
++++ b/compiler/x86/nx86add.pas
+@@ -48,6 +48,7 @@ unit nx86add;
+         procedure second_addfloatavx;
+       public
+         function pass_1 : tnode;override;
++        function order_currency_product : tnode;
+         function simplify(forinline : boolean) : tnode; override;
+         function use_fma : boolean;override;
+         procedure second_addfloat;override;
+@@ -1234,6 +1235,86 @@ unit nx86add;
+       end;
+ 
+ 
++    { The x87 calculates with Currency numbers times 10000. A product then has the factor once too often, and the type
++      check took it from one operand. That quotient is rounded, but the product of the operands is exact as long as it
++      has 64 bits, so take the factor from the product. A quotient of two Currency numbers has the factor no more: it is
++      also rounded in the right place if it gets the factor before anything else. }
++    function tx86addnode.order_currency_product: tnode;
++
++      function is_scalar(n: tnode): boolean;
++        begin
++          result:=(n.nodetype=realconstn) and is_currency(n.resultdef) and
++            (n.flags*[nf_internal,nf_is_currency]=[nf_internal,nf_is_currency]) and
++            (trealconstnode(n).value_real=10000);
++        end;
++
++      { a quotient of two Currency numbers }
++      function is_ratio(n: tnode): boolean;
++        begin
++          result:=(n.nodetype=slashn) and not(nf_is_currency in n.flags) and
++            is_currency(tbinarynode(n).left.resultdef) and (nf_is_currency in tbinarynode(n).left.flags) and
++            is_currency(tbinarynode(n).right.resultdef) and (nf_is_currency in tbinarynode(n).right.flags);
++        end;
++
++      function product(l,r: tnode): tnode;
++        begin
++          result:=caddnode.create_internal(muln,l,r);
++          include(result.flags,nf_is_currency);
++        end;
++
++      var
++        n: tnode;
++      begin
++        result:=nil;
++        n:=nil;
++        if (nodetype<>muln) or not is_currency(resultdef) or not is_currency(left.resultdef) or
++          not is_currency(right.resultdef) then
++          exit;
++        { a product times a whole number: take the factor from the whole product, not from its first part }
++        if (left.nodetype=muln) and is_currency(left.resultdef) and (nf_is_currency in left.flags) and
++          (right.nodetype=typeconvn) and not(nf_is_currency in right.flags) and
++          is_integer(ttypeconvnode(right).left.resultdef) then
++          firstpass(left)
++        else if (right.nodetype=muln) and is_currency(right.resultdef) and (nf_is_currency in right.flags) and
++          (left.nodetype=typeconvn) and not(nf_is_currency in left.flags) and
++          is_integer(ttypeconvnode(left).left.resultdef) then
++          firstpass(right);
++        if (right.nodetype=slashn) and is_scalar(tbinarynode(right).right) then
++          begin
++            n:=right;
++            result:=caddnode.create_internal(slashn,product(left,tbinarynode(n).left),tbinarynode(n).right);
++          end
++        else if (left.nodetype=slashn) and is_scalar(tbinarynode(left).right) then
++          begin
++            n:=left;
++            result:=caddnode.create_internal(slashn,product(tbinarynode(n).left,right),tbinarynode(n).right);
++          end
++        else if is_scalar(right) and (left.nodetype=muln) and (tbinarynode(left).left.nodetype=slashn) and
++          is_currency(tbinarynode(left).left.resultdef) then
++          begin
++            n:=left;
++            result:=caddnode.create_internal(muln,product(tbinarynode(n).left,right),tbinarynode(n).right);
++          end
++        else if (nf_is_currency in flags) and (nf_is_currency in right.flags) and is_ratio(left) and not is_scalar(right) then
++          result:=caddnode.create_internal(slashn,product(product(left,crealconstnode.create_currency_scalar(resultdef)),right),
++            crealconstnode.create_currency_scalar(resultdef))
++        else if (nf_is_currency in flags) and (nf_is_currency in left.flags) and is_ratio(right) and not is_scalar(left) then
++          result:=caddnode.create_internal(slashn,product(product(right,crealconstnode.create_currency_scalar(resultdef)),left),
++            crealconstnode.create_currency_scalar(resultdef))
++        else
++          exit;
++        include(result.flags,nf_is_currency);
++        if assigned(n) then
++          begin
++            tbinarynode(n).left:=nil;
++            tbinarynode(n).right:=nil;
++            n.free;
++          end;
++        left:=nil;
++        right:=nil;
++      end;
++
++
+     function tx86addnode.pass_1: tnode;
+       begin
+         { only pass_1 might set the resultdef as it could be set to nil by some previous
+@@ -1244,6 +1325,10 @@ unit nx86add;
+         if not(assigned(right.resultdef)) then
+           typecheckpass(right);
+ 
++        result:=order_currency_product;
++        if assigned(result) then
++          exit;
++
+         { on x86, we do not support fpu registers, so in case of operations using the x87, it
+           is normally useful, not to put the operands into registers which would be mm register
+ 

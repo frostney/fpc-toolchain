@@ -11,8 +11,8 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 0042 to 0046 and 0048 are the ports of 0321, 0325, 0327, 0329, 0336, 0338, 0340, 0341 and 0343, 0047 is the part of
 0342 that 3.2.4 needs, as it passes no records in the registers of ARM's hard-float ABI, and 0040 is from 0328 and
 3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, 0056 is the same upstream
-commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, 0060 and 0061 are the ports of 0418 and
-0420, and 0063 and 0065 are the ports of 0426 and 0435.
+commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, and 0060 to 0063 and 0065 are the ports of 0418, 0420,
+0424, 0426 and 0435.
 
 | patch | upstream | why |
 |---|---|---|
@@ -76,6 +76,7 @@ commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, 0060 and 0061 are 
 | 0058 | none | A raise, `CaptureBacktrace` and `dump_stack` on a stack that the program made itself, such as a coroutine's, could crash the program, since they read what the frame of its first routine points to ([#287](https://github.com/frostney/fpc-toolchain/issues/287)). MIPS Linux and OpenBSD keep the fault. Our 3.3.1's patch 0410. |
 | 0060 | none | On AArch64 with `$Q+`, a `Currency` multiplied by 1 or 0, or with 0 added or subtracted, stopped the compiler with internal error 2014112304 ([#299](https://github.com/frostney/fpc-toolchain/issues/299)). Port of 3.3.1's 0418. Smoke row `<target>:arith`. |
 | 0061 | none | On PowerPC64 and SPARC64, a negative `LongInt` shifted right by a variable count of 0 lost its sign in the upper half of the register, so `-5 shr 0` was 4294967291 as an `Int64` ([#293](https://github.com/frostney/fpc-toolchain/issues/293)). No other count and no other type had it. Port of 3.3.1's 0420. Smoke row `<target>:arith`. |
+| 0062 | none | A `Single` converted to `Currency` was multiplied by 10000 as a `Single`, which holds 24 bits, so 79997.5 became 79997.4976. So did `C + 79997.5` for a `Currency` `C`, since the constant is a `Single` ([#303](https://github.com/frostney/fpc-toolchain/issues/303)). Port of 3.3.1's 0424. Smoke row `<target>:arith`. |
 | 0063 | none | With `$Q+` on PowerPC64, `-D` of a `Double` and `-(A / B)` of two `Currency` numbers raised `EIntOverflow` after an earlier overflow that the program had caught ([#306](https://github.com/frostney/fpc-toolchain/issues/306)). Port of 3.3.1's 0426. Smoke row `<target>:arith`. |
 | 0065 | none | A program that ran out of memory could end with exit code 217 and no message, since a raise had no memory for its own record ([#309](https://github.com/frostney/fpc-toolchain/issues/309)). Our 3.3.1's patch 0435. |
 
