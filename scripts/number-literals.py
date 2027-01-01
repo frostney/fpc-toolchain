@@ -5,7 +5,7 @@ A number in the source, and one that Val reads, has to become the nearest Single
 same distance the one with an even last bit. This script writes numbers of ten kinds, most of them close to the middle
 between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter and an array
 constant of each type and to Val, and compares the bits with the nearest number, which Python calculates with
-fractions. Every second number of an array constant is negative if it does not become 0.
+fractions. Every second number of an array constant is negative.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind and prints the numbers that are wrong. The script exits
@@ -208,7 +208,7 @@ def source(numbers):
             for index, (_, text) in enumerate(numbers[start:start + PART], start):
                 parameters = encoded(Q(text), name)
                 if parameters:
-                    sign = "-" if len(stored) % 2 and nearest(Q(text), name)[0] else ""
+                    sign = "-" if len(stored) % 2 else ""
                     statements.append((name, "%s(%d, '%s', %s, %sStored%s[%d], %s);" % (
                         name[0], index, text, text, sign, name, len(stored), parameters)))
                     stored.append(sign + text)

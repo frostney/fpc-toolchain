@@ -450,7 +450,7 @@ Notes:
   It adds a negative constant to a `QWord` constant (patch 0443, issue #329), and calculates with
   `Double` constants whose exact result is almost halfway between two of them (patch 0444, issue #334).
   It compares numbers in the source, and the same read by `Val`, with the nearest `Double` and `Single` (patch 0445,
-  issue #338).
+  issue #338). It looks at the sign of the minus of a `Double` 0 (patch 0446, issue #340).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
