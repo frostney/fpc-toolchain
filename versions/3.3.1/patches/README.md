@@ -2587,6 +2587,65 @@ The smoke row `<target>:raisenomem` (`SMOKE_RAISENOMEM`) refuses each request of
 memory manager that returns nil and with one that raises. On Linux, the system refuses memory too, except under QEMU.
 3.2.4 has the fix as its patch 0065.
 
+## The minus of a 64-bit number that the compiler knows
+
+0438 (issue #319): `-(N div 4)` of an `Int64` stopped the compiler on i386 with internal error 200204021 when constant
+propagation found the value of `N`. That is part of `-O3`. The quotient becomes a number only after the minus had its
+chance to be calculated, and i386 has no instructions that negate a number on the way to a register. Now the number is
+loaded first. 3.2.4 has the fault and gets the same fix (0068). The row `<target>:arith` covers it.
+
+## The negation of a floating-point number on 32-bit PowerPC
+
+0439 (issue #320): with `{$Q+}`, `-D` of a `Double` raised `EIntOverflow` after an integer division by 0 that the
+program had caught. The negation does not set the processor's overflow bit, and the check after it read what the
+division had left there. This is 0426's fault, which was corrected for PowerPC64 only. 3.2.4 has it and gets the same
+fix (0069). The row `<target>:arith` covers it.
+
+## `Abs` of a `Currency`
+
+0440 (issue #318) is for targets where `Currency` is a 64-bit integer, scaled by 10000: all processors but i386, i8086
+and x86_64, and x86_64 for 64-bit Windows. There, the compiler calculates `Abs` of a `Currency` as a `Double`, which
+has 53 bits. From 900719925474.0993 on, the last digits of an amount could be lost. So `C := Abs(A)` could be another
+amount, and `Abs(A) = A` could be false for an `A` above 0. Next to the lowest and the highest amount, the result
+could overflow.
+
+The result of `Abs` stays a floating-point number. Where such a calculation becomes a `Currency` again, it is now
+calculated as one from the start:
+
+- It is stored in a `Currency`, or compared with a `Currency` or with a whole number that fits into one.
+- It is rounded with `Trunc` or `Round`.
+- `Abs(A)` or `-Abs(A)` is written with a number of decimals, by `Write`, `WriteStr` or `Str`.
+
+`Abs` of the lowest amount, which has no positive number, is that amount again without `{$Q+}`. With `{$Q+}` it raises
+`EIntOverflow`. Both are so with a `Currency` variable too. As a constant in the source, `C := Abs(Low(Currency))` is
+refused, as 0434 refuses every constant that does not fit.
+
+What stays a calculation with floating-point numbers:
+
+- Its result goes into a floating-point variable, or is written without a number of decimals.
+- It has a floating-point number with a fraction in it, such as `Abs(A) * 1.5`.
+- It is compared with an `Int64` or `QWord` variable, or with a whole number above 922,337,203,685,477. This is a known
+  limit: for an `A` of -922337203685476.9999, `Abs(A) = N` is true with an `N` of 922337203685477. With the calculation
+  as a `Currency`, the conversion of a larger `N` would overflow.
+- It is an untyped constant such as `const X = Abs(Currency(-1))`, which is a floating-point number.
+- The lowest amount is a number in the source, in a larger calculation: `Abs(Low(Currency)) / 2` is the positive number,
+  and `Abs(Low(Currency)) + N` with an `N` of 0 is `High(Currency)`, or raises `EInvalidOp` on 64-bit Windows.
+
+3.2.4 has the fault too. It keeps its results, since the fix changes what programs compute.
+The row `<target>:arith` covers the new results. `scripts/constant-forms.py` compares `Abs` of `Currency` numbers in all
+operations.
+
+## A `Currency` divided by a `Single`
+
+0441 (issue #325) is for the same targets as 0440. A `Currency` divided by a `Single`, or a `Single` by a `Currency`,
+was calculated with the 24 bits of a `Single`. A constant such as `1.5` or `2.0` is a `Single` too: 123456.78 / 1.5
+was 82304.5234. The compiler uses the largest floating-point type for a division with a `Currency`, but it only looked
+for one that is a floating-point number itself. Now it does so for every `Currency`. The quotient has that type too,
+as `C * 2.0` had before. 3.2.4 has the fault. It keeps its results, since the fix changes what programs compute.
+
+The row `<target>:arith` covers it. `scripts/currency-constants.py` compares calculations with `Currency` constants to
+exact ones. See [DESIGN.md](../../../DESIGN.md#calculations-to-check-before-a-tag).
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
