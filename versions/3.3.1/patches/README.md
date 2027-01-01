@@ -2402,7 +2402,19 @@ covers it.
 24 bits, so 79997.5 became 79997.4976. A constant such as 79997.5 is a `Single` too, so on x86 Linux and macOS
 `C + 79997.5` was wrong for a `Currency` `C`. Now the multiplication has the processor's largest floating-point type.
 A `Double` is multiplied as before, which is the same as in 3.2.4.
-3.2.4 has the fault too, and the same fix (0062). The row `<target>:arith` covers it.
+3.2.4 has the fault too, and the same fix (0062).
+
+0425 (issue #304) is for i386, i8086 and x86_64, except 64-bit Windows, where the x87 calculates with `Currency` numbers
+times 10000. The product of two of them has this factor twice. 3.3.1 took it from one operand before the multiplication,
+and the x87 rounded that quotient. A product exactly between two amounts could then go the wrong way: `1.3 * C` gave
+-2.8217 for -2.1705, not -2.8216. Now the product is divided, as in 3.2.4. A whole number that the product is multiplied
+by comes before the division, so `A * B * 25` is rounded once. A quotient of two `Currency` numbers gets the factor back
+before it is multiplied further, so `0.0005 / 2 * 3` is 0.0008, not 0.0007.
+
+Amounts that lie exactly in the middle are not rounded alike on all processors, with 3.2.4 or with 3.3.1: the x87 takes
+the even digit. Where `Currency` is an `Int64`, the quotient `A / B` is made an amount before the calculation goes on.
+
+The row `<target>:arith` covers both patches.
 
 ## Updating the series
 

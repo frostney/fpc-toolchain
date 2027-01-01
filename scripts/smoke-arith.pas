@@ -40,7 +40,8 @@
   - With fast math, X - 2.5 - 1.5 gave a wrong number, or stopped the compiler, when an inlined function made X known
     (0423 of 3.3.1, issue #302).
   - A Single converted to Currency lost digits, and on x86 a Currency constant did (0424 of 3.3.1 and 0062 of 3.2.4,
-    issue #303).
+    issue #303). A product of Currency numbers exactly between two amounts was rounded the wrong way on x86 (0425 of
+    3.3.1, issue #304).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1912,6 +1913,29 @@ begin
   Result := C + 79997.5;
 end;
 
+{ not where Currency is an Int64: it rounds the quotient to an amount first }
+{$if not defined(FPC_CURRENCY_IS_INT64) and (defined(CPUI386) or defined(CPUX86_64))}
+function QuotientTimes(A, B, C: Currency): Currency;
+begin
+  Result := A / B * C;
+end;
+
+function TimesTimes(A, B: Currency; N: LongInt): Currency;
+begin
+  Result := A * B * N;
+end;
+{$endif}
+
+function TimesItself(C: Currency): Currency;
+begin
+  Result := C * C;
+end;
+
+function TimesConstant(C: Currency): Currency;
+begin
+  Result := 1.3 * C;
+end;
+
 procedure ScaledSingles;
 var
   S: Single;
@@ -1922,6 +1946,20 @@ begin
   CheckInt('the Single 79997.5 as a Currency, times 10000', Scaled(C), 799975000);
   CheckInt('(2.5 + 79997.5) * 10000', Scaled(PlusConstant(2.5)), 800000000);
   CheckInt('the Currency 79997.5 = 79997.5', Ord(C = 79997.5), 1);
+  { Before the division by 10000, this product is above 2^64. 3.2.4 does not compile it with constants, and gives
+    another number where Currency is an Int64. }
+{$if FPC_FULLVERSION >= 30300}
+  CheckInt('500000.5 * 500000.5 * 10000', Scaled(Currency(500000.5) * Currency(500000.5)), 2500005000002500);
+{$endif}
+{$if (FPC_FULLVERSION >= 30300) or not defined(FPC_CURRENCY_IS_INT64)}
+  CheckInt('C * C * 10000 for 500000.5', Scaled(TimesItself(500000.5)), 2500005000002500);
+{$endif}
+  CheckInt('-2.1705 * 1.3 * 10000', Scaled(TimesConstant(-2.1705)), -28216);
+{$if not defined(FPC_CURRENCY_IS_INT64) and (defined(CPUI386) or defined(CPUX86_64))}
+  CheckInt('0.0005 / 2 * 3 * 10000', Scaled(QuotientTimes(0.0005, 2, 3)), 8);
+  { with known numbers, the compiler rounds the first product }
+  CheckInt('-1.15 * -101.1718 * 25 * 10000', Scaled(TimesTimes(Zero - 1.15, -101.1718, Zero + 25)), 29086892);
+{$endif}
 end;
 
 begin
