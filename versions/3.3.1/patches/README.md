@@ -2320,7 +2320,8 @@ scaled yet in a temporary variable, and a `Currency` variable counts as scaled.
 
 0417 leaves a calculation of `Currency` constants to run time when a number does not fit into the 64-bit integer. 0412
 and 0414 made the compiler stop there, also without `$Q+`. A constant that was only converted to `Currency` lost its
-overflow, as in b25. Now such an expression does what it does with variables: it wraps, or `$Q+` reports it.
+overflow, as in b25. Now such an expression does what it does with variables: it wraps, or `$Q+` reports it. 0434
+below refuses it again when it is written with constants.
 
 0418 (issue #299): with `$Q+`, `C * 1`, `C * 0`, `C + 0` and `C - 0` of a `Currency` stopped the compiler on AArch64
 with internal error 2014112304. The code generator makes a move of such an operation, which cannot overflow, and the
@@ -2426,8 +2427,7 @@ the processor reports these errors, and gives the processor's number for infinit
 
 A `Currency` typed constant or initialized variable with such a value is a compile error on all processors. On i386,
 i8086 and x86_64, except 64-bit Windows, an assignment is not changed: the compiler refuses infinity, and stores
-`Low(Currency)` for `0 / 0`. That and constants that are too large are left in the issue. The row `<target>:arith`
-covers the division.
+`Low(Currency)` for `0 / 0`. 0434 below makes that an error too. The row `<target>:arith` covers the division.
 
 ## The overflow check of an operation that is left out
 
@@ -2523,6 +2523,35 @@ What stays:
 
 The row `<target>:arith` covers what compiles. `tests/test/tconstovf1.pp` to `tconstovf3.pp` have to be refused.
 3.2.4 is not changed.
+
+## `Currency` constants that do not fit, and the digits of known amounts
+
+0434 (the rest of issue #308) has three parts.
+
+**Constants:** a `Currency` constant that is too large, such as 922337203685478, became `Low(Currency)` without a
+message or stopped the compiler with an internal error. Infinity and NaN could become `Low(Currency)` too. Now they
+are all a compile error: "Range check error while evaluating constants". Only a division by a 0 in the source is left
+to run time where `Currency` is an `Int64`, as 0427 does it. The compiler marks such a constant, since an infinity
+does not tell where it comes from: `C := Infinity` raised `EZeroDivide` on 64-bit Windows with 0427.
+
+**Calculations where `Currency` is a 64-bit integer:** `C := A + A` with `const A = Currency(900000000000000)`, `A * 3`,
+`-Low(Currency)`, and whole numbers such as `C := 1000000000000000` compiled and stored another amount, without a
+message unless the program had `{$Q+}`. 0417 had added the sums: it was for numbers that only inlining finds, but it
+also took constants in the source. Now such a constant is refused on every processor, with and without `{$Q+}`. What
+inlining or constant propagation finds is still left to run time, since that code may never run. Each step is a
+`Currency`, so each has to fit: `-(-Low(Currency))` is refused although `Low(Currency)` fits. `C > High(Int64)` is
+refused too. The number became a `Currency` before the comparison and was another one, so `5 > High(Int64)` was true.
+A source number such as 922337203685477.5809 is a `Double` there, which cannot tell it from `High(Currency)`, and
+compiles. For this, the compiler calculates a product of two `Currency` constants at once. So such a product can be
+the value of a typed constant there, too.
+
+**Digits:** on i386, i8086 and x86_64, except 64-bit Windows, a calculation with `Currency` numbers has more digits than
+a `Currency`. The compiler rounded each intermediate result that it knew to four decimals. So `A / B * N` in an `inline`
+function could differ from the same calculation with variables, 0.2850 instead of 0.2842. A divisor such as `Low(Int64)`
+was refused, because it does not fit into a `Currency`. Now a known number keeps its digits until it is stored.
+
+The row `<target>:arith` covers the digits. `tests/test/tconstcurr1.pp` to `tconstcurr3.pp` and `tconstcurr5.pp` to
+`tconstcurr7.pp` have to be refused. 3.2.4 is not changed.
 
 ## Exceptions without memory
 

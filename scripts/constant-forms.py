@@ -23,6 +23,7 @@ such an operation out, and then must not check it for an overflow.
 import argparse
 import collections
 import concurrent.futures
+import fractions
 import os
 import random
 import re
@@ -86,6 +87,14 @@ class Expression:
         self.text = template % tuple(name(*pair) for pair in zip(operands, shapes))
         money = any(kind == "Currency" for kind, _ in operands)
         self.result = "C" if money else "D" if "/" in template else "N"
+
+
+def amount(operand):
+    """Ten thousand times the number of an operand."""
+    limits = {"Low(Int64)": -2**63 * 10000, "High(Int64)": (2**63 - 1) * 10000, "Low(LongInt)": -2**31 * 10000,
+              "High(LongInt)": (2**31 - 1) * 10000, "LowCurrency": -2**63, "HighCurrency": 2**63 - 1}
+    value = VALUES[operand[0]][operand[1]]
+    return limits.get(value) or fractions.Fraction(value) * 10000
 
 
 def groups(level_two, seed):
@@ -224,20 +233,30 @@ def run(program, alive, results, arguments):
             start += 1
 
 
-class Whole:
-    """A whole number that the source gives, or None. Notes in the list past a step that no Int64 holds."""
+class Constant:
+    """A number that the source gives, or None: whole, an amount (a Currency) or a quotient.
 
-    def __init__(self, value, past):
-        self.value, self.past = value, past
-        if value is not None and not -2**63 <= value < 2**63:
+    Notes in the list past a step that no Int64, or no Currency, holds."""
+
+    def __init__(self, value, kind, past):
+        self.value, self.kind, self.past = value, kind, past
+        limit = 2**63 * {"whole": 1, "amount": fractions.Fraction(1, 10000), "quotient": 2**1000}[kind]
+        if value is not None and not -limit <= value < limit:
             past.append(value)
 
-    def step(self, other, calculate):
+    def as_amount(self):
+        return Constant(self.value, "amount", self.past)
+
+    def step(self, other, calculate, convert=True):
+        kinds = {self.kind, other.kind}
+        kind = "amount" if "amount" in kinds else "quotient" if "quotient" in kinds else "whole"
+        if kind == "amount" and convert:
+            self, other = self.as_amount(), other.as_amount()
         known = None not in (self.value, other.value)
-        return Whole(calculate(self.value, other.value) if known else None, self.past)
+        return Constant(calculate(self.value, other.value) if known else None, kind, self.past)
 
     def __neg__(self):
-        return Whole(None if self.value is None else -self.value, self.past)
+        return Constant(None if self.value is None else -self.value, self.kind, self.past)
 
     def __add__(self, other):
         return self.step(other, lambda a, b: a + b)
@@ -246,38 +265,41 @@ class Whole:
         return self.step(other, lambda a, b: a - b)
 
     def __mul__(self, other):
-        return self.step(other, lambda a, b: a * b)
+        return self.step(other, lambda a, b: a * b, False)
 
     def __truediv__(self, other):
-        return Whole(None, self.past)
+        known = None not in (self.value, other.value) and other.value != 0
+        return Constant(fractions.Fraction(self.value) / other.value if known else None, "quotient", self.past)
 
     def __floordiv__(self, other):
-        return self.step(other, lambda a, b: None if b == 0 else abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1))
+        return self.step(other, lambda a, b: None if b == 0 else int(fractions.Fraction(a) / b))
 
     def __mod__(self, other):
-        return self.step(other, lambda a, b: None if b == 0 else abs(a) % abs(b) * (-1 if a < 0 else 1))
+        return self.step(other, lambda a, b: None if b == 0 else a - b * int(fractions.Fraction(a) / b))
 
 
 def exact(expression):
-    """The whole number of an expression and whether a step passes the Int64 numbers, both from its constants only."""
+    """The whole number of an expression, and whether a step passes the numbers of its type, both from its constants."""
     past, numbers = [], {}
-    for (kind, index), form in zip(expression.operands, expression.shapes):
-        known = kind != "Currency" and form in "tun"
-        value = {"Low(Int64)": -2**63, "High(Int64)": 2**63 - 1, "Low(LongInt)": -2**31,
-                 "High(LongInt)": 2**31 - 1}.get(VALUES[kind][index]) if known else None
-        numbers[name((kind, index), form)] = Whole(int(VALUES[kind][index]) if known and value is None else value, past)
+    for operand, form in zip(expression.operands, expression.shapes):
+        known, money = form in "tun", operand[0] == "Currency"
+        value = fractions.Fraction(amount(operand)) / 10000
+        numbers[name(operand, form)] = Constant(value if known else None, "amount" if money else "whole", past)
     text = expression.text
     for place, operand in enumerate(numbers):
         text = text.replace(operand, "numbers[%d]" % place)
     text = text.replace(" div ", " // ").replace(" mod ", " % ")
-    return eval(text, {"numbers": list(numbers.values())}).value, bool(past)
+    result = eval(text, {"numbers": list(numbers.values())})
+    if expression.result == "C":
+        result = result.as_amount()
+    return int(result.value) if result.kind == "whole" and result.value is not None else None, bool(past)
 
 
 def agree(expression, result, wanted):
     """Whether the form of an expression does what the one with variables does.
 
-    A calculation with constants is exact: when a step passes the Int64 numbers, it may be refused, or give the exact
-    result if that is an Int64 again."""
+    A calculation with constants is exact: when a step passes the Int64 or the Currency numbers, it may be refused. One
+    with Int64 numbers can also give the exact result, if that is an Int64 again."""
     if result == wanted:
         return True
     if result.startswith("refused") or wanted == "EIntOverflow":

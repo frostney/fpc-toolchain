@@ -1,0 +1,960 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 09:43:50 -0400
+Subject: [PATCH] compiler: a Currency constant that does not fit is an error,
+ and a calculation keeps its digits
+
+A Currency constant that is too large became Low(Currency) without a message,
+or stopped the compiler with an internal error. It is an error now, also as
+the value of a typed constant, and so are infinity and NaN. Only a division by
+a 0 in the source is left to run time. That needs a mark on the constant: an
+infinity does not tell where it comes from.
+
+Where a Currency is an Int64, a constant calculation in the source that does not
+fit compiled as well, also without overflow checks, and the program stored a
+wrong amount: a sum such as C + C since patch 0417, a product or -C before. It
+is an error on every processor now. So each step has to fit there. What only
+inlining or constant propagation finds is left to run time as before: that code
+may never run. A product of two constants is calculated at once for this.
+
+With the x87, where a Currency is a floating-point number, a calculation has
+more digits than a Currency. The compiler nevertheless turned each
+intermediate result into a Currency. One that does not fit was an error, such
+as the divisor of C / Low(Int64), and each was rounded to four decimals when
+it was written as a constant. Now it keeps its digits, and a number too large
+for a Currency that only inlining finds is left to run time. The product and
+the quotient of two Currency constants are divided and multiplied by the scale
+in the order that loses nothing.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 733e56db..a5d24745 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -412,23 +412,71 @@ const
+         operation was not a constant expression in the source: if it overflows,
+         leave it to run time, where it wraps or raises an overflow check error.
+         After constant propagation, do the same if the result does not fit its
+-        type: the code may never run.
+-        A number that does not fit into a Currency is always left to run time.
+-        The product of two scaled numbers is not such a number yet. }
++        type: the code may never run. }
+       function LeaveToRunTime(const v: Tconstexprint): boolean;
+         begin
+-          if is_currency(resultdef) and
+-             not((nodetype=muln) and ([nf_is_currency]*left.flags*right.flags<>[])) then
+-            result:=v.overflow or
+-              (v<torddef(resultdef).low) or (v>torddef(resultdef).high)
++          result:=forinline and
++            (v.overflow or
++             (((not simplifying_inlined_call and
++                (cs_check_overflow in localswitches) and
++                is_integer(resultdef)) or
++               is_currency(resultdef)) and
++              ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
++        end;
++
++      procedure overflow_error;
++        begin
++          if is_currency(resultdef) then
++            { the message for every number that does not fit into a Currency }
++            Message(parser_e_range_check_error)
+           else
+-            result:=forinline and
+-              (v.overflow or
+-               (((not simplifying_inlined_call and
+-                  (cs_check_overflow in localswitches) and
+-                  is_integer(resultdef)) or
+-                 is_currency(resultdef)) and
+-                ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
++            Message(parser_e_arithmetic_operation_overflow);
++        end;
++
++      function is_zero(n: tnode): boolean;
++        begin
++          result:=((n.nodetype=ordconstn) and (tordconstnode(n).value=0)) or
++            ((n.nodetype=realconstn) and (trealconstnode(n).value_real=0.0));
++        end;
++
++      procedure mark_divided_by_0(t: tnode);
++        begin
++          if (t.nodetype=realconstn) and
++             not is_number_float(trealconstnode(t).value_real) and
++             (((nodetype=slashn) and is_zero(right)) or
++              (tnf_divided_by_0 in left.transientflags+right.transientflags)) then
++            include(t.transientflags,tnf_divided_by_0);
++        end;
++
++      { the result is a Currency, and that is a floating-point number on this processor }
++      function has_real_currency_type: boolean;
++        begin
++          result:=assigned(resultrealdef) and is_currency(resultrealdef) and (resultrealdef.typ=floatdef);
++        end;
++
++      { The processor calculates with more digits than a Currency has, so the whole expression can fit although the
++        constant t does not, and the next calculation uses all decimals of t. Let such a constant keep them. One in the
++        source that does not fit becomes a constant of the largest type: assigned to a Currency, it gives an error. }
++      procedure keep_digits(var t: tnode);
++        var
++          v: bestreal;
++        begin
++          if (t.nodetype<>realconstn) or not has_real_currency_type then
++            exit;
++          v:=trealconstnode(t).value_real;
++          if nf_is_currency in t.flags then
++            v:=v/BestReal(10000.0);
++          if forinline or fits_currency(v) then
++            begin
++              include(t.transientflags,tnf_keep_digits);
++              { no type check, that would give an error when it does not fit }
++              t.resultdef:=resultrealdef;
++            end
++          else
++            begin
++              t.free;
++              t:=crealconstnode.create(v,pbestrealtype^);
++            end;
+         end;
+ 
+       function is_range_test(nodel, noder: taddnode; out value: tnode; var cl,cr: Tconstexprint): boolean;
+@@ -836,10 +884,7 @@ const
+         lt:=left.nodetype;
+ 
+         if (nodetype = slashn) and
+-           (((rt = ordconstn) and
+-             (tordconstnode(right).value = 0)) or
+-            ((rt = realconstn) and
+-             (trealconstnode(right).value_real = 0.0))) then
++           is_zero(right) then
+           begin
+             if floating_point_range_check_error then
+                begin
+@@ -847,8 +892,8 @@ const
+                  Message(parser_e_division_by_zero);
+                  exit;
+                end;
+-            { left to run time, see ttypeconvnode.typecheck_real_to_currency }
+-            if nf_internal in flags then
++            { left to run time, see divide_by_0_at_run_time }
++            if (nf_internal in flags) or has_real_currency_type then
+               exit;
+           end;
+ 
+@@ -914,7 +959,7 @@ const
+                      exit;
+                    if v.overflow then
+                      begin
+-                       Message(parser_e_arithmetic_operation_overflow);
++                       overflow_error;
+                        { Recover }
+                        t:=genintconstnode(0)
+                      end
+@@ -941,7 +986,7 @@ const
+                      exit;
+                    if v.overflow then
+                      begin
+-                       Message(parser_e_arithmetic_operation_overflow);
++                       overflow_error;
+                        { Recover }
+                        t:=genintconstnode(0)
+                      end
+@@ -983,7 +1028,7 @@ const
+                      exit;
+                    if v.overflow then
+                      begin
+-                       message(parser_e_arithmetic_operation_overflow);
++                       overflow_error;
+                        { Recover }
+                        t:=genintconstnode(0)
+                      end
+@@ -1066,6 +1111,7 @@ const
+                      rvd:=rvd/BestReal(10000.0);
+ 
+                    t:=crealconstnode.create(lvd/rvd,resultrealdef);
++                   mark_divided_by_0(t);
+                  end;
+                else
+                  internalerror(2008022101);
+@@ -1245,11 +1291,10 @@ const
+                         if (nf_is_currency in left.flags) and
+                           (nf_is_currency in right.flags) then
+                           begin
+-                            { Need to remove one of the scalars }
+-                            rvd:=rvd/BestReal(10000.0);
+-                            if not (nf_is_currency in flags) then
+-                              { Make that both }
+-                              lvd:=lvd/BestReal(10000.0);
++                            { Need to remove one of the scalars, from the product: that
++                              is exact as long as it has no more than 64 bits }
++                            lvd:=(lvd*rvd)/BestReal(10000.0);
++                            rvd:=1;
+                           end
+                         else if not (nf_is_currency in left.flags) and
+                           not (nf_is_currency in right.flags) then
+@@ -1294,7 +1339,7 @@ const
+                       (nf_is_currency in right.flags) then
+                       begin
+                         { Need to put one of the scalars back }
+-                        t:=crealconstnode.create((lvd/rvd)*BestReal(10000.0),resultrealdef);
++                        t:=crealconstnode.create((lvd*BestReal(10000.0))/rvd,resultrealdef);
+                         Include(t.flags,nf_is_currency);
+                       end
+                     else
+@@ -1321,6 +1366,8 @@ const
+                 else
+                   internalerror(2008022102);
+              end;
++             mark_divided_by_0(t);
++             keep_digits(t);
+              result:=t;
+              exit;
+           end;
+@@ -2322,6 +2369,95 @@ const
+       end;
+ 
+ 
++    { a*b div c. Returns false if it does not fit an int64 }
++    function calculate_a_mul_b_div_c(const a,b,c: int64; out value: int64): boolean;
++      var
++        factor1,factor2,divisor,low64,high64,rest,quotient: qword;
++        i: longint;
++        negative: boolean;
++      begin
++{$push}{$q-}{$r-}
++        value:=0;
++        result:=false;
++        if c=0 then
++          exit;
++        negative:=(a<0) xor (b<0) xor (c<0);
++        factor1:=qword(a);
++        if a<0 then
++          factor1:=0-factor1;
++        factor2:=qword(b);
++        if b<0 then
++          factor2:=0-factor2;
++        divisor:=qword(c);
++        if c<0 then
++          divisor:=0-divisor;
++        { the product in 128 bits }
++        low64:=0;
++        high64:=0;
++        for i:=63 downto 0 do
++          begin
++            high64:=(high64 shl 1) or (low64 shr 63);
++            low64:=low64 shl 1;
++            if (factor2 shr i) and 1<>0 then
++              begin
++                low64:=low64+factor1;
++                if low64<factor1 then
++                  high64:=high64+1;
++              end;
++          end;
++        if high64>=divisor then
++          exit;
++        { the quotient fits 64 bits, and the rest times 2 as well: the divisor is at most 2^63 }
++        rest:=high64;
++        quotient:=0;
++        for i:=63 downto 0 do
++          begin
++            rest:=(rest shl 1) or ((low64 shr i) and 1);
++            quotient:=quotient shl 1;
++            if rest>=divisor then
++              begin
++                rest:=rest-divisor;
++                quotient:=quotient or 1;
++              end;
++          end;
++        { one number more below 0 }
++        if quotient>qword(high(int64))+ord(negative) then
++          exit;
++        value:=int64(quotient);
++        if negative then
++          value:=-value;
++        result:=true;
++{$pop}
++      end;
++
++
++    { n is the product of two constants in the source, as a Currency that is an integer. Calculate it at once, cut off as
++      at run time, see do_currency_corrections. Its parts would be calculated later, as what inlining finds }
++    function calculate_currency_product(n: taddnode): tnode;
++      var
++        value,divisor: int64;
++      begin
++        result:=nil;
++        if (n.nodetype<>muln) or
++           (nf_internal in n.flags) or
++           not is_currency(n.resultdef) or
++           (n.left.nodetype<>ordconstn) or
++           (n.right.nodetype<>ordconstn) or
++           has_calculated_const(n.left) or
++           has_calculated_const(n.right) or
++           ([nf_is_currency]*(n.left.flags+n.right.flags)=[]) then
++          exit;
++        if [nf_is_currency]*n.left.flags*n.right.flags<>[] then
++          divisor:=10000
++        else
++          divisor:=1;
++        if not calculate_a_mul_b_div_c(tordconstnode(n.left).value.svalue,tordconstnode(n.right).value.svalue,divisor,value) then
++          Message(parser_e_range_check_error);
++        result:=cordconstnode.create(value,n.resultdef,false);
++        include(result.flags,nf_is_currency);
++      end;
++
++
+     function taddnode.pass_typecheck:tnode;
+       begin
+         { This function is small to keep the stack small for recursive of
+@@ -2349,6 +2485,18 @@ const
+         change      : boolean;
+ {$endif}
+ 
++        function is_too_large_for_currency(n: tnode): boolean;
++          var
++            value: int64;
++          begin
++            if is_constintnode(n) then
++              result:=not get_currency_value(tordconstnode(n),value)
++            else if n.nodetype=realconstn then
++              result:=not get_currency_value(trealconstnode(n),value)
++            else
++              result:=false;
++          end;
++
+         function maybe_cast_ordconst(var n: tnode; adef: tdef): boolean;
+           begin
+             result:=(tordconstnode(n).value>=torddef(adef).low) and
+@@ -2540,6 +2688,24 @@ const
+         resultrealdef:=pbestrealtype^;
+ {$endif not x86}
+ 
++        { A Currency and a constant that does not fit into one: calculate with the largest floating-point type. That
++          conversion itself makes a division by the scale, which is internal }
++        if (s64currencytype.typ=floatdef) and
++           not(nf_internal in flags) and
++           (nodetype in [addn,subn,muln,slashn,ltn,lten,gtn,gten,equaln,unequaln]) and
++           ((is_currency(left.resultdef) and is_too_large_for_currency(right)) or
++            (is_currency(right.resultdef) and is_too_large_for_currency(left))) then
++          begin
++            inserttypeconv(left,pbestrealtype^);
++            inserttypeconv(right,pbestrealtype^);
++            result:=caddnode.create(nodetype,left,right);
++            if nodetype in [addn,subn,muln,slashn] then
++              inserttypeconv(result,s64currencytype);
++            left:=nil;
++            right:=nil;
++            exit;
++          end;
++
+         if (right.resultdef.typ=floatdef) or (left.resultdef.typ=floatdef) then
+          begin
+            { when both floattypes are already equal then use that
+@@ -3709,6 +3875,10 @@ const
+              resultdef:=without_range(resultdef);
+           end;
+ 
++         result:=calculate_currency_product(self);
++         if assigned(result) then
++           exit;
++
+          result:=do_currency_corrections;
+ 
+          if not(codegenerror) and
+@@ -3740,7 +3910,11 @@ const
+           (
+             is_currency(left.resultdef) or
+             is_currency(right.resultdef)
+-          ) then
++          ) and
++          { where a Currency is a floating-point number, simplify calculates the product of two constants itself, with
++            the scalars. A product inside a correction would be calculated later, as one that inlining finds }
++          not((s64currencytype.typ=floatdef) and (nodetype=muln) and
++              (left.nodetype=realconstn) and (right.nodetype=realconstn)) then
+           begin
+             case nodetype of
+               slashn :
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index d3fe51dd..ff4e5067 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1564,7 +1564,8 @@ implementation
+ 
+ 
+     { n converts a constant to a Currency that is an int64: returns whether the number, times 10000, does not fit.
+-      It is multiplied at run time then, where it wraps or the overflow check reports it }
++      One in the source is an error. One that inlining finds is multiplied at run time, where it wraps or the overflow
++      check reports it }
+     function exceeds_currency(n: ttypeconvnode): boolean;
+       var
+         v: TConstExprInt;
+@@ -1590,6 +1591,13 @@ implementation
+       begin
+         SetCurFlag:=False;
+         result:=nil;
++        if (left.nodetype=ordconstn) and
++           not has_calculated_const(left) and
++           exceeds_currency(self) then
++          begin
++            CGMessage(parser_e_range_check_error);
++            tordconstnode(left).value:=0;
++          end;
+         if (left.nodetype=ordconstn) and not exceeds_currency(self) then
+          begin
+            v:=tordconstnode(left).value;
+@@ -1734,42 +1742,44 @@ implementation
+       end;
+ 
+ 
+-    function ttypeconvnode.typecheck_real_to_currency : tnode;
++    { A Currency has no infinity and no NaN. Such a constant is refused, unless it comes from a division by 0 in the
++      source: that is done at run time, so that the program does what it does with variables }
++    procedure divide_by_0_at_run_time(var n: tnode);
+       var
+-        n: TNode;
++        division: tnode;
+         v: bestreal;
++      begin
++        if not(tnf_divided_by_0 in n.transientflags) then
++          exit;
++        if trealconstnode(n).value_real>0 then
++          v:=1
++        else if trealconstnode(n).value_real<0 then
++          v:=-1
++        else
++          v:=0;
++        division:=caddnode.create_internal(slashn,crealconstnode.create(v,n.resultdef),
++          crealconstnode.create(0,n.resultdef));
++        n.free;
++        n:=division;
++        typecheckpass(n);
++      end;
++
++
++    function ttypeconvnode.typecheck_real_to_currency : tnode;
++      var
++        value: int64;
+       begin
+         if not is_currency(resultdef) then
+           internalerror(200304221);
+ 
+-        { An integer has no infinity and no NaN. Such a constant comes from a division by 0 in the source: divide at run
+-          time, so that the program does what it does with variables }
+-        if (left.nodetype=realconstn) and
+-           not is_number_float(trealconstnode(left).value_real) then
+-          begin
+-            if trealconstnode(left).value_real>0 then
+-              v:=1
+-            else if trealconstnode(left).value_real<0 then
+-              v:=-1
+-            else
+-              v:=0;
+-            n:=caddnode.create_internal(slashn,crealconstnode.create(v,left.resultdef),
+-              crealconstnode.create(0,left.resultdef));
+-            left.free;
+-            left:=n;
+-            typecheckpass(left);
+-          end;
++        divide_by_0_at_run_time(left);
+ 
+         { Convert constants directly, else call Round() }
+         if left.nodetype=realconstn then
+           begin
+-            if (nf_is_currency in left.flags) then
+-              result:=cordconstnode.create(round(trealconstnode(left).value_real),resultdef,false)
+-            else
+-              { Try to use the value stored directly in value_currency to
+-                minimise rounding errors and compiler errors (Currency won't be
+-                floating-point) }
+-              result:=cordconstnode.create(PInt64(@trealconstnode(left).value_currency)^,resultdef,false);
++            if not get_currency_value(trealconstnode(left),value) then
++              CGMessage(parser_e_range_check_error);
++            result:=cordconstnode.create(value,resultdef,false);
+             include(result.flags,nf_is_currency);
+           end
+         else
+@@ -3797,6 +3807,7 @@ implementation
+         hp: tnode;
+         v: Tconstexprint;
+         f: bestreal;
++        currencyvalue: int64;
+ {$ifndef CPUNO32BITOPS}
+         foundsint: boolean;
+ {$endif not CPUNO32BITOPS}
+@@ -3848,7 +3859,17 @@ implementation
+               if (convtype = tc_real_2_currency) then
+                 result := typecheck_real_to_currency
+               else if (convtype = tc_real_2_real) then
+-                result := typecheck_real_to_real
++                begin
++                  if is_currency(resultdef) then
++                    begin
++                      divide_by_0_at_run_time(left);
++                      if (left.nodetype<>realconstn) or
++                         { see below, for tc_int_2_real }
++                         (forinline and not get_currency_value(trealconstnode(left),currencyvalue)) then
++                        exit;
++                    end;
++                  result := typecheck_real_to_real;
++                end
+               else
+                 exit;
+               if not(assigned(result)) then
+@@ -3860,6 +3881,7 @@ implementation
+                 begin
+                   hp:=result;
+                   result:=crealconstnode.create(trealconstnode(hp).value_real,resultdef);
++                  result.transientflags:=hp.transientflags*[tnf_divided_by_0];
+                   if nf_is_currency in hp.flags then
+                     include(result.flags,nf_is_currency);
+                   if ([nf_explicit,nf_internal] * flags <> []) then
+@@ -4047,6 +4069,11 @@ implementation
+                     { It should be a floating-point-based Currency if int-to-real was selected }
+                     InternalError(2024091801);
+ 
++                  { found by inlining and does not fit: the processor calculates with more digits than a Currency has,
++                    so the whole expression can fit }
++                  if forinline and not(nf_is_currency in left.flags) and
++                     not fits_currency(bestreal(tordconstnode(left).value)) then
++                    exit;
+                   f := bestreal(tordconstnode(left).value);
+                   if not(nf_internal in flags) and not(nf_is_currency in left.flags) then
+                     begin
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index b34866b5..5d63caa6 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -214,6 +214,13 @@ interface
+        cnilnode : tnilnodeclass=tnilnode;
+ 
+     { Creates tordconstnode with the smallest possible int type which can hold v }
++    { the number v, not multiplied by 10000, can be a Currency. Infinity and NaN can't }
++    function fits_currency(v: bestreal): boolean;
++    { the Currency with the value of n, as an integer. Returns false if it does not fit }
++    function get_currency_value(n: trealconstnode; out value: int64): boolean;
++    { the Currency with the whole number n, as an integer. Returns false if it does not fit }
++    function get_currency_value(n: tordconstnode; out value: int64): boolean;
++
+     function genintconstnode(const v : TConstExprInt) : tordconstnode; overload;
+     { Creates tordconstnode with the preferredinttype type or a bigger type which can hold v }
+     function genintconstnode(const v : TConstExprInt; preferredinttype : tdef) : tordconstnode; overload;
+@@ -238,6 +245,63 @@ implementation
+       cgbase,
+       nld,nbas,ncnv,nmat;
+ 
++    const
++      highest_currency = 922337203685477.5807;
++      lowest_currency = -922337203685477.5808;
++      { A Double has fewer digits. A constant of that type can be one of these instead. }
++      highest_double_currency: double = highest_currency;
++      lowest_double_currency: double = lowest_currency;
++
++    function fits_currency(v: bestreal): boolean;
++      begin
++        result:=is_number_float(v) and
++          (((v<=highest_currency) and (v>=lowest_currency)) or
++           (v=highest_double_currency) or (v=lowest_double_currency));
++      end;
++
++
++    function get_currency_value(n: trealconstnode; out value: int64): boolean;
++      var
++        v: bestreal;
++      begin
++        v:=n.value_real;
++        if nf_is_currency in n.flags then
++          v:=v/10000;
++        result:=fits_currency(v);
++        value:=0;
++        if not result then
++          exit;
++        if not(nf_is_currency in n.flags) then
++          { can have more digits than value_real }
++          value:=PInt64(@n.value_currency)^
++        else if (v<>highest_double_currency) and (v<>lowest_double_currency) then
++          value:=round(n.value_real);
++        { the Double is beyond the limit }
++        if (v=highest_double_currency) and (value<=0) then
++          value:=high(int64)
++        else if (v=lowest_double_currency) and (value>=0) then
++          value:=low(int64);
++      end;
++
++
++    function get_currency_value(n: tordconstnode; out value: int64): boolean;
++      var
++        v: tconstexprint;
++      begin
++        v:=n.value;
++        result:=(v>=low(int64)) and (v<=high(int64));
++        if result and not(nf_is_currency in n.flags) then
++          begin
++            result:=(v>=low(int64) div 10000) and (v<=high(int64) div 10000);
++            if result then
++              v:=v*10000;
++          end;
++        value:=0;
++        if result then
++          value:=v.svalue;
++      end;
++
++
+     function genintconstnode(const v : TConstExprInt) : tordconstnode;
+       var
+         htype : tdef;
+@@ -547,7 +611,8 @@ implementation
+               s64currency:
+                 begin
+                   if (value_real>9223372036854775807.0) or
+-                     (value_real<-9223372036854775808.0) then
++                     (value_real<-9223372036854775808.0) or
++                     (is_currency(resultdef) and not is_number_float(value_real)) then
+                     CGMessage(parser_e_range_check_error)
+                 end;
+               s128real:
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index 4a0e69d2..ae4e04f5 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -645,6 +645,8 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+     procedure tasmlisttypedconstbuilder.tc_emit_orddef(def: torddef; var node: tnode);
+       var
+         intvalue: tconstexprint;
++        currencyvalue: int64;
++        fits: boolean;
+ 
+       procedure do_error;
+         begin
+@@ -711,28 +713,21 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+              end;
+            scurrency:
+              begin
++                fits:=true;
+                 if is_constintnode(node) or
+                    { the result of a calculation with a Currency constant }
+                    ((node.nodetype=ordconstn) and is_currency(node.resultdef)) then
+-                  begin
+-                    if nf_is_currency in node.flags then
+-                      intvalue:=tordconstnode(node).value
+-                    else
+-                      intvalue:=tordconstnode(node).value*10000
+-                  end
+-                { allow bootstrapping }
++                  fits:=get_currency_value(tordconstnode(node),currencyvalue)
+                 else if is_constrealnode(node) then
+-                  begin
+-                    { infinity or NaN }
+-                    if not is_number_float(trealconstnode(node).value_real) then
+-                      Message(parser_e_range_check_error);
+-                    intvalue:=PInt64(@trealconstnode(node).value_currency)^;
+-                  end
++                  fits:=get_currency_value(trealconstnode(node),currencyvalue)
+                 else
+                   begin
+-                    intvalue:=0;
++                    currencyvalue:=0;
+                     IncompatibleTypes(node.resultdef, def);
+                   end;
++                if not fits then
++                  Message(parser_e_range_check_error);
++                intvalue:=currencyvalue;
+                ftcb.emit_ord_const(intvalue,def);
+              end;
+            else
+@@ -744,6 +739,8 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+     procedure tasmlisttypedconstbuilder.tc_emit_floatdef(def: tfloatdef; var node: tnode);
+       var
+         value : bestreal;
++        currencyvalue : int64;
++        fits : boolean;
+       begin
+         value:=0.0;
+         if is_constrealnode(node) then
+@@ -773,12 +770,21 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+              { the round is necessary for native compilers where comp isn't a float }
+              ftcb.emit_tai(tai_realconst.create_s64compreal(round(value)),def);
+            s64currency:
+-             if not is_number_float(value) then
+-               Message(parser_e_range_check_error)
+-             else if nf_is_currency in node.flags then
+-               ftcb.emit_tai(tai_realconst.create_s64compreal(round(value)),def)
+-             else
+-               ftcb.emit_tai(tai_realconst.create_s64compreal(round(value*10000)),def);
++             begin
++               if node.nodetype=realconstn then
++                 fits:=get_currency_value(trealconstnode(node),currencyvalue)
++               else if node.nodetype=ordconstn then
++                 fits:=get_currency_value(tordconstnode(node),currencyvalue)
++               else
++                 begin
++                   { there was an error message }
++                   fits:=true;
++                   currencyvalue:=0;
++                 end;
++               if not fits then
++                 Message(parser_e_range_check_error);
++               ftcb.emit_tai(tai_realconst.create_s64compreal(currencyvalue),def);
++             end;
+            s128real:
+              ftcb.emit_tai(tai_realconst.create_s128real(value),def);
+         end;
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 5390ad4d..6843f674 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1250,12 +1250,15 @@ implementation
+                end;
+              exit;
+           end;
+-        { a Currency that is an integer on this processor, known only after inlining }
++        { a Currency that is an integer on this processor }
+         if (left.nodetype=ordconstn) and is_currency(left.resultdef) then
+           begin
+             v:=-tordconstnode(left).value;
+             if v<=torddef(left.resultdef).high then
+               tordconstnode(left).value:=v
++            else if not forinline then
++              Message(parser_e_range_check_error)
++            { found by inlining }
+             else if cs_check_overflow in localswitches then
+               begin
+                 result:=lowest_number(left.resultdef,true);
+diff --git a/compiler/node.pas b/compiler/node.pas
+index 6a768d0a..b152cc2e 100644
+--- a/compiler/node.pas
++++ b/compiler/node.pas
+@@ -279,7 +279,13 @@ interface
+ 
+          { integer constant nodes: this value above high(int64) is the result of a calculation with int64 numbers in
+            the source (see mark_above_int64) }
+-         tnf_above_int64
++         tnf_above_int64,
++
++         { real constant nodes: this infinity or NaN comes from a division by 0 in the source }
++         tnf_divided_by_0,
++
++         { Currency constant nodes of the x87: the result of a calculation, which is not rounded to four decimals }
++         tnf_keep_digits
+        );
+ 
+        TTransientNodeFlags = set of TTransientNodeFlag;
+diff --git a/compiler/x86/nx86con.pas b/compiler/x86/nx86con.pas
+index 27d26767..9c3edf2a 100644
+--- a/compiler/x86/nx86con.pas
++++ b/compiler/x86/nx86con.pas
+@@ -32,27 +32,38 @@ interface
+        tx86realconstnode = class(tcgrealconstnode)
+           function pass_1 : tnode;override;
+           procedure pass_generate_code;override;
++         private
++          function needs_extended : boolean;
+        end;
+ 
+ implementation
+ 
+     uses
+       systems,globals,globtype,
+-      symdef,
++      symtype,symdef,symcpu,
+       defutil,
+       cpubase,
+       aasmdata,
+-      cga,cgx86,cgobj,cgbase,cgutils;
++      cga,cgx86,cgobj,cgbase,cgutils,hlcgobj;
+ 
+ {*****************************************************************************
+                            TX86REALCONSTNODE
+ *****************************************************************************}
+ 
++    { a Currency in memory is a whole number }
++    function tx86realconstnode.needs_extended : boolean;
++      begin
++        result:=(tnf_keep_digits in transientflags) and is_currency(resultdef) and
++          ((abs(value_real)>=9223372036854775807.0) or (frac(value_real)<>0));
++      end;
++
++
+     function tx86realconstnode.pass_1 : tnode;
+       begin
+          result:=nil;
+          if is_number_float(value_real) and not(use_vectorfpu(resultdef)) and ((value_real=1.0) or (value_real=-1.0) or ((value_real=0.0) and (get_real_sign(value_real)=1)) or
+-           ((value_real=2.0) and (cs_create_pic in current_settings.moduleswitches))) then
++           ((value_real=2.0) and (cs_create_pic in current_settings.moduleswitches)) or
++           needs_extended) then
+            expectloc:=LOC_FPUREGISTER
+          else if (value_real=0.0) and (get_real_sign(value_real)=1) and use_vectorfpu(resultdef) then
+            expectloc:=LOC_MMREGISTER
+@@ -62,8 +73,19 @@ implementation
+ 
+ 
+     procedure tx86realconstnode.pass_generate_code;
++      var
++        olddef: tdef;
+       begin
+-         if is_number_float(value_real) then
++         if needs_extended then
++           begin
++             olddef:=resultdef;
++             resultdef:=pbestrealtype^;
++             inherited pass_generate_code;
++             hlcg.location_force_fpureg(current_asmdata.CurrAsmList,location,resultdef,false);
++             resultdef:=olddef;
++             location.size:=def_cgsize(resultdef);
++           end
++         else if is_number_float(value_real) then
+            begin
+              if (value_real=1.0) and not(use_vectorfpu(resultdef)) then
+                begin
+diff --git a/tests/test/tconstcurr1.pp b/tests/test/tconstcurr1.pp
+new file mode 100644
+index 00000000..218c77af
+--- /dev/null
++++ b/tests/test/tconstcurr1.pp
+@@ -0,0 +1,9 @@
++{ %FAIL }
++{ a constant that is too large for a Currency is an error, also as the value of a typed constant }
++program tconstcurr1;
++
++const
++  A: Currency = 922337203685478;
++
++begin
++end.
+diff --git a/tests/test/tconstcurr2.pp b/tests/test/tconstcurr2.pp
+new file mode 100644
+index 00000000..c3c1d900
+--- /dev/null
++++ b/tests/test/tconstcurr2.pp
+@@ -0,0 +1,10 @@
++{ %FAIL }
++{ the same in an assignment }
++program tconstcurr2;
++
++var
++  A: Currency;
++
++begin
++  A := 1e300;
++end.
+diff --git a/tests/test/tconstcurr3.pp b/tests/test/tconstcurr3.pp
+new file mode 100644
+index 00000000..3680a333
+--- /dev/null
++++ b/tests/test/tconstcurr3.pp
+@@ -0,0 +1,13 @@
++{ %FAIL }
++{ infinity is no Currency either, and the source does not divide by 0 here }
++program tconstcurr3;
++
++uses
++  Math;
++
++var
++  A: Currency;
++
++begin
++  A := Infinity;
++end.
+diff --git a/tests/test/tconstcurr4.pp b/tests/test/tconstcurr4.pp
+new file mode 100644
+index 00000000..b31a0fb7
+--- /dev/null
++++ b/tests/test/tconstcurr4.pp
+@@ -0,0 +1,44 @@
++{ A calculation with known Currency numbers keeps its digits until it is stored, as it does with variables. }
++{$mode objfpc}{$inline on}
++program tconstcurr4;
++
++{ -CLowest does not fit into a Currency }
++const
++{$ifdef FPC_CURRENCY_IS_INT64}
++  CLowest = Currency(-922337203685477);
++{$else}
++  CLowest = Currency(-922337203685477.5808);
++{$endif}
++
++function Quotient(A, B: Currency; N: LongInt): Currency; inline;
++begin
++  Result := A / B * N;
++end;
++
++function Product(A, B: Currency; N: LongInt): Currency; inline;
++begin
++  Result := A * B * N;
++end;
++
++procedure Check(Known, Unknown: Currency; Number: LongInt);
++begin
++  if Known <> Unknown then
++    Halt(Number);
++end;
++
++var
++  A, B, C, D, E: Currency;
++  N: LongInt;
++begin
++  A := 1.35;
++  B := 118.76;
++  C := -1.15;
++  D := -101.1717;
++  E := 10000;
++  N := 25;
++  Check(Quotient(1.35, 118.76, 25), Quotient(A, B, N), 1);
++  Check(Product(-1.15, -101.1717, 25), Product(C, D, N), 2);
++  Check(Currency(10000) / Low(Int64), E / Low(Int64), 3);
++  Check(Currency(10000) / Low(Int64), 0, 4);
++  Check(CLowest / (-CLowest), -1, 5);
++end.
+diff --git a/tests/test/tconstcurr5.pp b/tests/test/tconstcurr5.pp
+new file mode 100644
+index 00000000..b741ba63
+--- /dev/null
++++ b/tests/test/tconstcurr5.pp
+@@ -0,0 +1,14 @@
++{ %FAIL }
++{ the product of two constants that does not fit is an error as well, and not left to the program, which calculates it
++  modulo 2^64 without overflow checks }
++program tconstcurr5;
++
++const
++  CAmount = Currency(900000000000000);
++
++var
++  A: Currency;
++
++begin
++  A := CAmount * 3;
++end.
+diff --git a/tests/test/tconstcurr6.pp b/tests/test/tconstcurr6.pp
+new file mode 100644
+index 00000000..ec415405
+--- /dev/null
++++ b/tests/test/tconstcurr6.pp
+@@ -0,0 +1,13 @@
++{ %FAIL }
++{ and so is the sum }
++program tconstcurr6;
++
++const
++  CAmount = Currency(900000000000000);
++
++var
++  A: Currency;
++
++begin
++  A := CAmount + CAmount;
++end.
+diff --git a/tests/test/tconstcurr7.pp b/tests/test/tconstcurr7.pp
+new file mode 100644
+index 00000000..2569f3cc
+--- /dev/null
++++ b/tests/test/tconstcurr7.pp
+@@ -0,0 +1,10 @@
++{ %FAIL }
++{ a whole number that is too large as well }
++program tconstcurr7;
++
++var
++  A: Currency;
++
++begin
++  A := 1000000000000000;
++end.
