@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 17:47:29 -0400
+Date: Fri, 1 Jan 2027 18:10:04 -0400
 Subject: [PATCH] compiler: constants are calculated as exactly as the target
  calculates
 
@@ -9,8 +9,8 @@ Double. So a sum, a product, a quotient or a square root could be the Double bes
 that a compiler on Windows gives. Currency(922337203685477.5807) / 2 became 461168601842738.8125 instead of
 461168601842738.7904. Each step is a Double now, if the target has no larger type.
 
-A compiler that itself runs on i386 calculates in 80 bits too, with Double variables as well. It calculates twice, rounded
-down and rounded up, and rounds the one with an odd last bit to a Double, which gives the nearest one.
+A compiler that itself runs on i386 or m68k calculates in 80 bits too, with Double variables as well, and rounds again
+when it stores the result. There, the unit softfpu calculates the step.
 
 On i386, a known Double that became a Currency was multiplied by 10000 as a Double, and a variable in 80 bits. From
 about 10^13 on, the last digits differed. Both have 80 bits now.
@@ -190,10 +190,10 @@ index 4edee91d..b069fd57 100644
                     include(left.flags,nf_is_currency);
                     typecheckpass(left);
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index b9e005c9..07cf564b 100644
+index b9e005c9..a5afcf44 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
-@@ -240,6 +240,13 @@ interface
+@@ -240,12 +240,22 @@ interface
  
      function getbooleanvalue(p : tnode) : boolean;
  
@@ -207,81 +207,72 @@ index b9e005c9..07cf564b 100644
      { returns true if v is a whole number that fits an int64, and the number }
      function is_whole_number(const v: bestreal; out i: int64): boolean;
  
-@@ -268,6 +275,113 @@ implementation
+ implementation
+ 
+     uses
++{$if defined(CPUI386) or defined(CPUM68K)}
++      softfpu,
++{$endif}
+       cutils,
+       verbose,systems,sysutils,ppu,
+       symcpu,defcmp,defutil,procinfo,
+@@ -268,6 +278,84 @@ implementation
        end;
  
  
-+{$ifdef CPUI386}
-+    { A processor of this kind calculates with Doubles in 80 bits too, and storing the result rounds it again. So this
-+      calculates twice, rounded down and rounded up. Where the two differ, the one whose last bit is set lies on the
-+      right side of every middle between two Doubles, and rounding it to one gives the nearest. inlinen is the square
-+      root of l. }
++    { one step with Doubles, rounded to a Double once. inlinen is the square root of l }
 +    function calculate_double(operation: tnodetype; l,r: double): double;
-+
-+      function calculate(rounding: word): extended;
-+        var
-+          controlword: word;
-+        begin
-+          controlword:=Get8087CW;
-+          Set8087CW((controlword and not $0c00) or $0300 or rounding);
-+          case operation of
-+            addn:
-+              result:=l+r;
-+            subn:
-+              result:=l-r;
-+            muln:
-+              result:=l*r;
-+            slashn:
-+              result:=l/r;
-+            inlinen:
-+              result:=sqrt(l);
-+            else
-+              internalerror(2027010103);
-+          end;
-+          Set8087CW(controlword);
-+        end;
-+
++{$if defined(CPUI386) or defined(CPUM68K)}
++      { a processor that calculates in 80 bits and rounds again when it stores the result }
 +      var
-+        down,up: extended;
++        mask: TFPUExceptionMask;
++        a,b: float64;
 +      begin
-+        down:=calculate($0400);
-+        up:=calculate($0800);
-+        if odd(pbyte(@down)^) then
-+          result:=down
-+        else
-+          result:=up;
++        mask:=softfloat_exception_mask;
++        softfloat_exception_mask:=[low(TFPUException)..high(TFPUException)];
++        a:=float64(l);
++        b:=float64(r);
++        case operation of
++          addn:
++            a:=float64_add(a,b);
++          subn:
++            a:=float64_sub(a,b);
++          muln:
++            a:=float64_mul(a,b);
++          slashn:
++            a:=float64_div(a,b);
++          inlinen:
++            a:=float64_sqrt(a);
++          else
++            internalerror(2027010101);
++        end;
++        softfloat_exception_mask:=mask;
++        result:=double(a);
 +      end;
-+{$endif CPUI386}
++{$else}
++      begin
++        case operation of
++          addn:
++            result:=l+r;
++          subn:
++            result:=l-r;
++          muln:
++            result:=l*r;
++          slashn:
++            result:=l/r;
++          inlinen:
++            result:=sqrt(l);
++          else
++            internalerror(2027010101);
++        end;
++      end;
++{$endif}
 +
 +
 +    function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
-+{$ifndef CPUI386}
-+      var
-+        a,b: double;
-+{$endif CPUI386}
 +      begin
 +        if tfloatdef(pbestrealtype^).floattype=s64real then
-+          begin
-+{$ifdef CPUI386}
-+            result:=calculate_double(operation,l,r);
-+{$else CPUI386}
-+            a:=l;
-+            b:=r;
-+            case operation of
-+              addn:
-+                a:=a+b;
-+              subn:
-+                a:=a-b;
-+              muln:
-+                a:=a*b;
-+              slashn:
-+                a:=a/b;
-+              else
-+                internalerror(2027010101);
-+            end;
-+            result:=a;
-+{$endif CPUI386}
-+          end
++          result:=calculate_double(operation,l,r)
 +        else
 +          case operation of
 +            addn:
@@ -299,20 +290,9 @@ index b9e005c9..07cf564b 100644
 +
 +
 +    function calculate_sqrt(v: bestreal): bestreal;
-+{$ifndef CPUI386}
-+      var
-+        d: double;
-+{$endif CPUI386}
 +      begin
 +        if tfloatdef(pbestrealtype^).floattype=s64real then
-+          begin
-+{$ifdef CPUI386}
-+            result:=calculate_double(inlinen,v,v);
-+{$else CPUI386}
-+            d:=v;
-+            result:=sqrt(d);
-+{$endif CPUI386}
-+          end
++          result:=calculate_double(inlinen,v,v)
 +        else
 +          result:=sqrt(v);
 +      end;
@@ -321,7 +301,7 @@ index b9e005c9..07cf564b 100644
      function is_whole_number(const v: bestreal; out i: int64): boolean;
        begin
          i:=0;
-@@ -283,7 +397,7 @@ implementation
+@@ -283,7 +371,7 @@ implementation
        begin
          v:=trealconstnode(t).value_real;
          if nf_is_currency in t.flags then
@@ -330,7 +310,7 @@ index b9e005c9..07cf564b 100644
          if forinline or fits_currency(v) then
            begin
              include(t.transientflags,tnf_keep_digits);
-@@ -304,7 +418,7 @@ implementation
+@@ -304,7 +392,7 @@ implementation
        begin
          v:=n.value_real;
          if nf_is_currency in n.flags then
@@ -339,7 +319,7 @@ index b9e005c9..07cf564b 100644
          result:=fits_currency(v);
          value:=0;
          if not result then
-@@ -558,6 +672,9 @@ implementation
+@@ -558,6 +646,9 @@ implementation
             minus of -922337203685477.5808 }
           if (v>=highest_double_currency) or (v<=lowest_double_currency) then
             PInt64(@value_currency)^:=low(int64)
@@ -349,7 +329,7 @@ index b9e005c9..07cf564b 100644
           else
             value_currency:=v;
           lab_real:=nil;
-@@ -684,7 +801,7 @@ implementation
+@@ -684,7 +775,7 @@ implementation
              { Unfortunately we can't safely store unscaled Currency values with
                fractional components in a cross-platform way, so scale it here
                so its 4 decimal places are preserved }
