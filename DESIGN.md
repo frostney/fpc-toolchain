@@ -60,7 +60,7 @@ patch 0079 switches a library or package to it, which the compiler otherwise did
 Each archive carries `share/fpc-toolchain/BUILDINFO` (build, source commit, patch series hash, tree, bootstrap
 compiler, build run), `targets.tsv`, `cross-status.tsv` and the installer scripts.
 
-### Quotients and remainders before a tag
+### Calculations to check before a tag
 
 A wrong type or scale of a quotient often shows only in what comes after the division. `scripts/quotient-uses.py`
 writes programs for `Currency`, `Int64`, `LongInt` and types with a small range. They pass each quotient and remainder
@@ -74,6 +74,19 @@ of the compiler changed, on Linux with QEMU, WebAssembly with Wasmtime and Windo
 Without `--runner`, the programs run on the machine itself. It exits with 1 if a program does not compile or a number is
 wrong. The small part, `scripts/smoke-quotuse.pas`, is the smoke row `<target>:quotuse`. After a change of the script,
 write it again with `scripts/quotient-uses.py smoke`. CI compares the two.
+
+The programs of the type `amounts` add, subtract, multiply and divide (`/`) `Currency` numbers and whole numbers.
+
+The compiler also calculates constants itself and replaces many operators that have one. `scripts/constant-forms.py`
+writes expressions with one or two operators whose operands are `Currency`, `Int64` or `LongInt` numbers near 0 and at
+the ends of their types: as variables, typed and untyped constants and results of `inline` functions. Each has to give
+the number or the exception that the same expression gives with variables only. Run it before each tag too, and give it
+the last release with `--old`:
+
+    scripts/constant-forms.py --runner qemu-aarch64-static --old "last=<old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux" \
+      -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
+It exits with 1 if an expression is wrong that the older compiler has right.
 
 ## Release assets
 
@@ -386,11 +399,12 @@ Notes:
   does each operation with overflow checks (patches 0398 to 0405, issues #75 and #266), compares numbers of types
   without negative ones (patch 0406, issue #269), loads constants (patch 0407, issue #271), divides `Currency` numbers
   (patch 0412, issue #272), converts a checked calculation to `LongInt` (patch 0413, issue #291), and divides by 1 and
-  -1 (patches 0414 and 0415, issues #273 and #296). `quotuse` converts, adds, multiplies, compares and divides
-  quotients and remainders ([above](#quotients-and-remainders-before-a-tag)). `toarray` copies collections into arrays
-  when their enumerator cannot be made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function
-  that C's `atexit` calls when the program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an
-  exception and takes backtraces on a stack of its own, whose first frame points to that stack's end or last word
+  -1 (patches 0414 and 0415, issues #273 and #296). It also multiplies whole numbers converted to `Currency` (patch
+  0416, issue #298). `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
+  ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
+  cannot be made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit`
+  calls when the program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and
+  takes backtraces on a stack of its own, whose first frame points to that stack's end or last word
   (patch 0410 and 3.2.4's patch 0058, issue #287).
   `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,

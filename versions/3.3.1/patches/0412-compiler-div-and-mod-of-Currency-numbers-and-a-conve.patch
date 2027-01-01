@@ -168,6 +168,21 @@ index 6cf5e500..4c0f7d2d 100644
                    exit;
                  end
                else if (convtype=tc_int_2_real) and
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index 88617526..b0006973 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -710,7 +710,9 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+              end;
+            scurrency:
+              begin
+-                if is_constintnode(node) then
++                if is_constintnode(node) or
++                   { the result of a calculation with a Currency constant }
++                   ((node.nodetype=ordconstn) and is_currency(node.resultdef)) then
+                   begin
+                     if nf_is_currency in node.flags then
+                       intvalue:=tordconstnode(node).value
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
 index 6e1ef24e..a3d14bc8 100644
 --- a/compiler/ninl.pas

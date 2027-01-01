@@ -18,15 +18,17 @@
     issue #269).
   - PowerPC64 loaded some constants from -4294967295 to -2147516417 as positive numbers (0407 of 3.3.1, issue #271).
   - Where Currency is an Int64 scaled by 10000, its div and mod gave numbers such as 0.0003 for 7.5 div 2, or did not
-    compile, and LongInt of the Currency 7.5 was 0 on AArch64. High(Currency) was scaled twice (0412 of 3.3.1, issue
-    #272).
+    compile, and LongInt of the Currency 7.5 was 0 on AArch64. High(Currency) was scaled twice. A product of constants
+    was 0, and as the value of a typed constant it did not compile (0412 of 3.3.1, issue #272).
   - A conversion to LongInt without checks made a calculation with a check 32 bits wide, so the check reported results
     that fit, or the compiler stopped with an internal error (0413 of 3.3.1, issue #291).
   - A LongWord div -1 lost its sign. Low(Int64) div -1 was not reported when the compiler found both numbers, and did
     not compile in an inlined function. A number of 1..127 mod 1 did not compile. A number of -5000000000..-1 div -2 was
     never more than 0 in a comparison, and one of 1..High(QWord) div 2 always (0414 of 3.3.1, issue #273).
-  - Next mod 1 calls Next and gives 0. As an operand, it stopped the compiler with an internal error (0415 of 3.3.1,
-    issue #296).
+  - Next mod 1 calls Next and gives 0. As an operand, it stopped the compiler with an internal error, also when an
+    inlined function gave the 1 or its operand (0415 of 3.3.1, issue #296).
+  - Where Currency is an Int64, Currency(N) * 3 with a whole number N was 10000 times too small or too large (0416 of
+    3.3.1, issue #298).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -411,6 +413,35 @@ function NegatedMod1: Int64;
 begin
   Result := -(NextNumber mod 1);
 end;
+
+{ the compiler finds these numbers only when it inlines the functions }
+{$push}{$inline on}
+function InlinedNumber(A: Int64): Int64; inline;
+begin
+  Result := A;
+end;
+
+function NegatedModInlined1: Int64;
+begin
+  Result := -(NextNumber mod InlinedNumber(1));
+end;
+
+function OneMoreThanModInlined1: Int64;
+begin
+  Result := (NextNumber mod InlinedNumber(1)) + 1;
+end;
+
+function OneMoreThanDivInlined0(A: LongInt): Int64;
+begin
+  Result := (A div InlinedNumber(0)) + 1;
+end;
+
+{$Q+}
+function InlinedLowestDiv: Int64;
+begin
+  Result := InlinedNumber(Low(Int64)) div -1;
+end;
+{$pop}
 
 { these are compiled with checks, and LowerProduct and LowerSum with none }
 {$push}{$inline on}
@@ -1223,7 +1254,9 @@ begin
   Calls := 0;
   CheckInt('NextNumber mod 1 + 1', OneMoreThanMod1, 1);
   CheckInt('-(NextNumber mod 1)', NegatedMod1, 0);
-  CheckInt('the calls of NextNumber', Calls, 2);
+  CheckInt('-(NextNumber mod an inlined 1)', NegatedModInlined1, 0);
+  CheckInt('NextNumber mod an inlined 1 + 1', OneMoreThanModInlined1, 1);
+  CheckInt('the calls of NextNumber', Calls, 4);
 {$if not defined(CPUI386) and not defined(CPUX86_64)}
   { an x86 processor reports it also without a check }
   CheckInt('Low(Int64) div -1 of known numbers', KnownLowestDiv, Low(Int64));
@@ -1236,6 +1269,11 @@ begin
   if Got <> Wanted then
     Fail(What, CurrToStr(Got), CurrToStr(Wanted));
 end;
+
+const
+  ConstantAmount = Currency(7.5);
+  TypedProduct: Currency = ConstantAmount * 2;
+  TypedSum: Currency = ConstantAmount + 1;
 
 function Quotient(A, B: Currency): Currency;
 begin
@@ -1305,6 +1343,27 @@ function InlinedIsRemainder(A, B, C: Currency): Boolean; inline;
 begin
   Result := (A mod B) = C;
 end;
+
+function InlinedAmount(A: Currency): Currency; inline;
+begin
+  Result := A;
+end;
+
+function OneMoreThanModCent(A: Currency): Currency;
+begin
+  Result := (A mod InlinedAmount(0.0001)) + 1;
+end;
+
+{$Q+}
+function InlinedNegated(A: Currency): Currency; inline;
+begin
+  Result := -A;
+end;
+
+function LowestNegatedTwice: Currency;
+begin
+  Result := -InlinedNegated(Low(Currency));
+end;
 {$pop}
 
 procedure Currencies;
@@ -1340,6 +1399,9 @@ begin
   CheckCurrency('High(Currency) mod 2', High(Currency) mod A, 1.5807);
   CheckCurrency('Low(Currency) mod 2', Low(Currency) mod A, -1.5808);
   CheckCurrency('2 div High(Currency)', A div High(Currency), 0);
+  CheckCurrency('the typed constant 7.5 * 2', TypedProduct, 15);
+  CheckCurrency('the typed constant 7.5 + 1', TypedSum, 8.5);
+  CheckCurrency('5.5 mod an inlined 0.0001 + 1', OneMoreThanModCent(5.5), 1);
 end;
 {$endif}
 
@@ -1503,6 +1565,28 @@ begin
   end;
   if not Raised then
     Fail('Low(Int64) div the constant -1 in an inlined function', IntToStr(I), 'reported as an overflow');
+  Raised := False;
+  try
+    I := InlinedLowestDiv;
+  except
+    on EIntOverflow do
+      Raised := True;
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('the inlined Low(Int64) div -1', IntToStr(I), 'reported as an overflow');
+{$ifdef FPC_CURRENCY_IS_INT64}
+  Raised := False;
+  try
+    LowestNegatedTwice;
+  except
+    on EIntOverflow do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('-(-Low(Currency)) in an inlined function', 'a number', 'reported as an overflow');
+{$endif}
 {$if not defined(CPUWASM) and not defined(CPUMIPS) and not defined(CPUM68K)}
   { there a division by 0 ends the program, on MIPS and m68k only under QEMU }
   Raised := False;
@@ -1514,6 +1598,15 @@ begin
   end;
   if not Raised then
     Fail('5 div Word($10000)', 'a number', 'reported as a division by 0');
+  Raised := False;
+  try
+    OneMoreThanDivInlined0(5);
+  except
+    on EDivByZero do
+      Raised := True;
+  end;
+  if not Raised then
+    Fail('5 div an inlined 0 + 1', 'a number', 'reported as a division by 0');
 {$endif}
 end;
 {$endif}
@@ -1548,8 +1641,73 @@ begin
   CheckInt('the argument before a shift', Third(3, SarInt64(A, 32), 78), 78);
 end;
 
+{ a Currency is a number times 10000 }
+function Scaled(C: Currency): Int64;
+begin
+  Result := PInt64(@C)^;
+end;
+
+function ConvertedTimes3(N: LongInt): Currency;
+begin
+  Result := Currency(N) * 3;
+end;
+
+function ProductOfConverted(N, M: LongInt): Currency;
+begin
+  Result := Currency(N) * Currency(M);
+end;
+
+function ConvertedTimes(N: LongInt; C: Currency): Currency;
+begin
+  Result := Currency(N) * C;
+end;
+
+function ConvertedTimesIsMore(N: LongInt; C, D: Currency): Boolean;
+begin
+  Result := Currency(N) * C > D;
+end;
+
+function ConvertedQuotientPlus(N, M: LongInt; C: Currency): Currency;
+begin
+  Result := Currency(N) / Currency(M) + C;
+end;
+
+function ConvertedTimesConstantTimes(N: Int64; C: Currency): Currency;
+begin
+  Result := N * Currency(1) * C;
+end;
+
+function TimesConvertedTimesConstant(N: Int64; C: Currency): Currency;
+begin
+  Result := C * (N * Currency(1));
+end;
+
+{$push}{$Q+}
+function CheckedSquare(N: LongInt): Currency;
+begin
+  Result := Currency(N) * N;
+end;
+{$pop}
+
+procedure ConvertedToCurrency;
+begin
+  CheckInt('Currency(7) * 3 * 10000', Scaled(ConvertedTimes3(7)), 210000);
+  CheckInt('Currency(7) * Currency(-3) * 10000', Scaled(ProductOfConverted(7, -3)), -210000);
+  CheckInt('Currency(7) * 2.5 * 10000', Scaled(ConvertedTimes(7, 2.5)), 175000);
+  CheckInt('Currency(7) * 2.5 > 17', Ord(ConvertedTimesIsMore(7, 2.5, 17)), 1);
+  CheckInt('Currency(7) * 2.5 > 18', Ord(ConvertedTimesIsMore(7, 2.5, 18)), 0);
+  CheckInt('(Currency(7) / Currency(4) + 2.5) * 10000', Scaled(ConvertedQuotientPlus(7, 4, 2.5)), 42500);
+{$if FPC_FULLVERSION >= 30300}
+  { 3.2.4 gives 0 on ARM }
+  CheckInt('20 * Currency(1) * 0.5 * 10000', Scaled(ConvertedTimesConstantTimes(20, 0.5)), 100000);
+  CheckInt('0.5 * (20 * Currency(1)) * 10000', Scaled(TimesConvertedTimesConstant(20, 0.5)), 100000);
+{$endif}
+  CheckInt('Currency(7) * 7 * 10000 with a check', Scaled(CheckedSquare(7)), 490000);
+end;
+
 begin
   Narrowed;
+  ConvertedToCurrency;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;

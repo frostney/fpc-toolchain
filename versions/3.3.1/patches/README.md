@@ -2274,7 +2274,8 @@ Four other places handled the scale wrongly:
   scaled number before the division by 10000. AArch64 also divided twice, so 7.5 gave 0. The division now has 64 bits.
   3.2.4 has the fault too: `LongInt(C)` is wrong there from 214748.3648 on, and `Word(C)` is 0 for 7.5.
 - The same conversion of a number that the compiler knows, such as `Currency(7.5) div 2`, kept the scale.
-- The product of two known numbers lost the scale of both, so `Currency(7) * 3` was 0.
+- The product of two known numbers lost the scale of both, so `Currency(7) * 3` was 0. As the value of a typed constant,
+  `const A: Currency = K * 2` with a constant `K` of `Currency(7.5)`, it did not compile. Neither did `Low(Currency)`.
 - `Low(Currency)` and `High(Currency)` were not marked as scaled. As an operand of `div` or `mod`, they would be scaled
   twice, and `WriteLn(High(Currency))` printed -1.
 
@@ -2283,7 +2284,8 @@ checks. It did so also when the calculation itself has `$Q+`, as in an `inline` 
 overflow check then reported results that fit, or AArch64 stopped with internal error 2014112304. RISC-V stopped with
 2025102003, but only for a calculation in the same routine, `LongInt((A + B) {$Q-})` in code with `$Q+`. With `$R+` in
 the `inline` function, an operand was checked against the range of a `LongInt`. A calculation with a check now keeps its
-size.
+size. On m68k, the `Int64` product of two `LongInt` numbers with `$Q+` was still calculated in 32 bits, with the same
+false report and a wrong upper half. It now has 64 bits.
 
 0414 (issue #273) corrects divisions that the compiler replaces with something simpler:
 
@@ -2304,17 +2306,29 @@ size.
 and gives the constant. A division by a variable that is known to be 0 is such a block since 0200. The code generators
 of the operators expect no constant operand. `-(Next mod 1)` of a function that returns an `Int64` stopped the compiler
 with an internal error on i386, ARM, MIPS and PowerPC64, and `(Next mod 1) + 1` with `$Q+` on AArch64. Now the block
-loads the number into a register.
+loads the number into a register. The same happened when an `inline` function gave the 1, and there the block also
+missed a step of the compiler, its first pass. So `(A div Zero) + 1` with an `inline` function `Zero` stopped every
+processor's compiler with internal error 200305264. Such a block now gets its first pass, and the program raises
+`EDivByZero`.
 
-The row `<target>:arith` covers the four patches, and the row `<target>:isomod` a `Currency` with the mode switch
+0416 (issue #298) corrects products of a `Currency` and a whole number converted to `Currency`, where `Currency` is a
+64-bit integer. The product of two scaled numbers has the scale twice, so the compiler takes it off the number that it
+only just converted. It did not look whether the other number has the scale, so `Currency(N) * 3` was 0.0021 for 7. It
+did not mark the product as scaled either, so in `Currency(N) * C + 1` or `N * Currency(1) * C` it was scaled again.
+With `$Q+` and optimization, `Currency(N) * N` was 10^8 times too large: the compiler kept the number that it had not
+scaled yet in a temporary variable, and a `Currency` variable counts as scaled.
+
+The row `<target>:arith` covers the five patches, and the row `<target>:isomod` a `Currency` with the mode switch
 `isomod`. The row `<target>:quotuse` converts, adds, multiplies, compares and divides quotients and remainders, each
 with constants, with numbers that an `inline` function knows and with unknown ones. `scripts/quotient-uses.py` writes
-its source, and a much larger set of programs to run before a tag, see
-[DESIGN.md](../../../DESIGN.md#quotients-and-remainders-before-a-tag).
+its source, and a much larger set of programs to run before a tag. `scripts/constant-forms.py` compares expressions
+with constants to the same ones with variables. See
+[DESIGN.md](../../../DESIGN.md#calculations-to-check-before-a-tag).
 
-3.2.4 has the fault of `LongInt(C)`. Of 0413's, it has the false overflow report for an `inline` function. Of 0414's, it
-has those with the sign of a `LongWord`, a type without 0 and the range of a quotient, and it misses the overflow of an
-inlined `A div -1`. It keeps them.
+3.2.4 has the fault of `LongInt(C)`. Of 0413's, it has the fault for a calculation in the same routine: a false overflow
+report, or internal error 2014112304 on AArch64. Of 0414's, it has those with the sign of a `LongWord`, a type without 0
+and the range of a quotient, and it misses the overflow of an inlined `A div -1`. It does not have the fault of 0416,
+but on ARM, `N * Currency(1) * C` is 0. It keeps them.
 
 ## Updating the series
 

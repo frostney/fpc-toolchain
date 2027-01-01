@@ -9,7 +9,25 @@ compiled with $Q+, as in an inlined function of another unit, kept its overflow 
 size. So it reported an overflow that the int64 calculation does not have, or it stopped the compiler
 with internal error 2014112304 on aarch64 and 2025102003 on riscv64. An operand converted with $R+ was
 checked against the smaller type in the same way.
+On m68k, longint(a*b) still reported one: with $Q+, the int64 product of two longint numbers was calculated
+in 32 bits, and its upper half was not set.
 
+diff --git a/compiler/m68k/n68kadd.pas b/compiler/m68k/n68kadd.pas
+index 5e91c323..4a383914 100644
+--- a/compiler/m68k/n68kadd.pas
++++ b/compiler/m68k/n68kadd.pas
+@@ -385,8 +385,10 @@ implementation
+         list    : tasmlist;
+         href    : treference;
+       begin
+-        { if we need to handle overflow checking, fall back to the generic cg }
++        { if we need to handle overflow checking, fall back to the generic cg. The product of two
++          32 bit numbers always fits into 64 bits, and the generic cg would multiply in 32 bits }
+         if (nodetype in [addn,subn,muln]) and
++           not((nodetype=muln) and is_64bit(resultdef)) and
+            needoverflowcheck then
+           begin
+             inherited;
 diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
 index 4c0f7d2d..71c50e91 100644
 --- a/compiler/ncnv.pas

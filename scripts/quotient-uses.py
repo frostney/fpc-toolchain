@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Programs that use quotients and remainders in many ways, for the compiler's div and mod.
+"""Programs that use quotients, remainders and Currency amounts in many ways, for the compiler's arithmetic.
 
 A wrong type or scale of a quotient often shows only in what comes after the division: a conversion, a sum, a
 comparison or a second division. Each use is calculated with constants, with known numbers in an inline function, which
 the compiler folds, and with numbers it cannot know. All must give the number that this script calculates.
+
+The type "amounts" has no div or mod: its programs add, subtract, multiply and divide (/) Currency numbers, whole
+numbers and whole numbers converted to Currency.
 
   quotient-uses.py run [--runner CMD] [--suffix .exe] [--jobs N] [--seed N] [--type NAME ...] -- FPC OPTION ...
       builds and runs every program with this compiler, at -O- and -O4, with and without checks. Exits with 1 if a
@@ -22,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 
 LOW, HIGH = -2**63, 2**63 - 1
 SCALE = 10000  # of a Currency number
@@ -39,6 +43,7 @@ TYPES = {
     "int64": ("Int64", LOW, HIGH),
     "longint": ("LongInt", -2**31, 2**31 - 1),
 }
+PROGRAMS = tuple(TYPES) + ("amounts",)
 CONVERSIONS = (("ShortInt", 8, True), ("Byte", 8, False), ("SmallInt", 16, True), ("Word", 16, False),
                ("LongInt", 32, True), ("LongWord", 32, False), ("Int64", 64, True), ("QWord", 64, False))
 COMPARISONS = ((">", operator.gt), ("<", operator.lt), ("=", operator.eq),
@@ -51,6 +56,7 @@ AMOUNTS = (75000, -75000, 3000000000, -3000000000, 2147483647, 2147483648, -2147
 DIVISORS = (1, -1, 2, -2, 3, -7, 100, 10000, -65536, 1000000007)
 MONEY_DIVISORS = (20000, -20000, 10000, -10000, 7000, 30000, -3, 1000000, 100000000, 5000)
 FIXED = (1, -1, 2, -2, 3, 7, -8, 100, 10000, 5000000000, -5000000000)
+AMOUNT_VALUES = (7, -3, Fraction(5, 2), Fraction(-3, 2))
 MONEY_FIXED = (10000, -10000, 20000, -20000, 30000, 1000000, 5000, -7000)
 
 
@@ -131,6 +137,41 @@ def fits(name, checks, text, a, by, b, result, value):
     return True
 
 
+def amounts(generator):
+    """Calculations with Currency numbers: Pascal text, the exact number, and whether a / makes it a floating-point
+    number. N and M are LongInt numbers, C and D Currency numbers."""
+    operations = (("+", operator.add), ("-", operator.sub), ("*", operator.mul))
+    n, m, c, d = AMOUNT_VALUES
+    numbers = [("Currency(N)", True, n), ("Currency(M)", True, m), ("Currency(N+1)", True, n + 1), ("C", True, c),
+               ("D", True, d), ("(-C)", True, -c), ("Currency(4)", True, 4), ("1.5", True, Fraction(3, 2)),
+               ("N", False, n), ("3", False, 3), ("10000", False, 10000)]
+    exact = lambda value: value * SCALE == int(value * SCALE) and abs(value) < 10**9
+    two = [("(%s %s %s)" % (a[0], sign, b[0]), True, combine(a[2], b[2])) for a in numbers for b in numbers
+           for sign, combine in operations if a[1] or b[1]]
+    three = []
+    for a in two:
+        for b in (numbers[index] for index in (0, 1, 3, 7, 9)):
+            for sign, combine in operations:
+                three.append(("%s %s %s" % (a[0], sign, b[0]), combine(a[2], b[2])))
+                three.append(("%s %s %s" % (b[0], sign, a[0]), combine(b[2], a[2])))
+    found = [(text, value, False) for text, _, value in two] + \
+        [(text, value, False) for text, value in generator.sample(three, 1200)]
+    operands = [numbers[index] for index in (0, 1, 2, 3, 4, 6, 8, 9)] + \
+        [("(Currency(N) * C)", True, n * c), ("(Currency(M) * 5)", True, m * 5), ("(C + Currency(N))", True, c + n)]
+    for a in operands:
+        for b in operands:
+            text, value = "%s / %s" % (a[0], b[0]), Fraction(a[2]) / b[2]
+            # Pascal does not say how it rounds a number between two amounts
+            if not exact(value):
+                continue
+            found.append((text, value, True))
+            for other in (numbers[index] for index in (0, 3, 8, 9)):
+                found += [("%s + %s" % (text, other[0]), value + other[2], True),
+                          ("%s - %s" % (other[0], text), other[2] - value, True),
+                          ("%s * %s" % (text, other[0]), value * other[2], True)]
+    return [use for use in found if exact(use[1])]
+
+
 class Program:
     def __init__(self, seed):
         self.random = random.Random(seed)
@@ -200,9 +241,34 @@ class Program:
                 self.checks.append("CheckConst%s('%s',\n    %s, %s);" % (
                     MONEY if gives_money else "", constant, constant, literal(exact)))
 
-    def source(self, title, name, checks, money):
+    def add_amounts(self, found, small):
+        names = ("Currency(%s)" % literal(int(value * SCALE), True) if index > 1 else str(value)
+                 for index, value in enumerate(AMOUNT_VALUES))
+        constants = dict(zip("NMCD", names))
+        known = ", ".join(constants[name] for name in "NMCD")
+        unknown = "Number(%s), Number(%s), Money(%s), Money(%s)" % tuple(constants[name] for name in "NMCD")
+        for text, value, floating in found:
+            expected = int(value * SCALE)
+            # a floating-point number is close to the amount, not equal to it
+            compared = "Ord(%s>%s)*4+Ord(%s>%s)*2" % (text, literal(expected - 5000, True), text,
+                                                      literal(expected + 5000, True))
+            if not floating:
+                compared += "+Ord(%s=%s)" % (text, literal(expected, True))
+            constant = re.sub(r"\b[NMCD]\b", lambda match: constants[match[0]], text)
+            for formula, result, wanted in ((text, MONEY, expected), (compared, "Int64", 4 if floating else 5)):
+                number = len(self.functions) + 1
+                head = "(N, M: LongInt; C, D: Currency): %s; %%s; begin Result := %s end;" % (result, formula)
+                self.functions.append("function F%d%s" % (number, head % "inline") + (
+                    "" if small else "\nfunction G%d%s" % (number, head % "noinline")))
+                self.checks.append("Check%s('%s',\n    F%d(%s), %s%d(%s), %d);" % (
+                    MONEY if result == MONEY else "", formula, number, known, "F" if small else "G", number, unknown,
+                    wanted))
+            self.checks.append("CheckConst%s('%s',\n    %s, %d);" % (MONEY, constant, constant, expected))
+
+    def source(self, title, name, checks, money, guarded=True):
         state = "+" if checks else "-"
-        guard = "{$ifdef FPC_CURRENCY_IS_INT64}"
+        guard = ["{$ifdef FPC_CURRENCY_IS_INT64}", "{ Currency has div and mod where it is a 64-bit integer }"] \
+            if guarded else []
         out = [title, "program %s;" % name, "", "{$mode objfpc}{$inline on}{$Q%s}{$R%s}" % (state, state), ""]
         if self.types:
             out += ["type"] + self.types + [""]
@@ -216,7 +282,7 @@ class Program:
                 "procedure CheckConst(const What: string; Value, Expected: Int64);", "begin",
                 "  Check(What, Value, Value, Expected);", "end;", ""]
         if money:
-            out += [guard, "{ Currency has div and mod where it is a 64-bit integer }",
+            out += guard + [
                     "function Money(A: Currency): Currency; noinline;", "begin",
                     "  PInt64(@A)^ := PInt64(@A)^ + Zero;", "  Result := A;", "end;", "",
                     "procedure CheckCurrency(const What: string; Known, Unknown: Currency; Expected: Int64); noinline;",
@@ -235,8 +301,9 @@ class Program:
         split = money if isinstance(money, tuple) else (len(self.functions), len(self.checks)) if money else (0, 0)
         if money:
             part(self.functions[:split[0]], self.checks[:split[1]], "Amounts")
-            body.append("{$endif}")
-            calls = [guard] + calls + ["{$endif}"]
+            if guarded:
+                body.append("{$endif}")
+                calls = guard[:1] + calls + ["{$endif}"]
         if len(self.functions) > split[0]:
             part(self.functions[split[0]:], self.checks[split[1]:], "Numbers")
         out += body + ["begin", "  Zero := ParamCount;"] + calls + [
@@ -247,9 +314,12 @@ class Program:
 
 def full_program(name, checks, seed):
     program = Program(seed)
+    title = "{ written by scripts/quotient-uses.py write %s%s --seed %d }" % (name, " --checks" if checks else "", seed)
+    if name == "amounts":
+        program.add_amounts(amounts(program.random), False)
+        return program.source(title, "quotientuses", checks, True, False)
     money = name == "currency"
     program.add(name, checks, None, (None,) + (MONEY_FIXED if money else FIXED), 5, False)
-    title = "{ written by scripts/quotient-uses.py write %s%s --seed %d }" % (name, " --checks" if checks else "", seed)
     return program.source(title, "quotientuses", checks, money)
 
 
@@ -302,7 +372,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     write = commands.add_parser("write")
-    write.add_argument("name", choices=TYPES)
+    write.add_argument("name", choices=PROGRAMS)
     write.add_argument("--checks", action="store_true")
     write.add_argument("--seed", type=int, default=1)
     commands.add_parser("smoke")
@@ -311,7 +381,7 @@ def main():
     run.add_argument("--suffix", default="", help="of a program's name, for example .exe or .wasm")
     run.add_argument("--jobs", type=int, default=os.cpu_count())
     run.add_argument("--seed", type=int, default=1)
-    run.add_argument("--type", action="append", choices=TYPES)
+    run.add_argument("--type", action="append", choices=PROGRAMS)
     run.add_argument("compiler", nargs="+")
     arguments = parser.parse_args()
     if arguments.command == "write":
@@ -324,7 +394,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory, \
             concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         waiting = [pool.submit(build_and_run, directory, name, checks, level, arguments.seed, arguments)
-                   for name in arguments.type or TYPES for checks in (False, True) for level in ("-O-", "-O4")]
+                   for name in arguments.type or PROGRAMS for checks in (False, True) for level in ("-O-", "-O4")]
         for task in waiting:
             right, count, text = task.result()
             programs += 1

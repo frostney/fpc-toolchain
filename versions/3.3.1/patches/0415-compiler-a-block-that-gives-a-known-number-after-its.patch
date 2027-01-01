@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Thu, 31 Dec 2026 16:49:31 -0400
+Date: Thu, 31 Dec 2026 19:51:15 -0400
 Subject: [PATCH] compiler: a block that gives a known number after its
  statements can be an operand
 
@@ -9,9 +9,11 @@ its error and then gives 0. Both become a block that ends with a constant. The o
 expect a constant they could not simplify: -(next mod 1) stopped the compiler with an internal error
 on i386, arm, mips and powerpc64, and (next mod 1)+1 with $Q+ on aarch64. The block now loads the number
 into a register.
+A block or a call that the simplification after inlining makes had no first pass, so the same faults remained
+there, and a call that reports an overflow or a division by 0 stopped the compiler too. It gets one now.
 
 diff --git a/compiler/nbas.pas b/compiler/nbas.pas
-index f08618e1..23452b45 100644
+index f08618e1..b63c3e23 100644
 --- a/compiler/nbas.pas
 +++ b/compiler/nbas.pas
 @@ -1010,6 +1010,12 @@ implementation
@@ -22,7 +24,7 @@ index f08618e1..23452b45 100644
 +           expect no constant as an operand that they could not simplify }
 +         if (expectloc=LOC_CONSTANT) and
 +            assigned(tstatementnode(left).right) and
-+            is_integer(resultdef) then
++            (is_integer(resultdef) or is_currency(resultdef)) then
 +           expectloc:=LOC_REGISTER;
        end;
  
@@ -41,3 +43,46 @@ index 55ebc499..3fadbdc7 100644
           end;
  
          { write exitlabel }
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 2b258025..ebb9f1f8 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -1106,10 +1106,25 @@ implementation
+       end;
+ 
+ 
++    { Simplifying can make a block or a call. The code generator needs what their first pass finds out,
++      and after inlining, no other first pass of the routine follows. }
++    function firstpass_new_statements(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        if (n.nodetype in [blockn,calln]) and
++           not(tnf_pass1_done in n.transientflags) then
++          begin
++            firstpass(n);
++            result:=fen_norecurse_true;
++          end;
++      end;
++
++
+     function callsimplify(var n: tnode; arg: pointer): foreachnoderesult;
+       var
+         hn : tnode;
+         treechanged : ^boolean;
++        passed : boolean;
+       begin
+         result:=fen_false;
+         if n.inheritsfrom(tloopnode) and
+@@ -1137,9 +1152,12 @@ implementation
+                 else
+                   internalerror (201008181);
+                 mark_calculated_const(n,hn);
++                passed:=tnf_pass1_done in n.transientflags;
+                 n.free;
+                 n:=hn;
+                 typecheckpass(n);
++                if passed then
++                  foreachnodestatic(n,@firstpass_new_statements,nil);
+               end;
+           end;
+       end;
