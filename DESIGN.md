@@ -421,7 +421,8 @@ Notes:
   It calculates with numbers of a range that needs 64 bits (patches 0431 and 0432, issues #297 and #312),
   and with constants at the ends of `Int64` (patch 0433, issue #307).
   It calculates with known amounts of `Currency` in `inline` functions (patch 0434, issue #308).
-  It negates quotients that constant propagation finds (patch 0438 and 3.2.4's patch 0067, issue #319).
+  It negates quotients that constant propagation finds (patch 0438 and 3.2.4's patch 0067, issue #319),
+  and a `Double` after a division by 0 (patch 0439 and 3.2.4's patch 0068, issue #320).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator

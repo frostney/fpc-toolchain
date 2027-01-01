@@ -61,6 +61,8 @@
   - With a compiler that runs on ARM64, the lowest Currency in the source was 0.0001 too high (0434 of 3.3.1,
     issue #308).
   - The minus of a known 64-bit quotient stopped the compiler on i386 (0438 of 3.3.1 and 0067 of 3.2.4, issue #319).
+  - With overflow checks, -D of a Double raised EIntOverflow on 32-bit PowerPC after a division by 0 that the program
+    had caught (0439 of 3.3.1 and 0068 of 3.2.4, issue #320).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2375,6 +2377,33 @@ begin
   CheckInt('-(-9 mod 4) of a known Int64', MinusKnownRemainder, 1);
 end;
 
+{ a division by 0 leaves an overflow behind on PowerPC, and a negation of a number with a fraction has none }
+{$push}{$Q+}
+procedure NegatedAfterDivision;
+var
+  D: Double;
+  N: LongInt;
+begin
+  D := 1.5 + Zero;
+  N := 5 + LongInt(Zero);
+  { In WebAssembly it ends the program, as on MIPS under QEMU. On SPARC, QEMU loses the registers of this routine }
+{$if not(defined(CPUWASM) or defined(CPUMIPS) or defined(CPUSPARC) or defined(CPUSPARC64))}
+  try
+    CheckInt('5 div 0', N div LongInt(Zero), -1);
+  except
+    on EDivByZero do;
+  end;
+{$endif}
+  try
+    D := -D;
+    CheckInt('-D after a division by 0', Round(D * 10), -15);
+  except
+    on E: Exception do
+      Fail('-D after a division by 0', E.ClassName, '-1.5');
+  end;
+end;
+{$pop}
+
 begin
   Narrowed;
   ConvertedToCurrency;
@@ -2386,6 +2415,7 @@ begin
   ScaledSingles;
   DivisionsByZero;
   MinusKnown;
+  NegatedAfterDivision;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;
