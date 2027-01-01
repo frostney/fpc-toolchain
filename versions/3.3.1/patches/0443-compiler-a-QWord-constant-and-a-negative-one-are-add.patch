@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 16:25:36 -0400
+Subject: [PATCH] compiler: a QWord constant and a negative one are added as
+ with variables
+
+QWord(3) + LongInt(-1) was refused with "Overflow in arithmetic operation", as the conversion of -1 to QWord gives
+2^64 - 1 and the sum of the constants is above High(QWord). So were (-Low(Int64)) + Low(Int64), which is 0, and
+QWord(3) - LongInt(-1). Without overflow checks, the exact result is now a constant of the type that variables give, if
+it fits. With overflow checks, variables raise EIntOverflow, and the constants stay refused.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 2d2b14ee..e6d5fb15 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2666,6 +2666,38 @@ const
+               inserttypeconv(n,adef);
+           end;
+ 
++        { The sum, difference or product of a qword constant and another one, one of them negative, as a constant
++          of the type that variables would give. The conversions to that type would change a constant by 2^64, and
++          the result would count as an overflow although it fits. With overflow checks it stays one, as with
++          variables. }
++        function calculate_with_a_negative_constant(out n: tnode): boolean;
++          var
++            v: tconstexprint;
++            def: tdef;
++          begin
++            result:=false;
++            n:=nil;
++            if not (nodetype in [addn,subn,muln]) or
++               (cs_check_overflow in localswitches) or
++               not is_constintnode(left) or not is_constintnode(right) or
++               ((torddef(ld).ordtype<>u64bit) and (torddef(rd).ordtype<>u64bit)) or
++               ((tordconstnode(left).value>=0) and (tordconstnode(right).value>=0)) or
++               has_calculated_const(left) or has_calculated_const(right) then
++              exit;
++            case nodetype of
++              addn:
++                v:=tordconstnode(left).value+tordconstnode(right).value;
++              subn:
++                v:=tordconstnode(left).value-tordconstnode(right).value;
++              else
++                v:=tordconstnode(left).value*tordconstnode(right).value;
++            end;
++            def:=type_of_64bit_const(left,right,nodetype);
++            result:=not v.overflow and (v>=torddef(def).low) and (v<=torddef(def).high);
++            if result then
++              n:=cordconstnode.create(v,def,false);
++          end;
++
+         function maybe_convert_to_insert:tnode;
+ 
+           function element_count(arrconstr: tarrayconstructornode):asizeint;
+@@ -3291,6 +3323,9 @@ const
+                begin
+                  { done here }
+                end
++             { a qword constant and a negative one }
++             else if calculate_with_a_negative_constant(result) then
++               exit
+              { is there a signed 64 bit type ? }
+              else if ((torddef(rd).ordtype=s64bit) or (torddef(ld).ordtype=s64bit)) then
+                begin
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 4e582758..0d0226e8 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -1284,8 +1284,9 @@ implementation
+         if not is_64bitint(left.resultdef) and
+            (not assigned(right) or not is_64bitint(right.resultdef)) then
+           exit;
+-        { as for variables: a QWord with a number that is not negative is a QWord. Div and mod go by the range of a
+-          type, and so does "and" without a QWord; with one, the sign of the other number does not matter }
++        { as for variables: a QWord with a number that is not negative is a QWord, and so is its sum, difference or
++          product with a negative one of a smaller type. Div and mod go by the range of a type, and so does "and"
++          without a QWord; with one, the sign of the other number does not matter }
+         result:=s64inttype;
+         if is_qword(left) then
+           other:=right
+@@ -1304,7 +1305,7 @@ implementation
+            is_qword(other) or
+            ((operation in [divn,modn]) and not is_signed(other.resultdef)) or
+            (not is_64bitint(other.resultdef) and
+-            (tordconstnode(other).value>=0)) then
++            ((tordconstnode(other).value>=0) or (operation in [addn,subn,muln]))) then
+           result:=u64inttype;
+       end;
+ 
+diff --git a/tests/test/tconstqword1.pp b/tests/test/tconstqword1.pp
+new file mode 100644
+index 00000000..e728dd49
+--- /dev/null
++++ b/tests/test/tconstqword1.pp
+@@ -0,0 +1,59 @@
++{ a QWord constant and a negative one: without overflow checks, the sum, the difference and the product have the value and
++  the type that variables give, if the result fits that type }
++program tconstqword1;
++
++{$mode objfpc}{$Q-}{$R-}
++
++const
++  Three = QWord(3);
++  Largest = High(QWord);
++  Half = QWord($8000000000000000);
++  MinusOne = LongInt(-1);
++  MinusFour = ShortInt(-4);
++  MinusOne64 = Int64(-1);
++
++var
++  Failed: Boolean = False;
++
++procedure Check(Row: LongInt; const Found, Wanted: ShortString);
++begin
++  if Found = Wanted then
++    Exit;
++  WriteLn(Row, ': ', Found, ' instead of ', Wanted);
++  Failed := True;
++end;
++
++function Shown(Value: Int64): ShortString; overload;
++begin
++  Str(Value, Result);
++  Result := 'Int64 ' + Result;
++end;
++
++function Shown(Value: QWord): ShortString; overload;
++begin
++  Str(Value, Result);
++  Result := 'QWord ' + Result;
++end;
++
++begin
++  { refused before }
++  Check(1, Shown(Three + MinusOne), 'QWord 2');
++  Check(2, Shown(MinusOne + Three), 'QWord 2');
++  Check(3, Shown(Three + (-1)), 'QWord 2');
++  Check(4, Shown(Largest + MinusFour), 'QWord 18446744073709551611');
++  Check(5, Shown(Half + Low(Int64)), 'Int64 0');
++  Check(6, Shown(Low(Int64) + Half), 'Int64 0');
++  Check(7, Shown((-Low(Int64)) + Low(Int64)), 'Int64 0');
++  Check(8, Shown(Half + MinusOne64), 'Int64 9223372036854775807');
++  Check(9, Shown(Three - MinusOne), 'QWord 4');
++  { was an Int64 }
++  Check(10, Shown(QWord(0) * MinusOne), 'QWord 0');
++  { as before }
++  Check(11, Shown(Largest - 1), 'QWord 18446744073709551614');
++  Check(12, Shown(Three + MinusOne64), 'Int64 2');
++  Check(13, Shown(Three - MinusOne64), 'Int64 4');
++  Check(14, Shown(Three * MinusOne64), 'Int64 -3');
++  Check(15, Shown(Three + 1), 'QWord 4');
++  if Failed then
++    Halt(1);
++end.

@@ -2673,6 +2673,26 @@ Three groups of programs can have another result without a message:
 `<target>:arith` covers the types, `tests/test/packages/rtl-objpas/ttimespan1.pp` the time span. 3.2.4 has the fault and
 keeps its results, since the fix changes what programs compute.
 
+## A `QWord` constant and a negative one
+
+0443 (issue #329): `QWord(3) + LongInt(-1)` was refused with "Overflow in arithmetic operation", although it is 2. The
+conversion of -1 to `QWord` gives 2^64 - 1, and the compiler then added the two as numbers without a sign. Without
+`$Q+`, a sum, a difference or a product now has the value and the type that variables give, if the result fits that type.
+`(-Low(Int64)) + Low(Int64)` is the `Int64` 0. `QWord(0) * LongInt(-1)` was an `Int64` 0 and is a `QWord` 0. With `$Q+`,
+variables raise `EIntOverflow`, and the constants stay refused.
+
+`div`, `mod` and comparisons of two constants still use the exact numbers, and variables do not:
+
+- `div` and `mod` of a `QWord` and a number with a sign are calculated as `Int64` with variables, and so are comparisons
+  with an `Int64`. From 2^63 on, a `QWord` is then a negative number.
+- Comparisons of a `QWord` with a smaller type are calculated as `QWord` with variables. So `QWord(3) > LongInt(-1)` is
+  true with constants and false with variables.
+
+3.2.4 and 3.3.1-b25 to b27 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
+3.2.4 also refuses `QWord(3) + LongInt(-1)`, and keeps doing so.
+
+The row `<target>:arith` and `tests/test/tconstqword1.pp` cover it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

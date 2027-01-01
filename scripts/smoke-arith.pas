@@ -68,6 +68,7 @@
     3.3.1, issue #325).
   - A calculation with Int64 or QWord constants had the smallest type for its value, so a product with a LongInt was
     calculated in 32 bits on a 32-bit processor (0442 of 3.3.1, issue #321).
+  - QWord(3) + LongInt(-1) did not compile (0443 of 3.3.1, issue #329).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2467,6 +2468,22 @@ begin
   CheckKind('3 of a range of Int64 + 1', KindOf(TPositive(3) + 1), 'Int64');
   CheckKind('1 + 2', KindOf(1 + 2), 'LongInt');
 end;
+
+{ Without overflow checks, a QWord constant and a negative one are calculated as two variables are }
+procedure QWordWithNegative;
+const
+  Three = QWord(3);
+  MinusOne = LongInt(-1);
+  Half = QWord($8000000000000000);
+begin
+  CheckInt('QWord(3) + LongInt(-1)', Three + MinusOne, 2);
+  CheckInt('LongInt(-1) + QWord(3)', MinusOne + Three, 2);
+  CheckInt('QWord(3) - LongInt(-1)', Three - MinusOne, 4);
+  CheckInt('2^63 + Low(Int64)', Half + Low(Int64), 0);
+  CheckInt('-Low(Int64) + Low(Int64)', (-Low(Int64)) + Low(Int64), 0);
+  CheckKind('QWord(3) + LongInt(-1)', KindOf(Three + MinusOne), 'QWord');
+  CheckKind('2^63 + Low(Int64)', KindOf(Half + Low(Int64)), 'Int64');
+end;
 {$endif}
 
 { Constant propagation finds the quotient and the remainder, and then their minus has a number }
@@ -2549,6 +2566,7 @@ begin
   KnownOverflows;
   KnownAmounts(25);
   TypesOfConstants(High(LongInt), 1);
+  QWordWithNegative;
   AmountsAndSingles;
   AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
