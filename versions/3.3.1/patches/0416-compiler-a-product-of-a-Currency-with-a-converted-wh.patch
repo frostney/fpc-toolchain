@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:16:30 -0400
+Subject: [PATCH] compiler: a product of a Currency with a converted whole
+ number keeps its scale
+
+Where Currency is an int64 scaled by 10000, the product of two scaled numbers has the scale twice, so the
+compiler takes the factor 10000 off a number that it only just converted. It did so without looking whether
+the other number still has the scale, so currency(n)*3 lost it twice and gave 0.0021 for 7. And it did not
+mark the product as scaled, so currency(n)*c+1 or currency(n)*c>1 scaled it again.
+With $Q+ and common subexpressions, currency(n)*n was 10^8 times too large: the converted number, not
+scaled yet, went into a temp, and a Currency temp counts as scaled. Such a number is no longer shared.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index afdbb12d..8b9f1121 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -3896,8 +3896,9 @@ const
+                             { We need to force a re-evaluation }
+                             hp:=getcopy;
+                           end
+-
++                        { or a number converted to currency of its factor 10000 }
+                         else if (right.nodetype=muln) and is_currency(right.resultdef) and (nf_is_currency in right.flags) and
++                          (nf_is_currency in left.flags) and
+                           { do not test swapped here as the internal conversions are only create as "var."*"10000" }
+                           is_currency(taddnode(right).right.resultdef) and (taddnode(right).right.nodetype=ordconstn) and (tordconstnode(taddnode(right).right).value=10000) and
+                           is_currency(taddnode(right).left.resultdef) and not (nf_is_currency in taddnode(right).left.flags) and (taddnode(right).left.nodetype=typeconvn) then
+@@ -3905,11 +3906,13 @@ const
+                             hp:=taddnode(right).left.getcopy;
+                             right.free;
+                             right:=hp;
++                            Include(flags,nf_is_currency);
+ 
+                             { We need to force a re-evaluation }
+                             hp:=getcopy;
+                           end
+-                        else if (left.nodetype=muln) and is_currency(left.resultdef) and
++                        else if (left.nodetype=muln) and is_currency(left.resultdef) and (nf_is_currency in left.flags) and
++                          (nf_is_currency in right.flags) and
+                           { do not test swapped here as the internal conversions are only create as "var."*"10000" }
+                           is_currency(taddnode(left).right.resultdef) and (taddnode(left).right.nodetype=ordconstn) and (tordconstnode(taddnode(left).right).value=10000) and
+                           is_currency(taddnode(left).left.resultdef) and not (nf_is_currency in taddnode(left).left.flags) and (taddnode(left).left.nodetype=typeconvn) then
+@@ -3917,6 +3920,7 @@ const
+                             hp:=taddnode(left).left.getcopy;
+                             left.free;
+                             left:=hp;
++                            Include(flags,nf_is_currency);
+ 
+                             { We need to force a re-evaluation }
+                             hp:=getcopy;
+diff --git a/compiler/optcse.pas b/compiler/optcse.pas
+index d28d7ada..a2a8c10d 100644
+--- a/compiler/optcse.pas
++++ b/compiler/optcse.pas
+@@ -225,6 +225,8 @@ unit optcse;
+             ) and
+             { same for voiddef }
+             not(is_void(n.resultdef)) and
++            { an int64 currency number that is not scaled yet: the temp would count as scaled }
++            not((n.resultdef.typ=orddef) and is_currency(n.resultdef) and not(nf_is_currency in n.flags)) and
+             { adding tempref and callpara nodes itself is worthless but
+               their complexity is probably <= 1 anyways
+ 

@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:16:30 -0400
+Subject: [PATCH] compiler/aarch64: an addition of 0 with an overflow check
+ compiles
+
+An addition of 0 or a multiplication by 0 or 1 becomes a move, which cannot overflow and has no flags to
+test. The check stopped with internal error 2014112304. For integers these operations are removed before,
+but not for an int64 Currency.
+
+diff --git a/compiler/aarch64/cgcpu.pas b/compiler/aarch64/cgcpu.pas
+index 046ce86b..7a8f5f04 100644
+--- a/compiler/aarch64/cgcpu.pas
++++ b/compiler/aarch64/cgcpu.pas
+@@ -1759,6 +1759,9 @@ implementation
+       begin
+         if not(cs_check_overflow in current_settings.localswitches) then
+           exit;
++        { an operation that was replaced with a move, such as an addition of 0, cannot overflow }
++        if ovloc.loc=LOC_VOID then
++          exit;
+         current_asmdata.getjumplabel(hl);
+         case ovloc.loc of
+           LOC_FLAGS:
