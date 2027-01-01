@@ -2429,6 +2429,31 @@ i8086 and x86_64, except 64-bit Windows, an assignment is not changed: the compi
 `Low(Currency)` for `0 / 0`. That and constants that are too large are left in the issue. The row `<target>:arith`
 covers the division.
 
+## Exceptions without memory
+
+0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the
+heap manager's error raised a second exception inside the raise, which ended the program with exit code 217 and no
+message. So a program that ran out of memory reported it or ended that way, depending on how full its heap was. On
+Windows, the exception could be lost too.
+
+Each thread now has four records set aside, one on 16-bit, `embedded` and `freertos` targets. While a raise asks for
+memory, the heap manager returns nil. The raise then takes one of these records and has no backtrace. Without memory
+for the backtrace alone, that one ends early. The exception keeps its class.
+
+What remains:
+
+- **More at once:** when a thread has as many exceptions without memory in flight as records, the next one ends the
+  program with exit code 217.
+- **Other memory managers:** one that raises an exception of its own, where the RTL's returns nil, puts that exception
+  in the first one's place. The first one is then not freed. The heap managers of `embedded` and `freertos` are such.
+- **The cost:** on x86_64, a raise and its handler take about 5 % more instructions.
+
+The record is linked last. Before, an exception inside a raise left an unfinished one on the stack of exceptions.
+
+The smoke row `<target>:raisenomem` (`SMOKE_RAISENOMEM`) refuses each request of a raise, once and from then on, with a
+memory manager that returns nil and with one that raises. On Linux, the system refuses memory too, except under QEMU.
+3.2.4 has the fix as its patch 0065.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
