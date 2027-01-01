@@ -2701,6 +2701,11 @@ variables give. A compiler that runs on Windows gave the right one. Of chosen nu
 ones, about 1 in 4,000. Of 1,200 quotients of `Currency` constants, 186 had other last digits. Now each step is a
 `Double` where the target has no larger type.
 
+A compiler that itself runs on i386 calculates with `Double` variables in 80 bits too. It calculates each step twice,
+rounded down and rounded up, and rounds the one with an odd last bit to a `Double`, which gives the nearest. Of 48,000
+random calculations for ARM, 9 differed from those of a compiler on x86_64 Linux, and now none does. We release no such
+compiler.
+
 `Currency(922337203685477.5807) / 2` is 461168601842738.7904 and was .8125. The new value can be further from the exact
 one: `Currency(700000000000000.0007) / 3` is 233333333333333.3504 and was .3438, and exactly it is .3336.
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 17:24:28 -0400
+Date: Fri, 1 Jan 2027 17:47:29 -0400
 Subject: [PATCH] compiler: constants are calculated as exactly as the target
  calculates
 
@@ -8,6 +8,9 @@ For 64-bit Windows, a compiler that runs on x86_64 Linux calculated constants in
 Double. So a sum, a product, a quotient or a square root could be the Double beside the one that variables give, and
 that a compiler on Windows gives. Currency(922337203685477.5807) / 2 became 461168601842738.8125 instead of
 461168601842738.7904. Each step is a Double now, if the target has no larger type.
+
+A compiler that itself runs on i386 calculates in 80 bits too, with Double variables as well. It calculates twice, rounded
+down and rounded up, and rounds the one with an odd last bit to a Double, which gives the nearest one.
 
 On i386, a known Double that became a Currency was multiplied by 10000 as a Double, and a variable in 80 bits. From
 about 10^13 on, the last digits differed. Both have 80 bits now.
@@ -187,10 +190,10 @@ index 4edee91d..b069fd57 100644
                     include(left.flags,nf_is_currency);
                     typecheckpass(left);
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index b9e005c9..a7c79a7c 100644
+index b9e005c9..07cf564b 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
-@@ -240,6 +240,11 @@ interface
+@@ -240,6 +240,13 @@ interface
  
      function getbooleanvalue(p : tnode) : boolean;
  
@@ -198,20 +201,70 @@ index b9e005c9..a7c79a7c 100644
 +      is rounded to one. In 80 bits, with the processor of an x86_64 Linux machine, a product or a quotient can become
 +      the Double beside that one. }
 +    function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
++    { the same for the square root of v }
++    function calculate_sqrt(v: bestreal): bestreal;
 +
      { returns true if v is a whole number that fits an int64, and the number }
      function is_whole_number(const v: bestreal; out i: int64): boolean;
  
-@@ -268,6 +273,44 @@ implementation
+@@ -268,6 +275,113 @@ implementation
        end;
  
  
++{$ifdef CPUI386}
++    { A processor of this kind calculates with Doubles in 80 bits too, and storing the result rounds it again. So this
++      calculates twice, rounded down and rounded up. Where the two differ, the one whose last bit is set lies on the
++      right side of every middle between two Doubles, and rounding it to one gives the nearest. inlinen is the square
++      root of l. }
++    function calculate_double(operation: tnodetype; l,r: double): double;
++
++      function calculate(rounding: word): extended;
++        var
++          controlword: word;
++        begin
++          controlword:=Get8087CW;
++          Set8087CW((controlword and not $0c00) or $0300 or rounding);
++          case operation of
++            addn:
++              result:=l+r;
++            subn:
++              result:=l-r;
++            muln:
++              result:=l*r;
++            slashn:
++              result:=l/r;
++            inlinen:
++              result:=sqrt(l);
++            else
++              internalerror(2027010103);
++          end;
++          Set8087CW(controlword);
++        end;
++
++      var
++        down,up: extended;
++      begin
++        down:=calculate($0400);
++        up:=calculate($0800);
++        if odd(pbyte(@down)^) then
++          result:=down
++        else
++          result:=up;
++      end;
++{$endif CPUI386}
++
++
 +    function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
++{$ifndef CPUI386}
 +      var
 +        a,b: double;
++{$endif CPUI386}
 +      begin
 +        if tfloatdef(pbestrealtype^).floattype=s64real then
 +          begin
++{$ifdef CPUI386}
++            result:=calculate_double(operation,l,r);
++{$else CPUI386}
 +            a:=l;
 +            b:=r;
 +            case operation of
@@ -227,6 +280,7 @@ index b9e005c9..a7c79a7c 100644
 +                internalerror(2027010101);
 +            end;
 +            result:=a;
++{$endif CPUI386}
 +          end
 +        else
 +          case operation of
@@ -244,10 +298,30 @@ index b9e005c9..a7c79a7c 100644
 +      end;
 +
 +
++    function calculate_sqrt(v: bestreal): bestreal;
++{$ifndef CPUI386}
++      var
++        d: double;
++{$endif CPUI386}
++      begin
++        if tfloatdef(pbestrealtype^).floattype=s64real then
++          begin
++{$ifdef CPUI386}
++            result:=calculate_double(inlinen,v,v);
++{$else CPUI386}
++            d:=v;
++            result:=sqrt(d);
++{$endif CPUI386}
++          end
++        else
++          result:=sqrt(v);
++      end;
++
++
      function is_whole_number(const v: bestreal; out i: int64): boolean;
        begin
          i:=0;
-@@ -283,7 +326,7 @@ implementation
+@@ -283,7 +397,7 @@ implementation
        begin
          v:=trealconstnode(t).value_real;
          if nf_is_currency in t.flags then
@@ -256,7 +330,7 @@ index b9e005c9..a7c79a7c 100644
          if forinline or fits_currency(v) then
            begin
              include(t.transientflags,tnf_keep_digits);
-@@ -304,7 +347,7 @@ implementation
+@@ -304,7 +418,7 @@ implementation
        begin
          v:=n.value_real;
          if nf_is_currency in n.flags then
@@ -265,7 +339,7 @@ index b9e005c9..a7c79a7c 100644
          result:=fits_currency(v);
          value:=0;
          if not result then
-@@ -558,6 +601,9 @@ implementation
+@@ -558,6 +672,9 @@ implementation
             minus of -922337203685477.5808 }
           if (v>=highest_double_currency) or (v<=lowest_double_currency) then
             PInt64(@value_currency)^:=low(int64)
@@ -275,7 +349,7 @@ index b9e005c9..a7c79a7c 100644
           else
             value_currency:=v;
           lab_real:=nil;
-@@ -684,7 +730,7 @@ implementation
+@@ -684,7 +801,7 @@ implementation
              { Unfortunately we can't safely store unscaled Currency values with
                fractional components in a cross-platform way, so scale it here
                so its 4 decimal places are preserved }
@@ -285,7 +359,7 @@ index b9e005c9..a7c79a7c 100644
              Include(flags,nf_internal);
            end;
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index 589699e9..8aa4e98c 100644
+index 589699e9..77ec2e24 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
 @@ -2157,7 +2157,7 @@ implementation
@@ -297,33 +371,16 @@ index 589699e9..8aa4e98c 100644
                    else
                      getconstrealvalue:=trealconstnode(left).value_real;
                  end
-@@ -2220,6 +2220,8 @@ implementation
- 
- 
-       function handle_sqrt_const(r : bestreal) : tnode;
-+        var
-+          d: double;
-         begin
-           if (r<0.0) and valuepropagated then
-             result:=nil
-@@ -2232,7 +2234,15 @@ implementation
+@@ -2232,7 +2232,7 @@ implementation
              else
                result:=crealconstnode.create(MathQNaN.Value,constrealdef)
            else
 -            result:=crealconstnode.create(sqrt(r),constrealdef)
-+            begin
-+              { see calculate_real }
-+              d:=r;
-+              if tfloatdef(pbestrealtype^).floattype=s64real then
-+                r:=sqrt(d)
-+              else
-+                r:=sqrt(r);
-+              result:=crealconstnode.create(r,constrealdef)
-+            end
++            result:=crealconstnode.create(calculate_sqrt(r),constrealdef)
          end;
  
  
-@@ -3019,7 +3029,7 @@ implementation
+@@ -3019,7 +3019,7 @@ implementation
                in_sqr_real :
                  begin
                    if left.nodetype in [ordconstn,realconstn] then
