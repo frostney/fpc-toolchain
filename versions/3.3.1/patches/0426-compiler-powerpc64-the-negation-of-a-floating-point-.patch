@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 00:10:45 -0400
+Subject: [PATCH] compiler/powerpc64: the negation of a floating-point number
+ has no overflow check
+
+fneg does not set the overflow bit. The check read what an earlier calculation left there, so -D raised
+EIntOverflow after an overflow that the program had caught.
+
+diff --git a/compiler/powerpc64/nppcmat.pas b/compiler/powerpc64/nppcmat.pas
+index 286aec66..feb7d068 100644
+--- a/compiler/powerpc64/nppcmat.pas
++++ b/compiler/powerpc64/nppcmat.pas
+@@ -372,7 +372,9 @@ begin
+     { emit operation }
+     current_asmdata.CurrAsmList.concat(taicpu.op_reg_reg(op, location.register, src1));
+   end;
+-  cg.g_overflowcheck(current_asmdata.CurrAsmList, location, resultdef);
++  { fneg does not set the overflow bit, which is then still the one of an earlier calculation }
++  if left.resultdef.typ <> floatdef then
++    cg.g_overflowcheck(current_asmdata.CurrAsmList, location, resultdef);
+ end;
+ 
+ {*****************************************************************************

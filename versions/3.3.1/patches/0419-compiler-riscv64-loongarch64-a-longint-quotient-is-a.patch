@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 15:34:47 -0400
+Subject: [PATCH] compiler/riscv64/loongarch64: a longint quotient is a longint
+ in its register
+
+low(longint) div -1 was left as 2147483648 in the 64-bit register, because the compilers for RISC-V and
+LoongArch divide two longint numbers with the 64-bit instruction (div, div.d). A comparison, an int64 or an
+index then used that number. divw and div.w divide 32 bits and extend the sign.
+
+diff --git a/compiler/loongarch64/ncpumat.pas b/compiler/loongarch64/ncpumat.pas
+index 618307de..14bea8ea 100644
+--- a/compiler/loongarch64/ncpumat.pas
++++ b/compiler/loongarch64/ncpumat.pas
+@@ -104,7 +104,11 @@ implementation
+       var
+         op: TAsmOp;
+       begin
+-        if signed then
++        { low(longint) div -1 is the only quotient that needs more bits than its operands: as for
++          the other operations, the register holds its lower 32 bits with their sign }
++        if signed and (resultdef.size=4) then
++          op:=A_DIV_W
++        else if signed then
+           op:=A_DIV_D
+         else
+           op:=A_DIV_DU;
+diff --git a/compiler/riscv64/nrv64mat.pas b/compiler/riscv64/nrv64mat.pas
+index a76074da..ecfc2327 100644
+--- a/compiler/riscv64/nrv64mat.pas
++++ b/compiler/riscv64/nrv64mat.pas
+@@ -107,7 +107,11 @@ implementation
+       var
+         op: TAsmOp;
+       begin
+-        if signed then
++        { low(longint) div -1 is the only quotient that needs more bits than its operands: as for
++          the other operations, the register holds its lower 32 bits with their sign }
++        if signed and (resultdef.size=4) then
++          op:=A_DIVW
++        else if signed then
+           op:=A_DIV
+         else
+           op:=A_DIVU;
