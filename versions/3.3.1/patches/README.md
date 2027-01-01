@@ -2693,6 +2693,40 @@ variables raise `EIntOverflow`, and the constants stay refused.
 
 The row `<target>:arith` and `tests/test/tconstqword1.pp` cover it.
 
+## Constants with the digits of the target
+
+0444 (issue #334): for 64-bit Windows, a compiler that runs on x86_64 Linux calculated constants in 80 bits and rounded
+each result to a `Double`. A sum, a product, a quotient or a square root could then be the `Double` beside the one that
+variables give. A compiler that runs on Windows gave the right one. Of chosen numbers, all 160 differed; of random
+ones, about 1 in 4,000. Of 1,200 quotients of `Currency` constants, 186 had other last digits. Now each step is a
+`Double` where the target has no larger type.
+
+`Currency(922337203685477.5807) / 2` is 461168601842738.7904 and was .8125. The new value can be further from the exact
+one: `Currency(700000000000000.0007) / 3` is 233333333333333.3504 and was .3438, and exactly it is .3336.
+
+On i386, it was the other way round on every system. A known `Double` that became a `Currency` was multiplied by 10000
+as a `Double`, and a variable is in 80 bits. `C := D` with `const D = Double(67540214030792.87)` gave .8704, and with a
+variable .8672. Now both give .8672.
+
+What still differs from variables:
+
+- **i386 on a host without 80-bit numbers.** A compiler that runs on ARM64 or on 64-bit Windows still gives .8704 for
+  that constant. It has no place for the extra digits, as the [README](../../../README.md) says for `Extended`
+  constants.
+- **i386 and m68k, steps in a register.** Constants are rounded to the type of each step. Variables keep 80 bits in a
+  register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too large with
+  constants.
+- **Fast math, which `-O4` turns on.** `A / 3` can then be calculated as `A` times 1/3. Constants are divided.
+- **`Sin`, `Cos`, `Exp`, `Ln` and `ArcTan` of a constant.** The compiler calculates them with the functions of the
+  system that it runs on, so the last digit can depend on that system. From x86_64 Linux, 12 to 77 of 300 results
+  differed for 64-bit Windows, ARM64 Linux and WebAssembly. None did with a compiler on 64-bit Windows for Windows, or
+  on macOS ARM64 for macOS. Call the function with a variable to get the value of the target.
+
+3.2.4 has both faults. It keeps its results, since the fix changes what programs compute.
+
+`tests/test/tconstreal1.pp` covers it, and the row `<target>:arith` the part without i386. For 64-bit Windows, only a
+compiler that runs on x86_64 Linux shows the fault.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
