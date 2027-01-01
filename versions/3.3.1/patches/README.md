@@ -2352,8 +2352,8 @@ there. A comparison, an `Int64` and an index use the whole register. Three opera
   upper half, since `srw` and `srl` clear it. `-5 shr 0` became 4294967291. Now the sign is put back after the shift. A
   constant count makes no additional instruction. 3.2.4 has the fault too, and the same fix (0061).
 - 0421 (issue #305): on LoongArch64, a `LongWord` from 2147483648 on shifted right by 0 had ones in the upper half,
-  since `srl.w` extends bit 31. Comparisons of it were wrong. Now the upper half is cleared after every `shr` of a
-  `LongWord`.
+  since `srl.w` extends bit 31. Comparisons of it were wrong. Now the upper half is cleared after a `LongWord` is
+  shifted right by a variable count. A constant count makes no additional instruction.
 
 The row `<target>:arith` covers all three. A comparison of 2,059 generated functions, with most operations for each
 integer type, found no other such number on RISC-V 64 and LoongArch64. SPARC64 has one left, `Low(LongInt) div -1`

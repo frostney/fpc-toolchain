@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 00:10:45 -0400
+Date: Fri, 1 Jan 2027 00:25:33 -0400
 Subject: [PATCH] compiler/powerpc64: the negation of a floating-point number
  has no overflow check
 
