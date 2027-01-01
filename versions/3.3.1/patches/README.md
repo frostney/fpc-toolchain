@@ -2271,8 +2271,8 @@ What remains:
 - **More at once:** when a thread has as many exceptions without memory in flight as records, the next one ends the
   program with exit code 217.
 - **Other memory managers:** one that raises an exception of its own, where the RTL's returns nil, puts that exception
-  in the first one's place. The heap managers of `embedded` and `freertos` are such.
-- **The cost:** on x86_64, a raise and its handler take about 11 % more instructions.
+  in the first one's place. The first one is then not freed. The heap managers of `embedded` and `freertos` are such.
+- **The cost:** on x86_64, a raise and its handler take about 5 % more instructions.
 
 The record is linked last. Before, an exception inside a raise left an unfinished one on the stack of exceptions.
 
