@@ -2416,6 +2416,19 @@ the even digit. Where `Currency` is an `Int64`, the quotient `A / B` is made an 
 
 The row `<target>:arith` covers both patches.
 
+## A `Currency` from a division by a 0 in the source
+
+0427 (part of issue #308): where `Currency` is an `Int64`, `C := 2 / 0` silently stored `Low(Currency)`. The compiler
+calculates `2 / 0` as a `Double`, which is infinity, and turned that constant into an integer. The patches 0412 to 0417
+made it know both numbers of more divisions, such as `(0 * C1) / C2` with constants, so these ended in the same way. Now
+such a division stays in the program. It does what it does with variables: it raises `EZeroDivide` or `EInvalidOp` where
+the processor reports these errors, and gives the processor's number for infinity or NaN elsewhere.
+
+A `Currency` typed constant or initialized variable with such a value is a compile error on all processors. On i386,
+i8086 and x86_64, except 64-bit Windows, an assignment is not changed: the compiler refuses infinity, and stores
+`Low(Currency)` for `0 / 0`. That and constants that are too large are left in the issue. The row `<target>:arith`
+covers the division.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

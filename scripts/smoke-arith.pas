@@ -42,6 +42,8 @@
   - A Single converted to Currency lost digits, and on x86 a Currency constant did (0424 of 3.3.1 and 0062 of 3.2.4,
     issue #303). A product of Currency numbers exactly between two amounts was rounded the wrong way on x86 (0425 of
     3.3.1, issue #304).
+  - Where Currency is an Int64, a division by a 0 in the source gave Low(Currency), such as 2 / 0 (0427 of 3.3.1,
+    issue #308). With variables it raises an exception or gives the processor's number.
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1962,12 +1964,77 @@ begin
 {$endif}
 end;
 
+{ A division by a 0 that the compiler sees does what it does with variables. In WebAssembly it ends the program, as on
+  MIPS under QEMU. Where Currency is no Int64, the compiler refuses 2 / 0 or stores another number. }
+{$if (FPC_FULLVERSION >= 30300) and defined(FPC_CURRENCY_IS_INT64) and not defined(CPUWASM) and not defined(CPUMIPS)}
+const
+  KnownTwo = Int64(2);
+  KnownMinusOne = Int64(-1);
+  KnownTenThousand = Currency(10000);
+  KnownMinusMoney = Currency(-1);
+  KnownNoMoney = Currency(0);
+
+function DividedByKnownZero(Index: LongInt): Currency;
+begin
+  case Index of
+    0: Result := 2 / 0;
+    1: Result := KnownMinusMoney / 0;
+    2: Result := KnownTwo / (KnownMinusOne div KnownTenThousand);
+    3: Result := (0 * KnownMinusMoney) / KnownNoMoney;
+  end;
+end;
+
+function DividedByZero(Index: LongInt; Two, MinusOne, None: Int64;
+  TenThousand, MinusMoney, NoMoney: Currency): Currency;
+begin
+  case Index of
+    0: Result := Two / None;
+    1: Result := MinusMoney / None;
+    2: Result := Two / (MinusOne div TenThousand);
+    3: Result := (None * MinusMoney) / NoMoney;
+  end;
+end;
+
+function QuotientByZero(Index: LongInt; Known: Boolean): string;
+var
+  C: Currency;
+begin
+  try
+    if Known then
+      C := DividedByKnownZero(Index)
+    else
+      C := DividedByZero(Index, 2, -1, 0, 10000, -1, 0);
+    Result := IntToStr(Scaled(C));
+  except
+    on E: Exception do
+      Result := E.ClassName;
+  end;
+end;
+
+procedure DivisionsByZero;
+const
+  Divisions: array[0..3] of string = ('2 / 0', 'Currency(-1) / 0', '2 / (-1 div Currency(10000))',
+    '0 * Currency(-1) / Currency(0)');
+var
+  I: LongInt;
+begin
+  for I := 0 to High(Divisions) do
+    if QuotientByZero(I, True) <> QuotientByZero(I, False) then
+      Fail(Divisions[I] + ' as a Currency', QuotientByZero(I, True), QuotientByZero(I, False) + ' as with variables');
+end;
+{$else}
+procedure DivisionsByZero;
+begin
+end;
+{$endif}
+
 begin
   Narrowed;
   ConvertedToCurrency;
   Widened;
   NegatedAfterOverflow;
   ScaledSingles;
+  DivisionsByZero;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;

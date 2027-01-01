@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 01:33:19 -0400
+Subject: [PATCH] compiler: a Currency constant from a division by 0 is left to
+ run time
+
+Where Currency is an Int64, a constant that is infinity or NaN became
+Low(Currency), without a message. Such a constant comes from a division by
+0 in the source, such as 2 / 0 or (0 * C) / 0 with a constant C. With the
+patches for constants before this one (0412 to 0417), the compiler knows
+both numbers of more divisions, so more of them ended so.
+
+Divide at run time instead, so that the program does what it does with
+variables: it raises EZeroDivide or EInvalidOp where the processor reports
+them, and has the processor's number for infinity or NaN elsewhere.
+
+The value of a typed Currency constant or an initialized variable that is
+not finite is an error now, with every kind of Currency.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index d06f1c20..acd77bac 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -847,6 +847,9 @@ const
+                  Message(parser_e_division_by_zero);
+                  exit;
+                end;
++            { left to run time, see ttypeconvnode.typecheck_real_to_currency }
++            if nf_internal in flags then
++              exit;
+           end;
+ 
+         { both are int constants }
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 42c15f9e..f93ffed0 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1737,10 +1737,29 @@ implementation
+     function ttypeconvnode.typecheck_real_to_currency : tnode;
+       var
+         n: TNode;
++        v: bestreal;
+       begin
+         if not is_currency(resultdef) then
+           internalerror(200304221);
+ 
++        { An integer has no infinity and no NaN. Such a constant comes from a division by 0 in the source: divide at run
++          time, so that the program does what it does with variables }
++        if (left.nodetype=realconstn) and
++           not is_number_float(trealconstnode(left).value_real) then
++          begin
++            if trealconstnode(left).value_real>0 then
++              v:=1
++            else if trealconstnode(left).value_real<0 then
++              v:=-1
++            else
++              v:=0;
++            n:=caddnode.create_internal(slashn,crealconstnode.create(v,left.resultdef),
++              crealconstnode.create(0,left.resultdef));
++            left.free;
++            left:=n;
++            typecheckpass(left);
++          end;
++
+         { Convert constants directly, else call Round() }
+         if left.nodetype=realconstn then
+           begin
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index b0006973..f98ea3e5 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -721,7 +721,12 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+                   end
+                 { allow bootstrapping }
+                 else if is_constrealnode(node) then
+-                  intvalue:=PInt64(@trealconstnode(node).value_currency)^
++                  begin
++                    { infinity or NaN }
++                    if not is_number_float(trealconstnode(node).value_real) then
++                      Message(parser_e_range_check_error);
++                    intvalue:=PInt64(@trealconstnode(node).value_currency)^;
++                  end
+                 else
+                   begin
+                     intvalue:=0;
+@@ -767,7 +772,9 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+              { the round is necessary for native compilers where comp isn't a float }
+              ftcb.emit_tai(tai_realconst.create_s64compreal(round(value)),def);
+            s64currency:
+-             if nf_is_currency in node.flags then
++             if not is_number_float(value) then
++               Message(parser_e_range_check_error)
++             else if nf_is_currency in node.flags then
+                ftcb.emit_tai(tai_realconst.create_s64compreal(round(value)),def)
+              else
+                ftcb.emit_tai(tai_realconst.create_s64compreal(round(value*10000)),def);
