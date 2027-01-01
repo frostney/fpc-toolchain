@@ -2480,7 +2480,7 @@ to a smaller type in its register.
 for a quotient that does not fit. Without overflow checks, `sdivx` now divides there, and the result keeps its lower 32
 bits, as on the other 64-bit processors except x86_64, which raises an exception.
 
-The row `<target>:crossvalue` covers both. 3.2.4 is not changed.
+The row `<target>:crossvalue` covers both. 3.2.4 has neither fault.
 
 ## Exceptions without memory
 
