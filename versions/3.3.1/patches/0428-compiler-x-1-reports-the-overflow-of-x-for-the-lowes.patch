@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:32:15 -0400
+Subject: [PATCH] compiler: -x-1 reports the overflow of -x for the lowest
+ number
+
+taddnode.simplify replaces -x-1 with not(x). For the lowest number of the
+type, -x overflows and not(x) does not, so with overflow checks the error was
+lost. The replacement now needs a negation without the check.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index acd77bac..4a2c6ab7 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -1201,8 +1201,9 @@ const
+                 exit;
+               end
+ 
+-            { transform -x-1 into not(x) }
+-            else if is_signed(ld) and is_constintnode(right) and (tordconstnode(right).value=1) and (left.nodetype=unaryminusn) then
++            { transform -x-1 into not(x): -x overflows for the lowest number, not(x) does not }
++            else if is_signed(ld) and is_constintnode(right) and (tordconstnode(right).value=1) and (left.nodetype=unaryminusn) and
++              not(cs_check_overflow in left.localswitches) then
+               begin
+                 result:=cnotnode.create(tunaryminusnode(left).left.getcopy);
+                 exit;

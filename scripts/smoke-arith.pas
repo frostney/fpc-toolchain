@@ -47,6 +47,9 @@
   - With overflow checks, (-C) + 0 and 1 * (-C) of a Currency raised EIntOverflow on 64-bit Windows and SPARC64, since
     the check of the operation that is left out read the flags of the negation (0436 of 3.3.1 and 0066 of 3.2.4,
     issue #316).
+  - With overflow checks, -N - 1 did not report the overflow of -N for the lowest N (0428 of 3.3.1, issue #300).
+  - Sqr and Abs of a number that the compiler calculated from a variable, such as N mod 1, did not compile (0429 of
+    3.3.1, issue #301).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2083,6 +2086,63 @@ begin
 end;
 {$endif}
 
+{$if FPC_FULLVERSION >= 30300}
+{$push}{$Q+}
+function NegatedMinus1(N: Int64): Int64;
+begin
+  Result := -N - 1;
+end;
+
+function NegatedLongIntMinus1(N: LongInt): LongInt;
+begin
+  Result := LongInt(-N) - 1;
+end;
+{$pop}
+
+{ -N - 1 is not N, except for the lowest N: there -N overflows }
+procedure Negated;
+begin
+  CheckInt('-5 - 1', NegatedMinus1(5), -6);
+  CheckInt('-High(Int64) - 1', NegatedMinus1(High(Int64)), Low(Int64));
+  CheckInt('-(-1) - 1', NegatedLongIntMinus1(-1), 0);
+  try
+    CheckInt('the overflow of -Low(Int64) - 1', NegatedMinus1(Low(Int64)), 0);
+    Fail('-Low(Int64) - 1', 'not reported', 'EIntOverflow');
+  except
+    on EIntOverflow do;
+  end;
+end;
+
+function SquareOfRemainder(N: Int64): Int64;
+begin
+  Result := Sqr(N mod 1);
+end;
+
+function SquareOfSmallRemainder(N: SmallInt): SmallInt;
+begin
+  Result := Sqr(SmallInt(N mod 1));
+end;
+
+function SquareOfSum(N: Int64): Int64;
+begin
+  Result := Sqr((N mod 1) + 3) * 2;
+end;
+
+function AbsOfDifference(N: Int64): Int64;
+begin
+  Result := Abs((N mod 1) - 3) * 2;
+end;
+
+{ N mod 1 is 0 for each N, so the compiler knows these results }
+procedure SquaresOfKnown;
+begin
+  CheckInt('Sqr(5 mod 1)', SquareOfRemainder(5), 0);
+  CheckInt('Sqr(SmallInt(5 mod 1))', SquareOfSmallRemainder(5), 0);
+  CheckInt('Sqr(5 mod 1 + 3) * 2', SquareOfSum(5), 18);
+  CheckInt('Abs(5 mod 1 - 3) * 2', AbsOfDifference(5), 6);
+end;
+{$endif}
+
 begin
   Narrowed;
   ConvertedToCurrency;
@@ -2101,6 +2161,8 @@ begin
   Conversions;
   Ones;
   KnownDifferences;
+  Negated;
+  SquaresOfKnown;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

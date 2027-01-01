@@ -3,8 +3,9 @@
   generator had written gave other results with optimization on SPARC, MIPS, PowerPC, RISC-V and m68k: the optimizer
   removed or moved an instruction that was still needed, a number kept bits that its type does not have, or a routine
   wrote over the registers it had saved (issue #239). On PowerPC, an operation with two constants did not compile
-  (issue #254). A Currency from an inlined function was 10000 times too large, or did not compile (issue #261). Each
-  routine here is the shortest one that was found for a fault.
+  (issue #254). A Currency from an inlined function was 10000 times too large, or did not compile (issue #261).
+  On SPARC64, Low(LongInt) div -1 was no LongInt (issue #294). Each routine here is the shortest one that was found for
+  a fault.
   Prints "crossvalue ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$Q-,R-}{$inline on}
 program crossvalue;
@@ -298,6 +299,39 @@ end;
 
 var
   Place: Pointer;
+
+{$ifdef CPU64}
+{ SPARC64: a LongInt from a known quotient had 2147483648 in its register. With variables, sdiv gives 2147483647.
+  Most 32-bit processors raise an exception instead }
+{$push}{$Q+}
+function KnownLongIntQuotient: LongInt; noinline;
+var
+  A, B: LongInt;
+begin
+  A := Low(LongInt);
+  B := -1;
+  Result := A div B;
+end;
+
+function CheckedQuotient(A, B: LongInt): Int64; inline;
+begin
+  Result := A div B;
+end;
+{$pop}
+
+function LongIntQuotient(A, B: LongInt): LongInt; noinline;
+begin
+  Result := LongInt(A div B);
+end;
+
+procedure LowestQuotient(A, B: LongInt);
+begin
+  CheckInt('the known quotient Low(LongInt) div -1', KnownLongIntQuotient, Low(LongInt));
+  CheckInt('LongInt(Low(LongInt) div -1)', LongIntQuotient(A, B), Low(LongInt));
+  CheckInt('LongInt of an inlined Low(LongInt) div -1', LongInt(CheckedQuotient(Low(LongInt), -1)), Low(LongInt));
+end;
+{$endif}
+
 begin
   SignedProduct(62052);
   ToLongWord(-73996);
@@ -315,6 +349,9 @@ begin
   OwnAddress(@Place);
   CheckInt('a pointer at its own address', Ord(Place = @Place), 1);
   InlinedCurrency(7, 9, 1.25, 12.3456);
+{$ifdef CPU64}
+  LowestQuotient(Low(LongInt), -1);
+{$endif}
 {$if FPC_FULLVERSION >= 30301}
   CheckInt('a difference of two constants', Int64(Minus(0, QWord(18446744071562067968))), 2147483648);
   CheckInt('a sum of two constants', Plus(2147483647, 2), -2147483647);
