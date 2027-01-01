@@ -81,8 +81,10 @@ The compiler also calculates constants itself and replaces many operators that h
 writes expressions with one or two operators whose operands are `Currency`, `Int64` or `LongInt` numbers near 0 and at
 the ends of their types: as variables, typed and untyped constants and results of `inline` functions. Each has to give
 the number or the exception that the same expression gives with variables only. Where constants alone pass the `Int64`
-numbers, the compiler may refuse the expression, or give the exact result if it fits again. Run it before each tag too,
-and give it the last release with `--old`:
+numbers, the compiler may refuse the expression, or give the exact result if it fits again. Without checks, it may only
+refuse one below `Low(Int64)` or above `High(QWord)`. It may also refuse constants that pass the `Currency` numbers:
+any step where a `Currency` is an `Int64`, and elsewhere a product of two amounts or the result. Run it before each tag
+too, and give it the last release with `--old`:
 
     scripts/constant-forms.py --runner qemu-aarch64-static --old "last=<old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux" \
       -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux

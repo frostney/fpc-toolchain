@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 09:43:50 -0400
+Date: Fri, 1 Jan 2027 10:22:16 -0400
 Subject: [PATCH] compiler: a Currency constant that does not fit is an error,
  and a calculation keeps its digits
 
@@ -27,7 +27,7 @@ the quotient of two Currency constants are divided and multiplied by the scale
 in the order that loses nothing.
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
-index 733e56db..a5d24745 100644
+index 733e56db..27c35aab 100644
 --- a/compiler/nadd.pas
 +++ b/compiler/nadd.pas
 @@ -412,23 +412,71 @@ const
@@ -58,14 +58,7 @@ index 733e56db..a5d24745 100644
 +          if is_currency(resultdef) then
 +            { the message for every number that does not fit into a Currency }
 +            Message(parser_e_range_check_error)
-           else
--            result:=forinline and
--              (v.overflow or
--               (((not simplifying_inlined_call and
--                  (cs_check_overflow in localswitches) and
--                  is_integer(resultdef)) or
--                 is_currency(resultdef)) and
--                ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
++          else
 +            Message(parser_e_arithmetic_operation_overflow);
 +        end;
 +
@@ -108,7 +101,14 @@ index 733e56db..a5d24745 100644
 +              { no type check, that would give an error when it does not fit }
 +              t.resultdef:=resultrealdef;
 +            end
-+          else
+           else
+-            result:=forinline and
+-              (v.overflow or
+-               (((not simplifying_inlined_call and
+-                  (cs_check_overflow in localswitches) and
+-                  is_integer(resultdef)) or
+-                 is_currency(resultdef)) and
+-                ((v<torddef(resultdef).low) or (v>torddef(resultdef).high))));
 +            begin
 +              t.free;
 +              t:=crealconstnode.create(v,pbestrealtype^);
@@ -208,7 +208,7 @@ index 733e56db..a5d24745 100644
               result:=t;
               exit;
            end;
-@@ -2322,6 +2369,95 @@ const
+@@ -2322,6 +2369,109 @@ const
        end;
  
  
@@ -274,6 +274,20 @@ index 733e56db..a5d24745 100644
 +      end;
 +
 +
++    { n multiplies a Currency that is an int64. Its conversion to an int64 has no check, so a number in the source that
++      needs 64 bits without a sign is refused here }
++    procedure check_currency_factor(n: tnode);
++      begin
++        if (n.nodetype=ordconstn) and
++           not has_calculated_const(n) and
++           (tordconstnode(n).value>high(int64)) then
++          begin
++            CGMessage(parser_e_range_check_error);
++            tordconstnode(n).value:=0;
++          end;
++      end;
++
++
 +    { n is the product of two constants in the source, as a Currency that is an integer. Calculate it at once, cut off as
 +      at run time, see do_currency_corrections. Its parts would be calculated later, as what inlining finds }
 +    function calculate_currency_product(n: taddnode): tnode;
@@ -304,7 +318,7 @@ index 733e56db..a5d24745 100644
      function taddnode.pass_typecheck:tnode;
        begin
          { This function is small to keep the stack small for recursive of
-@@ -2349,6 +2485,18 @@ const
+@@ -2349,6 +2499,18 @@ const
          change      : boolean;
  {$endif}
  
@@ -323,7 +337,7 @@ index 733e56db..a5d24745 100644
          function maybe_cast_ordconst(var n: tnode; adef: tdef): boolean;
            begin
              result:=(tordconstnode(n).value>=torddef(adef).low) and
-@@ -2540,6 +2688,24 @@ const
+@@ -2540,6 +2702,24 @@ const
          resultrealdef:=pbestrealtype^;
  {$endif not x86}
  
@@ -348,7 +362,21 @@ index 733e56db..a5d24745 100644
          if (right.resultdef.typ=floatdef) or (left.resultdef.typ=floatdef) then
           begin
             { when both floattypes are already equal then use that
-@@ -3709,6 +3875,10 @@ const
+@@ -2885,11 +3065,13 @@ const
+                        need scaling }
+                      if (torddef(ld).ordtype<>scurrency) then
+                        begin
++                         check_currency_factor(left);
+                          left:=ctypeconvnode.create_internal(left,s64currencytype);
+                          typecheckpass(left);
+                        end
+                      else
+                        begin
++                         check_currency_factor(right);
+                          right:=ctypeconvnode.create_internal(right,s64currencytype);
+                          typecheckpass(right);
+                        end;
+@@ -3709,6 +3891,10 @@ const
               resultdef:=without_range(resultdef);
            end;
  
@@ -359,7 +387,7 @@ index 733e56db..a5d24745 100644
           result:=do_currency_corrections;
  
           if not(codegenerror) and
-@@ -3740,7 +3910,11 @@ const
+@@ -3740,7 +3926,11 @@ const
            (
              is_currency(left.resultdef) or
              is_currency(right.resultdef)
@@ -957,4 +985,23 @@ index 00000000..2569f3cc
 +
 +begin
 +  A := 1000000000000000;
++end.
+diff --git a/tests/test/tconstcurr8.pp b/tests/test/tconstcurr8.pp
+new file mode 100644
+index 00000000..706c14a5
+--- /dev/null
++++ b/tests/test/tconstcurr8.pp
+@@ -0,0 +1,13 @@
++{ %FAIL }
++{ and a factor that needs 64 bits without a sign }
++program tconstcurr8;
++
++const
++  CAmount = Currency(1);
++
++var
++  A: Currency;
++
++begin
++  A := CAmount * High(QWord);
 +end.

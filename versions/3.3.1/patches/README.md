@@ -2551,7 +2551,7 @@ function could differ from the same calculation with variables, 0.2850 instead o
 was refused, because it does not fit into a `Currency`. Now a known number keeps its digits until it is stored.
 
 The row `<target>:arith` covers the digits. `tests/test/tconstcurr1.pp` to `tconstcurr3.pp` and `tconstcurr5.pp` to
-`tconstcurr7.pp` have to be refused. 3.2.4 is not changed.
+`tconstcurr8.pp` have to be refused. 3.2.4 is not changed.
 
 ## Exceptions without memory
 

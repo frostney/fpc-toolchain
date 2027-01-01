@@ -236,22 +236,29 @@ def run(program, alive, results, arguments):
 class Constant:
     """A number that the source gives, or None: whole, an amount (a Currency) or a quotient.
 
-    Notes in the list past a step that no Int64, or no Currency, holds."""
+    Notes in the list past each step that no Int64, or no Currency, holds, with its kind."""
 
     def __init__(self, value, kind, past):
         self.value, self.kind, self.past = value, kind, past
-        limit = 2**63 * {"whole": 1, "amount": fractions.Fraction(1, 10000), "quotient": 2**1000}[kind]
+        limit = 2**63 * {"whole": 1, "quotient": 2**1000}.get(kind, fractions.Fraction(1, 10000))
         if value is not None and not -limit <= value < limit:
-            past.append(value)
+            past.append((kind, value))
 
     def as_amount(self):
         return Constant(self.value, "amount", self.past)
 
-    def step(self, other, calculate, convert=True):
+    def as_factor(self):
+        """A whole number that multiplies an amount has to be an Int64."""
+        if self.value is not None and not -2**63 <= self.value < 2**63:
+            self.past.append(("amount", self.value))
+        return self
+
+    def step(self, other, calculate, whole_factors=False):
         kinds = {self.kind, other.kind}
         kind = "amount" if "amount" in kinds else "quotient" if "quotient" in kinds else "whole"
-        if kind == "amount" and convert:
-            self, other = self.as_amount(), other.as_amount()
+        if kind == "amount":
+            self, other = (operand.as_factor() if whole_factors and operand.kind == "whole" else operand.as_amount()
+                           for operand in (self, other))
         known = None not in (self.value, other.value)
         return Constant(calculate(self.value, other.value) if known else None, kind, self.past)
 
@@ -265,7 +272,10 @@ class Constant:
         return self.step(other, lambda a, b: a - b)
 
     def __mul__(self, other):
-        return self.step(other, lambda a, b: a * b, False)
+        result = self.step(other, lambda a, b: a * b, True)
+        if self.kind == other.kind == "amount" and result.value is not None:
+            Constant(result.value, "product", self.past)
+        return result
 
     def __truediv__(self, other):
         known = None not in (self.value, other.value) and other.value != 0
@@ -279,7 +289,7 @@ class Constant:
 
 
 def exact(expression):
-    """The whole number of an expression, and whether a step passes the numbers of its type, both from its constants."""
+    """The whole number of an expression, and the steps that pass the numbers of their type, both from its constants."""
     past, numbers = [], {}
     for operand, form in zip(expression.operands, expression.shapes):
         known, money = form in "tun", operand[0] == "Currency"
@@ -291,20 +301,30 @@ def exact(expression):
     text = text.replace(" div ", " // ").replace(" mod ", " % ")
     result = eval(text, {"numbers": list(numbers.values())})
     if expression.result == "C":
-        result = result.as_amount()
-    return int(result.value) if result.kind == "whole" and result.value is not None else None, bool(past)
+        result = Constant(result.as_amount().value, "result", past)
+    return int(result.value) if result.kind == "whole" and result.value is not None else None, past
 
 
-def agree(expression, result, wanted):
+def may_be_refused(past, switches, whole):
+    """Whether the compiler may refuse a calculation with these steps past the numbers of their type.
+
+    With no check, one with Int64 numbers wraps, unless it is below the lowest Int64 or needs more than 64 bits. With
+    whole, a Currency is an Int64, so each step has to fit into one. Otherwise only the product of two amounts in the
+    source and the result of the expression have to."""
+    return any("+" in switches or not -2**63 <= value < 2**64 if kind == "whole" else whole == (kind == "amount")
+               for kind, value in past)
+
+
+def agree(expression, result, wanted, switches, whole):
     """Whether the form of an expression does what the one with variables does.
 
-    A calculation with constants is exact: when a step passes the Int64 or the Currency numbers, it may be refused. One
-    with Int64 numbers can also give the exact result, if that is an Int64 again."""
+    A calculation with constants is exact: when a step passes the Int64 or the Currency numbers, it may be refused, see
+    may_be_refused. One with Int64 numbers can also give the exact result, if that is an Int64 again."""
     if result == wanted:
         return True
     if result.startswith("refused") or wanted == "EIntOverflow":
         value, past = exact(expression)
-        if past and (result.startswith("refused") or str(value) == result):
+        if may_be_refused(past, switches, whole) if result.startswith("refused") else past and str(value) == result:
             return True
     if result.startswith(("stops", "does not end")) or wanted.startswith(("stops", "does not end")):
         return False
@@ -346,12 +366,23 @@ def check(part, label, old, arguments):
         if reference.startswith("stops"):
             wrong.append((group[0], group[0], reference, "a number"))
         for expression in group[1:]:
-            if not agree(expression, results[expression.text], reference):
+            if not agree(expression, results[expression.text], reference, label[0], arguments.whole):
                 wrong.append((group[0], expression, results[expression.text], reference))
                 risky[expression.text] = expression
     references = {group[0].text: group[0] for group in part}
     past = [forms_of(references, risky, command, label, arguments) for _, command in old]
     return (sum(map(len, part)), wrong, [(group[0], wanted[group[0].text]) for group in part], past)
+
+
+def currency_is_whole(compiler):
+    """Whether a Currency is an Int64 for this compiler, and no floating-point number."""
+    with tempfile.TemporaryDirectory(prefix="constant-forms-") as where:
+        path = os.path.join(where, "currency.pas")
+        with open(path, "w") as file:
+            file.write("{$ifdef FPC_CURRENCY_IS_INT64}{$error a Currency is an Int64}{$endif} begin end.\n")
+        built = subprocess.run(compiler + ["-FE" + where, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace")
+    return "a Currency is an Int64" in built.stdout
 
 
 def main():
@@ -365,6 +396,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="also print what the older compilers have wrong as well")
     parser.add_argument("compiler", nargs="+")
     arguments = parser.parse_args()
+    arguments.whole = currency_is_whole(arguments.compiler)
     parts, size = [[]], 0
     for group in groups(arguments.level_two, arguments.seed):
         if size + len(group) > SIZE:
@@ -380,12 +412,13 @@ def main():
                                                           for level in LEVELS)]
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         waiting = pool.map(lambda task: check(*task, old, arguments), tasks)
-        for (_, label), (number, wrong, variables, past) in zip(tasks, waiting):
-            label = "{%s} %s" % label
+        for (_, (switches, level)), (number, wrong, variables, past) in zip(tasks, waiting):
+            label = "{%s} %s" % (switches, level)
             checked += number
             for reference, expression, result, wanted in wrong:
                 right = [title for (title, _), results in zip(old, past)
-                         if agree(expression, results[expression.text], results[reference.text])
+                         if agree(expression, results[expression.text], results[reference.text],
+                                  switches, arguments.whole)
                          and not results[reference.text].startswith(("refused", "stops"))]
                 kind = ("refused" if result.startswith("refused") else
                         "not finished by the compiler" if result.startswith("stops") else "wrong")
@@ -397,7 +430,7 @@ def main():
                     shown[kind].append("%s %s is %s, not %s" % (label, expression.text, result, wanted))
             for expression, result in variables:
                 other = [(title, results[expression.text]) for (title, _), results in zip(old, past)
-                         if not agree(expression, results[expression.text], result)
+                         if not agree(expression, results[expression.text], result, switches, arguments.whole)
                          and not results[expression.text].startswith("refused")]
                 if other:
                     kind = "variables, other than with " + " and ".join(title for title, _ in other)
