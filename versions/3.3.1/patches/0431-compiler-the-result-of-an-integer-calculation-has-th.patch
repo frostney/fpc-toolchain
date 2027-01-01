@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:25:22 -0400
+Subject: [PATCH] compiler: the result of an integer calculation has the whole
+ type, not the range of an operand
+
+For a number in -3000000000..100, "a*2 > 150" was always false: an operand that already had 64 bits was not
+converted, so the product had its range as its type, and the comparison was decided from the range. With
+$Q+ and $R+, a known result outside the range was an error in an inlined routine. This concerned + - *,
+and, or, xor, shl, shr, not, the negation, abs and sar, for 64-bit ranges, on all processors, and "not" of
+a known number in a range without negative numbers had the wrong sign.
+
+diff --git a/compiler/defutil.pas b/compiler/defutil.pas
+index 947776d9..e267ebad 100644
+--- a/compiler/defutil.pas
++++ b/compiler/defutil.pas
+@@ -117,6 +117,10 @@ interface
+        an ordinal or enum }
+     function get_signed_inttype(def: tdef): torddef;
+ 
++    {# Returns the type of an integer calculation, which the range of an operand does not
++       limit: half of a number in -5000000000..-1 can be 0, and twice one can be less }
++    function without_range(def: tdef): tdef;
++
+     {# Returns whether def_from's range is comprised in def_to's if both are
+       orddefs, false otherwise                                              }
+     function is_in_limit(def_from,def_to : tdef) : boolean;
+@@ -806,6 +810,22 @@ implementation
+       end;
+ 
+ 
++    function without_range(def: tdef): tdef;
++      begin
++        result:=def;
++        if not is_integer(def) then
++          exit;
++        if torddef(def).ordtype in [s8bit,s16bit,s32bit,s64bit] then
++          result:=get_signed_inttype(def)
++        else if torddef(def).ordtype in [u8bit,u16bit,u32bit,u64bit] then
++          result:=get_unsigned_inttype(def);
++        { a type of its own, such as one with a helper, stays }
++        if (torddef(def).low=torddef(result).low) and
++           (torddef(def).high=torddef(result).high) then
++          result:=def;
++      end;
++
++
+     function is_in_limit(def_from,def_to : tdef) : boolean;
+ 
+       begin
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 4a2c6ab7..ad7a06f7 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -3694,6 +3694,8 @@ const
+                 else
+                   resultdef:=left.resultdef;
+              end;
++             { the result can be outside the range of the operands }
++             resultdef:=without_range(resultdef);
+           end;
+ 
+          result:=do_currency_corrections;
+diff --git a/compiler/ncgmat.pas b/compiler/ncgmat.pas
+index df81e4f8..291acc6f 100644
+--- a/compiler/ncgmat.pas
++++ b/compiler/ncgmat.pas
+@@ -646,14 +646,24 @@ implementation
+ 
+ 
+     procedure tcgnotnode.second_integer;
++      var
++        opdef: tdef;
+       begin
+         secondpass(left);
+         if not(left.location.loc in [LOC_REGISTER,LOC_CREGISTER]) then
+           hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,left.resultdef,false);
+-        location_reset(location,LOC_REGISTER,left.location.size);
++        { the operand can be of a range without negative numbers, and the result is negative }
++        if resultdef.size=left.resultdef.size then
++          opdef:=resultdef
++        else
++          opdef:=left.resultdef;
++        if tcgsize2size[def_cgsize(opdef)]=tcgsize2size[left.location.size] then
++          location_reset(location,LOC_REGISTER,def_cgsize(opdef))
++        else
++          location_reset(location,LOC_REGISTER,left.location.size);
+         location.register:=cg.getintregister(current_asmdata.CurrAsmList,location.size);
+         { perform the NOT operation }
+-        hlcg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_NOT,left.resultdef,left.location.register,location.register);
++        hlcg.a_op_reg_reg(current_asmdata.CurrAsmList,OP_NOT,opdef,left.location.register,location.register);
+       end;
+ 
+ 
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index f93ffed0..296fcb95 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3141,6 +3141,14 @@ implementation
+                     remain so that not too many/few bits are laoded }
+                   if is_bitpacked_access(left) then
+                     convtype:=tc_int_2_int;
++                  { a number of a range without negative numbers counts as unsigned. When the node goes and only
++                    its type stays, a later type check of a variable or temp brings the range back }
++                  if (nf_explicit in flags) and
++                     (left.nodetype<>ordconstn) and
++                     is_integer(left.resultdef) and
++                     is_integer(resultdef) and
++                     (is_signed(left.resultdef)<>is_signed(resultdef)) then
++                    convtype:=tc_int_2_int;
+                   { Only leave when there is no conversion to do.
+                     We can still need to call a conversion routine,
+                     like the routine to convert a stringconstnode }
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 2ee79577..8e734683 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -4158,7 +4158,7 @@ implementation
+               in_abs_long:
+                 begin
+                   set_varstate(left,vs_read,[vsf_must_be_valid]);
+-                  resultdef:=left.resultdef;
++                  resultdef:=without_range(left.resultdef);
+                 end;
+ 
+               in_abs_real,
+@@ -4231,7 +4231,7 @@ implementation
+               in_sar_x:
+                 begin
+                   set_varstate(left,vs_read,[vsf_must_be_valid]);
+-                  resultdef:=left.resultdef;
++                  resultdef:=without_range(left.resultdef);
+                 end;
+               in_rol_x_y,
+               in_ror_x_y,
+@@ -4239,7 +4239,7 @@ implementation
+                 begin
+                   set_varstate(tcallparanode(left).left,vs_read,[vsf_must_be_valid]);
+                   set_varstate(tcallparanode(tcallparanode(left).right).left,vs_read,[vsf_must_be_valid]);
+-                  resultdef:=tcallparanode(tcallparanode(left).right).left.resultdef;
++                  resultdef:=without_range(tcallparanode(tcallparanode(left).right).left.resultdef);
+                 end;
+               in_bsf_x,
+               in_bsr_x:
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 0cc7600c..2f5f2abc 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -148,24 +148,6 @@ implementation
+       end;
+ 
+ 
+-    { the type of a quotient or remainder, which the range of an operand does not limit:
+-      for a number in -5000000000..-1, it can be 0 or positive }
+-    function without_range(def: tdef): tdef;
+-      begin
+-        result:=def;
+-        if not is_integer(def) then
+-          exit;
+-        if torddef(def).ordtype in [s8bit,s16bit,s32bit,s64bit] then
+-          result:=get_signed_inttype(def)
+-        else if torddef(def).ordtype in [u8bit,u16bit,u32bit,u64bit] then
+-          result:=get_unsigned_inttype(def);
+-        { a type of its own, such as one with a helper, stays }
+-        if (torddef(def).low=torddef(result).low) and
+-           (torddef(def).high=torddef(result).high) then
+-          result:=def;
+-      end;
+-
+-
+     { gives an operand that becomes part of a result the whole type }
+     procedure drop_range(var p: tnode);
+       begin
+@@ -1171,7 +1153,7 @@ implementation
+              inserttypeconv(right,sinttype);
+            end;
+ 
+-         resultdef:=left.resultdef;
++         resultdef:=without_range(left.resultdef);
+ 
+          result:=simplify(false);
+          if assigned(result) then
+@@ -1425,12 +1407,12 @@ implementation
+                inserttypeconv(left,s16inttype)
+              else
+                internalerror(2013040701);
+-             resultdef:=left.resultdef;
++             resultdef:=without_range(left.resultdef);
+            end
+          else if (left.resultdef.typ=orddef) then
+            begin
+              inserttypeconv(left,sinttype);
+-             resultdef:=left.resultdef
++             resultdef:=without_range(left.resultdef)
+            end
+          else
+            begin
+@@ -1636,7 +1618,7 @@ implementation
+           (left.resultdef.typ=orddef) then
+           begin
+              v:=tordconstnode(left).value;
+-             def:=left.resultdef;
++             def:=without_range(left.resultdef);
+              if not calc_not_ordvalue(v,def) then
+                CGMessage(type_e_mismatch);
+              { not-nodes are not range checked by the code generator -> also
+@@ -1650,7 +1632,7 @@ implementation
+              else
+                begin
+                  { cut off the value if necessary }
+-                 t:=cordconstnode.create(v,left.resultdef,false);
++                 t:=cordconstnode.create(v,without_range(left.resultdef),false);
+                  { now convert to node's resultdef, not to def: the node may have
+                    become smaller than an integer register since its type check }
+                  inserttypeconv_explicit(t,resultdef);
+@@ -1682,7 +1664,7 @@ implementation
+          { tp procvar support }
+          maybe_call_procvar(left,true);
+ 
+-         resultdef:=left.resultdef;
++         resultdef:=without_range(left.resultdef);
+ 
+          result:=simplify(false);
+          if assigned(result) then

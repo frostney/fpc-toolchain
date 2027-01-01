@@ -50,6 +50,8 @@
   - With overflow checks, -N - 1 did not report the overflow of -N for the lowest N (0428 of 3.3.1, issue #300).
   - Sqr and Abs of a number that the compiler calculated from a variable, such as N mod 1, did not compile (0429 of
     3.3.1, issue #301).
+  - The result of a calculation with numbers of a range such as -3000000000..100 was taken for a number of that
+    range, so its comparison with a number outside was decided without calculating (0431 of 3.3.1, issue #297).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2141,6 +2143,36 @@ begin
   CheckInt('Sqr(5 mod 1 + 3) * 2', SquareOfSum(5), 18);
   CheckInt('Abs(5 mod 1 - 3) * 2', AbsOfDifference(5), 6);
 end;
+
+type
+  TBelowHundred = -3000000000..100;
+  TSize = 0..5000000000;
+  TFarBelow = -5000000000..-1;
+
+{$push}{$Q+}{$R+}
+function FiveMoreThanTwice(A: TBelowHundred): Int64; inline;
+begin
+  Result := 5 + A * 2;
+end;
+{$pop}
+
+{ an operator can give a number outside the range of its operands, and the comparison has to see it }
+procedure OutsideRange(A: TBelowHundred; B: TSize; C: TFarBelow);
+begin
+  CheckInt('100 * 2 > 150', Ord(A * 2 > 150), 1);
+  CheckInt('100 + 50 > 100', Ord(A + 50 > 100), 1);
+  CheckInt('100 - -100 > 100', Ord(A - (-A) > 100), 1);
+  CheckInt('100 xor 200 > 100', Ord(A xor 200 > 100), 1);
+  CheckInt('100 or 4096 > 100', Ord(A or 4096 > 100), 1);
+  CheckInt('5000000000 + 5000000000 > 5000000000', Ord(B + B > 5000000000), 1);
+  CheckInt('5000000000 shl 1 > 5000000000', Ord(B shl 1 > 5000000000), 1);
+  CheckInt('-5000000000 < 0', Ord(-B < 0), 1);
+  CheckInt('not 5000000000 < 0', Ord(not B < 0), 1);
+  CheckInt('-(-5) > 0', Ord(-C > 0), 1);
+  CheckInt('Abs(-5) > 0', Ord(Abs(C) > 0), 1);
+  CheckInt('the product as an Int64', A * 2, 200);
+  CheckInt('5 + 100 * 2 with checks', FiveMoreThanTwice(100), 205);
+end;
 {$endif}
 
 begin
@@ -2163,6 +2195,7 @@ begin
   KnownDifferences;
   Negated;
   SquaresOfKnown;
+  OutsideRange(100, 5000000000, -5);
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}
