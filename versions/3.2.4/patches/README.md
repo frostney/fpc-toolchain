@@ -12,7 +12,7 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 0342 that 3.2.4 needs, as it passes no records in the registers of ARM's hard-float ABI, and 0040 is from 0328 and
 3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, 0056 is the same upstream
 commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, and 0060 to 0063, 0065 and 0066 are the ports of 0418,
-0420, 0424, 0426, 0435 and 0436.
+0420, 0424, 0426, 0435 and 0436. 0067 is for 3.2.4 only, since 3.3.1 has another `heaptrc`.
 
 | patch | upstream | why |
 |---|---|---|
@@ -80,6 +80,7 @@ commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, and 0060 to 0063, 
 | 0063 | none | With `$Q+` on PowerPC64, `-D` of a `Double` and `-(A / B)` of two `Currency` numbers raised `EIntOverflow` after an earlier overflow that the program had caught ([#306](https://github.com/frostney/fpc-toolchain/issues/306)). Port of 3.3.1's 0426. Smoke row `<target>:arith`. |
 | 0065 | none | A program that ran out of memory could end with exit code 217 and no message, since a raise had no memory for its own record ([#309](https://github.com/frostney/fpc-toolchain/issues/309)). Our 3.3.1's patch 0435. |
 | 0066 | none | With `$Q+` on 64-bit Windows, `(-C) + 0`, `1 * (-C)` and `(-C) * 0` of a `Currency` raised `EIntOverflow` for a result that fits ([#316](https://github.com/frostney/fpc-toolchain/issues/316)). Port of 3.3.1's 0436. Smoke row `<target>:arith`. |
+| 0067 | none | `heaptrc` reported the first free of some blocks as a second one, and the program ended with exit code 1. It keeps a block's checksum and the mark of a released block in one field, and the checksum could be equal to the mark ([#331](https://github.com/frostney/fpc-toolchain/issues/331)). The checksum is never the mark now. 3.3.1's `heaptrc` has no such checksums. Smoke row `<target>:heapmark`. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

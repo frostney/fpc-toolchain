@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 19:01:27 +0000
+Subject: [PATCH] rtl: heaptrc reports no second free for the first one
+
+heaptrc keeps the checksum of a block in use and the mark of a released
+block, $AAAAAAAA, in the same field. The checksum of some blocks is that
+number. The first free of such a block was reported as a second one, and the
+program ended with exit code 1. The call trace is part of the checksum, so
+one program failed on every run while another build of it did not.
+
+calculate_sig now returns the complement in place of the mark. Every check
+of the field uses this function, so nothing else changes.
+---
+ rtl/inc/heaptrc.pp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/rtl/inc/heaptrc.pp b/rtl/inc/heaptrc.pp
+index 6e0e80f6..00141881 100644
+--- a/rtl/inc/heaptrc.pp
++++ b/rtl/inc/heaptrc.pp
+@@ -242,6 +242,9 @@ procedure MakeCRC32Tbl;
+         pl:=pointer(p)+sizeof(theap_mem_info)+p^.size;
+         crc:=UpdateCrc32(crc,pl^,tail_size);
+      end;
++   { ReleaseSig marks a released block, so a block in use never has it }
++   if crc=longword(ReleaseSig) then
++     crc:=not crc;
+    calculate_sig:=crc;
+ end;
+ 
