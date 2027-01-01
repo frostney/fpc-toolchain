@@ -37,6 +37,8 @@
     A LongWord has zeros there. One from 2147483648 on did not after shr 0 on LoongArch64 (0421, issue #305).
   - With overflow checks, -D of a Double and -(A / B) of Currency numbers raised EIntOverflow on PowerPC64 after an
     earlier overflow that the program had caught (0426 of 3.3.1 and 0063 of 3.2.4, issue #306).
+  - With fast math, X - 2.5 - 1.5 gave a wrong number, or stopped the compiler, when an inlined function made X known
+    (0423 of 3.3.1, issue #302).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1443,6 +1445,26 @@ begin
 end;
 {$endif}
 
+{$push}{$inline on}{$optimization fastmath}
+function DifferenceMinusConstant(X, Y: Double): Double; inline;
+begin
+  Result := (X - Y) - 1.5;
+end;
+
+function Ten(const Name: string; A, B: Double): LongInt;
+begin
+  Result := Round((A + B) * 10);
+  if Name = '' then
+    Inc(Result);
+end;
+
+procedure KnownDifferences;
+begin
+  CheckInt('(2.5 - 2.5 - 1.5) * 10 with fast math', Ten('a', DifferenceMinusConstant(2.5, 2.5), 0), -15);
+  CheckInt('(4.5 - 2.5 - 1.5) * 10 with fast math', Ten('a', 0, DifferenceMinusConstant(4.5, 2.5)), 5);
+end;
+{$pop}
+
 { a QWord divided by constants from 2^63 on }
 function DivLarge(A: QWord): QWord;
 begin
@@ -1894,6 +1916,7 @@ begin
   Constants;
   Conversions;
   Ones;
+  KnownDifferences;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

@@ -2387,6 +2387,15 @@ the initialization and the finalization each run once, as the library is unloade
 Other processors keep `-init` and `-fini`, since glibc calls both there. The start of a 32-bit RISC-V library is the
 same file, but no test ran it. The rows `riscv64-linux:libinit` and `loongarch64-linux:libinit` cover the fix.
 
+## Two constants subtracted with fast math
+
+0423 (issue #302): with fast math, which `-O4` switches on, `X - Y - 1.5` gave a wrong number when an `inline` function
+made `X` and `Y` known: 6.5 instead of -1.5 for 2.5 and 2.5. When it knows `Y`, the compiler turns this into
+`(-Y - 1.5) + X`. It swapped the operands first and made the subtraction an addition afterwards. For a known `X`, the
+swap already gave the finished number, and the change then hit that. Now it comes before the swap.
+As a parameter, such a difference could also crash the compiler. 3.2.4 does not have the fault. The row `<target>:arith`
+covers it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
