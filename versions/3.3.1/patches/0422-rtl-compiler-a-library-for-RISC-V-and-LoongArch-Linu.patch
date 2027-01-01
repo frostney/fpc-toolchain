@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 16:11:42 -0400
+Subject: [PATCH] rtl, compiler: a library for RISC-V and LoongArch Linux
+ starts and ends exactly once
+
+The linker got -init and -fini, which set DT_INIT and DT_FINI. On these processors, glibc never
+calls DT_INIT, so on RISC-V a library's units were not initialized. glibc before 2.37 does not call
+DT_FINI at the end of the process. musl calls all entries, so on LoongArch, which also has an entry
+in .init_array, the initialization ran twice.
+
+The library now has one entry in .init_array and one in .fini_array, and no DT_INIT and DT_FINI.
+
+diff --git a/compiler/systems/t_linux.pas b/compiler/systems/t_linux.pas
+index 1f20e960..54b35091 100644
+--- a/compiler/systems/t_linux.pas
++++ b/compiler/systems/t_linux.pas
+@@ -1265,8 +1265,14 @@ begin
+ 
+  { Create some replacements }
+  { note: linux does not use exportlib.initname/fininame due to the custom startup code }
++{$if defined(riscv) or defined(loongarch64)}
++  { si_dll has entries in .init_array and .fini_array instead }
++  InitStr:='';
++  FiniStr:='';
++{$else}
+   InitStr:='-init FPC_SHARED_LIB_START';
+   FiniStr:='-fini FPC_LIB_EXIT';
++{$endif}
+   SoNameStr:='-soname '+ExtractFileName(current_module.sharedlibfilename);
+   if (cs_link_map in current_settings.globalswitches) then
+      mapstr:='-Map '+maybequoted(ChangeFileExt(current_module.sharedlibfilename,'.map'));
+diff --git a/rtl/linux/loongarch64/si_dll.inc b/rtl/linux/loongarch64/si_dll.inc
+index 69f616f6..b605db36 100644
+--- a/rtl/linux/loongarch64/si_dll.inc
++++ b/rtl/linux/loongarch64/si_dll.inc
+@@ -36,13 +36,22 @@ procedure __FPC_shared_lib_start(argc : dword;argv,envp : pointer); cdecl;
+ {$endif}
+   end;
+ 
++procedure _FPC_lib_exit; external name 'FPC_LIB_EXIT';
++
+ procedure _FPC_shared_lib_start; assembler; nostackframe; public name 'FPC_SHARED_LIB_START'; public name '_start';
+   asm
+-    .L_FPC_shared_lib_start:
+-    .section ".init_array","a"
+-    .dc.a .L_FPC_shared_lib_start
+-    .text
+     b __FPC_shared_lib_start
++
++    { The C library calls these when it loads and unloads the library, .init_array.0 before and
++      .fini_array.0 after the entries of C code. Most versions of glibc ignore the older entries
++      DT_INIT or DT_FINI on this processor, and musl calls both kinds, so the linker gets no
++      -init and -fini. They stand at the end, because .text can be another section than that
++      of the routine }
++    .section ".init_array.0","aw"
++    .dc.a _FPC_shared_lib_start
++    .section ".fini_array.0","aw"
++    .dc.a _FPC_lib_exit
++    .text
+   end;
+ 
+ { this routine is only called when the halt() routine of the RTL embedded in
+diff --git a/rtl/linux/riscv64/si_dll.inc b/rtl/linux/riscv64/si_dll.inc
+index c14c1ea7..c06c68ec 100644
+--- a/rtl/linux/riscv64/si_dll.inc
++++ b/rtl/linux/riscv64/si_dll.inc
+@@ -27,6 +27,8 @@ procedure _FPC_shared_lib_start(argc : dword;argv,envp : pointer); cdecl; public
+     PASCALMAIN;
+   end;
+ 
++procedure _FPC_lib_exit; external name 'FPC_LIB_EXIT';
++
+ { this routine is only called when the halt() routine of the RTL embedded in
+   the shared library is called }
+ procedure _FPC_shared_lib_haltproc(e:longint); cdecl; assembler; public name '_haltproc';
+@@ -35,4 +37,15 @@ procedure _FPC_shared_lib_haltproc(e:longint); cdecl; assembler; public name '_h
+     addi  a7, x0, 94
+     ecall
+     jal x0, .L1
++
++    { The C library calls these when it loads and unloads the library, .init_array.0 before and
++      .fini_array.0 after the entries of C code. Most versions of glibc ignore the older entries
++      DT_INIT or DT_FINI on this processor, and musl calls both kinds, so the linker gets no
++      -init and -fini. They stand at the end, because .text can be another section than that
++      of the routine }
++    .section ".init_array.0","aw"
++    .dc.a _FPC_shared_lib_start
++    .section ".fini_array.0","aw"
++    .dc.a _FPC_lib_exit
++    .text
+   end;
