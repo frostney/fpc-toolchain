@@ -2493,6 +2493,8 @@ end;
 procedure NearestNumbers;
 const
   AboveMiddle = 1.0000000000000001110223032897;
+  { as a Single it is above the middle, and the Double is that middle }
+  MiddleOfSingles: Double = 1.00000005960464477539062500001;
 
   procedure Check(const Digits: ShortString; Number: Double; Expected: Int64);
   var
@@ -2523,6 +2525,7 @@ begin
   CheckSingle('1.00000017881393432617187499999', 1.00000017881393432617187499999, $3F800001);
   CheckSingle('1.00000017881393432617187500000', 1.00000017881393432617187500000, $3F800002);
   CheckSingle('7.0064923216240853547e-46', 7.0064923216240853547e-46, 1);
+  CheckInt('typed constant 1.00000005960464477539062500001', PInt64(@MiddleOfSingles)^, $3FF0000010000000);
 end;
 
 { not for m68k, which keeps 80 bits in a register when it runs }

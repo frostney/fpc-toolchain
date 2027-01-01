@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 18:48:58 -0400
+Date: Fri, 1 Jan 2027 19:36:10 -0400
 Subject: [PATCH] compiler, rtl: a number in the source, and one that Val
  reads, is the nearest one
 
@@ -71,7 +71,7 @@ index b069fd57..742a9ad9 100644
                    if nf_is_currency in hp.flags then
                      include(result.flags,nf_is_currency);
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index a5afcf44..5d0e7aa3 100644
+index a5afcf44..8a300be7 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
 @@ -43,9 +43,15 @@ interface
@@ -111,7 +111,7 @@ index a5afcf44..5d0e7aa3 100644
              end;
            constset :
              begin
-@@ -661,6 +672,42 @@ implementation
+@@ -661,6 +672,49 @@ implementation
          Include(flags,nf_is_currency);
        end;
  
@@ -142,11 +142,18 @@ index a5afcf44..5d0e7aa3 100644
 +
 +    function trealconstnode.value_for(def:tdef):bestreal;
 +      const
-+        { enough to leave the middle between two Doubles. If BestReal is a Double, only Singles can be meant }
-+        part = {$if sizeof(bestreal)=sizeof(double)}int64(1) shl 50{$else}int64(1) shl 60{$endif};
++        { the types to which value_real is rounded again, and a part of it that is enough to leave the middle between two
++          of their numbers }
++{$if sizeof(bestreal)=sizeof(double)}
++        smaller = [s32real];
++        part = int64(1) shl 50;
++{$else}
++        smaller = [s32real,s64real];
++        part = int64(1) shl 60;
++{$endif}
 +      begin
 +        result:=value_real;
-+        if (side_of_source<>0) and (def.typ=floatdef) and (tfloatdef(def).floattype in [s32real,s64real]) then
++        if (side_of_source<>0) and (def.typ=floatdef) and (tfloatdef(def).floattype in smaller) then
 +          result:=result+side_of_source*abs(result)/part;
 +      end;
 +
@@ -154,7 +161,7 @@ index a5afcf44..5d0e7aa3 100644
      constructor trealconstnode.ppuload(t:tnodetype;ppufile:tcompilerppufile);
        var
          i : int64;
-@@ -670,6 +717,7 @@ implementation
+@@ -670,6 +724,7 @@ implementation
          value_real:=ppufile.getreal;
          i:=ppufile.getint64;
          value_currency:=PCurrency(@i)^;
@@ -162,7 +169,7 @@ index a5afcf44..5d0e7aa3 100644
          lab_real:=tasmlabel(ppufile.getasmsymbol);
        end;
  
-@@ -680,6 +728,7 @@ implementation
+@@ -680,6 +735,7 @@ implementation
          ppufile.putderef(typedefderef);
          ppufile.putreal(value_real);
          ppufile.putint64(PInt64(@value_currency)^);
@@ -170,7 +177,7 @@ index a5afcf44..5d0e7aa3 100644
          ppufile.putasmsymbol(lab_real);
        end;
  
-@@ -706,6 +755,7 @@ implementation
+@@ -706,6 +762,7 @@ implementation
           n.typedef:=typedef;
           n.value_real:=value_real;
           n.value_currency:=value_currency;
@@ -506,7 +513,7 @@ index 32e0fbc3..b2c5b918 100644
      // FPC initializes result to "0.0".
      // Undefine to return (s)NAN.
 diff --git a/rtl/inc/flt_core.inc b/rtl/inc/flt_core.inc
-index 92219559..af50d492 100644
+index 92219559..7c3f5fdd 100644
 --- a/rtl/inc/flt_core.inc
 +++ b/rtl/inc/flt_core.inc
 @@ -1926,7 +1926,11 @@ end;
@@ -551,7 +558,7 @@ index 92219559..af50d492 100644
  {$ifdef VALREAL_128}
      C_FLT_INT_BITh   = qword(1) shl ( C_FRAC2_BITS - 64 );
      C_FLT_FRAC_MASKh = C_FLT_INT_BITh - 1;
-@@ -2271,22 +2289,141 @@ begin
+@@ -2271,22 +2289,142 @@ begin
      match_special := true;
  end;
  
@@ -609,7 +616,8 @@ index 92219559..af50d492 100644
 +begin
 +    big_multiply_add( x, dword( 1 ) shl ( count and 31 ), 0 );
 +    words := count shr 5;
-+    if ( words = 0 ) then
++    // 0 has no words, and a number no leading ones that are 0
++    if ( words = 0 ) or ( x.n = 0 ) then
 +        exit;
 +    for i := x.n - 1 downto 0 do
 +        x.d[i + words] := x.d[i];
@@ -698,7 +706,7 @@ index 92219559..af50d492 100644
  
  begin
  
-@@ -2392,12 +2529,12 @@ begin
+@@ -2392,12 +2530,12 @@ begin
      dig_num := 0;
      exp10 := 0;
      dig_round := 0;
@@ -712,7 +720,7 @@ index 92219559..af50d492 100644
      // integer part loop
      while ( src_pos <= src_len ) do
      begin
-@@ -2416,9 +2553,7 @@ begin
+@@ -2416,9 +2554,7 @@ begin
          begin
              // over-required digits: use them for rounding later
              if ( dig_num = C_MAX_DIGITS_ACCEPTED ) then
@@ -723,7 +731,7 @@ index 92219559..af50d492 100644
              inc( exp10 ); // move [yet virtual] dot to the right
          end;
          inc( dig_num );
-@@ -2436,6 +2571,7 @@ begin
+@@ -2436,6 +2572,7 @@ begin
              begin
                  dec( exp10 ); // move the dot to the left
                  inc( src_pos );
@@ -731,7 +739,7 @@ index 92219559..af50d492 100644
              end;
          // fraction part loop
          while ( src_pos <= src_len ) do
-@@ -2458,9 +2594,7 @@ begin
+@@ -2458,9 +2595,7 @@ begin
              begin
                  // over-required digits: use them for rounding later
                  if ( dig_num = C_MAX_DIGITS_ACCEPTED ) then
@@ -742,7 +750,7 @@ index 92219559..af50d492 100644
              end;
              inc( dig_num );
              inc( src_pos );
-@@ -2468,11 +2602,6 @@ begin
+@@ -2468,11 +2603,6 @@ begin
      end;
  
      // round digits
@@ -754,7 +762,7 @@ index 92219559..af50d492 100644
      if ( dig_round >= 5 ) then
      begin
          // round-up
-@@ -2579,152 +2708,210 @@ begin
+@@ -2579,152 +2709,210 @@ begin
      if ( overflow = 0 ) then
      begin
          // multiply
@@ -1241,10 +1249,12 @@ index 7826044e..72abb195 100644
  function fpc_val_enum_widestr(str2ordindex:pointer;const s:widestring;out code:valsint):longint;compilerproc;
 diff --git a/tests/test/tconstreal2.pp b/tests/test/tconstreal2.pp
 new file mode 100644
-index 00000000..80c3bfec
+index 00000000..1f5d7d77
 --- /dev/null
 +++ b/tests/test/tconstreal2.pp
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,280 @@
++{ %RECOMPILE }
++
 +{ A number in the source, or read by Val or Read, is rounded to the type of its destination once. In 80 bits, each
 +  number here lies exactly in the middle between two Doubles or Singles, and a second rounding gives the wrong one. }
 +program tconstreal2;
@@ -1263,6 +1273,9 @@ index 00000000..80c3bfec
 +  { the Double right above 1, and the Single }
 +  OneUp = QWord($3ff0000000000001);
 +  SingleOneUp = LongWord($3f800001);
++  { the middle between 1 and SingleOneUp, and the one between SingleOneUp and the next Single }
++  MiddleAbove = QWord($3ff0000010000000);
++  MiddleBelow = QWord($3ff0000030000000);
 +  Minus = QWord($8000000000000000);
 +  SingleMinus = LongWord($80000000);
 +
@@ -1278,10 +1291,16 @@ index 00000000..80c3bfec
 +  TypedNegative: Double = -1.0000000000000001110223032897;
 +  List: array[0..1] of Double = (1.0000000000000001110223032897, Below);
 +  Pair: TPair = (D: Below; S: SingleBelow);
++  { the middle between two Singles is a Double }
++  TypedMiddle: Double = SingleAbove;
++  TypedNegativeMiddle: Double = -1.00000005960464477539062500001;
++  MiddleList: array[0..1] of Double = (SingleBelow, -FarSingle);
++  MiddlePair: TPair = (D: 1.00000005960464477539062500001; S: SingleAbove);
 +
 +var
 +  InitializedDouble: Double = 1.0000000000000003330669065604;
 +  InitializedSingle: Single = 1.00000017881393432617187499999;
++  InitializedMiddle: Double = SingleAbove;
 +  D: Double;
 +  S: Single;
 +  P: TPair;
@@ -1420,6 +1439,15 @@ index 00000000..80c3bfec
 +  CheckSingle(Pair.S, SingleOneUp, 'record constant, Single');
 +  CheckDouble(InitializedDouble, OneUp, 'initialized variable');
 +  CheckSingle(InitializedSingle, SingleOneUp, 'initialized variable, Single');
++  CheckDouble(TypedMiddle, MiddleAbove, 'typed constant, middle between two Singles');
++  CheckDouble(TypedNegativeMiddle, MiddleAbove or Minus, 'negative typed constant, middle between two Singles');
++  CheckDouble(MiddleList[0], MiddleBelow, 'array constant, middle between two Singles');
++  CheckDouble(MiddleList[1], MiddleAbove or Minus, 'array constant, negated middle of another unit');
++  CheckDouble(MiddlePair.D, MiddleAbove, 'record constant, middle between two Singles');
++  CheckSingle(MiddlePair.S, SingleOneUp, 'record constant, Single beside the middle');
++  CheckDouble(InitializedMiddle, MiddleAbove, 'initialized variable, middle between two Singles');
++  D := SingleAbove;
++  CheckDouble(D, MiddleAbove, 'assignment, middle between two Singles');
 +  P.D := Below;
 +  P.S := SingleAbove;
 +  CheckDouble(P.D, OneUp, 'field');
@@ -1484,11 +1512,11 @@ index 00000000..80c3bfec
 +
 +  CheckVal('1.0000000000000001110223032897', OneUp, $3f800000);
 +  CheckVal('1.0000000000000003330669065604', OneUp, $3f800000);
-+  CheckVal('1.00000005960464477539062500001', $3ff0000010000000, SingleOneUp);
-+  CheckVal('1.00000017881393432617187499999', $3ff0000030000000, SingleOneUp);
++  CheckVal('1.00000005960464477539062500001', MiddleAbove, SingleOneUp);
++  CheckVal('1.00000017881393432617187499999', MiddleBelow, SingleOneUp);
 +  { exactly in the middle: the one with an even last bit }
-+  CheckVal('1.00000005960464477539062500000', $3ff0000010000000, $3f800000);
-+  CheckVal('1.00000017881393432617187500000', $3ff0000030000000, $3f800002);
++  CheckVal('1.00000005960464477539062500000', MiddleAbove, $3f800000);
++  CheckVal('1.00000017881393432617187500000', MiddleBelow, $3f800002);
 +  CheckVal('-5.0e-324', QWord($8000000000000001), SingleMinus);
 +
 +  Assign(T, 'tconstreal2.tmp');

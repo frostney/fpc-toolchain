@@ -2778,9 +2778,10 @@ An ordinary number takes `Val` 9 to 11 ns longer on x86_64 and 7 to 10 ns on i38
 and keeps its results, since the fix changes what programs read and compute.
 
 `tests/test/tconstreal2.pp` covers the places of a number in the source. `scripts/number-literals.py` compares numbers
-of ten kinds with exact arithmetic, see [DESIGN.md](../../../DESIGN.md). With 3,000 numbers of each kind, 9,131 results
-were wrong for x86_64 Linux and 10,137 for ARM64 Linux, and now none is. With 1,000 to 3,000 of each kind, none is wrong
-on eleven more targets.
+of ten kinds with exact arithmetic, see [DESIGN.md](../../../DESIGN.md). With 3,000 numbers of each kind, 13,696 results
+were wrong for x86_64 Linux and 14,845 for ARM64 Linux, and now none is. With 1,000 to 2,000 of each kind, none is wrong
+on eleven more targets, and with 200 or 300 none for compilers that themselves run on ARM64, 32-bit ARM and 64-bit
+Windows, where the largest type is a `Double`.
 
 ## Updating the series
 

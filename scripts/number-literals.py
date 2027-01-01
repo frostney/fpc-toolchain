@@ -3,8 +3,9 @@
 
 A number in the source, and one that Val reads, has to become the nearest Single, Double or Extended, and of two at the
 same distance the one with an even last bit. This script writes numbers of ten kinds, most of them close to the middle
-between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter of each
-type and to Val, and compares the bits with the nearest number, which Python calculates with fractions.
+between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter and an array
+constant of each type and to Val, and compares the bits with the nearest number, which Python calculates with
+fractions. Every second number of an array constant is negative if it does not become 0.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind and prints the numbers that are wrong. The script exits
@@ -54,36 +55,42 @@ begin
   WriteLn(Number, ' ', Way);
 end;
 
-procedure S(Number: LongInt; const Text: ShortString; Value: Single; Bits: LongWord);
+procedure S(Number: LongInt; const Text: ShortString; Value, Stored: Single; Bits: LongWord);
 var
   Code: LongInt;
 begin
   if PLongWord(@Value)^ <> Bits then
     Report(Number, 'Single literal');
+  if PLongWord(@Stored)^ <> Bits then
+    Report(Number, 'Single constant');
   Val(Text, Value, Code);
   if (Code <> 0) or (PLongWord(@Value)^ <> Bits) then
     Report(Number, 'Single Val');
 end;
 
-procedure D(Number: LongInt; const Text: ShortString; Value: Double; Bits: QWord);
+procedure D(Number: LongInt; const Text: ShortString; Value, Stored: Double; Bits: QWord);
 var
   Code: LongInt;
 begin
   if PQWord(@Value)^ <> Bits then
     Report(Number, 'Double literal');
+  if PQWord(@Stored)^ <> Bits then
+    Report(Number, 'Double constant');
   Val(Text, Value, Code);
   if (Code <> 0) or (PQWord(@Value)^ <> Bits) then
     Report(Number, 'Double Val');
 end;
 
 {$ifdef FPC_HAS_TYPE_EXTENDED}
-procedure E(Number: LongInt; const Text: ShortString; Value: Extended; Fraction: QWord; Exponent: Word);
+procedure E(Number: LongInt; const Text: ShortString; Value, Stored: Extended; Fraction: QWord; Exponent: Word);
 var
   Code: LongInt;
 begin
   {$if 1.0000000000000000002 <> 1.0}
   if (TParts(Value).Fraction <> Fraction) or (TParts(Value).Exponent <> Exponent) then
     Report(Number, 'Extended literal');
+  if (TParts(Stored).Fraction <> Fraction) or (TParts(Stored).Exponent <> Exponent) then
+    Report(Number, 'Extended constant');
   {$endif}
   Val(Text, Value, Code);
   if (Code <> 0) or (TParts(Value).Fraction <> Fraction) or (TParts(Value).Exponent <> Exponent) then
@@ -194,25 +201,38 @@ def source(numbers):
     lines, calls = [HEAD], []
     for start in range(0, len(numbers), PART):
         calls.append("  P%d;" % start)
-        lines.append("procedure P%d;\nbegin" % start)
-        for index, (_, text) in enumerate(numbers[start:start + PART], start):
-            for name in TYPES:
+        statements = []
+        lines.append("procedure P%d;" % start)
+        for name in TYPES:
+            stored = []
+            for index, (_, text) in enumerate(numbers[start:start + PART], start):
                 parameters = encoded(Q(text), name)
                 if parameters:
-                    call = "%s(%d, '%s', %s, %s);" % (name[0], index, text, text, parameters)
-                    lines.append("{$ifdef FPC_HAS_TYPE_EXTENDED}%s{$endif}" % call if name == "Extended" else call)
-        lines.append("end;\n")
+                    sign = "-" if len(stored) % 2 and nearest(Q(text), name)[0] else ""
+                    statements.append((name, "%s(%d, '%s', %s, %sStored%s[%d], %s);" % (
+                        name[0], index, text, text, sign, name, len(stored), parameters)))
+                    stored.append(sign + text)
+            if stored:
+                lines.append(only_for(name, "const Stored%s: array[0..%d] of %s = (\n%s);" % (
+                    name, len(stored) - 1, name, ",\n".join(stored))))
+        lines += ["begin"] + [only_for(*statement) for statement in statements] + ["end;\n"]
     return "\n".join(lines + ["begin"] + calls + ["  WriteLn('end');\nend.\n"])
+
+
+def only_for(name, text):
+    return "{$ifdef FPC_HAS_TYPE_EXTENDED}%s{$endif}" % text if name == "Extended" else text
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runner", default="", help="starts the program, for example qemu-aarch64-static")
     parser.add_argument("--suffix", default="", help="of the program's name, for example .exe or .wasm")
-    parser.add_argument("--count", type=int, default=400, help="numbers of each kind")
+    parser.add_argument("--count", type=int, default=400, help="numbers of each kind, at least 1")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("compiler", nargs="+")
     arguments = parser.parse_args()
+    if arguments.count < 1:
+        parser.error("--count has to be at least 1")
     random.seed(arguments.seed)
     wrong, total = collections.Counter(), 0
     with tempfile.TemporaryDirectory(prefix="number-literals-") as directory:
