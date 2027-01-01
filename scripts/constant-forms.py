@@ -7,19 +7,19 @@ result of an inline function or, for a LongInt, a plain number. The values are 0
 lowest and highest of the type. The operators are the unary minus, +, -, *, /, div and mod.
 
   constant-forms.py [--runner CMD] [--suffix .exe] [--jobs N] [--seed N] [--level-two N] [--old NAME=COMMAND ...]
-      [--no-zero-divisor] -- FPC OPTION ...
+      -- FPC OPTION ...
       builds and runs all expressions with one operator and N random ones with two, at -O- and -O4 and with each
       combination of $Q and $R. An expression is wrong if it stops the compiler, if its result or its exception is not
       that of the expression with variables only, or if it is refused although that one gives a number.
       --old names an older compiler. It then builds the wrong expressions too, and all those with variables. Before
       patch 0412, a compiler for a target where Currency is an Int64 also needs the option -dWITHOUT_LOW. The
       script exits with 1 if an expression is wrong that an older compiler has right, and without --old if any is.
-      --no-zero-divisor leaves out divisions by 0. Under QEMU, MIPS and m68k programs end there or never end.
+      Under QEMU, a MIPS program repeats a floating-point exception until its stack is full. With a small stack, as
+      in --runner "qemu-mipsel-static -s 262144", that takes a moment instead of a minute.
 """
 import argparse
 import collections
 import concurrent.futures
-import fractions
 import os
 import random
 import re
@@ -83,53 +83,6 @@ class Expression:
         self.text = template % tuple(name(*pair) for pair in zip(operands, shapes))
         money = any(kind == "Currency" for kind, _ in operands)
         self.result = "C" if money else "D" if "/" in template else "N"
-
-
-class Exact:
-    """A number that raises ZeroDivisionError for a divisor that is 0, or can be after an overflow or rounding."""
-
-    def __init__(self, value):
-        self.value = fractions.Fraction(value)
-
-    def __neg__(self):
-        return Exact(-self.value)
-
-    def __add__(self, other):
-        return Exact(self.value + other.value)
-
-    def __sub__(self, other):
-        return Exact(self.value - other.value)
-
-    def __mul__(self, other):
-        return Exact(self.value * other.value)
-
-    def __truediv__(self, other):
-        small = abs(other.value) < fractions.Fraction(1, 10000)
-        if small or other.value % 2**32 == 0 and other.value != -2**63 or other.value * 10000 % 2**64 == 0:
-            raise ZeroDivisionError
-        return Exact(self.value / other.value)
-
-    def __floordiv__(self, other):
-        return Exact(int((self / other).value))
-
-    def __mod__(self, other):
-        return self - self // other * other
-
-
-def divides_by_zero(expression):
-    numbers = {}
-    for kind, values in VALUES.items():
-        bits = 32 if kind == "LongInt" else 64
-        scale = 10000 if kind == "Currency" else 1
-        for index, value in enumerate(values):
-            number = value if value[0] in "-0123456789" else fractions.Fraction(
-                2**(bits - 1) - 1 if value.startswith("High") else -2**(bits - 1), scale)
-            numbers["%s%dv" % (kind[0], index)] = Exact(number)
-    try:
-        eval(expression.text.replace("div", "//").replace("mod", "%"), {}, numbers)
-    except ZeroDivisionError:
-        return True
-    return False
 
 
 def groups(level_two, seed):
@@ -321,13 +274,10 @@ def main():
     parser.add_argument("--level-two", type=int, default=2000, metavar="N")
     parser.add_argument("--old", action="append", default=[], metavar="NAME=COMMAND")
     parser.add_argument("--all", action="store_true", help="also print what the older compilers have wrong as well")
-    parser.add_argument("--no-zero-divisor", action="store_true", help="leave out divisions by 0")
     parser.add_argument("compiler", nargs="+")
     arguments = parser.parse_args()
     parts, size = [[]], 0
     for group in groups(arguments.level_two, arguments.seed):
-        if arguments.no_zero_divisor and divides_by_zero(group[0]):
-            continue
         if size + len(group) > SIZE:
             parts.append([])
             size = 0
