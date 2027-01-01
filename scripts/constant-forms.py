@@ -245,7 +245,10 @@ class Constant:
             past.append((kind, value))
 
     def as_amount(self):
-        return Constant(self.value, "amount", self.past)
+        result = Constant(self.value, "amount", self.past)
+        if self.kind == "whole" and ("amount", self.value) in self.past:
+            self.past.append(("converted", self.value))
+        return result
 
     def as_factor(self):
         """A whole number that multiplies an amount has to be an Int64."""
@@ -310,7 +313,7 @@ def may_be_refused(past, switches, whole):
 
     With no check, one with Int64 numbers wraps, unless it is below the lowest Int64 or needs more than 64 bits. With
     whole, a Currency is an Int64, so each step has to fit into one. Otherwise only the product of two amounts in the
-    source and the result of the expression have to."""
+    source, the result of the expression and a whole number that becomes a Currency have to."""
     return any("+" in switches or not -2**63 <= value < 2**64 if kind == "whole" else whole == (kind == "amount")
                for kind, value in past)
 
