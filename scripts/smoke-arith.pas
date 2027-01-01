@@ -60,9 +60,9 @@
     Low(Int64) did not compile (0434 of 3.3.1, issue #308).
   - With a compiler that runs on ARM64, the lowest Currency in the source was 0.0001 too high (0434 of 3.3.1,
     issue #308).
-  - The minus of a known 64-bit quotient stopped the compiler on i386 (0438 of 3.3.1 and 0067 of 3.2.4, issue #319).
+  - The minus of a known 64-bit quotient stopped the compiler on i386 (0438 of 3.3.1 and 0068 of 3.2.4, issue #319).
   - With overflow checks, -D of a Double raised EIntOverflow on 32-bit PowerPC after a division by 0 that the program
-    had caught (0439 of 3.3.1 and 0068 of 3.2.4, issue #320).
+    had caught (0439 of 3.3.1 and 0069 of 3.2.4, issue #320).
   - Where Currency is an Int64, Abs of one lost digits from 900719925474.0993 on (0440 of 3.3.1, issue #318).
   - Where Currency is an Int64, one divided by a Single or by a constant such as 1.5 was calculated as a Single (0441 of
     3.3.1, issue #325).

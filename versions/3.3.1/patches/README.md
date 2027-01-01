@@ -2592,14 +2592,14 @@ memory manager that returns nil and with one that raises. On Linux, the system r
 0438 (issue #319): `-(N div 4)` of an `Int64` stopped the compiler on i386 with internal error 200204021 when constant
 propagation found the value of `N`. That is part of `-O3`. The quotient becomes a number only after the minus had its
 chance to be calculated, and i386 has no instructions that negate a number on the way to a register. Now the number is
-loaded first. 3.2.4 has the fault and gets the same fix (0067). The row `<target>:arith` covers it.
+loaded first. 3.2.4 has the fault and gets the same fix (0068). The row `<target>:arith` covers it.
 
 ## The negation of a floating-point number on 32-bit PowerPC
 
 0439 (issue #320): with `{$Q+}`, `-D` of a `Double` raised `EIntOverflow` after an integer division by 0 that the
 program had caught. The negation does not set the processor's overflow bit, and the check after it read what the
 division had left there. This is 0426's fault, which was corrected for PowerPC64 only. 3.2.4 has it and gets the same
-fix (0068). The row `<target>:arith` covers it.
+fix (0069). The row `<target>:arith` covers it.
 
 ## `Abs` of a `Currency`
 
