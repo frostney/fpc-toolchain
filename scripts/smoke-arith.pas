@@ -54,6 +54,8 @@
     range, so its comparison with a number outside was decided without calculating (0431 of 3.3.1, issue #297).
   - With overflow checks, a product of two numbers of a range such as 0..5000000000 could be larger than an Int64
     without an error, and did not compile on RISC-V 64 (0432 of 3.3.1, issue #312).
+  - With overflow checks, 0 * -N and -N mod 1 did not report the overflow of -N, and -Low(Int64) of a constant was
+    Low(Int64). 1 * Low(Int64) did not compile (0433 of 3.3.1, issue #307).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2213,6 +2215,60 @@ begin
     on EIntOverflow do;
   end;
 end;
+
+{$push}{$Q+}
+const
+  Lowest = Low(Int64);
+  LowestPlusOne = Int64(QWord($8000000000000000) + 1);
+  AllBits = Int64($FFFFFFFFFFFFFFFF);
+  TypedLowestPlusOne: Int64 = Int64(QWord($8000000000000000) + 1);
+  TypedAllBits: Int64 = Int64($FFFFFFFFFFFFFFFF);
+
+function NegatedNumber(N: Int64): Int64; inline;
+begin
+  Result := -N;
+end;
+
+{ each operand -N overflows for the lowest number, although the result is always 0 }
+function AlwaysZero(Index: LongInt; N: Int64): Int64;
+begin
+  case Index of
+    0: Result := 0 * -N;
+    1: Result := -N * 0;
+    2: Result := -N mod 1;
+    3: Result := -N mod -1;
+    4: Result := NegatedNumber(Lowest);
+  end;
+end;
+
+{ An explicit conversion keeps the bits, also with overflow checks. -Low(Int64) is an error when
+  the program runs if only inlining finds it. In the source, the compiler refuses it }
+procedure KnownOverflows;
+const
+  Names: array[0..4] of string = ('0 * -N', '-N * 0', '-N mod 1', '-N mod -1', 'an inlined -Low(Int64)');
+var
+  I: LongInt;
+  N: Int64;
+begin
+  CheckInt('Int64(2^63 + 1)', Int64(QWord($8000000000000000) + 1), -High(Int64));
+  CheckInt('a constant Int64(2^63 + 1)', LowestPlusOne, -High(Int64));
+  CheckInt('a typed constant Int64(2^63 + 1)', TypedLowestPlusOne, -High(Int64));
+  CheckInt('Int64($FFFFFFFFFFFFFFFF)', Int64($FFFFFFFFFFFFFFFF), -1);
+  CheckInt('a constant Int64($FFFFFFFFFFFFFFFF)', AllBits, -1);
+  CheckInt('a typed constant Int64($FFFFFFFFFFFFFFFF)', TypedAllBits, -1);
+  CheckInt('-Low(Int64) - 1', -Lowest - 1, High(Int64));
+  CheckInt('1 * Low(Int64)', 1 * Lowest, Lowest);
+  for I := 0 to High(Names) do
+    try
+      N := AlwaysZero(I, Lowest);
+      Fail(Names[I], IntToStr(N), 'EIntOverflow');
+    except
+      on EIntOverflow do;
+    end;
+  for I := 0 to 3 do
+    CheckInt(Names[I] + ' of 5', AlwaysZero(I, 5), 0);
+end;
+{$pop}
 {$endif}
 
 begin
@@ -2238,6 +2294,7 @@ begin
   NotOfRanges(100, 1000, 100000);
   OutsideRange(100, 5000000000, -5);
   ProductsOfRanges;
+  KnownOverflows;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

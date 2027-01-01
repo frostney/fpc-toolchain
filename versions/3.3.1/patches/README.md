@@ -2503,6 +2503,27 @@ of 64 bits without a sign. The result is an `Int64`, so `4000000000 * 4000000000
 RISC-V 64 stopped with internal error 2025102002. Now both operands become `Int64` numbers first, as in a subtraction.
 3.2.4 misses the overflow too and is not changed.
 
+## Constants above `High(Int64)`
+
+0433 (issue #307): the compiler calculates with constants exactly, up to 2^64 - 1. With `{$Q+}`, `-Low(Int64)` became
+`Low(Int64)` and `High(Int64) + 1` a negative number when they were stored in an `Int64`, without an error. With
+variables, both raise `EIntOverflow`. Now the compiler refuses them with "Overflow in arithmetic operation". An operand
+whose number does not matter, as in `0 * -N` and `-N mod 1`, keeps its overflow check.
+
+What stays:
+
+- **Explicit conversions:** `Int64(QWord($8000000000000000) + 1)` and `Int64($FFFFFFFFFFFFFFFF)` keep their bits, also
+  as the value of a constant or a typed constant.
+- **Steps in between:** `-Low(Int64) - 1` is `High(Int64)`, since the calculation is exact and its result fits.
+- **Without `{$Q+}`:** nothing changes.
+- **Inlined calls:** `-N` with a known `Low(Int64)` raises `EIntOverflow` when the program runs. A sum or product is
+  refused, as before.
+
+`1 * Low(Int64)` was refused although its result fits, with and without `{$Q+}`. It compiles now.
+
+The row `<target>:arith` covers what compiles. `tests/test/tconstovf1.pp` to `tconstovf3.pp` have to be refused.
+3.2.4 is not changed.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

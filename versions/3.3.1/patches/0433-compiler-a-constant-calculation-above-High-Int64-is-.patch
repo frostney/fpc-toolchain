@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 02:58:20 -0400
+Subject: [PATCH] compiler: a constant calculation above High(Int64) is an
+ overflow with $Q+
+
+The compiler keeps the exact result of a calculation with constants. One of
+Int64 numbers above High(Int64), such as -Low(Int64) or High(Int64) + 1,
+became a negative number when it was stored in an Int64, also with overflow
+checks. With variables the same calculation raises an exception. Such a
+number is an error now when it becomes an Int64 without an explicit
+conversion. A conversion such as Int64(QWord(N) + 1), a number that is
+written as it is and a QWord keep their value.
+
+An operand of an operation that is always 0, such as x * 0 or x mod 1,
+stays in the program when its own calculation can end with an error.
+
+A product of constants that is exactly Low(Int64), such as 1 * Low(Int64),
+was refused. The product of the absolute values, 2^63, was taken for too
+large, also when the result is negative. It is a number again.
+
+diff --git a/compiler/constexp.pas b/compiler/constexp.pas
+index 357d2ab3..920ad154 100644
+--- a/compiler/constexp.pas
++++ b/compiler/constexp.pas
+@@ -269,7 +269,7 @@ begin
+   result.signed:=negres or (result.svalue>=0);
+   if negres then
+     begin
+-      result.overflow:=result.overflow or (result.svalue<0);
++      result.overflow:=result.overflow or ((result.svalue<0) and (result.svalue<>low(result.svalue)));
+       result.svalue:=-result.svalue;
+     end;
+ end;
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 54b940ec..733e56db 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -923,7 +923,10 @@ const
+                    else
+                      begin
+                        if is_integer(ld) then
+-                         t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches)
++                         begin
++                           t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                           mark_above_int64(t,left,right);
++                         end
+                        else
+                          t:=cordconstnode.create(v,resultdef,(ld.typ<>enumdef));
+                      end;
+@@ -957,7 +960,10 @@ const
+                    else
+                      begin
+                        if is_integer(ld) then
+-                         t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches)
++                         begin
++                           t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                           mark_above_int64(t,left,right);
++                         end
+                        else
+                          t:=cordconstnode.create(v,resultdef,(ld.typ<>enumdef));
+                      end;
+@@ -996,7 +1002,10 @@ const
+                            Include(t.flags,nf_is_currency);
+                          end
+                        else
+-                         t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                         begin
++                           t:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                           mark_above_int64(t,left,right);
++                         end;
+                      end;
+                  end;
+                xorn :
+@@ -1095,8 +1104,9 @@ const
+                     result := PruneKeepLeft();
+                   andn,muln:
+                     begin
+-                      if (cs_opt_level4 in current_settings.optimizerswitches) or
+-                         not might_have_sideeffects(left) then
++                      if ((cs_opt_level4 in current_settings.optimizerswitches) or
++                          not might_have_sideeffects(left)) and
++                         not calculation_can_fail(left) then
+                         result:=cordconstnode.create(0,resultdef,true);
+                     end
+                   else
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 296fcb95..d3fe51dd 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3979,6 +3979,13 @@ implementation
+                        { for constant values on absolute variables, swapping is required }
+                        if (target_info.endian = endian_big) and (nf_absolute in flags) then
+                          swap_const_value(tordconstnode(left).value,tordconstnode(left).resultdef.size);
++                       if [nf_explicit,nf_absolute,nf_internal,nf_generic_para]*flags=[] then
++                         check_above_int64(left,resultdef,localswitches);
++                       { as a qword, which an operation with a smaller number makes it, it keeps the mark }
++                       if (nf_explicit in flags) or
++                          not is_integer(resultdef) or
++                          (torddef(resultdef).ordtype<>u64bit) then
++                         exclude(left.transientflags,tnf_above_int64);
+                        if not(nf_generic_para in flags) then
+                           adaptrange(
+                             resultdef,tordconstnode(left).value,
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index f98ea3e5..4a0e69d2 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -147,7 +147,7 @@ uses
+    systems,tokens,verbose,compinnr,
+    cutils,globals,widestr,scanner,
+    symtable,
+-   defutil,defcmp,
++   defutil,defcmp,nutils,
+    { pass 1 }
+    htypechk,procinfo,pass_1,
+    nmem,ncnv,ninl,ncon,nld,nadd,
+@@ -702,6 +702,7 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+              begin
+                 if is_constintnode(node) then
+                   begin
++                    check_above_int64(node,def,current_settings.localswitches);
+                     adaptrange(def,tordconstnode(node).value,false,false,cs_check_range in current_settings.localswitches);
+                     ftcb.emit_ord_const(tordconstnode(node).value.svalue,def);
+                   end
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 2f5f2abc..5390ad4d 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -203,7 +203,8 @@ implementation
+         begin
+           { a range without 0, such as 1..127, does not hold the result }
+           def:=without_range(left.resultdef);
+-          if might_have_sideeffects(left) then
++          if might_have_sideeffects(left) or
++             calculation_can_fail(left) then
+             begin
+               result:=internalstatements(statements);
+               addstatement(statements,left.getcopy);
+@@ -346,7 +347,10 @@ implementation
+                          (lv>torddef(resultdef).high) then
+                         result:=lowest_number(resultdef,cs_check_overflow in localswitches)
+                       else
+-                        result:=create_simplified_ord_const(lv,resultdef,forinline,cs_check_overflow in localswitches);
++                        begin
++                          result:=create_simplified_ord_const(lv,resultdef,forinline,cs_check_overflow in localswitches);
++                          mark_above_int64(result,left,right);
++                        end;
+                     end;
+                   else
+                     internalerror(2019050519);
+@@ -1068,7 +1072,8 @@ implementation
+             { '0 shl x' and '0 shr x' are 0 }
+             if (lvalue=0) and
+                ((cs_opt_level4 in current_settings.optimizerswitches) or
+-                not might_have_sideeffects(right)) then
++                not might_have_sideeffects(right)) and
++               not calculation_can_fail(right) then
+               result:=cordconstnode.create(0,resultdef,true);
+           end;
+       end;
+@@ -1239,7 +1244,10 @@ implementation
+                 (v>torddef(resultdef).high) then
+                result:=lowest_number(resultdef,cs_check_overflow in localswitches)
+              else
+-               result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++               begin
++                 result:=create_simplified_ord_const(v,resultdef,forinline,cs_check_overflow in localswitches);
++                 mark_above_int64(result,left,nil);
++               end;
+              exit;
+           end;
+         { a Currency that is an integer on this processor, known only after inlining }
+diff --git a/compiler/node.pas b/compiler/node.pas
+index 3ae184e9..6a768d0a 100644
+--- a/compiler/node.pas
++++ b/compiler/node.pas
+@@ -275,7 +275,11 @@ interface
+ 
+          { constant nodes: the compiler found this value for an expression that is not constant in the source, such as
+            "x and 0" (see mark_calculated_const). An operation with it is calculated in its own type, as at run time }
+-         tnf_calculated
++         tnf_calculated,
++
++         { integer constant nodes: this value above high(int64) is the result of a calculation with int64 numbers in
++           the source (see mark_above_int64) }
++         tnf_above_int64
+        );
+ 
+        TTransientNodeFlags = set of TTransientNodeFlag;
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index ebb9f1f8..02bf4e11 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -119,6 +119,18 @@ interface
+     { returns true if n, or a parameter in the list n, is a constant with this mark }
+     function has_calculated_const(n: tnode): boolean;
+ 
++    { newnode is the result of a calculation of left and, unless it is nil, right in the source: if it is above
++      high(int64), and no operand is a qword or one of them has the mark tnf_above_int64, it gets that mark }
++    procedure mark_above_int64(newnode,left,right: tnode);
++
++    { gives an error if the constant n with this mark is about to become a number of def, and the program checks for
++      an overflow: the same calculation with variables reports it }
++    procedure check_above_int64(n: tnode; def: tdef; const switches: tlocalswitches);
++
++    { returns true if a calculation in n can end with an error: an overflow that the program checks for, or a
++      division by 0 }
++    function calculation_can_fail(n: tnode): boolean;
++
+     { returns true if n is only a tree of administrative nodes
+       containing no code }
+     function has_no_code(n : tnode) : boolean;
+@@ -1244,6 +1256,70 @@ implementation
+       end;
+ 
+ 
++    procedure mark_above_int64(newnode,left,right: tnode);
++
++      function is_marked(n: tnode): boolean;
++        begin
++          result:=assigned(n) and (tnf_above_int64 in n.transientflags);
++        end;
++
++      function is_int64(n: tnode): boolean;
++        begin
++          result:=not assigned(n) or
++            (is_integer(n.resultdef) and (torddef(n.resultdef).ordtype<>u64bit));
++        end;
++
++      begin
++        if (newnode.nodetype=ordconstn) and
++           (tordconstnode(newnode).value>high(int64)) and
++           (is_marked(left) or
++            is_marked(right) or
++            (is_int64(left) and is_int64(right))) then
++          include(newnode.transientflags,tnf_above_int64);
++      end;
++
++
++    procedure check_above_int64(n: tnode; def: tdef; const switches: tlocalswitches);
++      begin
++        if (tnf_above_int64 in n.transientflags) and
++           (cs_check_overflow in switches) and
++           is_integer(def) and
++           (torddef(def).ordtype<>u64bit) then
++          begin
++            Message(parser_e_arithmetic_operation_overflow);
++            { recover }
++            tordconstnode(n).value:=0;
++            exclude(n.transientflags,tnf_above_int64);
++          end;
++      end;
++
++
++    function check_can_fail(var n: tnode; arg: pointer): foreachnoderesult;
++      begin
++        result:=fen_false;
++        case n.nodetype of
++          addn,subn,muln,unaryminusn:
++            if (cs_check_overflow in n.localswitches) and is_integer(n.resultdef) then
++              result:=fen_norecurse_true;
++          divn,modn:
++            if not is_constintnode(tbinarynode(n).right) or
++               ((cs_check_overflow in n.localswitches) and (tordconstnode(tbinarynode(n).right).value=-1)) then
++              result:=fen_norecurse_true;
++          inlinen:
++            if (tinlinenode(n).inlinenumber=in_abs_long) and (cs_check_overflow in n.localswitches) then
++              result:=fen_norecurse_true;
++          else
++            ;
++        end;
++      end;
++
++
++    function calculation_can_fail(n: tnode): boolean;
++      begin
++        result:=foreachnodestatic(n,@check_can_fail,nil);
++      end;
++
++
+     function load_with_node_of_outer_routine(var n:tnode;arg:pointer):foreachnoderesult;
+       begin
+         result:=fen_false;
+diff --git a/tests/test/tconstovf1.pp b/tests/test/tconstovf1.pp
+new file mode 100644
+index 00000000..309a29e4
+--- /dev/null
++++ b/tests/test/tconstovf1.pp
+@@ -0,0 +1,11 @@
++{ %FAIL }
++{ with overflow checks, the overflow of a calculation with constants is an error, as it is with variables }
++{$mode objfpc}{$Q+}
++program tconstovf1;
++
++var
++  A: Int64;
++
++begin
++  A := -Low(Int64);
++end.
+diff --git a/tests/test/tconstovf2.pp b/tests/test/tconstovf2.pp
+new file mode 100644
+index 00000000..6fe4c8ae
+--- /dev/null
++++ b/tests/test/tconstovf2.pp
+@@ -0,0 +1,10 @@
++{ %FAIL }
++{ the same as the value of a typed constant }
++{$mode objfpc}{$Q+}
++program tconstovf2;
++
++const
++  A: Int64 = High(Int64) + 1;
++
++begin
++end.
+diff --git a/tests/test/tconstovf3.pp b/tests/test/tconstovf3.pp
+new file mode 100644
+index 00000000..f7f5dd19
+--- /dev/null
++++ b/tests/test/tconstovf3.pp
+@@ -0,0 +1,13 @@
++{ %FAIL }
++{ the same as the value of a parameter }
++{$mode objfpc}{$Q+}
++program tconstovf3;
++
++procedure Show(A: Int64);
++begin
++  WriteLn(A);
++end;
++
++begin
++  Show(High(Int64) * 2);
++end.
+diff --git a/tests/test/tconstovf4.pp b/tests/test/tconstovf4.pp
+new file mode 100644
+index 00000000..1a4e0cd0
+--- /dev/null
++++ b/tests/test/tconstovf4.pp
+@@ -0,0 +1,44 @@
++{ An explicit conversion of a calculation with constants keeps its bits, also with overflow checks. An overflow that
++  only inlining finds, and one in an operand of a calculation that is always 0, raise an exception. }
++{$mode objfpc}{$inline on}{$Q+,R-}
++program tconstovf4;
++
++uses
++  SysUtils;
++
++const
++  Lowest = Low(Int64);
++  Plain = Int64(QWord($8000000000000000) + 1);
++  Typed: Int64 = Int64($FFFFFFFFFFFFFFFF);
++
++function Negated(N: Int64): Int64; inline;
++begin
++  Result := -N;
++end;
++
++function Calculated(Index: LongInt; N: Int64): Int64;
++begin
++  case Index of
++    0: Result := 0 * -N;
++    1: Result := -N mod 1;
++    2: Result := -N mod -1;
++    3: Result := Negated(Lowest);
++    4: Result := Abs(N) * 0;
++  end;
++end;
++
++var
++  I: LongInt;
++begin
++  if (Plain <> -High(Int64)) or (Typed <> -1) then
++    Halt(1);
++  if (-Lowest - 1 <> High(Int64)) or (1 * Lowest <> Lowest) then
++    Halt(2);
++  for I := 0 to 4 do
++    try
++      Calculated(I, Lowest);
++      Halt(3 + I);
++    except
++      on EIntOverflow do;
++    end;
++end.

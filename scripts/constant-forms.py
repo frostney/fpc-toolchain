@@ -224,10 +224,66 @@ def run(program, alive, results, arguments):
             start += 1
 
 
+class Whole:
+    """A whole number that the source gives, or None. Notes in the list past a step that no Int64 holds."""
+
+    def __init__(self, value, past):
+        self.value, self.past = value, past
+        if value is not None and not -2**63 <= value < 2**63:
+            past.append(value)
+
+    def step(self, other, calculate):
+        known = None not in (self.value, other.value)
+        return Whole(calculate(self.value, other.value) if known else None, self.past)
+
+    def __neg__(self):
+        return Whole(None if self.value is None else -self.value, self.past)
+
+    def __add__(self, other):
+        return self.step(other, lambda a, b: a + b)
+
+    def __sub__(self, other):
+        return self.step(other, lambda a, b: a - b)
+
+    def __mul__(self, other):
+        return self.step(other, lambda a, b: a * b)
+
+    def __truediv__(self, other):
+        return Whole(None, self.past)
+
+    def __floordiv__(self, other):
+        return self.step(other, lambda a, b: None if b == 0 else abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1))
+
+    def __mod__(self, other):
+        return self.step(other, lambda a, b: None if b == 0 else abs(a) % abs(b) * (-1 if a < 0 else 1))
+
+
+def exact(expression):
+    """The whole number of an expression and whether a step passes the Int64 numbers, both from its constants only."""
+    past, numbers = [], {}
+    for (kind, index), form in zip(expression.operands, expression.shapes):
+        known = kind != "Currency" and form in "tun"
+        value = {"Low(Int64)": -2**63, "High(Int64)": 2**63 - 1, "Low(LongInt)": -2**31,
+                 "High(LongInt)": 2**31 - 1}.get(VALUES[kind][index]) if known else None
+        numbers[name((kind, index), form)] = Whole(int(VALUES[kind][index]) if known and value is None else value, past)
+    text = expression.text
+    for place, operand in enumerate(numbers):
+        text = text.replace(operand, "numbers[%d]" % place)
+    text = text.replace(" div ", " // ").replace(" mod ", " % ")
+    return eval(text, {"numbers": list(numbers.values())}).value, bool(past)
+
+
 def agree(expression, result, wanted):
-    """Whether the form of an expression does what the one with variables does."""
+    """Whether the form of an expression does what the one with variables does.
+
+    A calculation with constants is exact: when a step passes the Int64 numbers, it may be refused, or give the exact
+    result if that is an Int64 again."""
     if result == wanted:
         return True
+    if result.startswith("refused") or wanted == "EIntOverflow":
+        value, past = exact(expression)
+        if past and (result.startswith("refused") or str(value) == result):
+            return True
     if result.startswith(("stops", "does not end")) or wanted.startswith(("stops", "does not end")):
         return False
     failed = not NUMBER.fullmatch(wanted)
@@ -309,7 +365,10 @@ def main():
                 right = [title for (title, _), results in zip(old, past)
                          if agree(expression, results[expression.text], results[reference.text])
                          and not results[reference.text].startswith(("refused", "stops"))]
-                kind = "wrong, right with " + " and ".join(right) if right else "wrong"
+                kind = ("refused" if result.startswith("refused") else
+                        "not finished by the compiler" if result.startswith("stops") else "wrong")
+                if right:
+                    kind += ", right with " + " and ".join(right)
                 counts[kind] += 1
                 if right or not old or arguments.all:
                     failures += bool(right or not old)
