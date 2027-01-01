@@ -25,21 +25,23 @@ exception object stack.
 When all records are in use and there is no memory for another, the program
 still ends with exit code 217.
 ---
- rtl/inc/except.inc              |  27 ++++---
- rtl/inc/excptmem.inc            | 128 ++++++++++++++++++++++++++++++++
+ rtl/inc/except.inc              |  27 +++----
+ rtl/inc/excptmem.inc            | 124 ++++++++++++++++++++++++++++++++
  rtl/inc/heap.inc                |   2 +-
  rtl/inc/objpas.inc              |   1 +
  rtl/inc/oldheap.inc             |   2 +-
  rtl/inc/psabieh.inc             |   4 +-
  rtl/inc/tinyheap.inc            |   2 +-
- rtl/wasm32/except_branchful.inc |  27 ++++---
- rtl/wasm32/except_exnref.inc    |  27 ++++---
- rtl/wasm32/except_legacy.inc    |  27 ++++---
- rtl/win16/glbheap.inc           |   8 +-
+ rtl/msdos/sysheap.inc           |   4 +-
+ rtl/msxdos/sysheap.inc          |   4 +-
+ rtl/wasm32/except_branchful.inc |  27 +++----
+ rtl/wasm32/except_exnref.inc    |  27 +++----
+ rtl/wasm32/except_legacy.inc    |  27 +++----
+ rtl/win16/glbheap.inc           |   8 ++-
  rtl/win16/locheap.inc           |   2 +-
- rtl/win32/seh32.inc             |   4 +-
+ rtl/win32/seh32.inc             |   6 +-
  rtl/win64/seh64.inc             |  10 ++-
- 14 files changed, 210 insertions(+), 61 deletions(-)
+ 16 files changed, 212 insertions(+), 65 deletions(-)
  create mode 100644 rtl/inc/excptmem.inc
 
 diff --git a/rtl/inc/except.inc b/rtl/inc/except.inc
@@ -141,10 +143,10 @@ index f162756d..76f1b1ed 100644
  
 diff --git a/rtl/inc/excptmem.inc b/rtl/inc/excptmem.inc
 new file mode 100644
-index 00000000..2de84235
+index 00000000..6bcaa36a
 --- /dev/null
 +++ b/rtl/inc/excptmem.inc
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,124 @@
 +{
 +    This file is part of the Free Pascal run time library.
 +
@@ -191,16 +193,15 @@ index 00000000..2de84235
 +  A memory manager that the program installed can raise an exception of its own
 +  instead. That raise comes here as well, finds RaiseAllocates set and gets nil
 +  without asking again. It takes the place of the first one, whose exception is
-+  then not freed. }
++  then not freed. RaiseAllocates stays set until the second raise has its
++  record. }
 +function RaiseGetMem(aSize : PtrUInt) : Pointer;
 +begin
++  Result:=nil;
 +  if RaiseAllocates then
-+    Result:=nil
-+  else
-+    begin
-+      RaiseAllocates:=True;
-+      Result:=GetMem(aSize);
-+    end;
++    exit;
++  RaiseAllocates:=True;
++  Result:=GetMem(aSize);
 +  RaiseAllocates:=False;
 +end;
 +
@@ -250,15 +251,12 @@ index 00000000..2de84235
 +begin
 +  Result:=nil;
 +  if aSpareFirst then
-+    begin
-+      Result:=TakeSpareExceptObject;
-+      { nothing asks for memory after this when a record was unused }
-+      RaiseAllocates:=False;
-+    end;
++    Result:=TakeSpareExceptObject;
 +  if Result=nil then
 +    Result:=RaiseGetMem(sizeof(TExceptObject));
 +  if Result=nil then
 +    Result:=TakeSpareExceptObject;
++  RaiseAllocates:=False;
 +  if Result=nil then
 +    Halt(217);
 +  FillChar(Result^,sizeof(Result^),0);
@@ -346,6 +344,36 @@ index 450f1507..92b375c8 100644
                         begin
                           Result := nil;
                           exit;
+diff --git a/rtl/msdos/sysheap.inc b/rtl/msdos/sysheap.inc
+index 20c3f125..405f27f2 100644
+--- a/rtl/msdos/sysheap.inc
++++ b/rtl/msdos/sysheap.inc
+@@ -65,8 +65,8 @@ function SysOSAlloc (size: ptruint): pointer;
+ {$ifdef DEBUG_TINY_HEAP}
+           writeln('SysOSAlloc failed, err = ',regs.AX);
+ {$endif}
+-          { Do not set InOutRes if ReturnNilIfGrowHeapFails is set }
+-          if not ReturnNilIfGrowHeapFails then
++          { Do not set InOutRes if ReturnNilIfGrowHeapFails is set or a raise asks }
++          if not ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} and not RaiseAllocates {$endif} then
+             GetInOutRes(regs.AX);
+           Result := nil;
+         end
+diff --git a/rtl/msxdos/sysheap.inc b/rtl/msxdos/sysheap.inc
+index 20c3f125..405f27f2 100644
+--- a/rtl/msxdos/sysheap.inc
++++ b/rtl/msxdos/sysheap.inc
+@@ -65,8 +65,8 @@ function SysOSAlloc (size: ptruint): pointer;
+ {$ifdef DEBUG_TINY_HEAP}
+           writeln('SysOSAlloc failed, err = ',regs.AX);
+ {$endif}
+-          { Do not set InOutRes if ReturnNilIfGrowHeapFails is set }
+-          if not ReturnNilIfGrowHeapFails then
++          { Do not set InOutRes if ReturnNilIfGrowHeapFails is set or a raise asks }
++          if not ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} and not RaiseAllocates {$endif} then
+             GetInOutRes(regs.AX);
+           Result := nil;
+         end
 diff --git a/rtl/wasm32/except_branchful.inc b/rtl/wasm32/except_branchful.inc
 index ee99ed41..52ce2336 100644
 --- a/rtl/wasm32/except_branchful.inc
@@ -691,15 +719,17 @@ index 2e6607cd..1c941546 100644
        end;
  
 diff --git a/rtl/win32/seh32.inc b/rtl/win32/seh32.inc
-index e52c9c94..46c9683e 100644
+index e52c9c94..862707cf 100644
 --- a/rtl/win32/seh32.inc
 +++ b/rtl/win32/seh32.inc
-@@ -52,7 +52,9 @@ function GetBacktrace(Context: TContext; StartingFrame: Pointer; out Frames: PPo
+@@ -52,7 +52,11 @@ function GetBacktrace(Context: TContext; StartingFrame: Pointer; out Frames: PPo
    FrameCount: Longint;
    oldebp: Cardinal;
  begin
 -  Frames:=AllocMem(RaiseMaxFrameCount*sizeof(pointer));
 +  Frames:=RaiseGetMem(RaiseMaxFrameCount*sizeof(pointer));
++  { the entry needs no memory: the handler has it on the stack }
++  RaiseAllocates:=False;
 +  if Frames=nil then
 +    exit(0);
    FrameCount:=0;

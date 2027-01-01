@@ -31,7 +31,8 @@ var
   Lasting: Boolean;
   { the requests up to the one that is refused; 0: none is }
   Left: LongInt;
-  Objects: array[1..AtOnce] of ETest;
+  { one more than can be in flight }
+  Objects: array[1..AtOnce + 1] of ETest;
   What: string;
   { the callers that an exception has when there is memory; WebAssembly has no backtraces }
   Callers: LongInt;
@@ -90,7 +91,7 @@ procedure MakeObjects;
 var
   I: LongInt;
 begin
-  for I := 1 to AtOnce do
+  for I := Low(Objects) to High(Objects) do
   begin
     Objects[I] := ETest.Create('test');
     Objects[I].Number := I;
@@ -102,19 +103,19 @@ begin
   raise Objects[Number];
 end;
 
-{ raises the objects from Number on, each in the handler of the one before, and counts those that arrive }
-function RaiseAll(Number: LongInt): LongInt;
+{ raises the objects from Number to Last, each in the handler of the one before, and counts those that arrive }
+function RaiseAll(Number: LongInt; Last: LongInt = AtOnce): LongInt;
 var
   Right: Boolean;
 begin
   Result := 0;
-  if Number > AtOnce then
+  if Number > Last then
     Exit;
   try
     try
       RaiseObject(Number);
     finally
-      Result := RaiseAll(Number + 1);
+      Result := RaiseAll(Number + 1, Last);
     end;
   except
     on E: Exception do
@@ -287,6 +288,35 @@ begin
 end;
 {$endif}
 
+{ With more exceptions in flight than can be, the program ends with exit code 217, which is right here. }
+procedure EndedByRaise;
+begin
+  Left := 0;
+  if ExitCode = 217 then
+  begin
+    ExitCode := 0;
+    WriteLn('raisenomem ok');
+  end;
+end;
+
+{ on i386-win32 there is no such number, and all exceptions arrive }
+procedure CheckTooMany;
+var
+  Arrived: LongInt;
+begin
+  What := 'too many exceptions';
+  MakeObjects;
+  Answer := aRaiseUntraced;
+  Lasting := True;
+  SetMemoryManager(Refusing);
+  AddExitProc(@EndedByRaise);
+  Left := 1;
+  Arrived := RaiseAll(1, High(Objects));
+  Left := 0;
+  if Arrived <> High(Objects) then
+    Fail(IntToStr(Arrived) + ' of ' + IntToStr(High(Objects)) + ' exceptions arrived');
+end;
+
 begin
   MaxFrames := RaiseMaxFrameCount;
   Callers := CountCallers;
@@ -298,5 +328,6 @@ begin
 {$ifdef linux}
   CheckSystem;
 {$endif}
+  CheckTooMany;
   WriteLn('raisenomem ok');
 end.
