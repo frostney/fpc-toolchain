@@ -2758,8 +2758,8 @@ There were two causes:
 What a number in the source does:
 
 - **Stored in a `Single` or a `Double`,** it is rounded once. So is one with a sign, an untyped constant, also of
-  another unit, a default parameter and a cast such as `Double(0.1)`. `Single(Double(X))` rounds twice, as with
-  variables.
+  another unit, a default parameter, a constant of a generic type and a cast such as `Double(0.1)`. `Single(Double(X))`
+  rounds twice, as with variables.
 - **In a calculation or a comparison,** it keeps its value: an `Extended` on x86_64 without Windows and on i386, and a
   `Double` elsewhere. So `D = 0.1` is still false there after `D := 0.1`. `D < X` and `D > X` change if the second
   rounding went the wrong way. After `D := 1.0000000000000003330669065604`, `D` was above that number, and is below it

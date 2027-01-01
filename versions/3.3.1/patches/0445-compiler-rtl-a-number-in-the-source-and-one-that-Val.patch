@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 19:36:10 -0400
+Date: Fri, 1 Jan 2027 19:50:32 -0400
 Subject: [PATCH] compiler, rtl: a number in the source, and one that Val
  reads, is the nearest one
 
@@ -360,17 +360,27 @@ index 612191ed..96cde0f3 100644
                                p1:=cunaryminusnode.create(p1);
                              end
 diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
-index 87259da7..c65a82eb 100644
+index 87259da7..378f4cea 100644
 --- a/compiler/pgenutil.pas
 +++ b/compiler/pgenutil.pas
-@@ -222,6 +222,7 @@ uses
+@@ -222,7 +222,17 @@ uses
                new(pd);
                pd^:=trealconstnode(node).value_real;
                sym:=cconstsym.create_ptr(undefinedname,constreal,pd,fromdef);
 +              tconstsym(sym).value.side_of_source:=trealconstnode(node).side_of_source;
                prettyname:=realtostr(trealconstnode(node).value_real);
++              { two numbers that only differ in this can become different Singles or Doubles }
++              case trealconstnode(node).side_of_source of
++                -1:
++                  prettyname:=prettyname+'-';
++                1:
++                  prettyname:=prettyname+'+';
++                else
++                  ;
++              end;
              end;
            setconstn:
+             begin
 diff --git a/compiler/ppu.pas b/compiler/ppu.pas
 index 23f44feb..fb70d834 100644
 --- a/compiler/ppu.pas
@@ -1249,10 +1259,10 @@ index 7826044e..72abb195 100644
  function fpc_val_enum_widestr(str2ordindex:pointer;const s:widestring;out code:valsint):longint;compilerproc;
 diff --git a/tests/test/tconstreal2.pp b/tests/test/tconstreal2.pp
 new file mode 100644
-index 00000000..1f5d7d77
+index 00000000..820516c5
 --- /dev/null
 +++ b/tests/test/tconstreal2.pp
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,321 @@
 +{ %RECOMPILE }
 +
 +{ A number in the source, or read by Val or Read, is rounded to the type of its destination once. In 80 bits, each
@@ -1379,6 +1389,34 @@ index 00000000..1f5d7d77
 +  Result := Above;
 +end;
 +
++{ the numbers of each pair lie on two sides of a middle, and have to give two types }
++type
++  generic TSingleOf<const X: Single> = class
++    class function Number: Single;
++  end;
++
++  generic TDoubleOf<const X: Double> = class
++    class function Number: Double;
++  end;
++
++class function TSingleOf.Number: Single;
++begin
++  Result := X;
++end;
++
++class function TDoubleOf.Number: Double;
++begin
++  Result := X;
++end;
++
++type
++  TSingleDown = specialize TSingleOf<1.000000059604644775390624>;
++  TSingleUp = specialize TSingleOf<1.000000059604644775390626>;
++  TNextSingleUp = specialize TSingleOf<1.000000178813934326171876>;
++  TNextSingleDown = specialize TSingleOf<1.000000178813934326171874>;
++  TDoubleDown = specialize TDoubleOf<1.000000000000000111022302462515>;
++  TDoubleUp = specialize TDoubleOf<1.000000000000000111022302462516>;
++
 +procedure CheckVal(const Digits: ShortString; Expected: QWord; ExpectedSingle: LongWord);
 +var
 +  Ansi: AnsiString;
@@ -1466,6 +1504,19 @@ index 00000000..1f5d7d77
 +  CheckSingle(S, SingleOneUp, 'type cast to a Single');
 +  D := specialize Converted<Double>;
 +  CheckDouble(D, OneUp, 'result of a generic function');
++
++  S := TSingleDown.Number;
++  CheckSingle(S, $3f800000, 'generic constant below the middle, Single');
++  S := TSingleUp.Number;
++  CheckSingle(S, SingleOneUp, 'generic constant above the middle, Single');
++  S := TNextSingleUp.Number;
++  CheckSingle(S, $3f800002, 'generic constant above the next middle, Single');
++  S := TNextSingleDown.Number;
++  CheckSingle(S, SingleOneUp, 'generic constant below the next middle, Single');
++  D := TDoubleDown.Number;
++  CheckDouble(D, $3ff0000000000000, 'generic constant below the middle');
++  D := TDoubleUp.Number;
++  CheckDouble(D, OneUp, 'generic constant above the middle');
 +
 +  { a cast is a rounding of its own: this is the Double 1.000000059604644775390625, the middle between two Singles }
 +  S := Single(Double(1.00000005960464477539062500001));
