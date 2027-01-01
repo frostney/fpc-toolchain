@@ -16,7 +16,7 @@ On i386, a known Double that became a Currency was multiplied by 10000 as a Doub
 about 10^13 on, the last digits differed. Both have 80 bits now.
 
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
-index e6d5fb15..6b26ed1e 100644
+index 4fdd4e86..9588e765 100644
 --- a/compiler/nadd.pas
 +++ b/compiler/nadd.pas
 @@ -1093,12 +1093,12 @@ const
