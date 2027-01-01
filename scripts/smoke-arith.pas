@@ -63,6 +63,7 @@
   - The minus of a known 64-bit quotient stopped the compiler on i386 (0438 of 3.3.1 and 0067 of 3.2.4, issue #319).
   - With overflow checks, -D of a Double raised EIntOverflow on 32-bit PowerPC after a division by 0 that the program
     had caught (0439 of 3.3.1 and 0068 of 3.2.4, issue #320).
+  - Where Currency is an Int64, Abs of one lost digits from 900719925474.0993 on (0440 of 3.3.1, issue #318).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2350,6 +2351,44 @@ begin
   CheckKnown('LowestAmount / -LowestAmount', Quotient, -1);
 {$endif}
 end;
+
+{ Abs of a Currency is calculated as a Double, which is too short for the amounts from 900719925474.0993 on }
+procedure AbsOfAmounts(N: LongInt);
+const
+  Amounts: array[0..4] of Int64 = (-25000, 9007199254740993, -9007199254740993, -1234567890123456789, -High(Int64));
+var
+  A, C, P: Currency;
+  Units: Int64 absolute A;
+  Positive: Int64 absolute P;
+  I: LongInt;
+  Found, Expected: string;
+begin
+  for I := Low(Amounts) to High(Amounts) do
+  begin
+    Units := Amounts[I];
+    Positive := Abs(Units);
+    C := Abs(A);
+    CheckInt('Abs of an amount', Scaled(C), Positive);
+    C := 1 - Abs(A);
+    CheckInt('1 - Abs of an amount', Scaled(C), 10000 - Positive);
+    C := Abs(A) / N;
+    CheckInt('Abs of an amount / 25', Scaled(C), Scaled(P / N));
+    CheckInt('Abs of an amount = the amount', Ord(Abs(A) = P), 1);
+    CheckInt('Trunc of Abs of an amount', Trunc(Abs(A)), Trunc(P));
+    CheckInt('Round of -Abs of an amount', Round(-Abs(A)), Round(-P));
+    Str(Abs(A):0:4, Found);
+    Str(P:0:4, Expected);
+    if Found <> Expected then
+      Fail('Abs of an amount with four decimals', Found, Expected);
+  end;
+  C := Abs(Currency(-900719925474.0993)) * 3 + 1;
+  CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 27021597764232979);
+  C := N / Abs(Currency(-2));
+  CheckInt('25 / Abs of a known amount', Scaled(C), 125000);
+  A := -3;
+  C := Abs(A) * (N / Currency(2));
+  CheckInt('Abs of an amount * (25 / 2)', Scaled(C), 375000);
+end;
 {$endif}
 
 { Constant propagation finds the quotient and the remainder, and then their minus has a number }
@@ -2431,6 +2470,7 @@ begin
   ProductsOfRanges;
   KnownOverflows;
   KnownAmounts(25);
+  AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

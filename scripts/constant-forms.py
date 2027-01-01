@@ -9,6 +9,9 @@ lowest and highest of the type. The operators are the unary minus, +, -, *, /, d
 After a negation, each operand is also added, subtracted and multiplied by a 0 or 1 of each form. The compiler may leave
 such an operation out, and then must not check it for an overflow.
 
+Abs of each Currency is calculated and compared with each operand. That has to give what a Currency with the absolute
+value gives. Abs(A) / B can have more correct digits than that.
+
   constant-forms.py [--runner CMD] [--suffix .exe] [--jobs N] [--seed N] [--level-two N] [--old NAME=COMMAND ...]
       -- FPC OPTION ...
       builds and runs all expressions with one operator and N random ones with two, at -O- and -O4 and with each
@@ -75,15 +78,17 @@ def declarations():
                       "{$J-}const %st: %s = %s;{$J+}" % (own, kind, value),
                       "const %su = %s;" % (own, typed),
                       "function %si: %s; inline; begin Result := %s; end;" % (own, kind, value)]
+    lines += ["function AbsoluteOf(V: Currency): Currency; begin if V < 0 then Result := -V else Result := V; end;"]
     return lines
 
 
 class Expression:
-    """A template such as (%s / %s) with its operands and the form of each."""
+    """A template such as (%s / %s) with its operands and the form of each. Any result next to the quotient is right."""
 
-    def __init__(self, template, operands, shapes):
+    def __init__(self, template, operands, shapes, quotient=None):
         self.operands = operands
         self.shapes = shapes
+        self.quotient = quotient
         self.text = template % tuple(name(*pair) for pair in zip(operands, shapes))
         money = any(kind == "Currency" for kind, _ in operands)
         self.result = "C" if money else "D" if "/" in template else "N"
@@ -95,6 +100,22 @@ def amount(operand):
               "High(LongInt)": (2**31 - 1) * 10000, "LowCurrency": -2**63, "HighCurrency": 2**63 - 1}
     value = VALUES[operand[0]][operand[1]]
     return limits.get(value) or fractions.Fraction(value) * 10000
+
+
+def absolutes(left, right, operator):
+    """Abs of a Currency before and after an operator. AbsoluteOf gives the same number as a Currency."""
+    template = "%s " + operator + " %s" if operator in "+-*/" else "Ord(%s " + operator + " %s)"
+    for operands, sides in ((left, right), ("%s", None)), ((right, left), (None, "%s")):
+        quotient = None
+        if operator == "/" and amount(operands[1]):
+            first, second = (abs(amount(operand)) if operand is left and side else amount(operand)
+                             for operand, side in zip(operands, sides))
+            quotient = fractions.Fraction(first) / second * 10000
+        texts = [template % tuple(routine + "(%s)" if side else "%s" for side in sides)
+                 for routine in ("AbsoluteOf", "Abs")]
+        yield ([Expression(texts[0], operands, "vv")] +
+               [Expression(texts[1], operands, first + second, quotient)
+                for first in forms(operands[0]) for second in forms(operands[1])])
 
 
 def groups(level_two, seed):
@@ -115,6 +136,10 @@ def groups(level_two, seed):
                                for form in forms(other)])
                 result.append([Expression("%s " + operator + " (-%s)", (other, operand), form + "v")
                                for form in forms(other)])
+    for left in (operand for operand in OPERANDS if operand[0] == "Currency"):
+        for right in OPERANDS:
+            for operator in ("+", "-", "*", "/", "=", "<", ">"):
+                result += absolutes(left, right, operator)
     chance = random.Random(seed)
     for _ in range(level_two):
         first, second = chance.choice(OPERATORS), chance.choice(OPERATORS)
@@ -273,6 +298,9 @@ class Constant:
         result.past = self.past
         return result
 
+    def __abs__(self):
+        return Constant(None if self.value is None else abs(self.value), "quotient", self.past)
+
     def __add__(self, other):
         return self.step(other, lambda a, b: a + b)
 
@@ -307,10 +335,13 @@ def exact(expression, known_forms="tun"):
     text = expression.text
     for place, operand in enumerate(numbers):
         text = text.replace(operand, "numbers[%d]" % place)
-    text = text.replace(" div ", " // ").replace(" mod ", " % ")
-    result = eval(text, {"numbers": list(numbers.values())})
-    if expression.result == "C":
-        result = Constant(result.as_amount().value, "result", past)
+    comparison = re.fullmatch(r"Ord\((.*) [=<>] (.*)\)", text)
+    for part in comparison.groups() if comparison else (text,):
+        for pascal, python in ("AbsoluteOf(", "abs("), ("Abs(", "abs("), (" div ", " // "), (" mod ", " % "):
+            part = part.replace(pascal, python)
+        result = eval(part, {"numbers": list(numbers.values())})
+        if expression.result == "C":
+            result = Constant(result.as_amount().value, "result", past)
     return int(result.value) if result.kind == "whole" and result.value is not None else None, past
 
 
@@ -341,6 +372,8 @@ def agree(expression, result, wanted, switches, whole):
     may_be_refused. One with Int64 numbers can also give the exact result, if that is an Int64 again."""
     if result == wanted:
         return True
+    if expression.quotient is not None and NUMBER.fullmatch(result):
+        return abs(int(result) - expression.quotient) <= fractions.Fraction(1, 2)
     if result.startswith("refused"):
         return may_be_refused(expression, result, wanted, switches, whole)
     if wanted == "EIntOverflow":
