@@ -70,7 +70,7 @@ jobs:
         run: |
           if command -v apt-get >/dev/null; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends qemu-user-static libc6-dev-armel-cross libgcc-s1-armel-cross clang lld xz-utils
+            sudo apt-get install -y --no-install-recommends qemu-user-static libc6-dev-armel-cross libgcc-s1-armel-cross libc6-dev-riscv64-cross libc6-dev-loong64-cross clang lld xz-utils
           else
             brew install xz
           fi

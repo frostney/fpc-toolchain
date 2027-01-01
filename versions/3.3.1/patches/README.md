@@ -2366,6 +2366,27 @@ operation. `fneg`, which negates a `Double`, does not set it, but had the check 
 negation of a `Currency` quotient raised `EIntOverflow` after an overflow that the program had caught. 0426 removes that
 check. Of 102 operations run after a caught overflow, five had the fault. 3.2.4 has it too, and the same fix (0063).
 
+## A library's start and end on RISC-V and LoongArch Linux
+
+0422 (issue #288): on RISC-V, a library that a C program or a Pascal program loaded was never initialized with glibc.
+Its routines ran, but its units' variables were empty, and `Assign` for a text file crashed.
+
+The linker got `-init` and `-fini`, which make the entries `DT_INIT` and `DT_FINI`. On these two processors, C libraries
+treat them differently from entries in `.init_array` and `.fini_array`, which all of them call once:
+
+| | `DT_INIT` | `DT_FINI` as the library is unloaded | `DT_FINI` as the process ends |
+|---|---|---|---|
+| glibc 2.35 and 2.36 (source) | no | yes | no |
+| glibc 2.39 (tested) | no | yes | yes |
+| musl 1.2.5 (tested) | yes | yes | yes |
+
+LoongArch's library start already had an entry in `.init_array`, so with musl it ran twice. Now both processors have one
+entry in `.init_array` and one in `.fini_array`, and the linker gets neither option. With both C libraries, under QEMU,
+the initialization and the finalization each run once, as the library is unloaded and as the process ends.
+
+Other processors keep `-init` and `-fini`, since glibc calls both there. The start of a 32-bit RISC-V library is the
+same file, but no test ran it. The rows `riscv64-linux:libinit` and `loongarch64-linux:libinit` cover the fix.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

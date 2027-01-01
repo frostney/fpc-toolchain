@@ -39,6 +39,9 @@
 # (issue #259).
 # With --emulators on Linux, the row arm-linux:cexit (selectable with --targets) builds smoke-cexit.pas for 32-bit ARM
 # with that target's C library and runs it, when the build lists the target in SMOKE_CEXIT (issue #283).
+# With --emulators on Linux, the rows riscv64-linux:libinit and loongarch64-linux:libinit (selectable with --targets)
+# load a library with that target's C library and unload it (smoke-libinit/), when the build lists the target in
+# SMOKE_LIBINIT (issue #288).
 # On a host its build lists in SMOKE_SONAME, the row <host>:soname (selectable with --targets) builds a library with a
 # file name of 83 characters and reads its soname back with readelf: it must be the whole file name (issue #130).
 # On a host its build lists in SMOKE_GENHEADER, the row <host>:genheader (selectable with --targets) compiles a unit
@@ -857,6 +860,50 @@ if [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/arm-linux" ] &&
   printf '%s\t%s\t%s\t%s\t%s\n' "$cx" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
   printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$cx" "$c" "$l" "$r" "$detail" >&2
 fi
+
+# the start and the end of a library for RISC-V and LoongArch Linux (issue #288): smoke-libinit/inithost.pas loads
+# smoke-libinit/initlib.pas and ends through the C library, once without and once with unloading the library. The
+# library's initialization and finalization have to run once each, and the library must not have the entries DT_INIT and
+# DT_FINI, which musl calls in addition. Needs QEMU, readelf and the C library of the target (Ubuntu's packages
+# libc6-dev-riscv64-cross and libc6-dev-loong64-cross). Runs with --emulators on Linux hosts that have the target's
+# units when the build lists it in SMOKE_LIBINIT; --targets selects it by its row name.
+litargets=$(sed -n 's/^SMOKE_LIBINIT=//p' "$tree/share/fpc-toolchain/toolchain.conf" 2>/dev/null)
+for li in riscv64:riscv64 loongarch64:loong64; do
+  pkg=libc6-dev-${li#*:}-cross; cpu=${li%:*}; li=$cpu-linux:libinit
+  [ $emu = 1 ] && [ "$hostos" = linux ] && [ -d "$units/$cpu-linux" ] || continue
+  case ",$litargets," in *",$cpu-linux,"*) ;; *) continue ;; esac
+  [ -z "$only" ] || case ",$only," in *",$li,"*) ;; *) continue ;; esac
+  d=$out/libinit-$cpu; rm -rf "$d"; mkdir -p "$d"; cp "$here"/smoke-libinit/* "$d/"
+  c=ok; l=ok; r=ok; detail='libinit ok'; sys=/usr/$cpu-linux-gnu
+  q=$(command -v "qemu-$cpu-static" || command -v "qemu-$cpu" || true)
+  if [ -z "$q" ] || [ ! -e "$sys/lib/crt1.o" ]; then
+    c=-; l=-; r=FAIL; detail="needs qemu-$cpu and $sys/lib ($pkg)"
+  else
+    for w in "-O2" "-O2 -CX -XX"; do
+      for s in initlib inithost; do
+        # shellcheck disable=SC2086
+        (cd "$d" && limit 300 $fpc "-P$cpu" -Tlinux $w -Cg "-XR$sys" "-Fl$sys/lib" $s.pas > $s.log 2>&1) ||
+          { c=FAIL; l=-; r=-; detail="$w: $(grep -m1 -iE 'error|fatal' "$d/$s.log" | cut -c1-120)"; break 2; }
+      done
+      # a C library other than glibc calls DT_INIT and DT_FINI too
+      if ! LC_ALL=C readelf -dW "$d/libinitlib.so" > "$d/dynamic" 2>&1; then
+        r=FAIL; detail="$w: readelf: $(head -n 1 "$d/dynamic" | cut -c1-100)"; break
+      fi
+      if grep -qE '\((INIT|FINI)\)' "$d/dynamic"; then
+        r=FAIL; detail="$w: the library has DT_INIT or DT_FINI next to its arrays"; break
+      fi
+      for a in '' close; do
+        txt=$(limit 120 "$q" -L "$sys" "$d/inithost" "$d/libinitlib.so" $a 2>&1); x=$?
+        want=$(printf 'start\nstarts: 1\nend'); [ -z "$a" ] || want=$(printf '%s\nclosed' "$want")
+        if [ $x != 0 ] || [ "$txt" != "$want" ]; then
+          r=FAIL; detail="$w $a: exit $x, output: $(printf '%s' "$txt" | tr '\n' ',' | cut -c1-90)"; break 2
+        fi
+      done
+    done
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$li" "$c" "$l" "$r" "$detail" >> "$out/smoke.tsv"
+  printf '%-24s compile=%-4s link=%-9s run=%-11s %s\n' "$li" "$c" "$l" "$r" "$detail" >&2
+done
 
 # Thumb code for 32-bit ARM processors before Thumb-2 (issue #259): the programs of smoke-thumb1/ check its faults, and
 # four of the programs next to this script found some of them. They are built for ARMv4T, ARMv5TE, ARMv6Z and ARMv6-M,

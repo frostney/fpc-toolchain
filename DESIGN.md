@@ -453,6 +453,12 @@ Notes:
   (3.3.1's patch 0339, issue #220), or code with `-Cg` has an absolute address. It needs `readelf`, the C library and
   `libgcc_s` of the target, Ubuntu's packages `libc6-dev-armel-cross` and `libgcc-s1-armel-cross`, and fails without
   them.
+  The rows `riscv64-linux:libinit` and `loongarch64-linux:libinit`, with `--emulators` on Linux hosts when a build lists
+  the target in `SMOKE_LIBINIT` (3.3.1 only), build a library and a program that loads it (`scripts/smoke-libinit/`)
+  and run them under QEMU. The row fails when the library's initialization or finalization does not run exactly once, as
+  the library is unloaded or as the program ends, or when the library has an entry `DT_INIT` or `DT_FINI`, which musl
+  would call too (patch 0422, issue #288). It needs the C library of the target, Ubuntu's packages
+  `libc6-dev-riscv64-cross` and `libc6-dev-loong64-cross`, and fails without it.
   The row `arm-linux:thumb1`, with `--emulators` on Linux hosts when a build lists the target in `SMOKE_THUMB1` (3.3.1
   only), builds programs as Thumb code for `ARMV4T`, `ARMV5TE`, `ARMV6Z` and `ARMV6M`, processors before Thumb-2, with
   `-O-`, `-O2` and `-O3`, and runs them under QEMU (`scripts/smoke-thumb1/`, and four programs that have a row of
