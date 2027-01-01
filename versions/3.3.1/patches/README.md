@@ -2429,6 +2429,21 @@ i8086 and x86_64, except 64-bit Windows, an assignment is not changed: the compi
 `Low(Currency)` for `0 / 0`. That and constants that are too large are left in the issue. The row `<target>:arith`
 covers the division.
 
+## The overflow check of an operation that is left out
+
+0436 (issue #316): on nearly every processor, the code generator leaves out an addition of 0 and a multiplication by 0
+or 1. With `$Q+`, it still made the overflow check, which then read the flags of an earlier instruction. A negation
+compares its result with the lowest number, so after it the check reported an overflow for every result from 0 up:
+`(-C) + 0`, `1 * (-C)` and `(-C) * 0` of a `Currency` raised `EIntOverflow` on 64-bit Windows, and the sums also on
+SPARC64. With 0412, `(-N) * Currency(0)` with a whole number `N` became such an operation. Now none of these operations
+has a check, since they cannot overflow. The negation keeps its own.
+
+Whole numbers were not affected, since the compiler removes these operations before. AArch64 has had no such check since
+0418. Where the check looks at the numbers and not at flags, it was right.
+
+Of 4,752 calculations with a written 0 or 1 on 64-bit Windows, 150 raised this exception, and on SPARC64 60. 3.2.4 has
+the fault on 64-bit Windows, and the same fix (0066). The row `<target>:arith` covers it.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the
