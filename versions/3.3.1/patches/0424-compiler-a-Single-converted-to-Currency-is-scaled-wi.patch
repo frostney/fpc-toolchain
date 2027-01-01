@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:42:28 -0400
+Subject: [PATCH] compiler: a Single converted to Currency is scaled with more
+ digits than a Single has
+
+The conversion multiplied by 10000 as a Single, which holds 24 bits, so
+Currency(79997.5) became 79997.4976. Constants such as 79997.5 are Single
+numbers too, so on x86 C+79997.5 was wrong with a constant as well.
+
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 84d471f7..42c15f9e 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1725,6 +1725,15 @@ implementation
+       end;
+ 
+ 
++    { a Single cannot hold its number times 10000 }
++    procedure widen_single(var n:tnode);
++      begin
++        if (tfloatdef(n.resultdef).floattype=s32real) and
++           (tfloatdef(pbestrealtype^).floattype<>s32real) then
++          inserttypeconv_internal(n,pbestrealtype^);
++      end;
++
++
+     function ttypeconvnode.typecheck_real_to_currency : tnode;
+       var
+         n: TNode;
+@@ -1748,6 +1757,7 @@ implementation
+           begin
+             if not (nf_is_currency in left.flags) then
+               begin
++                widen_single(left);
+                 left:=caddnode.create(muln,left,crealconstnode.create_currency_scalar(left.resultdef));
+                 include(left.flags,nf_is_currency);
+               end;
+@@ -1777,6 +1787,7 @@ implementation
+                if (nf_is_currency in flags) and is_currency(resultdef) and
+                  not (nf_is_currency in left.flags) then { Regardless of whether or not the type is Currency }
+                  begin
++                   widen_single(left);
+                    left:=caddnode.create_internal(muln,left,crealconstnode.create_currency_scalar(left.resultdef));
+                    include(left.flags,nf_is_currency);
+                    typecheckpass(left);

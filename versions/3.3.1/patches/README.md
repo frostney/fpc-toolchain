@@ -2396,6 +2396,14 @@ swap already gave the finished number, and the change then hit that. Now it come
 As a parameter, such a difference could also crash the compiler. 3.2.4 does not have the fault. The row `<target>:arith`
 covers it.
 
+## Numbers converted to `Currency`, and products of them
+
+0424 (issue #303): the conversion of a `Single` to `Currency` multiplies by 10000. It did so as a `Single`, which holds
+24 bits, so 79997.5 became 79997.4976. A constant such as 79997.5 is a `Single` too, so on x86 Linux and macOS
+`C + 79997.5` was wrong for a `Currency` `C`. Now the multiplication has the processor's largest floating-point type.
+A `Double` is multiplied as before, which is the same as in 3.2.4.
+3.2.4 has the fault too, and the same fix (0062). The row `<target>:arith` covers it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

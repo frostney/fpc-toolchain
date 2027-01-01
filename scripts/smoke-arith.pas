@@ -39,6 +39,8 @@
     earlier overflow that the program had caught (0426 of 3.3.1 and 0063 of 3.2.4, issue #306).
   - With fast math, X - 2.5 - 1.5 gave a wrong number, or stopped the compiler, when an inlined function made X known
     (0423 of 3.3.1, issue #302).
+  - A Single converted to Currency lost digits, and on x86 a Currency constant did (0424 of 3.3.1 and 0062 of 3.2.4,
+    issue #303).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1904,11 +1906,30 @@ begin
 end;
 {$pop}
 
+{ a Currency is a number times 10000: 79997.5 has 24 bits or fewer, 799975000 more }
+function PlusConstant(C: Currency): Currency;
+begin
+  Result := C + 79997.5;
+end;
+
+procedure ScaledSingles;
+var
+  S: Single;
+  C: Currency;
+begin
+  S := 79997.5;
+  C := S;
+  CheckInt('the Single 79997.5 as a Currency, times 10000', Scaled(C), 799975000);
+  CheckInt('(2.5 + 79997.5) * 10000', Scaled(PlusConstant(2.5)), 800000000);
+  CheckInt('the Currency 79997.5 = 79997.5', Ord(C = 79997.5), 1);
+end;
+
 begin
   Narrowed;
   ConvertedToCurrency;
   Widened;
   NegatedAfterOverflow;
+  ScaledSingles;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;
