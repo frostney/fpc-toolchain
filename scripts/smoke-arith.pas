@@ -52,6 +52,8 @@
     3.3.1, issue #301).
   - The result of a calculation with numbers of a range such as -3000000000..100 was taken for a number of that
     range, so its comparison with a number outside was decided without calculating (0431 of 3.3.1, issue #297).
+  - With overflow checks, a product of two numbers of a range such as 0..5000000000 could be larger than an Int64
+    without an error, and did not compile on RISC-V 64 (0432 of 3.3.1, issue #312).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2173,6 +2175,31 @@ begin
   CheckInt('the product as an Int64', A * 2, 200);
   CheckInt('5 + 100 * 2 with checks', FiveMoreThanTwice(100), 205);
 end;
+
+{$push}{$Q+}{$R+}
+function ProductOfSizes(A, B: TSize): Int64; noinline;
+begin
+  Result := A * B;
+end;
+
+function SizeTimesThree(A: TSize): Int64;
+begin
+  Result := A * 3;
+end;
+{$pop}
+
+{ the product of two numbers without a sign is an Int64, and its overflow is one of an Int64 }
+procedure ProductsOfRanges;
+begin
+  CheckInt('5000000000 * 3', SizeTimesThree(5000000000), 15000000000);
+  CheckInt('2000000000 * 2000000000', ProductOfSizes(2000000000, 2000000000), 4000000000000000000);
+  try
+    CheckInt('the overflow of 4000000000 * 4000000000', ProductOfSizes(4000000000, 4000000000), 0);
+    Fail('4000000000 * 4000000000', 'not reported', 'EIntOverflow');
+  except
+    on EIntOverflow do;
+  end;
+end;
 {$endif}
 
 begin
@@ -2196,6 +2223,7 @@ begin
   Negated;
   SquaresOfKnown;
   OutsideRange(100, 5000000000, -5);
+  ProductsOfRanges;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

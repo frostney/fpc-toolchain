@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 00:03:41 -0400
+Subject: [PATCH] compiler: a sum or product of two ranges without negative
+ numbers reports an overflow of int64, and compiles on RISC-V
+
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index ad7a06f7..54b940ec 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2952,12 +2952,13 @@ const
+              else if ((torddef(rd).ordtype=s64bit) or (torddef(ld).ordtype=s64bit)) then
+                begin
+                   { a range without negative numbers, such as 1..high(int64), counts as unsigned:
+-                    with a signed operand, and in a subtraction, it gets the whole type }
++                    with a signed operand, and in a calculation, it gets the whole type, since
++                    the result is an int64 and its overflow check too }
+                   if (torddef(ld).ordtype<>s64bit) or
+-                     (not is_signed(ld) and (is_signed(rd) or (nodetype=subn))) then
++                     (not is_signed(ld) and (is_signed(rd) or (nodetype in [addn,subn,muln]))) then
+                    inserttypeconv_sign(left,s64inttype);
+                   if (torddef(rd).ordtype<>s64bit) or
+-                     (not is_signed(rd) and (is_signed(ld) or (nodetype=subn))) then
++                     (not is_signed(rd) and (is_signed(ld) or (nodetype in [addn,subn,muln]))) then
+                    inserttypeconv_sign(right,s64inttype);
+                end
+              { is there a unsigned 64 bit type ? }

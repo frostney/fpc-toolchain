@@ -2496,6 +2496,12 @@ bits were right, since the compiler converts them to an integer type first.
 The row `<target>:arith` covers it, and `scripts/range-operators.py` calculates with many numbers before a tag. 3.2.4
 has the fault and is not changed.
 
+0432 (issue #312): a number of a range without negative numbers, such as `0..5000000000`, counts as one without a
+sign. With `{$Q+}`, x86_64, AArch64 and LoongArch64 therefore checked a sum or product of two of them for an overflow
+of 64 bits without a sign. The result is an `Int64`, so `4000000000 * 4000000000` came out negative without an error.
+RISC-V 64 stopped with internal error 2025102002. Now both operands become `Int64` numbers first, as in a subtraction.
+3.2.4 misses the overflow too and is not changed.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the
