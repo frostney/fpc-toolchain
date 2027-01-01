@@ -130,6 +130,8 @@ foreach ($dir in Get-ChildItem (Join-Path $Tree 'units') -Directory) {
     Copy-Item $f (Join-Path $o "$n.pas")
     Push-Location $o
     $log = Join-Path $o "$n.log"
+    # a check can include another one
+    $xo += "-Fi$PSScriptRoot"
     $compileOpts = $opts + $xo
     $companion = Join-Path $PSScriptRoot "smoke-$n"
     if (Test-Path -LiteralPath $companion -PathType Container) {
