@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 16:47:49 -0400
+Subject: [PATCH] compiler: a conversion without checks leaves a calculation
+ with a check in its size
+
+A longint(a*b) without $Q+ is calculated in 32 bits if a and b fit. A calculation inside it that was
+compiled with $Q+, as in an inlined function of another unit, kept its overflow check but lost its
+size. So it reported an overflow that the int64 calculation does not have, or it stopped the compiler
+with internal error 2014112304 on aarch64 and 2025102003 on riscv64. An operand converted with $R+ was
+checked against the smaller type in the same way.
+On m68k, longint(a*b) still reported one: with $Q+, the int64 product of two longint numbers was calculated
+in 32 bits, and its upper half was not set.
+
+diff --git a/compiler/m68k/n68kadd.pas b/compiler/m68k/n68kadd.pas
+index 5e91c323..4a383914 100644
+--- a/compiler/m68k/n68kadd.pas
++++ b/compiler/m68k/n68kadd.pas
+@@ -385,8 +385,10 @@ implementation
+         list    : tasmlist;
+         href    : treference;
+       begin
+-        { if we need to handle overflow checking, fall back to the generic cg }
++        { if we need to handle overflow checking, fall back to the generic cg. The product of two
++          32 bit numbers always fits into 64 bits, and the generic cg would multiply in 32 bits }
+         if (nodetype in [addn,subn,muln]) and
++           not((nodetype=muln) and is_64bit(resultdef)) and
+            needoverflowcheck then
+           begin
+             inherited;
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 4c0f7d2d..71c50e91 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3588,6 +3588,30 @@ implementation
+           end;
+         end;
+ 
++      { true if a calculation in n has an overflow or range check, although the conversion of its
++        result has none: in the smaller type, the check would report what fits in the bigger one }
++      function haschecks(n: tnode): boolean;
++        begin
++          case n.nodetype of
++            addn,subn,muln,divn,modn:
++              result:=(cs_check_overflow in n.localswitches) or
++                haschecks(tbinarynode(n).left) or
++                haschecks(tbinarynode(n).right);
++            andn,orn,xorn,shln,shrn:
++              result:=haschecks(tbinarynode(n).left) or
++                haschecks(tbinarynode(n).right);
++            unaryminusn:
++              result:=(cs_check_overflow in n.localswitches) or
++                haschecks(tunarynode(n).left);
++            notn:
++              result:=haschecks(tunarynode(n).left);
++            typeconvn:
++              result:=cs_check_range in n.localswitches;
++            else
++              result:=false;
++          end;
++        end;
++
+       begin { checkremove64bittypeconvs }
+         gotdivmod:=false;
+         gotsint:=false;
+@@ -3604,7 +3628,8 @@ implementation
+           smallerbits:=8;
+         result:=
+           docheckremoveinttypeconvs(n) and
+-          (not(gotdivmod) or (gotsigned xor gotunsigned));
++          (not(gotdivmod) or (gotsigned xor gotunsigned)) and
++          not(haschecks(n));
+       end;
+ 
+ 
