@@ -1,0 +1,1528 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 18:48:58 -0400
+Subject: [PATCH] compiler, rtl: a number in the source, and one that Val
+ reads, is the nearest one
+
+Val multiplied the first digits by a rounded power of ten and rounded the product. Close to the middle between two
+floating-point numbers, the error could decide, and digits after the 19th or 28th only rounded the last of these. Now
+Val knows by how much the product can be wrong. If the middle lies within that, it compares the digits with it in
+large integers.
+
+The result was an Extended or a Double, and was rounded again to a smaller type of the variable. Val and Read now get
+the size of the variable, and round once, also below the smallest normal number. New compilerprocs do that:
+fpc_Val_Float_* and fpc_Read_Text_Float_Size*.
+
+The compiler keeps a number of the source as its largest type, and rounded that again. It now also keeps on which side
+of that the written number lies, if this decides about the nearest Single or Double, for untyped constants in a unit
+too. So the version of the .ppu format changes. A calculation uses the number as before.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 9588e765..f099859b 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -1551,6 +1551,7 @@ const
+               begin
+                 nodetype:=muln;
+                 trealconstnode(right).value_real:=calculate_real(slashn,1.0,trealconstnode(right).value_real);
++                trealconstnode(right).side_of_source:=0;
+                 { it is no amount any more }
+                 exclude(right.transientflags,tnf_from_currency);
+                 if nf_is_currency in right.flags then
+diff --git a/compiler/ncal.pas b/compiler/ncal.pas
+index f868abb0..1772668b 100644
+--- a/compiler/ncal.pas
++++ b/compiler/ncal.pas
+@@ -1315,6 +1315,9 @@ implementation
+                        begin
+                          check_ranges(left.fileinfo,left,parasym.vardef);
+                          inserttypeconv(left,parasym.vardef);
++                         { it is the value of the parameter now, which has no other digits }
++                         if is_constrealnode(left) then
++                           trealconstnode(left).side_of_source:=0;
+                          { a Currency value parameter must be passed scaled }
+                          if parasym.varspez in [vs_value,vs_const,vs_constref] then
+                            scale_currency_value(left);
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index b069fd57..742a9ad9 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -3377,6 +3377,9 @@ implementation
+                          left.resultdef:=resultdef;
+                          if (nf_explicit in flags) and (left.nodetype = addrn) then
+                            include(taddrnode(left).addrnodeflags,anf_typedaddr);
++                         { a type cast rounds the number, see simplify }
++                         if (nf_explicit in flags) and (left.nodetype=realconstn) then
++                           trealconstnode(left).side_of_source:=0;
+                          result:=left;
+                          left:=nil;
+                        end;
+@@ -4077,7 +4080,11 @@ implementation
+               if (result.nodetype = realconstn) then
+                 begin
+                   hp:=result;
+-                  result:=crealconstnode.create(trealconstnode(hp).value_real,resultdef);
++                  result:=crealconstnode.create(trealconstnode(hp).value_for(resultdef),resultdef);
++                  { a type cast rounds the number, and a conversion of its result rounds again, as with variables }
++                  if not(nf_explicit in flags) and
++                     (trealconstnode(result).value_real=trealconstnode(hp).value_real) then
++                    trealconstnode(result).side_of_source:=trealconstnode(hp).side_of_source;
+                   result.transientflags:=hp.transientflags*[tnf_divided_by_0];
+                   if nf_is_currency in hp.flags then
+                     include(result.flags,nf_is_currency);
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index a5afcf44..5d0e7aa3 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -43,9 +43,15 @@ interface
+           typedefderef : tderef;
+           value_real : bestreal;
+           value_currency : currency;
++          { a number in the source: value_real is rounded already, and rounded again to a smaller type, it can become the
++            wrong number if it lies in the middle between two of that type. Then this says on which side of value_real
++            the written number lies: -1 is below and 1 above. 0 if it makes no difference, and for all other numbers }
++          side_of_source : shortint;
+           lab_real : tasmlabel;
+           constructor create(v : bestreal;def:tdef);virtual;
+           constructor create_currency_scalar(def:tdef);
++          { the number s in the source, which Val gave as v }
++          constructor create_from_source(const s:string;v:bestreal;def:tdef);
+           constructor ppuload(t:tnodetype;ppufile:tcompilerppufile);override;
+           procedure ppuwrite(ppufile:tcompilerppufile);override;
+           procedure buildderefimpl;override;
+@@ -57,6 +63,8 @@ interface
+           function docompare(p: tnode) : boolean; override;
+           procedure printnodedata(var t:text);override;
+           function emit_data(tcb:ttai_typedconstbuilder):sizeint; override;
++          { value_real for a conversion to def, which rounds it }
++          function value_for(def:tdef):bestreal;
+ {$ifdef DEBUG_NODE_XML}
+           procedure XMLPrintNodeData(var T: Text); override;
+ {$endif DEBUG_NODE_XML}
+@@ -554,7 +562,10 @@ implementation
+               if (sp_generic_para in p.symoptions) and not (sp_generic_const in p.symoptions) then
+                 p1:=crealconstnode.create(default(bestreal),p.constdef)
+               else
+-                p1:=crealconstnode.create(pbestreal(p.value.valueptr)^,p.constdef);
++                begin
++                  p1:=crealconstnode.create(pbestreal(p.value.valueptr)^,p.constdef);
++                  trealconstnode(p1).side_of_source:=p.value.side_of_source;
++                end;
+             end;
+           constset :
+             begin
+@@ -661,6 +672,42 @@ implementation
+         Include(flags,nf_is_currency);
+       end;
+ 
++    constructor trealconstnode.create_from_source(const s:string;v:bestreal;def:tdef);
++      var
++        d : double;
++        f : single;
++        code : integer;
++      begin
++        { the nearest numbers of the smaller types }
++        val(s,d,code);
++        val(s,f,code);
++        case tfloatdef(def).floattype of
++          s32real:
++            v:=f;
++          s64real:
++            v:=d;
++          else
++            ;
++        end;
++        create(v,def);
++        if d<>double(value_real) then
++          side_of_source:=ord(d>double(value_real))*2-1
++        else if f<>single(value_real) then
++          side_of_source:=ord(f>single(value_real))*2-1;
++      end;
++
++
++    function trealconstnode.value_for(def:tdef):bestreal;
++      const
++        { enough to leave the middle between two Doubles. If BestReal is a Double, only Singles can be meant }
++        part = {$if sizeof(bestreal)=sizeof(double)}int64(1) shl 50{$else}int64(1) shl 60{$endif};
++      begin
++        result:=value_real;
++        if (side_of_source<>0) and (def.typ=floatdef) and (tfloatdef(def).floattype in [s32real,s64real]) then
++          result:=result+side_of_source*abs(result)/part;
++      end;
++
++
+     constructor trealconstnode.ppuload(t:tnodetype;ppufile:tcompilerppufile);
+       var
+         i : int64;
+@@ -670,6 +717,7 @@ implementation
+         value_real:=ppufile.getreal;
+         i:=ppufile.getint64;
+         value_currency:=PCurrency(@i)^;
++        side_of_source:=shortint(ppufile.getbyte);
+         lab_real:=tasmlabel(ppufile.getasmsymbol);
+       end;
+ 
+@@ -680,6 +728,7 @@ implementation
+         ppufile.putderef(typedefderef);
+         ppufile.putreal(value_real);
+         ppufile.putint64(PInt64(@value_currency)^);
++        ppufile.putbyte(byte(side_of_source));
+         ppufile.putasmsymbol(lab_real);
+       end;
+ 
+@@ -706,6 +755,7 @@ implementation
+          n.typedef:=typedef;
+          n.value_real:=value_real;
+          n.value_currency:=value_currency;
++         n.side_of_source:=side_of_source;
+          n.lab_real:=lab_real;
+          dogetcopy:=n;
+       end;
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index ae4e04f5..8b94d2ff 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -744,7 +744,7 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+       begin
+         value:=0.0;
+         if is_constrealnode(node) then
+-          value:=trealconstnode(node).value_real
++          value:=trealconstnode(node).value_for(def)
+         else if is_constintnode(node) then
+           value:=tordconstnode(node).value
+         else if is_constnode(node) then
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 77ec2e24..ffc9576f 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -793,6 +793,15 @@ implementation
+     end;
+ 
+ 
++    { Val and Read give a ValReal. For a smaller type, they need to know its size to round the number to it once }
++    function is_rounded_by_val(def: tdef): boolean;
++      begin
++        result:=(def.typ=floatdef) and
++          (tfloatdef(def).floattype in [s32real,s64real]) and
++          (def.size<search_system_type('VALREAL').typedef.size);
++      end;
++
++
+     function Tinlinenode.handle_text_read_write(filepara,params:Ttertiarynode;var newstatement:Tnode):boolean;
+ 
+     {Read(ln)/write(ln) for text files.}
+@@ -883,6 +892,8 @@ implementation
+                     begin
+                       name := procprefixes[do_read]+'float';
+                       readfunctype:=pbestrealtype^;
++                      if do_read and is_rounded_by_val(para.left.resultdef) then
++                        name := name+'_size';
+                     end;
+                   { iso pascal needs a different handler }
+                   if (m_isolike_io in current_settings.modeswitches) and do_read then
+@@ -1130,6 +1141,9 @@ implementation
+                       para.left:=Ctypeconvnode.create_internal(para.left,readfunctype);
+                       typecheckpass(para.left);
+                     end;
++                  if is_rounded_by_val(para.left.resultdef) then
++                    indexpara:=ccallparanode.create(cordconstnode.create(
++                      para.left.resultdef.size,sizesinttype,true),nil);
+                   { special handling of reading small numbers, because the helpers  }
+                   { expect a longint/card/bestreal var parameter. Use a temp. can't }
+                   { use functions because then the call to FPC_IOCHECK destroys     }
+@@ -1796,7 +1810,14 @@ implementation
+               end;
+             end;
+           floatdef:
+-            suffix:='real_';
++            if is_rounded_by_val(destpara.resultdef) then
++              begin
++                suffix:='float_';
++                sizepara := ccallparanode.create(cordconstnode.create
++                  (destpara.resultdef.size,sizesinttype,true),nil);
++              end
++            else
++              suffix:='real_';
+           enumdef:
+             begin
+               suffix:='enum_';
+diff --git a/compiler/nld.pas b/compiler/nld.pas
+index 258eb565..0a5d9f76 100644
+--- a/compiler/nld.pas
++++ b/compiler/nld.pas
+@@ -753,6 +753,9 @@ implementation
+            is_constrealnode(right) and
+            not equal_defs(right.resultdef,left.resultdef) then
+           inserttypeconv(right,left.resultdef);
++        { it is the value of a variable now, which has no other digits }
++        if is_constrealnode(right) then
++          trealconstnode(right).side_of_source:=0;
+ {$if (cs_opt_use_load_modify_store in supported_optimizerswitches)}
+         { Perform simple optimizations when -O2 and the dedicated
+           cs_opt_use_load_modify_store optimization pass is not enabled. }
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index 937b651e..f8533b22 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1282,6 +1282,7 @@ implementation
+         if is_constrealnode(left) then
+           begin
+              trealconstnode(left).value_real:=-trealconstnode(left).value_real;
++             trealconstnode(left).side_of_source:=-trealconstnode(left).side_of_source;
+              { Avoid integer overflow on x86_64 CPU for currency value }
+              { i386 uses fildll/fchs/fistll instructions which never seem
+                to raise any coprocessor flags .. }
+diff --git a/compiler/pdecl.pas b/compiler/pdecl.pas
+index 81ecd811..3214ba92 100644
+--- a/compiler/pdecl.pas
++++ b/compiler/pdecl.pas
+@@ -137,6 +137,7 @@ implementation
+                 new(pd);
+                 pd^:=trealconstnode(p).value_real;
+                 hp:=cconstsym.create_ptr(orgname,constreal,pd,p.resultdef);
++                hp.value.side_of_source:=trealconstnode(p).side_of_source;
+              end;
+            setconstn :
+              begin
+diff --git a/compiler/pdecvar.pas b/compiler/pdecvar.pas
+index 6938a21c..22476a2a 100644
+--- a/compiler/pdecvar.pas
++++ b/compiler/pdecvar.pas
+@@ -756,7 +756,7 @@ implementation
+                       p.default:=0;
+                     realconstn:
+                       begin
+-                        s:=single(trealconstnode(pt).value_real);
++                        s:=single(trealconstnode(pt).value_for(s32floattype));
+                         p.default:=plongint(@s)^;
+                         include(p.propoptions,ppo_default_is_single);
+                       end;
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 612191ed..96cde0f3 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -2120,7 +2120,7 @@ implementation
+ ****************************************************************************}
+ 
+ {$push} {$R-}{$Q-} { Need to protect against integer overflows }
+-    function real_const_node_from_pattern(const s:string):tnode;
++    function real_const_node_from_pattern(s:string):tnode;
+       var
+         d : bestreal;
+         code : integer;
+@@ -2131,6 +2131,7 @@ implementation
+          begin
+            Message(parser_e_error_in_real);
+            d:=1.0;
++           s:='1.0';
+          end;
+         if current_settings.fputype=fpu_none then
+           begin
+@@ -2140,12 +2141,12 @@ implementation
+           end;
+         if (current_settings.minfpconstprec=s32real) and
+            (d = single(d)) then
+-          result:=crealconstnode.create(d,s32floattype)
++          result:=crealconstnode.create_from_source(s,d,s32floattype)
+         else if (current_settings.minfpconstprec=s64real) and
+                 (d = double(d)) then
+-          result:=crealconstnode.create(d,s64floattype)
++          result:=crealconstnode.create_from_source(s,d,s64floattype)
+         else
+-          result:=crealconstnode.create(d,pbestrealtype^);
++          result:=crealconstnode.create_from_source(s,d,pbestrealtype^);
+         val(current_scanner.pattern,cur,code);
+         if code=0 then
+           trealconstnode(result).value_currency:=cur;
+@@ -4835,8 +4836,8 @@ implementation
+                        end
+                      else
+                        begin
++                          p1:=crealconstnode.create_from_source(current_scanner.pattern,d,pbestrealtype^);
+                           consume(_INTCONST);
+-                          p1:=crealconstnode.create(d,pbestrealtype^);
+                        end;
+                    end
+                  else
+@@ -5050,6 +5051,7 @@ implementation
+                           else if tbinarynode(p1).left.nodetype=realconstn then
+                             begin
+                               trealconstnode(tbinarynode(p1).left).value_real:=-trealconstnode(tbinarynode(p1).left).value_real;
++                              trealconstnode(tbinarynode(p1).left).side_of_source:=-trealconstnode(tbinarynode(p1).left).side_of_source;
+                               trealconstnode(tbinarynode(p1).left).value_currency:=-trealconstnode(tbinarynode(p1).left).value_currency;
+                               p1:=cunaryminusnode.create(p1);
+                             end
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index 87259da7..c65a82eb 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -222,6 +222,7 @@ uses
+               new(pd);
+               pd^:=trealconstnode(node).value_real;
+               sym:=cconstsym.create_ptr(undefinedname,constreal,pd,fromdef);
++              tconstsym(sym).value.side_of_source:=trealconstnode(node).side_of_source;
+               prettyname:=realtostr(trealconstnode(node).value_real);
+             end;
+           setconstn:
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index 23f44feb..fb70d834 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -48,7 +48,7 @@ const
+   CurrentPPUVersion = 208;
+   { for any other changes to the ppu format, increase this version number
+     (it's a cardinal) }
+-  CurrentPPULongVersion = 37;
++  CurrentPPULongVersion = 38;
+ 
+ { unit flags }
+   uf_big_endian          = $000004;
+diff --git a/compiler/symsym.pas b/compiler/symsym.pas
+index e4ef9b8b..4a54d21a 100644
+--- a/compiler/symsym.pas
++++ b/compiler/symsym.pas
+@@ -422,7 +422,8 @@ interface
+          case integer of
+          0: (valueord : tconstexprint);
+          1: (valueordptr : tconstptruint);
+-         2: (valueptr : pointer; len : longint);
++         { side_of_source: see trealconstnode }
++         2: (valueptr : pointer; len : longint; side_of_source : shortint);
+          3: (valuews : tcompilerwidestring);
+        end;
+ 
+@@ -2909,6 +2910,7 @@ implementation
+            constreal :
+              begin
+                ppufile.getderef(constdefderef);
++               value.side_of_source:=shortint(ppufile.getbyte);
+                new(pd);
+                pd^:=ppufile.getreal;
+                value.valueptr:=pd;
+@@ -3036,6 +3038,7 @@ implementation
+            constreal :
+              begin
+                ppufile.putderef(constdefderef);
++               ppufile.putbyte(byte(value.side_of_source));
+                ppufile.putreal(pbestreal(value.valueptr)^);
+              end;
+            constset :
+diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
+index 96cc0e14..b0962e7e 100644
+--- a/compiler/utils/ppuutils/ppudump.pp
++++ b/compiler/utils/ppuutils/ppudump.pp
+@@ -3862,6 +3862,7 @@ begin
+                    constdef.ConstType:=ctFloat;
+                    write  ([space,'     RealType : ']);
+                    readderef('',constdef.TypeRef);
++                   writeln([space,'SideOfSource : ',shortint(getbyte)]);
+                    write([space,'        Value : ']);
+                    if entryleft=sizeof(ppureal) then
+                      begin
+diff --git a/rtl/inc/astrings.inc b/rtl/inc/astrings.inc
+index 9ed0a012..840ba6b3 100644
+--- a/rtl/inc/astrings.inc
++++ b/rtl/inc/astrings.inc
+@@ -900,6 +900,21 @@ begin
+       Val(SS,fpc_Val_Real_AnsiStr,code);
+     end;
+ end;
++
++
++Function fpc_Val_Float_AnsiStr(DestSize: SizeInt; Const S : RawByteString; out Code : ValSInt): ValReal; [public, alias:'FPC_VAL_FLOAT_ANSISTR']; compilerproc;
++Var
++  SS: ShortString;
++begin
++  fpc_Val_Float_AnsiStr := 0;
++  if length(S)>255 then
++    code:=256
++  else
++    begin
++      SS:=S;
++      fpc_Val_Float_AnsiStr:=int_Val_Float_ShortStr(DestSize,SS,code);
++    end;
++end;
+ {$endif}
+ 
+ 
+diff --git a/rtl/inc/compproc.inc b/rtl/inc/compproc.inc
+index 6d8d371d..34cbb447 100644
+--- a/rtl/inc/compproc.inc
++++ b/rtl/inc/compproc.inc
+@@ -210,6 +210,7 @@ procedure fpc_chararray_Currency(c : Currency;len,fr : SizeInt;out a : array of
+ { Val() support }
+ {$ifndef FPUNONE}
+ Function fpc_Val_Real_ShortStr(const s : shortstring; out code : ValSInt): ValReal; compilerproc;
++Function fpc_Val_Float_ShortStr(DestSize: SizeInt; const s : shortstring; out code : ValSInt): ValReal; compilerproc;
+ {$endif}
+ Function fpc_Val_SInt_ShortStr(DestSize: SizeInt; Const S: ShortString; out Code: ValSInt): ValSInt; compilerproc;
+ Function fpc_Val_UInt_Shortstr({$ifndef VER3_2}DestSize: SizeInt;{$endif VER3_2} Const S: ShortString; out Code: ValSInt): ValUInt; compilerproc;
+@@ -218,6 +219,7 @@ Function fpc_Val_Currency_ShortStr(const s : shortstring; out Code : ValSInt): c
+ {$ifdef FPC_HAS_FEATURE_ANSISTRINGS}
+ {$ifndef FPUNONE}
+ Function fpc_Val_Real_AnsiStr(Const S : RawByteString; out Code : ValSInt): ValReal; compilerproc;
++Function fpc_Val_Float_AnsiStr(DestSize: SizeInt; Const S : RawByteString; out Code : ValSInt): ValReal; compilerproc;
+ {$endif}
+ Function fpc_Val_UInt_AnsiStr ({$ifndef VER3_2}DestSize: SizeInt;{$endif VER3_2} Const S : RawByteString; out Code : ValSInt): ValUInt; compilerproc;
+ Function fpc_Val_SInt_AnsiStr (DestSize: SizeInt; Const S : RawByteString; out Code : ValSInt): ValSInt; compilerproc;
+@@ -229,6 +231,7 @@ function fpc_Val_enum_ansistr(str2ordindex:pointer;const s:RawByteString;out cod
+   {$ifndef FPC_WIDESTRING_EQUAL_UNICODESTRING}
+   {$ifndef FPUNONE}
+   Function fpc_Val_Real_WideStr(Const S : WideString; out Code : ValSInt): ValReal; compilerproc;
++  Function fpc_Val_Float_WideStr(DestSize: SizeInt; Const S : WideString; out Code : ValSInt): ValReal; compilerproc;
+   {$endif}
+   Function fpc_Val_SInt_WideStr (DestSize: SizeInt; Const S : WideString; out Code : ValSInt): ValSInt; compilerproc;
+   Function fpc_Val_UInt_WideStr ({$ifndef VER3_2}DestSize: SizeInt;{$endif VER3_2} Const S : WideString; out Code : ValSInt): ValUInt; compilerproc;
+@@ -237,6 +240,7 @@ function fpc_Val_enum_ansistr(str2ordindex:pointer;const s:RawByteString;out cod
+   {$endif ndef FPC_WIDESTRING_EQUAL_UNICODESTRING}
+   {$ifndef FPUNONE}
+   Function fpc_Val_Real_UnicodeStr(Const S : UnicodeString; out Code : ValSInt): ValReal; compilerproc;
++  Function fpc_Val_Float_UnicodeStr(DestSize: SizeInt; Const S : UnicodeString; out Code : ValSInt): ValReal; compilerproc;
+   {$endif}
+   Function fpc_Val_SInt_UnicodeStr (DestSize: SizeInt; Const S : UnicodeString; out Code : ValSInt): ValSInt; compilerproc;
+   Function fpc_Val_UInt_UnicodeStr ({$ifndef VER3_2}DestSize: SizeInt;{$endif VER3_2} Const S : UnicodeString; out Code : ValSInt): ValUInt; compilerproc;
+@@ -556,6 +560,8 @@ Procedure fpc_Read_Text_UInt_Iso(var f : Text; out u : ValUInt); compilerproc;
+ {$ifndef FPUNONE}
+ Procedure fpc_Read_Text_Float(var f : Text; out v :ValReal); compilerproc;
+ Procedure fpc_Read_Text_Float_Iso(var f : Text; out v : ValReal); compilerproc;
++Procedure fpc_Read_Text_Float_Size(DestSize : SizeInt; var f : Text; out v : ValReal); compilerproc;
++Procedure fpc_Read_Text_Float_Size_Iso(DestSize : SizeInt; var f : Text; out v : ValReal); compilerproc;
+ {$endif}
+ {$ifdef VER3_2}
+ procedure fpc_read_text_enum(str2ordindex:pointer;var t:text;out ordinal:longint); compilerproc;
+diff --git a/rtl/inc/flt_conv.inc b/rtl/inc/flt_conv.inc
+index 32e0fbc3..b2c5b918 100644
+--- a/rtl/inc/flt_conv.inc
++++ b/rtl/inc/flt_conv.inc
+@@ -156,10 +156,6 @@
+     // Refer to its implementation.
+     {$define GRISU1_F2A_AGRESSIVE_ROUNDUP} // Defining this fixes several tests.
+ 
+-    // Controls rounding of over-required digits during ASCII->float.
+-    // Undefine to use "roundTiesToEven" approach. [Should have no much sense, though]
+-    {$undef GRISU1_A2F_HALF_ROUNDUP}
+-
+     // Controls which result is returned in case of error during ASCII->float.
+     // FPC initializes result to "0.0".
+     // Undefine to return (s)NAN.
+diff --git a/rtl/inc/flt_core.inc b/rtl/inc/flt_core.inc
+index 92219559..af50d492 100644
+--- a/rtl/inc/flt_core.inc
++++ b/rtl/inc/flt_core.inc
+@@ -1926,7 +1926,11 @@ end;
+  *                                                                          *
+  *==========================================================================*)
+ 
+-function val_real( const src: shortstring; out err_pos: ValSInt ): ValReal;
++// The result is the number nearest to the one in "src", and of two at the same distance the one with an even last bit.
++// With a "dest_size" that is smaller than the size of ValReal, it is the nearest number of the type with that size:
++// 4 for "single", 8 for "double". A conversion to that type does not round it again. A number that is too large for
++// that type is not rounded to it, so that the conversion can report it.
++function val_real( const src: shortstring; out err_pos: ValSInt; dest_size: integer = 0 ): ValReal;
+ 
+ {$define VALREAL_PACK}
+ {$i flt_pack.inc}
+@@ -1965,10 +1969,24 @@ const
+ (****************************************************************************)
+     // handy const
+     C_EXP2_SPECIAL   = C_EXP2_BIAS * 2 + 1;
+-    C_DIY_SHR_TO_FLT = C_DIY_FP_Q - 1 - C_FRAC2_BITS;
+-    C_DIY_EXP_TO_FLT = C_DIY_FP_Q - 1 + C_EXP2_BIAS;
+-    C_DIY_ROUND_BIT  = 1 shl ( C_DIY_SHR_TO_FLT - 1 );
+-    C_DIY_ROUND_MASK = ( C_DIY_ROUND_BIT shl 2 ) - 1;
++    // exponent of the last bit of a denormal
++    C_EXP2_MIN       = 1 - C_EXP2_BIAS - C_FRAC2_BITS;
++    // the most by which the product of the digits and the power of 10 can be wrong, in units of its last bit
++    C_ERROR_PRODUCT  = 8;
++    // the same if only the first C_MAX_DIGITS_ACCEPTED digits are in it, rounded
++    C_ERROR_DIGITS   = 64;
++    // half of a unit, as a fraction with 64 bits
++    C_MIDDLE         = qword($8000000000000000);
++    // size of the numbers in "compare_with_middle": enough for 255 digits at the smallest denormal
++{$ifdef VALREAL_32}
++    C_BIG_SIZE       = 30;
++{$endif VALREAL_32}
++{$ifdef VALREAL_64}
++    C_BIG_SIZE       = 46;
++{$endif VALREAL_64}
++{$if defined(VALREAL_80) or defined(VALREAL_128)}
++    C_BIG_SIZE       = 390;
++{$endif VALREAL_80 | VALREAL_128}
+ {$ifdef VALREAL_128}
+     C_FLT_INT_BITh   = qword(1) shl ( C_FRAC2_BITS - 64 );
+     C_FLT_FRAC_MASKh = C_FLT_INT_BITh - 1;
+@@ -2271,22 +2289,141 @@ begin
+     match_special := true;
+ end;
+ 
++(*-------------------------------------------------------
++ | compare_with_middle [local]
++ |
++ | Compares the number in "src" with the middle between F * 2^exp2 and (F+1) * 2^exp2, without any rounding.
++ | The digits start at "first", "dig_num" of them, with or without a dot. The last one counts 10^exp10.
++ |
++ | Returns "<0": below, "=0": exactly in the middle, ">0": above
++ |
++ *-------------------------------------------------------*)
++type
++    TBig = record
++        n: integer;
++        d: array [ 0 .. C_BIG_SIZE - 1 ] of dword;
++    end;
++
++procedure big_multiply_add( var x: TBig; factor, summand: dword );
++var
++    i: integer;
++    t: qword;
++begin
++    t := summand;
++    for i := 0 to x.n - 1 do
++    begin
++        t := qword( x.d[i] ) * factor + t;
++        x.d[i] := lo( t );
++        t := hi( t );
++    end;
++    if ( t <> 0 ) then
++    begin
++        x.d[x.n] := lo( t );
++        inc( x.n );
++    end;
++end;
++
++procedure big_multiply_power_of_5( var x: TBig; exp5: integer );
++begin
++    while ( exp5 >= 13 ) do
++    begin
++        big_multiply_add( x, 1220703125, 0 ); // 5^13
++        dec( exp5, 13 );
++    end;
++    while ( exp5 > 0 ) do
++    begin
++        big_multiply_add( x, 5, 0 );
++        dec( exp5 );
++    end;
++end;
++
++procedure big_shl( var x: TBig; count: integer );
++var
++    i, words: integer;
++begin
++    big_multiply_add( x, dword( 1 ) shl ( count and 31 ), 0 );
++    words := count shr 5;
++    if ( words = 0 ) then
++        exit;
++    for i := x.n - 1 downto 0 do
++        x.d[i + words] := x.d[i];
++    for i := 0 to words - 1 do
++        x.d[i] := 0;
++    inc( x.n, words );
++end;
++
++function compare_with_middle( const src: shortstring; first, dig_num, exp10: integer;
++    {$ifdef VALREAL_128} Fh, {$endif} F: qword; exp2: integer ): integer;
++var
++    number, middle: TBig;
++    i: integer;
++begin
++    number.n := 0;
++    while ( dig_num > 0 ) do
++    begin
++        if ( src[first] <> '.' ) then
++        begin
++            big_multiply_add( number, 10, ord( src[first] ) - ord( '0' ) );
++            dec( dig_num );
++        end;
++        inc( first );
++    end;
++    // 2 * F + 1, which counts 2^(exp2-1)
++    dec( exp2 );
++    middle.n := 0;
++{$ifdef VALREAL_128}
++    big_multiply_add( middle, 1, hi( Fh ) );
++    big_shl( middle, 32 );
++    big_multiply_add( middle, 1, lo( Fh ) );
++    big_shl( middle, 32 );
++{$endif VALREAL_128}
++    big_multiply_add( middle, 1, hi( F ) );
++    big_shl( middle, 32 );
++    big_multiply_add( middle, 1, lo( F ) );
++    big_multiply_add( middle, 2, 1 );
++    // 10^exp10 = 5^exp10 * 2^exp10
++    if ( exp10 >= 0 ) then
++        big_multiply_power_of_5( number, exp10 )
++    else
++        big_multiply_power_of_5( middle, - exp10 );
++    if ( exp10 >= exp2 ) then
++        big_shl( number, exp10 - exp2 )
++    else
++        big_shl( middle, exp2 - exp10 );
++    compare_with_middle := number.n - middle.n;
++    i := number.n - 1;
++    while ( compare_with_middle = 0 ) and ( i >= 0 ) do
++    begin
++        if ( number.d[i] > middle.d[i] ) then
++            compare_with_middle := 1
++        else
++        if ( number.d[i] < middle.d[i] ) then
++            compare_with_middle := - 1;
++        dec( i );
++    end;
++end;
++
+ (****************************************************************************)
+ var
+     a: AnsiChar;
+-    mantissa, bit_round, bit_round_mask: {$ifdef VALREAL_32} dword {$else} qword {$endif};
++    mantissa: {$ifdef VALREAL_32} dword {$else} qword {$endif};
+ {$ifdef VALREAL_80}
+     mantissa_h: dword;
+ {$endif}
+ {$ifdef VALREAL_128}
+-    mantissa_h, bit_round_h, bit_round_mask_h: qword;
++    mantissa_h, Fh: qword;
+ {$endif}
+-    dig_num, exp10, overflow, n, src_pos, src_len: integer;
++    dig_first, dig_num, exp10, overflow, n, src_pos, src_len: integer;
++    precision, exp2_min, exp2_bias, bits, exp2: integer;
+     exp_read, exp_temp: longint;
+-    b, dig_round, dig_sticky: byte;
+-    minus, exp_minus, special: boolean;
++    b, dig_round: byte;
++    minus, exp_minus, special, round_up: boolean;
+     C: TDIY_FP_Power_of_10;
+     D: TDIY_FP;
++{$ifdef VALREAL_128}
++    T: TDIY_FP;
++{$endif VALREAL_128}
++    F, rest, error, middle_error: qword;
+ 
+ begin
+ 
+@@ -2392,12 +2529,12 @@ begin
+     dig_num := 0;
+     exp10 := 0;
+     dig_round := 0;
+-    dig_sticky := 0;
+ 
+     // leading zero loop
+     while ( src_pos <= src_len ) and ( src[src_pos] = '0' ) do
+         inc( src_pos );
+ 
++    dig_first := src_pos;
+     // integer part loop
+     while ( src_pos <= src_len ) do
+     begin
+@@ -2416,9 +2553,7 @@ begin
+         begin
+             // over-required digits: use them for rounding later
+             if ( dig_num = C_MAX_DIGITS_ACCEPTED ) then
+-                dig_round := b // main digit for rounding
+-            else
+-                dig_sticky := dig_sticky or b; // just "<>0" to judge "round to even" case later
++                dig_round := b;
+             inc( exp10 ); // move [yet virtual] dot to the right
+         end;
+         inc( dig_num );
+@@ -2436,6 +2571,7 @@ begin
+             begin
+                 dec( exp10 ); // move the dot to the left
+                 inc( src_pos );
++                dig_first := src_pos;
+             end;
+         // fraction part loop
+         while ( src_pos <= src_len ) do
+@@ -2458,9 +2594,7 @@ begin
+             begin
+                 // over-required digits: use them for rounding later
+                 if ( dig_num = C_MAX_DIGITS_ACCEPTED ) then
+-                    dig_round := b // main digit for rounding
+-                else
+-                    dig_sticky := dig_sticky or b; // just "<>0" to judge "round to even" case later
++                    dig_round := b;
+             end;
+             inc( dig_num );
+             inc( src_pos );
+@@ -2468,11 +2602,6 @@ begin
+     end;
+ 
+     // round digits
+-{$ifndef GRISU1_A2F_HALF_ROUNDUP}
+-    if ( dig_round = 5 ) and ( dig_sticky = 0 ) and ( mantissa and 1 = 0 ) then
+-        // need to "round to even", and already even..
+-        dec( dig_round ); // ..so force no round-up
+-{$endif not GRISU1_A2F_HALF_ROUNDUP}
+     if ( dig_round >= 5 ) then
+     begin
+         // round-up
+@@ -2579,152 +2708,210 @@ begin
+     if ( overflow = 0 ) then
+     begin
+         // multiply
++        error := 0;
+         if ( C.e10 <> 0 ) then
++        begin
+             // C <> 1
+             D := diy_fp_multiply( D, C.c, TRUE );
+-        // calculate round increment
+-        if ( D.f and C_DIY_ROUND_MASK = C_DIY_ROUND_BIT ) then
+-            // round to even and already even
+-            b := 0
+-        else
+-            b := ord( D.f and C_DIY_ROUND_BIT <> 0 );
+-        // shift and round
+-{$if defined(VALREAL_32) or defined(VALREAL_64)}
+-        D.f := ( D.f shr C_DIY_SHR_TO_FLT ) + b;
+-        // handle round overflow
+-        if ( D.f and ( C_FLT_INT_BIT shl 1 ) <> 0 ) then
++            error := C_ERROR_PRODUCT;
++        end;
++        if ( dig_num > C_MAX_DIGITS_ACCEPTED ) then
+         begin
+-            D.f := D.f shr 1;
+-            inc( D.e );
++            inc( error, C_ERROR_DIGITS );
++            // exponent of the last digit
++            dec( exp10, dig_num - C_MAX_DIGITS_ACCEPTED );
+         end;
+-{$else VALREAL_80 or VALREAL_128}
+-        diy_util_shr( D.fh, D.f, C_DIY_SHR_TO_FLT );
+-        if ( b <> 0 ) then
+-            diy_util_add( D.fh, D.f, 0, b );
+-        // handle round overflow
+-        if ( D.fh {$ifdef VALREAL_128} and ( C_FLT_INT_BITh shl 1 ) {$endif} <> 0 ) then
++
++        // the type to round to
++        precision := C_FRAC2_BITS + 1;
++        exp2_min := C_EXP2_MIN;
++        exp2_bias := C_EXP2_BIAS;
++{$ifndef VALREAL_32}
++        if ( dest_size = 4 ) then
+         begin
+-            diy_util_shr( D.fh, D.f, 1 );
+-            inc( D.e );
++            precision := 24;
++            exp2_min := - 149;
++            exp2_bias := 127;
+         end;
+-    {$if defined(grisu1_debug) and defined(VALREAL_80)}
+-        assert( D.fh = 0 );
+-    {$endif grisu1_debug}
+-{$endif VALREAL_*}
+-        // calculate exponent
+-        D.e := D.e + C_DIY_EXP_TO_FLT;
+-        if ( D.e >= C_EXP2_SPECIAL ) then
+-          ///////////////////
+-          //
+-          // overflow
+-          //
+-          ///////////////////
+-            overflow := 1
+-        else
+-        if ( D.e < - C_FRAC2_BITS ) then
+-          ///////////////////
+-          //
+-          // underflow
+-          //
+-          ///////////////////
+-            overflow := -1
+-        else
+-        if ( D.e <= 0 ) then
++{$endif not VALREAL_32}
++{$if defined(VALREAL_80) or defined(VALREAL_128)}
++        if ( dest_size = 8 ) then
+         begin
+-          ///////////////////
+-          //
+-          // denormal (and also an extreme case of "D.e=-C_FRAC2_BITS", where
+-          // rounding may produce either the lowest denormal or underflow)
+-          //
+-          ///////////////////
+-            n := 1 - D.e; // SHR amount
+-            // round bit
++            precision := 53;
++            exp2_min := - 1074;
++            exp2_bias := 1023;
++        end;
++{$endif VALREAL_80 | VALREAL_128}
++
++        repeat
++            // The number is F * 2^exp2 and a rest. F has the first "bits" bits of D. A denormal has less than
++            // "precision", and a number below the smallest one has 0 or less.
++            bits := D.e + C_DIY_FP_Q - exp2_min;
++            if ( bits > precision ) then
++                bits := precision;
++            exp2 := D.e + C_DIY_FP_Q - bits;
++            F := 0;
++{$ifdef VALREAL_128}
++            Fh := 0;
++{$endif VALREAL_128}
++            round_up := false;
++            if ( bits >= - 1 ) then
++            begin
++                // "rest" is a fraction with 64 bits, and "error" its greatest error
+ {$ifdef VALREAL_32}
+-            bit_round := dword(1) shl ( n - 1 );
++                if ( bits > 0 ) then
++                    F := D.f shr ( 32 - bits );
++                rest := qword( D.f ) shl 32;
+ {$endif VALREAL_32}
+-{$if defined(VALREAL_64) or defined(VALREAL_80)}
+-            bit_round := qword(1) shl ( n - 1 );
+-{$endif VALREAL_64 | VALREAL_80}
++{$ifdef VALREAL_64}
++                if ( bits > 0 ) then
++                    F := D.f shr ( 64 - bits );
++                rest := D.f;
++{$endif VALREAL_64}
++{$if defined(VALREAL_32) or defined(VALREAL_64)}
++                if ( bits > 0 ) then
++                begin
++                    rest := rest shl bits;
++                    middle_error := error {$ifdef VALREAL_32} shl 32 {$endif} shl bits;
++                end
++                else
++                begin
++                    rest := rest shr ( - bits );
++                    middle_error := error {$ifdef VALREAL_32} shl 32 {$endif} + ord( bits < 0 );
++                end;
++{$endif VALREAL_32 | VALREAL_64}
++{$ifdef VALREAL_80}
++                // the first 64 bits, and the other 32
++                rest := ( qword( D.fh ) shl 32 ) or hi( D.f );
++                n := 64 - bits;
++                if ( n = 0 ) then
++                begin
++                    F := rest;
++                    rest := qword( lo( D.f ) ) shl 32;
++                end
++                else
++                if ( n < 64 ) then
++                begin
++                    F := rest shr n;
++                    rest := ( rest shl bits ) or ( ( qword( lo( D.f ) ) shl 32 ) shr n );
++                end
++                else
++                    rest := rest shr ( n - 64 );
++                // 1 for the bits behind "rest"
++                if ( bits > 32 ) then
++                    middle_error := ( error shl ( bits - 32 ) ) + 1
++                else
++                    middle_error := ( error shr ( 32 - bits ) ) + 1;
++{$endif VALREAL_80}
+ {$ifdef VALREAL_128}
+-            bit_round := 1;
+-            bit_round_h := 0;
+-            diy_util_shl( bit_round_h, bit_round, n - 1 );
+-            // mask for ulp and all least bits including the round one
+-            bit_round_mask := bit_round;
+-            bit_round_mask_h := bit_round_h;
+-            diy_util_shl( bit_round_mask_h, bit_round_mask, 2 );
+-            if ( bit_round_mask = 0 ) then
+-                dec( bit_round_mask_h );
+-            dec( bit_round_mask );
+-{$else not VALREAL_128}
+-            // mask for ulp and all least bits including the round one
+-            bit_round_mask := ( bit_round shl 2 ) - 1;
+-            // Note[floatx80]: works correctly despite the overflow is ignored in extreme case "D.e=-C_FRAC2_BITS"
+-{$endif VALREAL_*}
+-            // round increment
+-            if ( D.f and bit_round_mask = bit_round ) {$ifdef VALREAL_128} and ( D.fh and bit_round_mask_h = bit_round_h ) {$endif} then
+-                // round to even and already even -> no round-up
+-                b := 0
++                T := D;
++                if ( bits > 0 ) then
++                begin
++                    diy_util_shr( T.fh, T.f, C_DIY_FP_Q - bits );
++                    F := T.f;
++                    Fh := T.fh;
++                    T := D;
++                    diy_util_shl( T.fh, T.f, bits );
++                end;
++                rest := T.fh;
++                if ( bits < 0 ) then
++                    rest := rest shr 1;
++                // 1 for the bits behind "rest"
++                if ( bits > C_DIY_FP_Q - 64 ) then
++                    middle_error := ( error shl ( bits - ( C_DIY_FP_Q - 64 ) ) ) + 1
++                else
++                    middle_error := ( error shr ( ( ( C_DIY_FP_Q - 64 ) - bits ) and 63 ) ) + 1;
++{$endif VALREAL_128}
++                if ( qword( rest - C_MIDDLE + middle_error ) > 2 * middle_error ) then
++                    round_up := ( rest > C_MIDDLE )
++                else
++                begin
++                    // the error is larger than the distance from the middle
++                    n := compare_with_middle( src, dig_first, dig_num, exp10, {$ifdef VALREAL_128} Fh, {$endif} F, exp2 );
++                    round_up := ( n > 0 ) or ( ( n = 0 ) and odd( F ) );
++                end;
++            end;
++            if round_up then
++            begin
++                inc( F );
++{$ifdef VALREAL_128}
++                if ( F = 0 ) then
++                    inc( Fh );
++{$endif VALREAL_128}
++{$ifdef VALREAL_80}
++                if ( F = 0 ) then
++                begin
++                    F := C_FLT_INT_BIT;
++                    inc( exp2 );
++                end;
++{$endif VALREAL_80}
++            end;
++
++            // move the first bit to its place, or as near as a denormal allows
++            if ( F {$ifdef VALREAL_128} or Fh {$endif} = 0 ) then
++            begin
++                overflow := - 1; // underflow
++                break;
++            end;
++{$ifdef VALREAL_128}
++            if ( Fh <> 0 ) then
++                n := C_FRAC2_BITS - 64 - BSRqword( Fh )
+             else
+-                b := ord( ( D.f and bit_round ) {$ifdef VALREAL_128} or ( D.fh and bit_round_h ) {$endif} <> 0 );
+-            // shift and round
+-            if ( D.e = - C_FRAC2_BITS ) then
++{$endif VALREAL_128}
++                n := C_FRAC2_BITS - BSRqword( F );
++            if ( n > exp2 - C_EXP2_MIN ) then
++                n := exp2 - C_EXP2_MIN;
++            dec( exp2, n );
++            if ( n < 0 ) then
+             begin
+-                // extreme case: rounding may result in either lowest denormal or zero
+-              {$ifdef VALREAL_128}
+-                D.fh := 0;
+-              {$endif VALREAL_128}
+-                D.f := b;
+-                if ( b = 0 ) then
+-                    overflow := -1; // underflow
++                // F was rounded up to the next power of 2
++{$ifdef VALREAL_128}
++                diy_util_shr( Fh, F, 1 );
++{$else not VALREAL_128}
++                F := F shr 1;
++{$endif VALREAL_*}
+             end
+             else
+-          {$ifdef VALREAL_128}
++{$ifdef VALREAL_128}
++                diy_util_shl( Fh, F, n );
++{$else not VALREAL_128}
++                F := F shl n;
++{$endif VALREAL_*}
++            // overflow
++            if ( exp2 + C_FRAC2_BITS <= exp2_bias ) then
++                break;
++            if ( exp2_bias = C_EXP2_BIAS ) then
+             begin
+-                diy_util_shr( D.fh, D.f, n );
+-                if ( b <> 0 ) then
+-                    diy_util_add( D.fh, D.f, 0, b );
++                overflow := 1;
++                break;
+             end;
+-          {$else not VALREAL_128}
+-                D.f := ( D.f shr n ) + b;
+-          {$endif VALREAL_*}
+-            D.e := 0;
+-{$ifdef grisu1_debug}
+-          {$ifdef VALREAL_128}
+-            assert( ( D.f or D.fh <> 0 ) or ( overflow = -1 ) );
+-            assert( D.fh and not C_FLT_FRAC_MASKh = 0 );
+-          {$else not VALREAL_128}
+-            assert( ( D.f <> 0 ) or ( overflow = -1 ) );
+-            assert( D.f and not C_FLT_FRAC_MASK = 0 );
+-          {$endif VALREAL_*}
+-{$endif grisu1_debug}
+-        end
+-        else
++            // too large for the smaller type
++            precision := C_FRAC2_BITS + 1;
++            exp2_min := C_EXP2_MIN;
++            exp2_bias := C_EXP2_BIAS;
++        until false;
++        if ( overflow = 0 ) then
+         begin
+-          ///////////////////
+-          //
+-          // normal: 0 < D.e < C_EXP2_SPECIAL
+-          //
+-          ///////////////////
+-{$ifdef grisu1_debug}
+-          {$ifdef VALREAL_32}
+-            assert( D.f and not C_FLT_FRAC_MASK = C_FLT_INT_BIT );
+-          {$endif VALREAL_32}
+-          {$if defined(VALREAL_64) or defined(VALREAL_80)}
+-            assert( D.f and not qword(C_FLT_FRAC_MASK) = qword(C_FLT_INT_BIT) );
+-          {$endif VALREAL_64 | VALREAL_80}
+-          {$ifdef VALREAL_128}
+-            assert( D.fh and not C_FLT_FRAC_MASKh = C_FLT_INT_BITh );
+-          {$endif VALREAL_128}
+-{$endif grisu1_debug}
+-        {$ifndef VALREAL_80}
+-           // clear the implicit integer bit
+-          {$ifdef VALREAL_128}
+-            D.fh := D.fh and C_FLT_FRAC_MASKh;
+-          {$else not VALREAL_128}
+-            D.f := D.f and C_FLT_FRAC_MASK;
+-          {$endif VALREAL_*}
+-        {$endif not VALREAL_80}
++            // a denormal has no integer bit, and the exponent 0
++{$ifdef VALREAL_128}
++            if ( Fh and C_FLT_INT_BITh = 0 ) then
++{$else not VALREAL_128}
++            if ( F and C_FLT_INT_BIT = 0 ) then
++{$endif VALREAL_*}
++                D.e := 0
++            else
++                D.e := exp2 + C_FRAC2_BITS + C_EXP2_BIAS;
++            // clear the implicit integer bit
++{$ifdef VALREAL_80}
++            D.f := F;
++{$endif VALREAL_80}
++{$if defined(VALREAL_32) or defined(VALREAL_64)}
++            D.f := F and C_FLT_FRAC_MASK;
++{$endif VALREAL_32 | VALREAL_64}
++{$ifdef VALREAL_128}
++            D.fh := Fh and C_FLT_FRAC_MASKh;
++            D.f := F;
++{$endif VALREAL_128}
+         end;
+     end;
+ 
+diff --git a/rtl/inc/sstrings.inc b/rtl/inc/sstrings.inc
+index 700178a8..ebeeae84 100644
+--- a/rtl/inc/sstrings.inc
++++ b/rtl/inc/sstrings.inc
+@@ -1611,6 +1611,16 @@ Function fpc_Val_Real_ShortStr(const s : shortstring; out Code : ValSInt): ValRe
+ begin
+     fpc_Val_Real_ShortStr := val_real( s, code );
+ end;
++
++
++{ for a Single or a Double where ValReal is larger: rounds to the size of the destination once }
++Function fpc_Val_Float_ShortStr(DestSize: SizeInt; const s : shortstring; out Code : ValSInt): ValReal; [public, alias:'FPC_VAL_FLOAT_SHORTSTR']; compilerproc;
++begin
++    fpc_Val_Float_ShortStr := val_real( s, code, DestSize );
++end;
++
++{ we need this for fpc_Val_Float_Ansistr etc. }
++Function int_Val_Float_ShortStr(DestSize: SizeInt; const s : shortstring; out Code : ValSInt): ValReal; [external name 'FPC_VAL_FLOAT_SHORTSTR'];
+ {$endif FPUNONE}
+ 
+ {$ifndef FPC_STR_ENUM_INTERN}
+diff --git a/rtl/inc/text.inc b/rtl/inc/text.inc
+index 67c4e940..9103fff2 100644
+--- a/rtl/inc/text.inc
++++ b/rtl/inc/text.inc
+@@ -2063,10 +2063,11 @@ End;
+ 
+ 
+ {$ifndef FPUNONE}
+-procedure fpc_Read_Text_Float(var f : Text; out v : ValReal); iocheck; compilerproc;
++{ for a Single or a Double where ValReal is larger: rounds to the size of the destination once }
++procedure ReadFloat(DestSize : SizeInt; var f : Text; out v : ValReal);
+ var
+   hs : shortstring;
+-  code : Word;
++  code : ValSInt;
+ begin
+   v:=0.0;
+   If not CheckRead(f) then
+@@ -2080,26 +2081,50 @@ begin
+       exit;
+      ReadNumeric(f,hs);
+    end;
+-  val(hs,v,code);
++  v:=int_Val_Float_ShortStr(DestSize,hs,code);
+   If code<>0 Then
+    InOutRes:=106;
+ end;
+ 
+ 
+-procedure fpc_Read_Text_Float_Iso(var f : Text; out v : ValReal); iocheck; compilerproc;
++procedure fpc_Read_Text_Float(var f : Text; out v : ValReal); iocheck; compilerproc;
++begin
++  ReadFloat(sizeof(v),f,v);
++end;
++
++
++procedure fpc_Read_Text_Float_Size(DestSize : SizeInt; var f : Text; out v : ValReal); iocheck; compilerproc;
++begin
++  ReadFloat(DestSize,f,v);
++end;
++
++
++procedure ReadFloatIso(DestSize : SizeInt; var f : Text; out v : ValReal);
+ var
+   hs : shortstring;
+-  code : Word;
++  code : ValSInt;
+ begin
+   v:=0.0;
+   if not CheckRead(f) then
+     Exit;
+ 
+   ReadReal(f,hs);
+-  Val(hs,v,code);
++  v:=int_Val_Float_ShortStr(DestSize,hs,code);
+   If code<>0 Then
+     InOutRes:=106;
+ end;
++
++
++procedure fpc_Read_Text_Float_Iso(var f : Text; out v : ValReal); iocheck; compilerproc;
++begin
++  ReadFloatIso(sizeof(v),f,v);
++end;
++
++
++procedure fpc_Read_Text_Float_Size_Iso(DestSize : SizeInt; var f : Text; out v : ValReal); iocheck; compilerproc;
++begin
++  ReadFloatIso(DestSize,f,v);
++end;
+ {$endif}
+ 
+ {$ifdef VER3_2}
+diff --git a/rtl/inc/ustrings.inc b/rtl/inc/ustrings.inc
+index 2b66395a..80ad33d8 100644
+--- a/rtl/inc/ustrings.inc
++++ b/rtl/inc/ustrings.inc
+@@ -1381,6 +1381,21 @@ begin
+       Val(SS,fpc_Val_Real_UnicodeStr,code);
+     end;
+ end;
++
++
++Function fpc_Val_Float_UnicodeStr(DestSize: SizeInt; Const S : UnicodeString; out Code : ValSInt): ValReal; [public, alias:'FPC_VAL_FLOAT_UNICODESTR']; compilerproc;
++Var
++  SS: ShortString;
++begin
++  fpc_Val_Float_UnicodeStr := 0;
++  if length(S)>255 then
++    code:=256
++  else
++    begin
++      SS:=ShortString(S);
++      fpc_Val_Float_UnicodeStr:=int_Val_Float_ShortStr(DestSize,SS,code);
++    end;
++end;
+ {$endif}
+ 
+ 
+diff --git a/rtl/inc/wstrings.inc b/rtl/inc/wstrings.inc
+index 7826044e..72abb195 100644
+--- a/rtl/inc/wstrings.inc
++++ b/rtl/inc/wstrings.inc
+@@ -764,6 +764,21 @@ begin
+       Val(SS,fpc_Val_Real_WideStr,code);
+     end;
+ end;
++
++
++Function fpc_Val_Float_WideStr(DestSize: SizeInt; Const S : WideString; out Code : ValSInt): ValReal; [public, alias:'FPC_VAL_FLOAT_WIDESTR']; compilerproc;
++Var
++  SS: ShortString;
++begin
++  fpc_Val_Float_WideStr := 0;
++  if length(S)>255 then
++    code:=256
++  else
++    begin
++      SS:=ShortString(S);
++      fpc_Val_Float_WideStr:=int_Val_Float_ShortStr(DestSize,SS,code);
++    end;
++end;
+ {$endif}
+ 
+ function fpc_val_enum_widestr(str2ordindex:pointer;const s:widestring;out code:valsint):longint;compilerproc;
+diff --git a/tests/test/tconstreal2.pp b/tests/test/tconstreal2.pp
+new file mode 100644
+index 00000000..80c3bfec
+--- /dev/null
++++ b/tests/test/tconstreal2.pp
+@@ -0,0 +1,260 @@
++{ A number in the source, or read by Val or Read, is rounded to the type of its destination once. In 80 bits, each
++  number here lies exactly in the middle between two Doubles or Singles, and a second rounding gives the wrong one. }
++program tconstreal2;
++
++{$mode objfpc}
++
++uses
++  uconstreal2;
++
++const
++  Above = 1.0000000000000001110223032897;
++  Below = 1.0000000000000003330669065604;
++  SingleAbove = 1.00000005960464477539062500001;
++  SingleBelow = 1.00000017881393432617187499999;
++  NegatedAbove = -Above;
++  { the Double right above 1, and the Single }
++  OneUp = QWord($3ff0000000000001);
++  SingleOneUp = LongWord($3f800001);
++  Minus = QWord($8000000000000000);
++  SingleMinus = LongWord($80000000);
++
++type
++  TPair = record
++    D: Double;
++    S: Single;
++  end;
++
++const
++  TypedDouble: Double = Above;
++  TypedSingle: Single = SingleAbove;
++  TypedNegative: Double = -1.0000000000000001110223032897;
++  List: array[0..1] of Double = (1.0000000000000001110223032897, Below);
++  Pair: TPair = (D: Below; S: SingleBelow);
++
++var
++  InitializedDouble: Double = 1.0000000000000003330669065604;
++  InitializedSingle: Single = 1.00000017881393432617187499999;
++  D: Double;
++  S: Single;
++  P: TPair;
++  Code: LongInt;
++  Failed: Boolean;
++  T: Text;
++
++procedure CheckDouble(const Number: Double; Expected: QWord; const Name: ShortString);
++begin
++  if PQWord(@Number)^ <> Expected then
++  begin
++    WriteLn(Name, ': ', HexStr(Int64(PQWord(@Number)^), 16), ' instead of ', HexStr(Int64(Expected), 16));
++    Failed := True;
++  end;
++end;
++
++procedure CheckSingle(const Number: Single; Expected: LongWord; const Name: ShortString);
++begin
++  if PLongWord(@Number)^ <> Expected then
++  begin
++    WriteLn(Name, ': ', HexStr(LongInt(PLongWord(@Number)^), 8), ' instead of ', HexStr(LongInt(Expected), 8));
++    Failed := True;
++  end;
++end;
++
++procedure Check(Condition: Boolean; const Name: ShortString);
++begin
++  if not Condition then
++  begin
++    WriteLn(Name, ' is false');
++    Failed := True;
++  end;
++end;
++
++procedure ByValue(Number: Double; SmallNumber: Single);
++begin
++  CheckDouble(Number, OneUp, 'value parameter');
++  CheckSingle(SmallNumber, SingleOneUp, 'value parameter, Single');
++end;
++
++procedure ByDefault(Number: Double = Above; SmallNumber: Single = SingleAbove);
++begin
++  CheckDouble(Number, OneUp, 'default parameter');
++  CheckSingle(SmallNumber, SingleOneUp, 'default parameter, Single');
++end;
++
++function DoubleResult: Double;
++begin
++  Result := 1.0000000000000001110223032897;
++end;
++
++function SingleResult: Single;
++begin
++  Exit(SingleBelow);
++end;
++
++function Overload(Number: Single): LongInt; overload;
++begin
++  Result := SizeOf(Number);
++end;
++
++function Overload(Number: Double): LongInt; overload;
++begin
++  Result := SizeOf(Number);
++end;
++
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++function Overload(Number: Extended): LongInt; overload;
++begin
++  Result := SizeOf(Number);
++end;
++{$endif}
++
++generic function Converted<X>: X;
++begin
++  Result := Above;
++end;
++
++procedure CheckVal(const Digits: ShortString; Expected: QWord; ExpectedSingle: LongWord);
++var
++  Ansi: AnsiString;
++  Wide: UnicodeString;
++begin
++  Val(Digits, D, Code);
++  CheckDouble(D, Expected, 'Val of ' + Digits);
++  Val(Digits, S, Code);
++  CheckSingle(S, ExpectedSingle, 'Val of ' + Digits + ', Single');
++  Ansi := Digits;
++  Val(Ansi, D, Code);
++  CheckDouble(D, Expected, 'Val of the AnsiString ' + Digits);
++  Val(Ansi, S, Code);
++  CheckSingle(S, ExpectedSingle, 'Val of the AnsiString ' + Digits + ', Single');
++  Wide := UnicodeString(Ansi);
++  Val(Wide, D, Code);
++  CheckDouble(D, Expected, 'Val of the UnicodeString ' + Digits);
++  Val(Wide, S, Code);
++  CheckSingle(S, ExpectedSingle, 'Val of the UnicodeString ' + Digits + ', Single');
++end;
++
++begin
++  D := 1.0000000000000001110223032897;
++  CheckDouble(D, OneUp, 'assignment, above the middle');
++  D := 1.0000000000000003330669065604;
++  CheckDouble(D, OneUp, 'assignment, below the middle');
++  S := 1.00000005960464477539062500001;
++  CheckSingle(S, SingleOneUp, 'assignment to a Single, above');
++  S := 1.00000017881393432617187499999;
++  CheckSingle(S, SingleOneUp, 'assignment to a Single, below');
++  D := Above;
++  CheckDouble(D, OneUp, 'constant');
++  D := FarAbove;
++  CheckDouble(D, OneUp, 'constant of another unit, above');
++  D := FarBelow;
++  CheckDouble(D, OneUp, 'constant of another unit, below');
++  S := FarSingle;
++  CheckSingle(S, SingleOneUp, 'constant of another unit, Single');
++
++  { the sign is part of the number }
++  D := -1.0000000000000001110223032897;
++  CheckDouble(D, OneUp or Minus, 'negative number');
++  D := -Above;
++  CheckDouble(D, OneUp or Minus, 'negated constant');
++  D := NegatedAbove;
++  CheckDouble(D, OneUp or Minus, 'constant of a negated one');
++  D := -FarBelow;
++  CheckDouble(D, OneUp or Minus, 'negated constant of another unit');
++  S := -SingleBelow;
++  CheckSingle(S, SingleOneUp or SingleMinus, 'negated constant, Single');
++  CheckDouble(TypedNegative, OneUp or Minus, 'negative typed constant');
++
++  CheckDouble(TypedDouble, OneUp, 'typed constant');
++  CheckSingle(TypedSingle, SingleOneUp, 'typed constant, Single');
++  CheckDouble(List[0], OneUp, 'array constant, above');
++  CheckDouble(List[1], OneUp, 'array constant, below');
++  CheckDouble(Pair.D, OneUp, 'record constant');
++  CheckSingle(Pair.S, SingleOneUp, 'record constant, Single');
++  CheckDouble(InitializedDouble, OneUp, 'initialized variable');
++  CheckSingle(InitializedSingle, SingleOneUp, 'initialized variable, Single');
++  P.D := Below;
++  P.S := SingleAbove;
++  CheckDouble(P.D, OneUp, 'field');
++  CheckSingle(P.S, SingleOneUp, 'field, Single');
++  ByValue(Above, SingleBelow);
++  CheckDouble(Below, OneUp, 'const parameter');
++  CheckSingle(SingleAbove, SingleOneUp, 'const parameter, Single');
++  ByDefault;
++  D := DoubleResult;
++  CheckDouble(D, OneUp, 'function result');
++  S := SingleResult;
++  CheckSingle(S, SingleOneUp, 'function result, Single');
++  D := Double(1.0000000000000001110223032897);
++  CheckDouble(D, OneUp, 'type cast');
++  S := Single(SingleBelow);
++  CheckSingle(S, SingleOneUp, 'type cast to a Single');
++  D := specialize Converted<Double>;
++  CheckDouble(D, OneUp, 'result of a generic function');
++
++  { a cast is a rounding of its own: this is the Double 1.000000059604644775390625, the middle between two Singles }
++  S := Single(Double(1.00000005960464477539062500001));
++  CheckSingle(S, $3f800000, 'type cast of a type cast');
++
++  { few digits }
++  D := 5.319372648326541e+255;
++  CheckDouble(D, $7506ac5b262ca1ff, '5.319372648326541e+255');
++  D := 3.641141733873061e-18;
++  CheckDouble(D, $3c50cab3905130f7, '3.641141733873061e-18');
++
++  { the ends of the range }
++  D := 1.7976931348623158079e308;
++  CheckDouble(D, $7fefffffffffffff, 'the largest Double');
++  S := 3.4028235677973366e38;
++  CheckSingle(S, $7f7fffff, 'the largest Single');
++  D := 2.4703282292062327209e-324;
++  CheckDouble(D, 1, 'the smallest Double');
++  D := 2.4703282292062327208e-324;
++  CheckDouble(D, 0, 'half of the smallest Double');
++  S := 7.0064923216240853547e-46;
++  CheckSingle(S, 1, 'the smallest Single');
++  S := 7.0064923216240853546e-46;
++  CheckSingle(S, 0, 'half of the smallest Single');
++
++  { the type of a number does not change }
++  Check(Overload(0.5) = SizeOf(Single), 'Single for 0.5');
++  Check(Overload(Above) = SizeOf(ValReal), 'ValReal for a number with many digits');
++
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++  { in a comparison, the number keeps its digits. The compiler has them if it runs on a system with 80-bit numbers }
++  {$if 1.0000000000000000002 <> 1.0}
++  D := 1.0000000000000001110223032897;
++  Check(not (D = 1.0000000000000001110223032897), 'D <> number above the middle');
++  Check(D > 1.0000000000000001110223032897, 'D > number above the middle');
++  Check(not (D <= 1.0000000000000001110223032897), 'not D <= number above the middle');
++  D := 1.0000000000000003330669065604;
++  Check(not (D = 1.0000000000000003330669065604), 'D <> number below the middle');
++  Check(D < 1.0000000000000003330669065604, 'D < number below the middle');
++  Check(D <= 1.0000000000000003330669065604, 'D <= number below the middle');
++  Check(not (D > 1.0000000000000003330669065604), 'not D > number below the middle');
++  {$endif}
++{$endif}
++
++  CheckVal('1.0000000000000001110223032897', OneUp, $3f800000);
++  CheckVal('1.0000000000000003330669065604', OneUp, $3f800000);
++  CheckVal('1.00000005960464477539062500001', $3ff0000010000000, SingleOneUp);
++  CheckVal('1.00000017881393432617187499999', $3ff0000030000000, SingleOneUp);
++  { exactly in the middle: the one with an even last bit }
++  CheckVal('1.00000005960464477539062500000', $3ff0000010000000, $3f800000);
++  CheckVal('1.00000017881393432617187500000', $3ff0000030000000, $3f800002);
++  CheckVal('-5.0e-324', QWord($8000000000000001), SingleMinus);
++
++  Assign(T, 'tconstreal2.tmp');
++  Rewrite(T);
++  WriteLn(T, '1.0000000000000001110223032897 1.00000017881393432617187499999');
++  Close(T);
++  Reset(T);
++  Read(T, D, S);
++  Close(T);
++  Erase(T);
++  CheckDouble(D, OneUp, 'Read');
++  CheckSingle(S, SingleOneUp, 'Read, Single');
++
++  if Failed then
++    Halt(1);
++end.
+diff --git a/tests/test/uconstreal2.pp b/tests/test/uconstreal2.pp
+new file mode 100644
+index 00000000..166da187
+--- /dev/null
++++ b/tests/test/uconstreal2.pp
+@@ -0,0 +1,15 @@
++{ constants for tconstreal2 }
++unit uconstreal2;
++
++{$mode objfpc}
++
++interface
++
++const
++  FarAbove = 1.0000000000000001110223032897;
++  FarBelow = 1.0000000000000003330669065604;
++  FarSingle = 1.00000005960464477539062500001;
++
++implementation
++
++end.

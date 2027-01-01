@@ -2739,6 +2739,49 @@ What still differs from variables:
 `tests/test/tconstreal1.pp` covers it, and the row `<target>:arith` the part without i386. For 64-bit Windows, only a
 compiler that runs on x86_64 Linux shows the fault.
 
+## The nearest number for `Val` and for numbers in the source
+
+0445 (issue #338): `Val` and numbers in the source could be the floating-point number beside the nearest one.
+`5.319372648326541e+255` became the `Double` `7506AC5B262CA1FE` instead of `7506AC5B262CA1FF`. Now `Val`, `Read` and a
+number in the source give the nearest `Single`, `Double` or `Extended`, and exactly in the middle the one with an even
+last bit.
+
+There were two causes:
+
+- **The product was not exact.** `Val` multiplies the first digits by a power of ten that is rounded itself. Close to
+  the middle between two numbers, the error decided. Now `Val` knows by how much the product can be wrong, and if the
+  middle lies within that, it compares all digits with it in large integers.
+- **The result was rounded twice,** first to an `Extended` or a `Double`, and then to the type of the variable. `Val`
+  and `Read` now get the size of the variable. The compiler keeps with a number of the source on which side of its
+  largest type the written number lies.
+
+What a number in the source does:
+
+- **Stored in a `Single` or a `Double`,** it is rounded once. So is one with a sign, an untyped constant, also of
+  another unit, a default parameter and a cast such as `Double(0.1)`. `Single(Double(X))` rounds twice, as with
+  variables.
+- **In a calculation or a comparison,** it keeps its value: an `Extended` on x86_64 without Windows and on i386, and a
+  `Double` elsewhere. So `D = 0.1` is still false there after `D := 0.1`. `D < X` and `D > X` change if the second
+  rounding went the wrong way. After `D := 1.0000000000000003330669065604`, `D` was above that number, and is below it
+  now.
+- **Its type does not change,** with one exception. Where the largest type is a `Double`,
+  `1.0000000000000001110223032897` was wrongly read as 1.0 and counted as a `Single`. It is a `Double` now, so another
+  overloaded routine can be called.
+
+The version of the `.ppu` format goes up, so the compiler refuses units of an earlier build.
+
+Two limits stay. A compiler that runs on ARM64 or on 64-bit Windows has only the nearest `Double` for an `Extended`. And
+`StrToFloat` gives an `Extended` on x86_64 Linux and i386, so `D := StrToFloat(S)` rounds twice. `Val(S, D, Code)` and
+`TryStrToFloat(S, D)` round once.
+
+An ordinary number takes `Val` 9 to 11 ns longer on x86_64 and 7 to 10 ns on i386, of 100 to 300 ns. 3.2.4 has the fault
+and keeps its results, since the fix changes what programs read and compute.
+
+`tests/test/tconstreal2.pp` covers the places of a number in the source. `scripts/number-literals.py` compares numbers
+of ten kinds with exact arithmetic, see [DESIGN.md](../../../DESIGN.md). With 3,000 numbers of each kind, 9,131 results
+were wrong for x86_64 Linux and 10,137 for ARM64 Linux, and now none is. With 1,000 to 3,000 of each kind, none is wrong
+on eleven more targets.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

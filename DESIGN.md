@@ -107,6 +107,13 @@ processor of the compiler, so a cross compiler cannot show such a fault.
 a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and
 the same options. It exits with 1 if a type differs. Run it before each tag too.
 
+`scripts/number-literals.py` compares numbers in the source, and the same numbers read by `Val`, with the nearest
+`Single`, `Double` and `Extended`. Most of its numbers lie close to the middle between two of these, where a small error
+gives the wrong one. It takes the same options, and about a minute for 400 numbers of each of ten kinds. It exits with 1
+if a number is wrong. Run it before each tag too:
+
+    scripts/number-literals.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
 The result of an operator can lie outside the range of its operands. `scripts/range-operators.py` uses 26 operators and
 formulas on numbers of ten ranges, such as `-3000000000..100`, and compares the results with the ends of the range. Each
 has to be right with numbers that an `inline` function knows and with numbers the compiler cannot know. Run it before
@@ -442,6 +449,8 @@ Notes:
   `Single` (patch 0441, issue #325), and looks at the types of calculated constants (patch 0442, issue #321).
   It adds a negative constant to a `QWord` constant (patch 0443, issue #329), and calculates with
   `Double` constants whose exact result is almost halfway between two of them (patch 0444, issue #334).
+  It compares numbers in the source, and the same read by `Val`, with the nearest `Double` and `Single` (patch 0445,
+  issue #338).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
