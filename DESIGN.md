@@ -92,6 +92,17 @@ before each tag too, and give it the last release with `--old`:
 
 It exits with 1 if an expression is wrong that the older compiler has right.
 
+Variables cannot show whether a constant that does not fit is refused, since a calculation with them wraps.
+`scripts/currency-constants.py` compares about a thousand calculations with `Currency` constants to exact arithmetic,
+and checks that the compiler refuses those that do not fit, and no other. Run it before each tag too. It takes a few
+seconds:
+
+    scripts/currency-constants.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
+It exits with 1 if a calculation is wrong. Run it once with a compiler that itself runs on ARM64 too, such as on a Mac
+with Apple silicon, and without `--runner`. What a `Double` that is too large becomes as an integer depends on the
+processor of the compiler, so a cross compiler cannot show such a fault.
+
 The result of an operator can lie outside the range of its operands. `scripts/range-operators.py` uses 26 operators and
 formulas on numbers of ten ranges, such as `-3000000000..100`, and compares the results with the ends of the range. Each
 has to be right with numbers that an `inline` function knows and with numbers the compiler cannot know. Run it before
@@ -423,7 +434,8 @@ Notes:
   It calculates with known amounts of `Currency` in `inline` functions (patch 0434, issue #308).
   It negates quotients that constant propagation finds (patch 0438 and 3.2.4's patch 0067, issue #319),
   and a `Double` after a division by 0 (patch 0439 and 3.2.4's patch 0068, issue #320). It compares `Abs` of `Currency`
-  numbers with amounts (patch 0440, issue #318).
+  numbers with amounts (patch 0440, issue #318), divides an amount by a
+  `Single` (patch 0441, issue #325).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator

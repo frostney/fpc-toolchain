@@ -64,6 +64,8 @@
   - With overflow checks, -D of a Double raised EIntOverflow on 32-bit PowerPC after a division by 0 that the program
     had caught (0439 of 3.3.1 and 0068 of 3.2.4, issue #320).
   - Where Currency is an Int64, Abs of one lost digits from 900719925474.0993 on (0440 of 3.3.1, issue #318).
+  - Where Currency is an Int64, one divided by a Single or by a constant such as 1.5 was calculated as a Single (0441 of
+    3.3.1, issue #325).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2389,6 +2391,43 @@ begin
   C := Abs(A) * (N / Currency(2));
   CheckInt('Abs of an amount * (25 / 2)', Scaled(C), 375000);
 end;
+
+function QuotientBySingle(A: Currency; B: Single): Currency; noinline;
+begin
+  Result := A / B;
+end;
+
+function QuotientOfSingle(A: Single; B: Currency): Currency; noinline;
+begin
+  Result := A / B;
+end;
+
+{ 1.5 and 2.0 in the source are Single numbers, as are the parameters }
+procedure AmountsAndSingles;
+
+  procedure Compare(const What: string; Got, Wanted: Currency);
+  begin
+    if Got <> Wanted then
+      Fail(What, CurrToStr(Got), CurrToStr(Wanted));
+  end;
+
+const
+  CAmount = Currency(123456.78);
+var
+  A, B: Currency;
+begin
+  A := Same(123456.78);
+  Compare('123456.78 / 1.5', A / 1.5, 82304.52);
+  Compare('the constant 123456.78 / 1.5', CAmount / 1.5, 82304.52);
+  Compare('123456.78 / the Single 1.5', QuotientBySingle(A, 1.5), 82304.52);
+  A := Same(16777217.5);
+  Compare('16777217.5 / 2.0', A / 2.0, 8388608.75);
+  Compare('16777217.5 / the Single 2', QuotientBySingle(A, 2), 8388608.75);
+  B := Same(0.0003);
+  Compare('1.5 / 0.0003', 1.5 / B, 5000);
+  Compare('1048576.5 / 0.0003', 1048576.5 / B, 3495255000);
+  Compare('the Single 1048576.5 / 0.0003', QuotientOfSingle(1048576.5, B), 3495255000);
+end;
 {$endif}
 
 { Constant propagation finds the quotient and the remainder, and then their minus has a number }
@@ -2470,6 +2509,7 @@ begin
   ProductsOfRanges;
   KnownOverflows;
   KnownAmounts(25);
+  AmountsAndSingles;
   AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;

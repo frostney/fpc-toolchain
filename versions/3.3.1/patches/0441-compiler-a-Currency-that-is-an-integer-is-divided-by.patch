@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 09:58:03 -0400
+Subject: [PATCH] compiler: a Currency that is an integer is divided by a
+ Single with the precision of a Double
+
+With a Currency as an operand, a division uses the largest floating-point type. That was only so where a Currency is a
+floating-point number itself. Where it is an Int64, the type of the other operand was used, and a constant such as 1.5
+is a Single: 123456.78 / 1.5 was 82304.5234 instead of 82304.5200.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index be20ddf0..3919122f 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2930,7 +2930,11 @@ const
+              end
+            else
+             begin
+-              resultrealdef:=getbestreal(left.resultdef,right.resultdef);
++              { a Currency that is an integer, divided by or into a floating-point number }
++              if is_currency(left.resultdef) or is_currency(right.resultdef) then
++                resultrealdef:=pbestrealtype^
++              else
++                resultrealdef:=getbestreal(left.resultdef,right.resultdef);
+               inserttypeconv(right,resultrealdef);
+               inserttypeconv(left,resultrealdef);
+             end;
+diff --git a/tests/test/tcurrdiv1.pp b/tests/test/tcurrdiv1.pp
+new file mode 100644
+index 00000000..aa97bbd0
+--- /dev/null
++++ b/tests/test/tcurrdiv1.pp
+@@ -0,0 +1,28 @@
++{ A Currency divided by a Single, or a Single by a Currency, is calculated with the largest floating-point type }
++program tcurrdiv1;
++
++const
++  CAmount = Currency(123456.78);
++
++procedure Check(Quotient, Expected: Currency; Number: LongInt);
++begin
++  if Quotient <> Expected then
++    Halt(Number);
++end;
++
++var
++  A, B: Currency;
++  S: Single;
++begin
++  A := CAmount;
++  S := 1.5;
++  Check(A / S, 82304.52, 1);
++  Check(A / 1.5, 82304.52, 2);
++  Check(CAmount / 1.5, 82304.52, 3);
++  Check(CAmount / S, 82304.52, 4);
++  A := 16777217.5;
++  Check(A / 2.0, 8388608.75, 5);
++  B := 0.0003;
++  S := 16777216;
++  Check(S / B, 55924053333.3333, 6);
++end.

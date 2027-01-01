@@ -2635,6 +2635,17 @@ What stays a calculation with floating-point numbers:
 The row `<target>:arith` covers the new results. `scripts/constant-forms.py` compares `Abs` of `Currency` numbers in all
 operations.
 
+## A `Currency` divided by a `Single`
+
+0441 (issue #325) is for the same targets as 0440. A `Currency` divided by a `Single`, or a `Single` by a `Currency`,
+was calculated with the 24 bits of a `Single`. A constant such as `1.5` or `2.0` is a `Single` too: 123456.78 / 1.5
+was 82304.5234. The compiler uses the largest floating-point type for a division with a `Currency`, but it only looked
+for one that is a floating-point number itself. Now it does so for every `Currency`. The quotient has that type too,
+as `C * 2.0` had before. 3.2.4 has the fault. It keeps its results, since the fix changes what programs compute.
+
+The row `<target>:arith` covers it. `scripts/currency-constants.py` compares calculations with `Currency` constants to
+exact ones. See [DESIGN.md](../../../DESIGN.md#calculations-to-check-before-a-tag).
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
