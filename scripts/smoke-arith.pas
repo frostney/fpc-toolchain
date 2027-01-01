@@ -1866,8 +1866,10 @@ begin
 {$endif}
 end;
 
-{ A negation of a number with a fraction has no overflow, also after a calculation that had one }
+{ A negation of a number with a fraction has no overflow, also after a calculation that had one. 3.2.4 reports no
+  overflow of a 64-bit calculation on SPARC64 (issue #266, 3.3.1's patch 0401), so there is none to follow there }
 
+{$if (FPC_FULLVERSION >= 30300) or not defined(CPUSPARC64)}
 {$push}{$Q+}
 function OverflowCaught: Boolean;
 var
@@ -1908,6 +1910,7 @@ begin
   end;
 end;
 {$pop}
+{$endif}
 
 { a Currency is a number times 10000: 79997.5 has 24 bits or fewer, 799975000 more }
 function PlusConstant(C: Currency): Currency;
@@ -2032,7 +2035,9 @@ begin
   Narrowed;
   ConvertedToCurrency;
   Widened;
+{$if (FPC_FULLVERSION >= 30300) or not defined(CPUSPARC64)}
   NegatedAfterOverflow;
+{$endif}
   ScaledSingles;
   DivisionsByZero;
 {$if FPC_FULLVERSION >= 30300}
