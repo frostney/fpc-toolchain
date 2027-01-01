@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
-Date: Fri, 1 Jan 2027 16:48:55 -0400
+Date: Fri, 1 Jan 2027 17:24:28 -0400
 Subject: [PATCH] compiler: constants are calculated as exactly as the target
  calculates
 
@@ -334,14 +334,17 @@ index 589699e9..8aa4e98c 100644
                  begin
 diff --git a/tests/test/tconstreal1.pp b/tests/test/tconstreal1.pp
 new file mode 100644
-index 00000000..1a253bcf
+index 00000000..907970c7
 --- /dev/null
 +++ b/tests/test/tconstreal1.pp
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,105 @@
 +{ constants of a target whose largest floating-point type is Double: each step gives the Double that it gives with
 +  variables. A compiler that runs on x86_64 Linux calculated in 80 bits, so a sum, a product, a quotient or a square root
 +  could become the Double beside that one, and a Currency from it had other last digits. On i386 it is the other way
-+  round: a known Double became a Currency with 53 bits, and a variable with 80 }
++  round: a known Double became a Currency with 53 bits, and a variable with 80.
++  Not checked: the steps on m68k, whose variables keep 80 bits in the registers of the processor, the roots on 32-bit
++  PowerPC, where Sqrt of a variable is an approximation in software, and the amount on a target with Extended if the
++  compiler runs where its largest type is Double, as it calculates with 53 bits there }
 +program tconstreal1;
 +
 +{$mode objfpc}
@@ -349,6 +352,10 @@ index 00000000..1a253bcf
 +const
 +  { not as it is written, as a number keeps its digits until it is an amount }
 +  Large = Double(67540214030792.87);
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++  { with 53 bits both numbers are 1 }
++  CompilerHas80Bits = 1.0000000000000000002 <> 1.0;
++{$endif}
 +
 +var
 +  Failed: Boolean = False;
@@ -366,7 +373,7 @@ index 00000000..1a253bcf
 +  Result := A;
 +end;
 +
-+{$ifndef FPC_HAS_TYPE_EXTENDED}
++{$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
 +procedure Check(const What: ShortString; Known, Unknown: Double);
 +begin
 +  if Known = Unknown then
@@ -408,7 +415,7 @@ index 00000000..1a253bcf
 +{$endif}
 +
 +begin
-+{$ifndef FPC_HAS_TYPE_EXTENDED}
++{$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
 +  Check('sum 1', Double(1.3314049566290247) + Double(0.00013668792873067218),
 +    Sum(1.3314049566290247, 0.00013668792873067218));
 +  Check('sum 2', Double(1.665090683991333) + Double(0.000382056538099751),
@@ -421,13 +428,18 @@ index 00000000..1a253bcf
 +    Quotient(0.14526637418516403, 11.714575261129209));
 +  Check('quotient 2', Double(3.008794430633907) / Double(14.746711786150092),
 +    Quotient(3.008794430633907, 14.746711786150092));
++{$ifndef CPUPOWERPC32}
 +  Check('root 1', Sqrt(Double(0.42634302534643065)), Root(0.42634302534643065));
 +  Check('root 2', Sqrt(Double(0.4662594391351731)), Root(0.4662594391351731));
++{$endif}
 +  CheckAmount('700000000000000.0007 / 3', Currency(700000000000000.0007) / 3, Third(700000000000000.0007));
 +  CheckAmount('922337203685477.5807 / 2', Currency(922337203685477.5807) / 2, Half(922337203685477.5807));
 +  CheckAmount('-922337203685477.5807 / 2', Currency(-922337203685477.5807) / 2, Half(-922337203685477.5807));
 +{$endif}
-+  CheckAmount('67540214030792.87', Large, Amount(67540214030792.87));
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++  if CompilerHas80Bits then
++{$endif}
++    CheckAmount('67540214030792.87', Large, Amount(67540214030792.87));
 +  if Failed then
 +    Halt(1);
 +end.

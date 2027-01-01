@@ -2716,6 +2716,8 @@ What still differs from variables:
 - **i386 and m68k, steps in a register.** Constants are rounded to the type of each step. Variables keep 80 bits in a
   register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too large with
   constants.
+- **`Sqrt` on 32-bit PowerPC.** Without an instruction for it, the run-time library approximates it, and the last bit of
+  the result can be wrong. The root of a constant is the nearest `Double`.
 - **Fast math, which `-O4` turns on.** `A / 3` can then be calculated as `A` times 1/3. Constants are divided.
 - **`Sin`, `Cos`, `Exp`, `Ln` and `ArcTan` of a constant.** The compiler calculates them with the functions of the
   system that it runs on, so the last digit can depend on that system. From x86_64 Linux, 12 to 77 of 300 results
