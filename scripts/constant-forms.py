@@ -134,28 +134,33 @@ def source(expressions, switches):
 def evaluate(expressions, compiler, switches, level, arguments):
     """The result of each expression: a number, an exception, 'refused: ...' or 'stops the compiler: ...'."""
     results = [None] * len(expressions)
-    good, waiting = [], [list(range(len(expressions)))]
-    while waiting:
-        alive = waiting.pop()
-        bad = build(alive, expressions, results, compiler, switches, level, arguments, not waiting and not good)
-        if bad is None:
-            good += alive
-        elif not bad and len(alive) == 1:
-            results[alive[0]] = "stops the compiler"
-        elif not bad:
-            waiting += [alive[len(alive) // 2:], alive[:len(alive) // 2]]
-        else:
-            # The compiler finishes each routine before it reads the next, and stops at the first it cannot finish.
-            for place, message in bad.items():
-                results[alive[place]] = message
-            good += alive[:min(bad)]
-            rest = [index for place, index in enumerate(alive) if place > min(bad) and place not in bad]
-            waiting += [rest] if rest else []
-    if any(results[index] is None for index in good):
+    together, good, waiting = None, [], [list(range(len(expressions)))]
+    while True:
+        while waiting:
+            alive = waiting.pop()
+            bad = build(alive, expressions, results, compiler, switches, level, arguments, not waiting and not good)
+            if bad is None:
+                good += alive
+            elif not bad and len(alive) == 1:
+                results[alive[0]] = "stops the compiler"
+            elif not bad:
+                waiting += [alive[len(alive) // 2:], alive[:len(alive) // 2]]
+            else:
+                # The compiler finishes each routine before it reads the next, and stops at the first it cannot finish.
+                for place, message in bad.items():
+                    results[alive[place]] = message
+                good += alive[:min(bad)]
+                rest = [index for place, index in enumerate(alive) if place > min(bad) and place not in bad]
+                waiting += [rest] if rest else []
         good.sort()
-        if build(good, expressions, results, compiler, switches, level, arguments, True) is not None:
+        if all(results[index] is not None for index in good):
+            return results
+        if build(good, expressions, results, compiler, switches, level, arguments, True) is None:
+            return results
+        # The compiler got past each of them, but the assembler did not: one of them makes wrong assembler code.
+        if len(good) == together:
             sys.exit("does not compile together: " + ", ".join(expressions[index].text for index in good))
-    return results
+        together, good, waiting = len(good), [], [good]
 
 
 def build(alive, expressions, results, compiler, switches, level, arguments, start):
