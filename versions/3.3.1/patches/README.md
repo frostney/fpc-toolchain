@@ -2545,6 +2545,12 @@ A source number such as 922337203685477.5809 is a `Double` there, which cannot t
 compiles. For this, the compiler calculates a product of two `Currency` constants at once. So such a product can be
 the value of a typed constant there, too.
 
+**The lowest amount in the source:** -922337203685477.5808 was one step too high, -922337203685477.5807, with a compiler
+that runs on ARM64. The compiler reads it as the minus of 922337203685477.5808, which is no `Currency`, and converted
+that `Double` to an integer. ARM64 makes `High(Int64)` of it, and x86 `Low(Int64)`, whose minus is right. Now the
+compiler stores `Low(Int64)` itself. -922337203685477.5807 was right and stays, since its digits are read as a
+`Currency`.
+
 **Digits:** on i386, i8086 and x86_64, except 64-bit Windows, a calculation with `Currency` numbers has more digits than
 a `Currency`. The compiler rounded each intermediate result that it knew to four decimals. So `A / B * N` in an `inline`
 function could differ from the same calculation with variables, 0.2850 instead of 0.2842. A divisor such as `Low(Int64)`
@@ -2552,8 +2558,9 @@ was refused, because it does not fit into a `Currency`. Now a known number keeps
 `-O4`, the optimizer puts the two constants of `(C + A) + B` together. Their sum may be too large for a `Currency`,
 which was an error too, although the whole calculation can fit. It keeps its digits like what inlining finds.
 
-The row `<target>:arith`, `tests/test/tconstcurr4.pp` and `tconstcurr9.pp` cover the digits. `tconstcurr1.pp` to
-`tconstcurr3.pp` and `tconstcurr5.pp` to `tconstcurr8.pp` have to be refused. 3.2.4 is not changed.
+The row `<target>:arith`, `tests/test/tconstcurr4.pp` and `tconstcurr9.pp` cover the digits, and `tconstcurr10.pp` the
+lowest amount. `tconstcurr1.pp` to `tconstcurr3.pp` and `tconstcurr5.pp` to `tconstcurr8.pp` have to be refused. 3.2.4 is
+not changed.
 
 ## Exceptions without memory
 

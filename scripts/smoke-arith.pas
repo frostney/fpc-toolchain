@@ -58,6 +58,8 @@
     Low(Int64). 1 * Low(Int64) did not compile (0433 of 3.3.1, issue #307).
   - Where Currency is no Int64, a calculation with known amounts in an inlined function lost digits, and 10000 /
     Low(Int64) did not compile (0434 of 3.3.1, issue #308).
+  - With a compiler that runs on ARM64, the lowest Currency in the source was 0.0001 too high (0434 of 3.3.1,
+    issue #308).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2311,6 +2313,9 @@ begin
   CheckInt(What + ' of known amounts', Scaled(Known), Scaled(Unknown));
 end;
 
+const
+  WrittenLowest: Currency = -922337203685477.5808;
+
 {$ifndef FPC_CURRENCY_IS_INT64}
 const
   LowestAmount = Currency(-922337203685477.5808);  { -LowestAmount does not fit into a Currency }
@@ -2327,6 +2332,14 @@ begin
   CheckKnown('-1.15 * -101.1717 * 25', ProductTimes(-1.15, -101.1717, 25),
     ProductTimes(Same(-1.15), Same(-101.1717), N));
   CheckKnown('0.0003 * 0.3333 * 25', ProductTimes(0.0003, 0.3333, 25), ProductTimes(Same(0.0003), Same(0.3333), N));
+  { 922337203685477.5808 is no Currency. What the compiler makes of it must not depend on the processor it runs on. }
+  Quotient := -922337203685477.5808;
+  CheckInt('-922337203685477.5808', Scaled(Quotient), Low(Int64));
+  CheckInt('-922337203685477.5808 as a typed constant', Scaled(WrittenLowest), Low(Int64));
+  Quotient := -922337203685477.5807;
+  CheckInt('-922337203685477.5807', Scaled(Quotient), -High(Int64));
+  Quotient := 922337203685477.5807;
+  CheckInt('922337203685477.5807', Scaled(Quotient), High(Int64));
   Quotient := Currency(10000) / Low(Int64);
   CheckKnown('10000 / Low(Int64)', Quotient, 0);
 {$ifndef FPC_CURRENCY_IS_INT64}

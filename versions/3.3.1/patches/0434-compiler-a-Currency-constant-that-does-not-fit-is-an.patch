@@ -27,6 +27,10 @@ or the minus of constants that only the optimizer puts together. The product and
 the quotient of two Currency constants are divided and multiplied by the scale
 in the order that loses nothing.
 
+The number -922337203685477.5808 in the source was one step too high with a
+compiler that runs on a processor such as AArch64, where a Double that is too
+large becomes High(Int64) and not Low(Int64). It does not depend on that any more.
+
 diff --git a/compiler/nadd.pas b/compiler/nadd.pas
 index 733e56db..f4e8ea9d 100644
 --- a/compiler/nadd.pas
@@ -585,13 +589,13 @@ index d3fe51dd..ff4e5067 100644
                    if not(nf_internal in flags) and not(nf_is_currency in left.flags) then
                      begin
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index b34866b5..59410117 100644
+index b34866b5..d743f8eb 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
-@@ -214,6 +214,18 @@ interface
+@@ -213,6 +213,18 @@ interface
+        cguidconstnode : tguidconstnodeclass = tguidconstnode;
         cnilnode : tnilnodeclass=tnilnode;
  
-     { Creates tordconstnode with the smallest possible int type which can hold v }
 +    { the number v, not multiplied by 10000, can be a Currency. Infinity and NaN can't }
 +    function fits_currency(v: bestreal): boolean;
 +    { the Currency with the value of n, as an integer. Returns false if it does not fit }
@@ -604,9 +608,9 @@ index b34866b5..59410117 100644
 +      does not fit becomes a constant of the largest type: assigned to a Currency, it gives an error. }
 +    procedure keep_currency_digits(var t: tnode; def: tdef; forinline: boolean);
 +
+     { Creates tordconstnode with the smallest possible int type which can hold v }
      function genintconstnode(const v : TConstExprInt) : tordconstnode; overload;
      { Creates tordconstnode with the preferredinttype type or a bigger type which can hold v }
-     function genintconstnode(const v : TConstExprInt; preferredinttype : tdef) : tordconstnode; overload;
 @@ -233,11 +245,89 @@ implementation
      uses
        cutils,
@@ -698,7 +702,22 @@ index b34866b5..59410117 100644
      function genintconstnode(const v : TConstExprInt) : tordconstnode;
        var
          htype : tdef;
-@@ -547,7 +637,8 @@ implementation
+@@ -451,7 +541,13 @@ implementation
+              internalerror(2013102701);
+          end;
+          value_real:=v;
+-         value_currency:=v;
++         { no Currency holds this number. What a conversion gives then depends on the processor the compiler runs on.
++           Take the lowest Currency: get_currency_value replaces it for a positive number, and it is right after the
++           minus of -922337203685477.5808 }
++         if (v>=highest_double_currency) or (v<=lowest_double_currency) then
++           PInt64(@value_currency)^:=low(int64)
++         else
++           value_currency:=v;
+          lab_real:=nil;
+       end;
+ 
+@@ -547,7 +643,8 @@ implementation
                s64currency:
                  begin
                    if (value_real>9223372036854775807.0) or
@@ -954,6 +973,36 @@ index 00000000..218c77af
 +  A: Currency = 922337203685478;
 +
 +begin
++end.
+diff --git a/tests/test/tconstcurr10.pp b/tests/test/tconstcurr10.pp
+new file mode 100644
+index 00000000..6403d1f8
+--- /dev/null
++++ b/tests/test/tconstcurr10.pp
+@@ -0,0 +1,24 @@
++{ The lowest Currency as a number in the source. As a Double, it is a little less than the lowest Currency, and what that
++  becomes as an integer depends on the processor that the compiler runs on. }
++{$mode objfpc}
++program tconstcurr10;
++
++const
++  CLowest: Currency = -922337203685477.5808;
++  CHighest: Currency = 922337203685477.5807;
++
++var
++  A: Currency;
++
++begin
++  if PInt64(@CLowest)^ <> Low(Int64) then
++    Halt(1);
++  if PInt64(@CHighest)^ <> High(Int64) then
++    Halt(2);
++  A := -922337203685477.5808;
++  if PInt64(@A)^ <> Low(Int64) then
++    Halt(3);
++  A := 922337203685477.5807;
++  if PInt64(@A)^ <> High(Int64) then
++    Halt(4);
 +end.
 diff --git a/tests/test/tconstcurr2.pp b/tests/test/tconstcurr2.pp
 new file mode 100644
