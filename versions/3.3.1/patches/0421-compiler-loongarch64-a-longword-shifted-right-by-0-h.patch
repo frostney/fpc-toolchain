@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 00:25:33 -0400
+Subject: [PATCH] compiler/loongarch64: a longword shifted right by 0 has zeros
+ in the upper half of its register
+
+
+diff --git a/compiler/loongarch64/cgcpu.pas b/compiler/loongarch64/cgcpu.pas
+index cd52d589..7953f88d 100644
+--- a/compiler/loongarch64/cgcpu.pas
++++ b/compiler/loongarch64/cgcpu.pas
+@@ -591,7 +591,11 @@ implementation
+                   list.concat(taicpu.op_reg_reg_reg(TOpCG2AsmOp32[op],dst,tmpreg2,src1))
+                 else
+                   list.concat(taicpu.op_reg_reg_reg(TOpCG2AsmOp32[op],dst,src2,src1));
+-                maybeadjustresult(list,op,size,dst);
++                { srl.w extends bit 31, which a shift by 0 leaves as it was }
++                if (op=OP_SHR) and (size=OS_32) then
++                  a_load_reg_reg(list,OS_INT,size,dst,dst)
++                else
++                  maybeadjustresult(list,op,size,dst);
+               end;
+           end;
+       end;

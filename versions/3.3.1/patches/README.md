@@ -2340,6 +2340,32 @@ report, or internal error 2014112304 on AArch64. Of 0414's, it has those with th
 and the range of a quotient, and it misses the overflow of an inlined `A div -1`. It does not have the fault of 0416,
 but on ARM, `N * Currency(1) * C` is 0. It keeps them.
 
+## A number of 32 bits in a register of 64 bits
+
+A 64-bit processor keeps a `LongInt` in a 64-bit register, with its sign in the upper half, and a `LongWord` with zeros
+there. A comparison, an `Int64` and an index use the whole register. Three operations left something else:
+
+- 0419 (issue #292): on RISC-V 64 and LoongArch64, `Low(LongInt) div -1` left 2147483648, because `div` and `div.d`
+  divide 64 bits. Now `divw` and `div.w` do it. No other quotient of two `LongInt` numbers needs more than 32 bits.
+  With `$Q+`, the division still has 64 bits.
+- 0420 (issue #293): on PowerPC64 and SPARC64, a negative `LongInt` shifted right by a variable count of 0 had an empty
+  upper half, since `srw` and `srl` clear it. `-5 shr 0` became 4294967291. Now the sign is put back after the shift. A
+  constant count makes no additional instruction. 3.2.4 has the fault too, and the same fix (0061).
+- 0421 (issue #305): on LoongArch64, a `LongWord` from 2147483648 on shifted right by 0 had ones in the upper half,
+  since `srl.w` extends bit 31. Comparisons of it were wrong. Now the upper half is cleared after a `LongWord` is
+  shifted right by a variable count. A constant count makes no additional instruction.
+
+The row `<target>:arith` covers all three. A comparison of 2,059 generated functions, with most operations for each
+integer type, found no other such number on RISC-V 64 and LoongArch64. SPARC64 has one left, `Low(LongInt) div -1`
+(issue #294).
+
+## The overflow bit of an earlier calculation on PowerPC64
+
+With `$Q+`, PowerPC64 checks the overflow bit after an operation that sets it. The bit stays until the next such
+operation. `fneg`, which negates a `Double`, does not set it, but had the check as well (issue #306). `-D` and the
+negation of a `Currency` quotient raised `EIntOverflow` after an overflow that the program had caught. 0426 removes that
+check. Of 102 operations run after a caught overflow, five had the fault. 3.2.4 has it too, and the same fix (0063).
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

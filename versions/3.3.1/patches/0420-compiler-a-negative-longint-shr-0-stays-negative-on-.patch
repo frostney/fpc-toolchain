@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 15:39:03 -0400
+Subject: [PATCH] compiler: a negative longint shr 0 stays negative on
+ PowerPC64 and SPARC64
+
+srw and srl clear the upper half of the 64-bit register. A negative longint shifted by a count of 0
+is still negative, so the register then held another number, which showed when it was stored in an
+int64 or compared. The result of a shift by a variable count now gets its sign.
+
+diff --git a/compiler/powerpc64/cgcpu.pas b/compiler/powerpc64/cgcpu.pas
+index 5322a994..ff15ae9f 100644
+--- a/compiler/powerpc64/cgcpu.pas
++++ b/compiler/powerpc64/cgcpu.pas
+@@ -856,7 +856,11 @@ begin
+       end else begin
+         list.concat(taicpu.op_reg_reg_reg(op_reg_reg_opcg2asmop32[op], dst, src2,
+           src1));
+-        maybeadjustresult(list, op, size, dst);
++        { srw clears the upper half, which is wrong for a negative number shifted by 0 }
++        if (op=OP_SHR) and (size=OS_S32) then
++          a_load_reg_reg(list, OS_64, size, dst, dst)
++        else
++          maybeadjustresult(list, op, size, dst);
+       end;
+   end;
+ end;
+diff --git a/compiler/sparcgen/cgsparc.pas b/compiler/sparcgen/cgsparc.pas
+index 84f976d0..9dc7d203 100644
+--- a/compiler/sparcgen/cgsparc.pas
++++ b/compiler/sparcgen/cgsparc.pas
+@@ -55,6 +55,7 @@ interface
+         procedure a_call_reg(list:TAsmList;Reg:TRegister);override;
+         { General purpose instructions }
+         procedure maybeadjustresult(list: TAsmList; op: TOpCg; size: tcgsize; dst: tregister);
++        procedure maybeadjustshr(list: TAsmList; op: TOpCg; size: tcgsize; dst: tregister);
+         procedure a_op_const_reg(list:TAsmList;Op:TOpCG;size:tcgsize;a:tcgint;reg:TRegister);override;
+         procedure a_op_reg_reg(list:TAsmList;Op:TOpCG;size:TCGSize;src, dst:TRegister);override;
+         procedure a_op_const_reg_reg(list:TAsmList;op:TOpCg;size:tcgsize;a:tcgint;src, dst:tregister);override;
+@@ -688,6 +689,17 @@ implementation
+       end;
+ 
+ 
++    { SPARC64's srl clears the upper half, which is wrong for a negative number shifted by 0.
++      Only a shift by the number in a register can be one by 0 }
++    procedure TCGSparcGen.maybeadjustshr(list: TAsmList; op: TOpCg; size: tcgsize; dst: tregister);
++      begin
++{$ifdef SPARC64}
++        if (op=OP_SHR) and (size=OS_S32) then
++          a_load_reg_reg(list,OS_INT,size,dst,dst);
++{$endif SPARC64}
++      end;
++
++
+     procedure TCGSparcGen.a_op_const_reg(list:TAsmList;Op:TOpCG;size:tcgsize;a:tcgint;reg:TRegister);
+       begin
+         optimize_op_const(size,op,a);
+@@ -717,6 +729,7 @@ implementation
+             list.concat(taicpu.op_reg_reg_reg(TOpCG2AsmOp[size in [OS_64,OS_S64],op],dst,src,dst));
+         end;
+         maybeadjustresult(list,op,size,dst);
++        maybeadjustshr(list,op,size,dst);
+       end;
+ 
+ 
+@@ -750,6 +763,7 @@ implementation
+           end;
+         list.concat(taicpu.op_reg_reg_reg(TOpCG2AsmOp[size in [OS_64,OS_S64],op],src2,src1,dst));
+         maybeadjustresult(list,op,size,dst);
++        maybeadjustshr(list,op,size,dst);
+       end;
+ 
+ 

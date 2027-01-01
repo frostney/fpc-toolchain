@@ -11,8 +11,8 @@ functions. 0019 is from 3.3.1's base, and 0020 to 0030 are the ports of 0305, 03
 0042 to 0046 and 0048 are the ports of 0321, 0325, 0327, 0329, 0336, 0338, 0340, 0341 and 0343, 0047 is the part of
 0342 that 3.2.4 needs, as it passes no records in the registers of ARM's hard-float ABI, and 0040 is from 0328 and
 3.3.1's base. 0049 to 0055 are the ports of 0358, 0360, 0362, 0348 and 0395 to 0397, 0056 is the same upstream
-commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, and 0060 is
-the port of 0418.
+commit as 0408, 0057 and 0058 are the ports of 0409 and 0410, 0060 and 0061 are the ports of 0418 and
+0420, and 0063 is the port of 0426.
 
 | patch | upstream | why |
 |---|---|---|
@@ -75,6 +75,8 @@ the port of 0418.
 | 0057 | none | On ARM Linux, a program that links the C library ended without it: what C code printed to a file or a pipe was lost, and `atexit` functions did not run ([#283](https://github.com/frostney/fpc-toolchain/issues/283)). Our 3.3.1's patch 0409. |
 | 0058 | none | A raise, `CaptureBacktrace` and `dump_stack` on a stack that the program made itself, such as a coroutine's, could crash the program, since they read what the frame of its first routine points to ([#287](https://github.com/frostney/fpc-toolchain/issues/287)). MIPS Linux and OpenBSD keep the fault. Our 3.3.1's patch 0410. |
 | 0060 | none | On AArch64 with `$Q+`, a `Currency` multiplied by 1 or 0, or with 0 added or subtracted, stopped the compiler with internal error 2014112304 ([#299](https://github.com/frostney/fpc-toolchain/issues/299)). Port of 3.3.1's 0418. Smoke row `<target>:arith`. |
+| 0061 | none | On PowerPC64 and SPARC64, a negative `LongInt` shifted right by a variable count of 0 lost its sign in the upper half of the register, so `-5 shr 0` was 4294967291 as an `Int64` ([#293](https://github.com/frostney/fpc-toolchain/issues/293)). No other count and no other type had it. Port of 3.3.1's 0420. Smoke row `<target>:arith`. |
+| 0063 | none | With `$Q+` on PowerPC64, `-D` of a `Double` and `-(A / B)` of two `Currency` numbers raised `EIntOverflow` after an earlier overflow that the program had caught ([#306](https://github.com/frostney/fpc-toolchain/issues/306)). Port of 3.3.1's 0426. Smoke row `<target>:arith`. |
 
 0003 keeps the function result where an exit statement returns it from. `maybe_change_load_node_reg` (`hlcgobj.pas`)
 moves a variable to another register when it is loaded, and `tcgassignmentnode.maybechangetemp` (`ncgld.pas`) moves

@@ -31,6 +31,12 @@
     3.3.1, issue #298). A constant too large for such a Currency did not compile, or lost its overflow (0417).
   - A Currency times 1 or plus 0 stopped the compiler on AArch64 with overflow checks (0418 of 3.3.1 and 0060 of 3.2.4,
     issue #299).
+  - A LongInt has to fill its 64-bit register with its sign. Low(LongInt) div -1 did not on RISC-V 64 and LoongArch64
+    (0419 of 3.3.1, issue #292), and a negative number shr 0 did not on PowerPC64 and SPARC64 (0420 of 3.3.1 and 0061
+    of 3.2.4, issue #293). A comparison or an Int64 then used a number that is 4294967296 too large.
+    A LongWord has zeros there. One from 2147483648 on did not after shr 0 on LoongArch64 (0421, issue #305).
+  - With overflow checks, -D of a Double and -(A / B) of Currency numbers raised EIntOverflow on PowerPC64 after an
+    earlier overflow that the program had caught (0426 of 3.3.1 and 0063 of 3.2.4, issue #306).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -1773,9 +1779,114 @@ begin
   CheckInt('Currency(0) * 7 * 10000 with a check', Scaled(Checked0Times(7)), 0);
 end;
 
+{ A LongInt in a register of 64 bits }
+
+function ShiftedWide(A, N: LongInt): Int64;
+begin
+  Result := LongInt(A shr N);
+end;
+
+function ShiftedNegative(A, N: LongInt): Boolean;
+begin
+  Result := LongInt(A shr N) < 0;
+end;
+
+function ShiftedItself(A, N: LongInt): Int64;
+begin
+  A := A shr N;
+  Result := A;
+end;
+
+function ShiftedWord(A, N: LongWord): Int64;
+begin
+  Result := LongWord(A shr N);
+end;
+
+function ShiftedLess(A, N, B: LongWord): Boolean;
+begin
+  Result := (A shr N) < B;
+end;
+
+{$if defined(CPU64) and not defined(CPUX86_64) and not defined(CPUSPARC64)}
+function QuotientWide(A, B: LongInt): Int64;
+begin
+  Result := LongInt(A div B);
+end;
+
+function QuotientNegative(A, B: LongInt): Boolean;
+begin
+  Result := LongInt(A div B) < 0;
+end;
+{$endif}
+
+procedure Widened;
+var
+  None: LongInt;
+begin
+  None := LongInt(Zero);
+  CheckInt('Int64(-5 shr 0)', ShiftedWide(-5, None), -5);
+  CheckInt('-5 shr 0 < 0', Ord(ShiftedNegative(-5, None)), 1);
+  CheckInt('A := -5 shr 0', ShiftedItself(-5, None), -5);
+  CheckInt('Int64(-5 shr 1)', ShiftedWide(-5, None + 1), 2147483645);
+  CheckInt('Int64(-5 shr 31)', ShiftedWide(-5, None + 31), 1);
+  CheckInt('Int64(LongWord(4294967291) shr 0)', ShiftedWord(LongWord(-5), Zero), 4294967291);
+  CheckInt('LongWord(4294967291) shr 0 < 4294967292', Ord(ShiftedLess(LongWord(-5), Zero, LongWord(-4))), 1);
+{ x86 processors stop at the first division. For SPARC64, QEMU's sdiv gives wrong quotients for negative numbers }
+{$if defined(CPU64) and not defined(CPUX86_64) and not defined(CPUSPARC64)}
+  CheckInt('Int64(LongInt(Low(LongInt) div -1))', QuotientWide(Low(LongInt), None - 1), Low(LongInt));
+  CheckInt('LongInt(Low(LongInt) div -1) < 0', Ord(QuotientNegative(Low(LongInt), None - 1)), 1);
+  CheckInt('Int64(LongInt(-7 div 2))', QuotientWide(-7, None + 2), -3);
+{$endif}
+end;
+
+{ A negation of a number with a fraction has no overflow, also after a calculation that had one }
+
+{$push}{$Q+}
+function OverflowCaught: Boolean;
+var
+  Most: Int64;
+begin
+  Most := High(Int64) - Zero;
+  Result := False;
+  try
+    Most := Most * 2;
+    CheckInt('High(Int64) * 2', Most, 0);
+  except
+    on EIntOverflow do
+      Result := True;
+  end;
+end;
+
+procedure NegatedAfterOverflow;
+var
+  D: Double;
+  A, B: Currency;
+  Step: string;
+begin
+  D := 1.5 + Zero;
+  A := 7.5 + Zero;
+  B := 2.5 + Zero;
+  Step := '-D';
+  try
+    CheckInt('High(Int64) * 2 raises', Ord(OverflowCaught), 1);
+    D := -D;
+    CheckInt('-D after an overflow', Round(D * 10), -15);
+    Step := '-(A / B)';
+    CheckInt('High(Int64) * 2 raises again', Ord(OverflowCaught), 1);
+    D := -(A / B);
+    CheckInt('-(A / B) after an overflow', Round(D * 10), -30);
+  except
+    on E: Exception do
+      CheckInt(Step + ' after an overflow raises ' + E.ClassName, 1, 0);
+  end;
+end;
+{$pop}
+
 begin
   Narrowed;
   ConvertedToCurrency;
+  Widened;
+  NegatedAfterOverflow;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;
