@@ -22,7 +22,8 @@ type
   ETest = class(Exception)
     Number: LongInt;
   end;
-  TAnswer = (aNil, aRaise);
+  { aRaiseUntraced: as aRaise, and its exception asks for no backtrace }
+  TAnswer = (aNil, aRaise, aRaiseUntraced);
 
 var
   Original, Refusing: TMemoryManager;
@@ -34,6 +35,8 @@ var
   What: string;
   { the callers that an exception has when there is memory; WebAssembly has no backtraces }
   Callers: LongInt;
+  { the system unit's limit for a backtrace }
+  MaxFrames: LongInt;
 
 procedure HandleError(Code: LongInt); external name 'FPC_HANDLEERROR';
 
@@ -55,7 +58,9 @@ begin
   begin
     if not Lasting then
       Left := 0;
-    if Answer = aRaise then
+    if Answer = aRaiseUntraced then
+      RaiseMaxFrameCount := 0;
+    if Answer <> aNil then
       HandleError(203);
   end;
 end;
@@ -115,7 +120,7 @@ begin
     on E: Exception do
     begin
       { a memory manager's own exception takes the place of ours }
-      Right := ((E is ETest) and (ETest(E).Number = Number)) or ((Answer = aRaise) and (E is EOutOfMemory));
+      Right := ((E is ETest) and (ETest(E).Number = Number)) or ((Answer <> aNil) and (E is EOutOfMemory));
       if Right and (ExceptObject = E) then
         Inc(Result);
     end;
@@ -133,11 +138,32 @@ begin
   end;
 end;
 
+{$ifndef cpuwasm32}
+{ outside a raise, the heap has an exception for a request that it cannot meet }
+procedure CheckRefusal;
+var
+  Block: Pointer;
+begin
+  try
+    Block := GetMem(High(PtrInt) - 1024 * 1024);
+    if Block = nil then
+      Fail('a later request without memory has no exception');
+    FreeMem(Block);
+  except
+    on E: EOutOfMemory do;
+  end;
+end;
+{$endif}
+
 procedure CheckAfter;
 var
   Found: LongInt;
 begin
   Left := 0;
+  RaiseMaxFrameCount := MaxFrames;
+{$ifndef cpuwasm32}
+  CheckRefusal;
+{$endif}
   Found := CountCallers;
   if (Found > 0) <> (Callers > 0) then
     Fail('a later exception has ' + IntToStr(Found) + ' callers');
@@ -262,6 +288,7 @@ end;
 {$endif}
 
 begin
+  MaxFrames := RaiseMaxFrameCount;
   Callers := CountCallers;
 {$ifndef cpuwasm32}
   if Callers <= 0 then

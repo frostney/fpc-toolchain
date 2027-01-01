@@ -18,25 +18,28 @@ The exception keeps its class. Without memory for the backtrace alone, the
 backtrace ends early.
 
 A memory manager that the program installed can raise an exception of its own
-instead. That one now arrives in place of the first. The record is linked last,
-so that the abandoned raise leaves nothing on the exception object stack.
+instead. That one now arrives in place of the first, which is not freed then.
+The record is linked last, so that the abandoned raise leaves nothing on the
+exception object stack.
 
 When all records are in use and there is no memory for another, the program
 still ends with exit code 217.
 ---
- rtl/inc/except.inc              |  27 +++----
- rtl/inc/excptmem.inc            | 123 ++++++++++++++++++++++++++++++++
+ rtl/inc/except.inc              |  27 ++++---
+ rtl/inc/excptmem.inc            | 128 ++++++++++++++++++++++++++++++++
  rtl/inc/heap.inc                |   2 +-
  rtl/inc/objpas.inc              |   1 +
  rtl/inc/oldheap.inc             |   2 +-
  rtl/inc/psabieh.inc             |   4 +-
  rtl/inc/tinyheap.inc            |   2 +-
- rtl/wasm32/except_branchful.inc |  27 +++----
- rtl/wasm32/except_exnref.inc    |  27 +++----
- rtl/wasm32/except_legacy.inc    |  27 +++----
+ rtl/wasm32/except_branchful.inc |  27 ++++---
+ rtl/wasm32/except_exnref.inc    |  27 ++++---
+ rtl/wasm32/except_legacy.inc    |  27 ++++---
+ rtl/win16/glbheap.inc           |   8 +-
+ rtl/win16/locheap.inc           |   2 +-
  rtl/win32/seh32.inc             |   4 +-
  rtl/win64/seh64.inc             |  10 ++-
- 12 files changed, 199 insertions(+), 57 deletions(-)
+ 14 files changed, 210 insertions(+), 61 deletions(-)
  create mode 100644 rtl/inc/excptmem.inc
 
 diff --git a/rtl/inc/except.inc b/rtl/inc/except.inc
@@ -138,10 +141,10 @@ index f162756d..76f1b1ed 100644
  
 diff --git a/rtl/inc/excptmem.inc b/rtl/inc/excptmem.inc
 new file mode 100644
-index 00000000..85518ab9
+index 00000000..2de84235
 --- /dev/null
 +++ b/rtl/inc/excptmem.inc
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,128 @@
 +{
 +    This file is part of the Free Pascal run time library.
 +
@@ -187,7 +190,8 @@ index 00000000..85518ab9
 +
 +  A memory manager that the program installed can raise an exception of its own
 +  instead. That raise comes here as well, finds RaiseAllocates set and gets nil
-+  without asking again. It takes the place of the first one. }
++  without asking again. It takes the place of the first one, whose exception is
++  then not freed. }
 +function RaiseGetMem(aSize : PtrUInt) : Pointer;
 +begin
 +  if RaiseAllocates then
@@ -246,7 +250,11 @@ index 00000000..85518ab9
 +begin
 +  Result:=nil;
 +  if aSpareFirst then
-+    Result:=TakeSpareExceptObject;
++    begin
++      Result:=TakeSpareExceptObject;
++      { nothing asks for memory after this when a record was unused }
++      RaiseAllocates:=False;
++    end;
 +  if Result=nil then
 +    Result:=RaiseGetMem(sizeof(TExceptObject));
 +  if Result=nil then
@@ -629,6 +637,59 @@ index 517b7cd6..1ba5d09d 100644
    NewObj^.Next:=_ExceptObjectStack^.Next;
    _ExceptObjectStack^.Next:=NewObj;
  
+diff --git a/rtl/win16/glbheap.inc b/rtl/win16/glbheap.inc
+index 6fd4360b..258a2906 100644
+--- a/rtl/win16/glbheap.inc
++++ b/rtl/win16/glbheap.inc
+@@ -49,7 +49,7 @@       TFreeSubBlock=record
+       begin
+         hglob:=GlobalAlloc(HeapAllocFlags, HeapBlock);
+         if hglob=0 then
+-          if ReturnNilIfGrowHeapFails then
++          if ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} or RaiseAllocates {$endif} then
+             begin
+               result:=false;
+               exit;
+@@ -151,7 +151,7 @@       TFreeSubBlock=record
+           exit;
+         if not NewHeapBlock(LastBlock) then
+           begin
+-            { NewHeapBlock can only return false if ReturnNilIfGrowHeapFails=true }
++            { NewHeapBlock can only return false if ReturnNilIfGrowHeapFails=true or a raise asks }
+             result:=nil;
+             exit;
+           end;
+@@ -168,7 +168,7 @@       TFreeSubBlock=record
+           begin
+             hglob:=GlobalAlloc(HeapAllocFlags, Size);
+             if hglob=0 then
+-              if ReturnNilIfGrowHeapFails then
++              if ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} or RaiseAllocates {$endif} then
+                 begin
+                   result:=nil;
+                   exit;
+@@ -182,6 +182,8 @@       TFreeSubBlock=record
+         else
+           begin
+             result:=SysGlobalBlockGetMem(Size+2);
++            if result=nil then
++              exit;
+             PFarWord(result)^:=Size;
+             Inc(result,2);
+           end;
+diff --git a/rtl/win16/locheap.inc b/rtl/win16/locheap.inc
+index 2e6607cd..1c941546 100644
+--- a/rtl/win16/locheap.inc
++++ b/rtl/win16/locheap.inc
+@@ -17,7 +17,7 @@
+     function SysLocalGetMem(Size: ptruint): pointer;
+       begin
+         result:=NearPointer(LocalAlloc(LMEM_FIXED, Size));
+-        if not ReturnNilIfGrowHeapFails and (result=nil) then
++        if not ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} and not RaiseAllocates {$endif} and (result=nil) then
+           HandleError(203);
+       end;
+ 
 diff --git a/rtl/win32/seh32.inc b/rtl/win32/seh32.inc
 index e52c9c94..46c9683e 100644
 --- a/rtl/win32/seh32.inc
@@ -680,3 +741,6 @@ index af54a8a9..d0c9b5b5 100644
    Exc^.FObject:=Obj;
    Exc^.Addr:=adr;
    Exc^.Frames:=Frames;
+-- 
+2.98.0
+
