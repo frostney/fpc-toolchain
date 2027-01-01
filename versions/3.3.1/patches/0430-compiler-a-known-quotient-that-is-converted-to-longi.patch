@@ -7,7 +7,7 @@ Subject: [PATCH] compiler: a known quotient that is converted to longint is
 - A block whose value is an int64 constant, such as an inlined function's, was converted to
   longint without cutting the constant, so on SPARC64 the register held 2147483648.
 - SPARC64: sdiv gave high(longint) for low(longint) div -1. Without overflow checks, sdivx now
-  divides, and the result keeps its lower 32 bits, low(longint), as on the other processors.
+  divides, and the result keeps its lower 32 bits, low(longint), as on AArch64.
 
 diff --git a/compiler/hlcg2ll.pas b/compiler/hlcg2ll.pas
 index 56bfec22..d6625daf 100644
@@ -40,7 +40,7 @@ index 56bfec22..d6625daf 100644
                     if not (l.loc in [LOC_SUBSETREG,LOC_CSUBSETREG]) then
                       begin
 diff --git a/compiler/sparcgen/ncpumat.pas b/compiler/sparcgen/ncpumat.pas
-index 6ab0bef0..9a0b49a3 100644
+index 6ab0bef0..bc470d4b 100644
 --- a/compiler/sparcgen/ncpumat.pas
 +++ b/compiler/sparcgen/ncpumat.pas
 @@ -106,7 +106,10 @@ implementation
@@ -49,7 +49,7 @@ index 6ab0bef0..9a0b49a3 100644
  
 -         if is_64bit(resultdef) then
 +         { sdiv gives high(longint) for low(longint) div -1. sdivx has no such limit, and the lower
-+           32 bits of its quotient are low(longint), as on the other processors }
++           32 bits of its quotient are low(longint), as on AArch64 }
 +         if is_64bit(resultdef) or
 +            not(cs_check_overflow in current_settings.localswitches) then
             begin
