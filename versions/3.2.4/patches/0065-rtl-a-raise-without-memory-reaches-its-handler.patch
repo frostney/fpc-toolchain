@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 02:45:34 +0000
+Subject: [PATCH] rtl: a raise without memory reaches its handler
+
+A raise allocates a record of its exception and the backtrace. When there was
+no memory for the record, the heap manager's error raised a second exception
+inside the raise, which ended the program with exit code 217 and no message.
+So a program that ran out of memory ended that way, or reported the exception,
+depending on how full its heap was. On Windows, where the backtrace is made
+first, a program without memory ended with no message too, and a refused
+backtrace could put an access violation in the exception's place.
+
+Each thread now has four records set aside (one on 16-bit and embedded
+targets). While a raise asks for memory, the heap manager returns nil instead
+of an error. The raise then takes one of these records and has no backtrace.
+The exception keeps its class. Without memory for the backtrace alone, the
+backtrace ends early.
+
+A memory manager that the program installed can raise an exception of its own
+instead. That one now arrives in place of the first. The record is linked last,
+so that the abandoned raise leaves nothing on the exception object stack.
+
+When all records are in use and there is no memory for another, the program
+still ends with exit code 217.
+---
+ rtl/inc/except.inc   |  52 +++++++++---------
+ rtl/inc/excptmem.inc | 123 +++++++++++++++++++++++++++++++++++++++++++
+ rtl/inc/heap.inc     |   2 +-
+ rtl/inc/objpas.inc   |   1 +
+ rtl/inc/tinyheap.inc |   2 +-
+ rtl/win32/seh32.inc  |   4 +-
+ rtl/win64/seh64.inc  |   8 ++-
+ 7 files changed, 163 insertions(+), 29 deletions(-)
+ create mode 100644 rtl/inc/excptmem.inc
+
+diff --git a/rtl/inc/except.inc b/rtl/inc/except.inc
+index bd8cc62c..4374de04 100644
+--- a/rtl/inc/except.inc
++++ b/rtl/inc/except.inc
+@@ -81,7 +81,8 @@ procedure ReleaseExceptionObject;
+ 
+ { This routine is called only from fpc_raiseexception, which uses ExceptTryLevel
+   flag to guard against repeated exceptions which can occur due to corrupted stack
+-  or heap. }
++  or heap. An exception of the memory manager when it has no memory for this
++  routine is let through: see RaiseGetMem. }
+ Procedure PushExceptObject(Obj : TObject; AnAddr : CodePointer; AFrame : Pointer);
+ var
+   Newobj : PExceptObject;
+@@ -98,10 +99,7 @@ procedure ReleaseExceptionObject;
+   writeln ('In PushExceptObject');
+ {$endif}
+   _ExceptObjectStack:=@ExceptObjectStack;
+-  New(NewObj);
+-  NewObj^.Next:=_ExceptObjectStack^;
+-  _ExceptObjectStack^:=NewObj;
+-
++  NewObj:=NewExceptObject;
+   NewObj^.FObject:=Obj;
+   NewObj^.Addr:=AnAddr;
+   NewObj^.refcount:=0;
+@@ -115,24 +113,30 @@ procedure ReleaseExceptionObject;
+   { The frame pointer of this procedure is used as initial stack bottom value. }
+   prev_frame:=get_frame;
+   StartStackWalk(walk);
+-  while (framecount<RaiseMaxFrameCount) and (curr_frame > prev_frame) and
+-        CanReadFrame(walk,curr_frame) do
+-    Begin
+-      prev_frame:=curr_frame;
+-      get_caller_stackinfo(curr_frame,curr_addr);
+-      if (curr_addr=nil) or
+-         (curr_frame=nil) then
+-        break;
+-      if (framecount>=framebufsize) then
+-        begin
+-          inc(framebufsize,16);
+-          reallocmem(frames,framebufsize*sizeof(codepointer));
+-        end;
+-      frames[framecount]:=curr_addr;
+-      inc(framecount);
+-    End;
++  { Without memory for the record, there is none for a backtrace either }
++  if not IsSpareExceptObject(NewObj) then
++    while (framecount<RaiseMaxFrameCount) and (curr_frame > prev_frame) and
++          CanReadFrame(walk,curr_frame) do
++      Begin
++        prev_frame:=curr_frame;
++        get_caller_stackinfo(curr_frame,curr_addr);
++        if (curr_addr=nil) or
++           (curr_frame=nil) then
++          break;
++        if (framecount>=framebufsize) then
++          begin
++            if not RaiseGrowFrames(frames,framecount,framebufsize+16) then
++              break;
++            inc(framebufsize,16);
++          end;
++        frames[framecount]:=curr_addr;
++        inc(framecount);
++      End;
+   NewObj^.framecount:=framecount;
+   NewObj^.frames:=frames;
++  { Linked last: an exception of the memory manager can end this routine before. }
++  NewObj^.Next:=_ExceptObjectStack^;
++  _ExceptObjectStack^:=NewObj;
+ end;
+ 
+ Procedure DoUnHandledException;
+@@ -161,7 +165,7 @@ procedure fpc_RaiseException (Obj : TObject; AnAddr : CodePointer; AFrame : Poin
+ {$ifdef excdebug}
+   writeln ('In RaiseException');
+ {$endif}
+-  if ExceptTryLevel<>0 then
++  if (ExceptTryLevel<>0) and not RaiseAllocates then
+     Halt(217);
+   ExceptTryLevel:=1;
+   PushExceptObject(Obj,AnAddr,AFrame);
+@@ -227,7 +231,7 @@ function fpc_PopObjectStack : TObject;[Public, Alias : 'FPC_POPOBJECTSTACK']; co
+        ExceptObjectStack:=hp^.next;
+        if assigned(hp^.frames) then
+          freemem(hp^.frames);
+-       dispose(hp);
++       DisposeExceptObject(hp);
+        erroraddr:=nil;
+     end;
+ end;
+@@ -262,7 +266,7 @@ function fpc_PopSecondObjectStack : TObject;[Public, Alias : 'FPC_POPSECONDOBJEC
+       _ExceptObjectStack^.next:=hp^.next;
+       if assigned(hp^.frames) then
+         freemem(hp^.frames);
+-      dispose(hp);
++      DisposeExceptObject(hp);
+     end;
+ end;
+ 
+diff --git a/rtl/inc/excptmem.inc b/rtl/inc/excptmem.inc
+new file mode 100644
+index 00000000..85518ab9
+--- /dev/null
++++ b/rtl/inc/excptmem.inc
+@@ -0,0 +1,123 @@
++{
++    This file is part of the Free Pascal run time library.
++
++    Memory for a raise.
++
++    See the file COPYING.FPC, included in this distribution,
++    for details about the copyright.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
++
++ **********************************************************************}
++
++{ A raise allocates a record of its exception and the backtrace. The exception
++  can be there because memory ran out, so each thread has some records set aside
++  that a raise takes when it gets no memory. Such an exception has no backtrace.
++  One record is not enough: while an exception is handled or unwinds, others can
++  be raised and caught. }
++
++{$define FPC_HAS_RAISEALLOCATES}
++
++const
++{$if defined(CPU16) or defined(EMBEDDED) or defined(FREERTOS)}
++  SpareExceptObjectCount = 1;
++{$else}
++  SpareExceptObjectCount = 4;
++{$endif}
++
++{$ifdef FPC_HAS_FEATURE_THREADING}
++ThreadVar
++{$else FPC_HAS_FEATURE_THREADING}
++Var
++{$endif FPC_HAS_FEATURE_THREADING}
++  { A raise is asking for memory: the heap manager answers nil instead of an
++    error when it has none. }
++  RaiseAllocates        : Boolean;
++  SpareExceptObjects    : array[0..SpareExceptObjectCount-1] of TExceptObject;
++  SpareExceptObjectUsed : array[0..SpareExceptObjectCount-1] of Boolean;
++
++
++{ Allocate aSize bytes for a raise. Returns nil when there is no memory.
++
++  A memory manager that the program installed can raise an exception of its own
++  instead. That raise comes here as well, finds RaiseAllocates set and gets nil
++  without asking again. It takes the place of the first one. }
++function RaiseGetMem(aSize : PtrUInt) : Pointer;
++begin
++  if RaiseAllocates then
++    Result:=nil
++  else
++    begin
++      RaiseAllocates:=True;
++      Result:=GetMem(aSize);
++    end;
++  RaiseAllocates:=False;
++end;
++
++
++{ Make room for aNewCount addresses in aFrames, which holds aCount. Returns
++  False and changes nothing when there is no memory. }
++function RaiseGrowFrames(var aFrames : PCodePointer; aCount, aNewCount : PtrInt) : Boolean;
++var
++  lFrames : PCodePointer;
++begin
++  lFrames:=RaiseGetMem(aNewCount*sizeof(CodePointer));
++  Result:=assigned(lFrames);
++  if not Result then
++    exit;
++  if assigned(aFrames) then
++    begin
++      Move(aFrames^,lFrames^,aCount*sizeof(CodePointer));
++      FreeMem(aFrames);
++    end;
++  aFrames:=lFrames;
++end;
++
++
++function TakeSpareExceptObject : PExceptObject;
++var
++  i : Longint;
++begin
++  for i:=0 to SpareExceptObjectCount-1 do
++    if not SpareExceptObjectUsed[i] then
++      begin
++        SpareExceptObjectUsed[i]:=True;
++        exit(@SpareExceptObjects[i]);
++      end;
++  Result:=nil;
++end;
++
++
++function IsSpareExceptObject(aEntry : PExceptObject) : Boolean;
++begin
++  Result:=PtrUInt(PtrUInt(aEntry)-PtrUInt(@SpareExceptObjects[0]))<sizeof(SpareExceptObjects);
++end;
++
++
++{ A zeroed entry for the exception object stack. aSpareFirst asks for memory only
++  when no record that was set aside is unused. Without either, the program ends. }
++function NewExceptObject(aSpareFirst : Boolean=False) : PExceptObject;
++begin
++  Result:=nil;
++  if aSpareFirst then
++    Result:=TakeSpareExceptObject;
++  if Result=nil then
++    Result:=RaiseGetMem(sizeof(TExceptObject));
++  if Result=nil then
++    Result:=TakeSpareExceptObject;
++  if Result=nil then
++    Halt(217);
++  FillChar(Result^,sizeof(Result^),0);
++end;
++
++
++procedure DisposeExceptObject(aEntry : PExceptObject);
++begin
++  if IsSpareExceptObject(aEntry) then
++    SpareExceptObjectUsed[aEntry-PExceptObject(@SpareExceptObjects[0])]:=False
++  else
++    Dispose(aEntry);
++end;
++
+diff --git a/rtl/inc/heap.inc b/rtl/inc/heap.inc
+index 111cfd41..5d540547 100644
+--- a/rtl/inc/heap.inc
++++ b/rtl/inc/heap.inc
+@@ -862,7 +862,7 @@ function alloc_oschunk(loc_freelists: pfreelists; chunkindex, size: ptruint): po
+         poc := SysOSAlloc(size);
+         if poc=nil then
+           begin
+-            if ReturnNilIfGrowHeapFails then
++            if ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} or RaiseAllocates {$endif} then
+               begin
+                 result := nil;
+                 exit
+diff --git a/rtl/inc/objpas.inc b/rtl/inc/objpas.inc
+index a9975656..28d8617c 100644
+--- a/rtl/inc/objpas.inc
++++ b/rtl/inc/objpas.inc
+@@ -1220,5 +1220,6 @@             result:=classtypeinfo^.UnitName;
+ ****************************************************************************}
+ 
+ {$ifdef FPC_HAS_FEATURE_EXCEPTIONS}
++{$i excptmem.inc}
+ {$i except.inc}
+ {$endif FPC_HAS_FEATURE_EXCEPTIONS}
+diff --git a/rtl/inc/tinyheap.inc b/rtl/inc/tinyheap.inc
+index c284d026..267b20eb 100644
+--- a/rtl/inc/tinyheap.inc
++++ b/rtl/inc/tinyheap.inc
+@@ -168,7 +168,7 @@       TTinyHeapBlock = record
+                    end
+                  else
+                    begin
+-                     if ReturnNilIfGrowHeapFails then
++                     if ReturnNilIfGrowHeapFails {$ifdef FPC_HAS_RAISEALLOCATES} or RaiseAllocates {$endif} then
+                        begin
+                          Result := nil;
+                          exit;
+diff --git a/rtl/win32/seh32.inc b/rtl/win32/seh32.inc
+index ab17c8dc..9c92b449 100644
+--- a/rtl/win32/seh32.inc
++++ b/rtl/win32/seh32.inc
+@@ -52,7 +52,9 @@ function GetBacktrace(Context: TContext; StartingFrame: Pointer; out Frames: PPo
+   FrameCount: Longint;
+   oldebp: Cardinal;
+ begin
+-  Frames:=AllocMem(RaiseMaxFrameCount*sizeof(pointer));
++  Frames:=RaiseGetMem(RaiseMaxFrameCount*sizeof(pointer));
++  if Frames=nil then
++    exit(0);
+   FrameCount:=0;
+   repeat
+     oldebp:=context.ebp;
+diff --git a/rtl/win64/seh64.inc b/rtl/win64/seh64.inc
+index c6b8b670..22e537b5 100644
+--- a/rtl/win64/seh64.inc
++++ b/rtl/win64/seh64.inc
+@@ -264,8 +264,9 @@ function GetBacktrace(Context: TContext; StartingFrame: Pointer; out Frames: PPo
+     begin
+       if (FrameCount>=FrameBufSize) then
+         begin
++          if not RaiseGrowFrames(Frames,FrameCount,FrameBufSize+16) then
++            break;
+           Inc(FrameBufSize,16);
+-          ReallocMem(Frames,FrameBufSize*sizeof(Pointer));
+         end;
+       Frames[FrameCount]:=Pointer(Context.Rip);
+       Inc(FrameCount);
+@@ -362,7 +363,10 @@ function PushException(var rec: TExceptionRecord; var context: TContext;
+       SysResetFPU;
+   end;
+ 
+-  New(Exc);
++  { Without a backtrace, there was probably no memory for it. The record comes from
++    those set aside then, since a memory manager that raises an exception of its
++    own would bring us back here. }
++  Exc:=NewExceptObject(Frames=nil);
+   Exc^.FObject:=Obj;
+   Exc^.Addr:=adr;
+   Exc^.Frames:=Frames;
