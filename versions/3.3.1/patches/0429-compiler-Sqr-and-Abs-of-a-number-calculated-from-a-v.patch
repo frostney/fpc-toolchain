@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Thu, 31 Dec 2026 18:32:15 -0400
+Subject: [PATCH] compiler: Sqr and Abs of a number calculated from a variable
+ compile
+
+Sqr(A mod 1) stopped the compiler with an access violation. The operand is a
+constant that the compiler calculated from a variable. Such a constant gives
+its result a type, and the node of the call has none before its type check is
+finished. The result now takes the type of the parameter, which is the same.
+
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index a3d14bc8..2ee79577 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -2497,16 +2497,18 @@ implementation
+                    end;
+                end;
+                case inlinenumber of
++                 { the parameter has the type of the result. The node itself has none yet, which counts for a number
++                   calculated from a variable: that takes the type given here }
+                  in_const_abs :
+                    if vl.signed then
+-                     hp:=create_simplified_ord_const(abs(vl.svalue),resultdef,forinline,false)
++                     hp:=create_simplified_ord_const(abs(vl.svalue),left.resultdef,forinline,false)
+                    else
+-                     hp:=create_simplified_ord_const(vl.uvalue,resultdef,forinline,false);
++                     hp:=create_simplified_ord_const(vl.uvalue,left.resultdef,forinline,false);
+                  in_const_sqr:
+                    if vl.signed then
+-                     hp:=create_simplified_ord_const(sqr(vl.svalue),resultdef,forinline,false)
++                     hp:=create_simplified_ord_const(sqr(vl.svalue),left.resultdef,forinline,false)
+                    else
+-                     hp:=create_simplified_ord_const(sqr(vl.uvalue),resultdef,forinline,false);
++                     hp:=create_simplified_ord_const(sqr(vl.uvalue),left.resultdef,forinline,false);
+                  in_const_odd :
+                    hp:=cordconstnode.create(qword(odd(int64(vl))),pasbool1type,true);
+                  { swap the bits of the operand's size and reinterpret the

@@ -48,6 +48,8 @@
     the check of the operation that is left out read the flags of the negation (0436 of 3.3.1 and 0066 of 3.2.4,
     issue #316).
   - With overflow checks, -N - 1 did not report the overflow of -N for the lowest N (0428 of 3.3.1, issue #300).
+  - Sqr and Abs of a number that the compiler calculated from a variable, such as N mod 1, did not compile (0429 of
+    3.3.1, issue #301).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2110,6 +2112,35 @@ begin
     on EIntOverflow do;
   end;
 end;
+
+function SquareOfRemainder(N: Int64): Int64;
+begin
+  Result := Sqr(N mod 1);
+end;
+
+function SquareOfSmallRemainder(N: SmallInt): SmallInt;
+begin
+  Result := Sqr(SmallInt(N mod 1));
+end;
+
+function SquareOfSum(N: Int64): Int64;
+begin
+  Result := Sqr((N mod 1) + 3) * 2;
+end;
+
+function AbsOfDifference(N: Int64): Int64;
+begin
+  Result := Abs((N mod 1) - 3) * 2;
+end;
+
+{ N mod 1 is 0 for each N, so the compiler knows these results }
+procedure SquaresOfKnown;
+begin
+  CheckInt('Sqr(5 mod 1)', SquareOfRemainder(5), 0);
+  CheckInt('Sqr(SmallInt(5 mod 1))', SquareOfSmallRemainder(5), 0);
+  CheckInt('Sqr(5 mod 1 + 3) * 2', SquareOfSum(5), 18);
+  CheckInt('Abs(5 mod 1 - 3) * 2', AbsOfDifference(5), 6);
+end;
 {$endif}
 
 begin
@@ -2131,6 +2162,7 @@ begin
   Ones;
   KnownDifferences;
   Negated;
+  SquaresOfKnown;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

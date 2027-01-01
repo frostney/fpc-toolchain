@@ -405,7 +405,7 @@ Notes:
   0421, issues #292, #293 and #305), and negates a `Double` after an overflow (patch 0426, issue #306). It subtracts
   constants with fast math (patch 0423, issue #302), converts a `Single` to `Currency` (patch 0424, issue #303),
   multiplies `Currency` numbers (patch 0425, issue #304), and divides by a 0 in the source (patch 0427, issue #308).
-  With overflow checks it calculates `-N - 1` (patch 0428, issue #300).
+  With overflow checks it calculates `-N - 1` (patch 0428, issue #300). It squares `N mod 1` (patch 0429, issue #301).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator

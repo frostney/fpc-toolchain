@@ -2462,6 +2462,13 @@ the stack, so without the fix they fail on every run. 3.2.4 asks in another way 
 type, `-X` overflows and `not X` does not, so with `{$Q+}` nothing reported the overflow. Now a negation with the check
 is not replaced. 3.2.4 reports it. The row `<target>:arith` covers it.
 
+## `Sqr` and `Abs` of a number calculated from a variable
+
+0429 (issue #301): `Sqr(A mod 1)` stopped the compiler with an access violation. `A mod 1` is always 0, so the compiler
+calculates the square itself. It marks such a number as calculated from a variable and then needs the type of the
+result, which the call did not have yet. The number now has the type of the parameter, which is the same. 3.2.4 does not
+have the fault. The row `<target>:arith` covers it.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the
