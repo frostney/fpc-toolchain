@@ -60,6 +60,7 @@
     Low(Int64) did not compile (0434 of 3.3.1, issue #308).
   - With a compiler that runs on ARM64, the lowest Currency in the source was 0.0001 too high (0434 of 3.3.1,
     issue #308).
+  - The minus of a known 64-bit quotient stopped the compiler on i386 (0438 of 3.3.1 and 0067 of 3.2.4, issue #319).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2349,6 +2350,31 @@ begin
 end;
 {$endif}
 
+{ Constant propagation finds the quotient and the remainder, and then their minus has a number }
+{$push}{$optimization constprop}
+function MinusKnownQuotient: Int64;
+var
+  N: Int64;
+begin
+  N := 9;
+  Result := -(N div 4);
+end;
+
+function MinusKnownRemainder: Int64;
+var
+  N: Int64;
+begin
+  N := -9;
+  Result := -(N mod 4);
+end;
+{$pop}
+
+procedure MinusKnown;
+begin
+  CheckInt('-(9 div 4) of a known Int64', MinusKnownQuotient, -2);
+  CheckInt('-(-9 mod 4) of a known Int64', MinusKnownRemainder, 1);
+end;
+
 begin
   Narrowed;
   ConvertedToCurrency;
@@ -2359,6 +2385,7 @@ begin
   LeftOut;
   ScaledSingles;
   DivisionsByZero;
+  MinusKnown;
 {$if FPC_FULLVERSION >= 30300}
   Loads;
   Ranges;

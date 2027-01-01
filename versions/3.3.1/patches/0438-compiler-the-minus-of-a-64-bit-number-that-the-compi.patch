@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 05:35:46 -0400
+Subject: [PATCH] compiler: the minus of a 64-bit number that the compiler
+ knows compiles on i386
+
+-(X div 4) with an Int64 X whose value is known stopped the compiler with
+internal error 200204021 from -O3 on. The quotient becomes a number only
+after the minus had its chance to be calculated, and i386 has no
+instruction sequence that negates a number. It is loaded first now.
+
+diff --git a/compiler/ncgmat.pas b/compiler/ncgmat.pas
+index 291acc6f..b60952dd 100644
+--- a/compiler/ncgmat.pas
++++ b/compiler/ncgmat.pas
+@@ -204,6 +204,9 @@ implementation
+         hl: tasmlabel;
+       begin
+         secondpass(left);
++        { i386 cannot negate a number on the way to a register }
++        if left.location.loc=LOC_CONSTANT then
++          hlcg.location_force_reg(current_asmdata.CurrAsmList,left.location,left.resultdef,left.resultdef,false);
+         location_reset(location,LOC_REGISTER,left.location.size);
+         location.register64.reglo:=cg.getintregister(current_asmdata.CurrAsmList,OS_32);
+         location.register64.reghi:=cg.getintregister(current_asmdata.CurrAsmList,OS_32);
+diff --git a/tests/test/tunaryminusconst1.pp b/tests/test/tunaryminusconst1.pp
+new file mode 100644
+index 00000000..5b5d92ad
+--- /dev/null
++++ b/tests/test/tunaryminusconst1.pp
+@@ -0,0 +1,26 @@
++{ %OPT=-O3 }
++{ a quotient that is known only after constant propagation, with a minus before it }
++program tunaryminusconst1;
++
++function Quotient: Int64;
++var
++  X: Int64;
++begin
++  X := 9;
++  Quotient := -(X div 4);
++end;
++
++function Remainder: Int64;
++var
++  X: Int64;
++begin
++  X := -9;
++  Remainder := -(X mod 4);
++end;
++
++begin
++  if Quotient <> -2 then
++    Halt(1);
++  if Remainder <> 1 then
++    Halt(2);
++end.

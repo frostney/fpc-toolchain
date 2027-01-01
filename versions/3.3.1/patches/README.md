@@ -2587,6 +2587,13 @@ The smoke row `<target>:raisenomem` (`SMOKE_RAISENOMEM`) refuses each request of
 memory manager that returns nil and with one that raises. On Linux, the system refuses memory too, except under QEMU.
 3.2.4 has the fix as its patch 0065.
 
+## The minus of a 64-bit number that the compiler knows
+
+0438 (issue #319): `-(N div 4)` of an `Int64` stopped the compiler on i386 with internal error 200204021 when constant
+propagation found the value of `N`. That is part of `-O3`. The quotient becomes a number only after the minus had its
+chance to be calculated, and i386 has no instructions that negate a number on the way to a register. Now the number is
+loaded first. 3.2.4 has the fault and gets the same fix (0067). The row `<target>:arith` covers it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
