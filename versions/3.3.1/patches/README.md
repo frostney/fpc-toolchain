@@ -2387,6 +2387,35 @@ the initialization and the finalization each run once, as the library is unloade
 Other processors keep `-init` and `-fini`, since glibc calls both there. The start of a 32-bit RISC-V library is the
 same file, but no test ran it. The rows `riscv64-linux:libinit` and `loongarch64-linux:libinit` cover the fix.
 
+## Two constants subtracted with fast math
+
+0423 (issue #302): with fast math, which `-O4` switches on, `X - Y - 1.5` gave a wrong number when an `inline` function
+made `X` and `Y` known: 6.5 instead of -1.5 for 2.5 and 2.5. When it knows `Y`, the compiler turns this into
+`(-Y - 1.5) + X`. It swapped the operands first and made the subtraction an addition afterwards. For a known `X`, the
+swap already gave the finished number, and the change then hit that. Now it comes before the swap.
+As a parameter, such a difference could also crash the compiler. 3.2.4 does not have the fault. The row `<target>:arith`
+covers it.
+
+## Numbers converted to `Currency`, and products of them
+
+0424 (issue #303): the conversion of a `Single` to `Currency` multiplies by 10000. It did so as a `Single`, which holds
+24 bits, so 79997.5 became 79997.4976. A constant such as 79997.5 is a `Single` too, so on x86 Linux and macOS
+`C + 79997.5` was wrong for a `Currency` `C`. Now the multiplication has the processor's largest floating-point type.
+A `Double` is multiplied as before, which is the same as in 3.2.4.
+3.2.4 has the fault too, and the same fix (0062).
+
+0425 (issue #304) is for i386, i8086 and x86_64, except 64-bit Windows, where the x87 calculates with `Currency` numbers
+times 10000. The product of two of them has this factor twice. 3.3.1 took it from one operand before the multiplication,
+and the x87 rounded that quotient. A product exactly between two amounts could then go the wrong way: `1.3 * C` gave
+-2.8217 for -2.1705, not -2.8216. Now the product is divided, as in 3.2.4. A whole number that the product is multiplied
+by comes before the division, so `A * B * 25` is rounded once. A quotient of two `Currency` numbers gets the factor back
+before it is multiplied further, so `0.0005 / 2 * 3` is 0.0008, not 0.0007.
+
+Amounts that lie exactly in the middle are not rounded alike on all processors, with 3.2.4 or with 3.3.1: the x87 takes
+the even digit. Where `Currency` is an `Int64`, the quotient `A / B` is made an amount before the calculation goes on.
+
+The row `<target>:arith` covers both patches.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
