@@ -47,6 +47,7 @@
   - With overflow checks, (-C) + 0 and 1 * (-C) of a Currency raised EIntOverflow on 64-bit Windows and SPARC64, since
     the check of the operation that is left out read the flags of the negation (0436 of 3.3.1 and 0066 of 3.2.4,
     issue #316).
+  - With overflow checks, -N - 1 did not report the overflow of -N for the lowest N (0428 of 3.3.1, issue #300).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2083,6 +2084,34 @@ begin
 end;
 {$endif}
 
+{$if FPC_FULLVERSION >= 30300}
+{$push}{$Q+}
+function NegatedMinus1(N: Int64): Int64;
+begin
+  Result := -N - 1;
+end;
+
+function NegatedLongIntMinus1(N: LongInt): LongInt;
+begin
+  Result := LongInt(-N) - 1;
+end;
+{$pop}
+
+{ -N - 1 is not N, except for the lowest N: there -N overflows }
+procedure Negated;
+begin
+  CheckInt('-5 - 1', NegatedMinus1(5), -6);
+  CheckInt('-High(Int64) - 1', NegatedMinus1(High(Int64)), Low(Int64));
+  CheckInt('-(-1) - 1', NegatedLongIntMinus1(-1), 0);
+  try
+    CheckInt('the overflow of -Low(Int64) - 1', NegatedMinus1(Low(Int64)), 0);
+    Fail('-Low(Int64) - 1', 'not reported', 'EIntOverflow');
+  except
+    on EIntOverflow do;
+  end;
+end;
+{$endif}
+
 begin
   Narrowed;
   ConvertedToCurrency;
@@ -2101,6 +2130,7 @@ begin
   Conversions;
   Ones;
   KnownDifferences;
+  Negated;
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;
 {$endif}

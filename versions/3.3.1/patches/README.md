@@ -2456,6 +2456,12 @@ The smoke rows `<target>:stackwalk` and `<host>:library` count the lines for suc
 depending on the address of the stack. Now they put the type of a device there first and repeat the call at 16 pages of
 the stack, so without the fix they fail on every run. 3.2.4 asks in another way and checks the answer.
 
+## `-X - 1` with overflow checks
+
+0428 (issue #300): the compiler replaces `-X - 1` with `not X`, which is the same number. For the lowest number of the
+type, `-X` overflows and `not X` does not, so with `{$Q+}` nothing reported the overflow. Now a negation with the check
+is not replaced. 3.2.4 reports it. The row `<target>:arith` covers it.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the
