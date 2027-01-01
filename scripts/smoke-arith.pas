@@ -66,6 +66,8 @@
   - Where Currency is an Int64, Abs of one lost digits from 900719925474.0993 on (0440 of 3.3.1, issue #318).
   - Where Currency is an Int64, one divided by a Single or by a constant such as 1.5 was calculated as a Single (0441 of
     3.3.1, issue #325).
+  - A calculation with Int64 or QWord constants had the smallest type for its value, so a product with a LongInt was
+    calculated in 32 bits on a 32-bit processor (0442 of 3.3.1, issue #321).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2428,6 +2430,43 @@ begin
   Compare('1048576.5 / 0.0003', 1048576.5 / B, 3495255000);
   Compare('the Single 1048576.5 / 0.0003', QuotientOfSingle(1048576.5, B), 3495255000);
 end;
+
+const
+  TenThousand = Int64(10000);
+
+function KindOf(N: LongInt): string; overload;
+begin
+  Result := 'LongInt';
+end;
+
+function KindOf(N: Int64): string; overload;
+begin
+  Result := 'Int64';
+end;
+
+function KindOf(N: QWord): string; overload;
+begin
+  Result := 'QWord';
+end;
+
+procedure CheckKind(const What, Found, Expected: string);
+begin
+  if Found <> Expected then
+    Fail('the type of ' + What, Found, Expected);
+end;
+
+{ A calculation with an Int64 or a QWord constant has the type that it has with variables }
+procedure TypesOfConstants(N: LongInt; Q: QWord);
+begin
+  CheckInt('(Int64(10000) + 1) * High(LongInt)', (TenThousand + 1) * N, 21476983953647);
+  CheckKind('Int64(10000) + 1', KindOf(TenThousand + 1), 'Int64');
+  CheckKind('-Int64(10000)', KindOf(-TenThousand), 'Int64');
+  CheckKind('a QWord or (QWord(1) shl 52)', KindOf(Q or (QWord(1) shl 52)), 'QWord');
+  CheckKind('a QWord + (Int64(10000) - 1)', KindOf(Q + (TenThousand - 1)), 'Int64');
+  CheckKind('QWord(3) and Int64(1)', KindOf(QWord(3) and Int64(1)), 'QWord');
+  CheckKind('3 of a range of Int64 + 1', KindOf(TPositive(3) + 1), 'Int64');
+  CheckKind('1 + 2', KindOf(1 + 2), 'LongInt');
+end;
 {$endif}
 
 { Constant propagation finds the quotient and the remainder, and then their minus has a number }
@@ -2509,6 +2548,7 @@ begin
   ProductsOfRanges;
   KnownOverflows;
   KnownAmounts(25);
+  TypesOfConstants(High(LongInt), 1);
   AmountsAndSingles;
   AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}

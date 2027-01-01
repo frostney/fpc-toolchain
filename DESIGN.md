@@ -103,6 +103,10 @@ It exits with 1 if a calculation is wrong. Run it once with a compiler that itse
 with Apple silicon, and without `--runner`. What a `Double` that is too large becomes as an integer depends on the
 processor of the compiler, so a cross compiler cannot show such a fault.
 
+`scripts/constant-types.py` compares the types of about two thousand calculations with constants, one of them an `Int64`,
+a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and
+the same options. It exits with 1 if a type differs. Run it before each tag too.
+
 The result of an operator can lie outside the range of its operands. `scripts/range-operators.py` uses 26 operators and
 formulas on numbers of ten ranges, such as `-3000000000..100`, and compares the results with the ends of the range. Each
 has to be right with numbers that an `inline` function knows and with numbers the compiler cannot know. Run it before
@@ -435,7 +439,7 @@ Notes:
   It negates quotients that constant propagation finds (patch 0438 and 3.2.4's patch 0068, issue #319),
   and a `Double` after a division by 0 (patch 0439 and 3.2.4's patch 0069, issue #320). It compares `Abs` of `Currency`
   numbers with amounts (patch 0440, issue #318), divides an amount by a
-  `Single` (patch 0441, issue #325).
+  `Single` (patch 0441, issue #325), and looks at the types of calculated constants (patch 0442, issue #321).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator
