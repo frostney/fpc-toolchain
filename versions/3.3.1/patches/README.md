@@ -2646,6 +2646,33 @@ as `C * 2.0` had before. 3.2.4 has the fault. It keeps its results, since the fi
 The row `<target>:arith` covers it. `scripts/currency-constants.py` compares calculations with `Currency` constants to
 exact ones. See [DESIGN.md](../../../DESIGN.md#calculations-to-check-before-a-tag).
 
+## The type of a calculation with a 64-bit constant
+
+0442 (issue #321): the compiler gave a calculated constant the smallest type for its value, also when one of its
+constants was an `Int64` or a `QWord`. For `const K = Int64(10000)`, `K + 1` was 16 bits wide and `(K + 1) * L` with a
+`LongInt` `L` was calculated in 32 bits on a 32-bit processor. `UInt64(1) shl 52` was an `Int64` when it met a `QWord`.
+
+The Free Pascal Reference guide, "Ordinal types", takes the type of a result from the types of the operands: with an
+operand that is larger than the native size, it is the smallest type that holds both operand types. The smallest type by
+value is for a number that is written. Now a constant calculation with an `Int64` or `QWord` operand has the type that
+the same calculation has with variables. The type of `1 + 2` is what it was. A range of `Int64` numbers, such as
+`1..High(Int64)`, counts as an `Int64` where it does with variables. `scripts/constant-types.py` compares the types.
+
+Three groups of programs can have another result without a message:
+
+- **`SizeOf` and `Length` of a constant on 64-bit processors** are `Int64`, so `SizeOf(T) + 1` is one too. In an
+  `array of const` it is a `vtInt64`, not a `vtInteger`, and an overloaded routine for `Int64` is called.
+  `Integer(SizeOf(T) + 1)` gives the type that it had.
+- **Numbers that need 64 bits**, such as `5000000000 - 4999999999`: the result was 8 bits wide and is an `Int64`. Here
+  too, `Integer(...)` gives an `Integer`, if the result fits.
+- **A `QWord` with a calculated `Int64` constant**, `Q + (SizeOf(T) - 1)` or `Q * (K - 1)`, is an `Int64` and was a
+  `QWord`. `Q + SizeOf(T)` and `Q + K` always were. From 2^63 on, a later `div`, `mod` or comparison has another result,
+  and with `{$R+}` storing it in a `QWord` raises `ERangeError`. `Q + QWord(SizeOf(T) - 1)` stays a `QWord`.
+
+`TTimeSpan` of the RTL was wrong by this fault on 32-bit processors: an hour and a half was 61.3669 minutes. The row
+`<target>:arith` covers the types, `tests/test/packages/rtl-objpas/ttimespan1.pp` the time span. 3.2.4 has the fault and
+keeps its results, since the fix changes what programs compute.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

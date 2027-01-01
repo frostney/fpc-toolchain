@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 07:40:01 -0400
+Subject: [PATCH] compiler: a calculation with an Int64 or QWord constant has a
+ 64-bit type
+
+K + 1 of a typed or converted constant Int64(10000) became a number of the smallest type for its value, so (K + 1) * L
+with a LongInt L was calculated in 32 bits on a 32-bit processor, and UInt64(1) shl 52 was an Int64 beside a QWord. The
+type now comes from the types of the operands, as with variables and as the Reference guide says. TTimeSpan.Create was
+wrong by this on 32-bit processors.
+
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 3919122f..2d2b14ee 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -2597,6 +2597,7 @@ const
+ 
+     function taddnode.pass_typecheck:tnode;
+       var
++        def64: tdef;
+         amount: int64;
+         has_amount,
+         is_quotient: boolean;
+@@ -2605,6 +2606,7 @@ const
+           large + operations }
+         typecheckpass(left);
+         typecheckpass(right);
++        def64:=type_of_64bit_const(left,right,nodetype);
+         has_amount:=false;
+         is_quotient:=nodetype=slashn;
+         case nodetype of
+@@ -2623,6 +2625,7 @@ const
+             if not is_quotient then
+               include(result.transientflags,tnf_abs_of_currency);
+           end;
++        keep_64bit_type(result,def64);
+       end;
+ 
+ 
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index d1cef1d5..589699e9 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -2568,6 +2568,9 @@ implementation
+                  else
+                    internalerror(88);
+                end;
++               if not forinline and
++                  (inlinenumber in [in_const_abs,in_const_sqr]) then
++                 keep_64bit_type(hp,type_of_64bit_const(left,nil));
+              end;
+             if hp=nil then
+               hp:=cerrornode.create;
+@@ -2781,7 +2784,19 @@ implementation
+                           { the type of the original integer constant is irrelevant,
+                             it should be automatically adapted to the new value
+                             (except when inlining) }
+-                          result:=create_simplified_ord_const(vl,resultdef,forinline,cs_check_range in localswitches)
++                          begin
++                            result:=create_simplified_ord_const(vl,resultdef,forinline,cs_check_range in localswitches);
++                            if not forinline and
++                               is_64bitint(left.resultdef) then
++                              begin
++                                { as with variables, the type of the operand, or the whole one if it has no such number }
++                                getrange(left.resultdef,lv,hv);
++                                if (vl>=lv) and (vl<=hv) then
++                                  keep_64bit_type(result,left.resultdef)
++                                else
++                                  keep_64bit_type(result,type_of_64bit_const(left,nil));
++                              end;
++                          end
+                         else
+                           { check the range for enums, chars, booleans }
+                           result:=cordconstnode.create(vl,left.resultdef,not(nf_internal in flags));
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index e63c0dfd..937b651e 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -397,10 +397,12 @@ implementation
+         left_data,right_data,
+         result_data : ttempcreatenode;
+         nd : torddef;
++        def64 : tdef;
+       begin
+          result:=nil;
+          typecheckpass(left);
+          typecheckpass(right);
++         def64:=type_of_64bit_const(left,right,nodetype);
+ 
+          { avoid any problems with type parameters later on }
+          if is_typeparam(left.resultdef) or is_typeparam(right.resultdef) then
+@@ -460,6 +462,7 @@ implementation
+            as in bug report 21566 PM }
+ 
+          result:=simplify(false);
++         keep_64bit_type(result,def64);
+          if assigned(result) then
+            exit;
+ 
+@@ -597,6 +600,7 @@ implementation
+          resultdef:=without_range(resultdef);
+ 
+          result:=simplify(false);
++         keep_64bit_type(result,def64);
+          if assigned(result) then
+            exit;
+ 
+@@ -1084,10 +1088,12 @@ implementation
+     function tshlshrnode.pass_typecheck:tnode;
+       var
+          t : tnode;
++         def64 : tdef;
+       begin
+          result:=nil;
+          typecheckpass(left);
+          typecheckpass(right);
++         def64:=type_of_64bit_const(left,nil);
+ 
+          { avoid any problems with type parameters later on }
+          if is_typeparam(left.resultdef) or is_typeparam(right.resultdef) then
+@@ -1163,6 +1169,7 @@ implementation
+          resultdef:=without_range(left.resultdef);
+ 
+          result:=simplify(false);
++         keep_64bit_type(result,def64);
+          if assigned(result) then
+            exit;
+       end;
+@@ -1366,6 +1373,7 @@ implementation
+     function tunaryminusnode.pass_typecheck : tnode;
+       var
+          t : tnode;
++         def64 : tdef;
+       begin
+          result:=nil;
+          typecheckpass(left);
+@@ -1381,7 +1389,12 @@ implementation
+          if codegenerror then
+            exit;
+ 
++         { as for a variable: the minus of a QWord is an Int64 }
++         def64:=type_of_64bit_const(left,nil);
++         if assigned(def64) then
++           def64:=s64inttype;
+          result:=simplify(false);
++         keep_64bit_type(result,def64);
+          if assigned(result) then
+            exit;
+ 
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 08c883b3..4e582758 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -123,6 +123,15 @@ interface
+       high(int64), and no operand is a qword or one of them has the mark tnf_above_int64, it gets that mark }
+     procedure mark_above_int64(newnode,left,right: tnode);
+ 
++    { the type of a calculation with these constants if one of them is an Int64 or a QWord, else nil. To be asked
++      before the operands get the type of the calculation: on a 64-bit processor, that is a 64-bit type for every
++      number. right can be nil. operation: some operators have a rule of their own for the sign }
++    function type_of_64bit_const(left,right: tnode; operation: tnodetype = nothingn): tdef;
++
++    { n, the result of a calculation with constants in the source, gets the type def if it is an integer and def is
++      not nil }
++    procedure keep_64bit_type(n: tnode; def: tdef);
++
+     { gives an error if the constant n with this mark is about to become a number of def, and the program checks for
+       an overflow: the same calculation with variables reports it }
+     procedure check_above_int64(n: tnode; def: tdef; const switches: tlocalswitches);
+@@ -1257,6 +1266,70 @@ implementation
+       end;
+ 
+ 
++    function type_of_64bit_const(left,right: tnode; operation: tnodetype): tdef;
++
++      { not by the sign, as a range of Int64 numbers without negative ones is an Int64 }
++      function is_qword(n: tnode): boolean;
++        begin
++          result:=assigned(n) and (torddef(n.resultdef).ordtype=u64bit);
++        end;
++
++      var
++        other: tnode;
++      begin
++        result:=nil;
++        if not is_constintnode(left) or
++           (assigned(right) and not is_constintnode(right)) then
++          exit;
++        if not is_64bitint(left.resultdef) and
++           (not assigned(right) or not is_64bitint(right.resultdef)) then
++          exit;
++        { as for variables: a QWord with a number that is not negative is a QWord. Div and mod go by the range of a
++          type, and so does "and" without a QWord; with one, the sign of the other number does not matter }
++        result:=s64inttype;
++        if is_qword(left) then
++          other:=right
++        else if is_qword(right) then
++          other:=left
++        else
++          begin
++            if (operation=andn) and
++               not is_signed(left.resultdef) and
++               not is_signed(right.resultdef) then
++              result:=u64inttype;
++            exit;
++          end;
++        if not assigned(other) or
++           (operation=andn) or
++           is_qword(other) or
++           ((operation in [divn,modn]) and not is_signed(other.resultdef)) or
++           (not is_64bitint(other.resultdef) and
++            (tordconstnode(other).value>=0)) then
++          result:=u64inttype;
++      end;
++
++
++    procedure keep_64bit_type(n: tnode; def: tdef);
++      begin
++        if not assigned(def) or
++           not assigned(n) or
++           (n.nodetype<>ordconstn) or
++           (tnf_calculated in n.transientflags) or
++           not is_integer(tordconstnode(n).typedef) then
++          exit;
++        with tordconstnode(n) do
++          begin
++            if value<0 then
++              def:=s64inttype
++            else if value>high(int64) then
++              def:=u64inttype;
++            typedef:=def;
++            if assigned(resultdef) then
++              resultdef:=def;
++          end;
++      end;
++
++
+     procedure mark_above_int64(newnode,left,right: tnode);
+ 
+       function is_marked(n: tnode): boolean;
+diff --git a/tests/test/packages/rtl-objpas/ttimespan1.pp b/tests/test/packages/rtl-objpas/ttimespan1.pp
+new file mode 100644
+index 00000000..343510b9
+--- /dev/null
++++ b/tests/test/packages/rtl-objpas/ttimespan1.pp
+@@ -0,0 +1,29 @@
++{ TTimeSpan multiplies its hours, minutes and seconds, which are Integer, by calculated Int64 constants }
++{$mode objfpc}
++uses
++  System.TimeSpan;
++
++var
++  D, H, M, S: Integer;
++
++procedure Check(Number: Integer; const Span: TTimeSpan; Seconds: Int64);
++begin
++  if Span.Ticks <> Seconds * 10000000 then
++    begin
++      WriteLn('error ', Number, ': ', Span.Ticks);
++      Halt(Number);
++    end;
++end;
++
++begin
++  D := 400;
++  H := 1;
++  M := 30;
++  S := 5;
++  Check(1, TTimeSpan.Create(H, M, S), 5405);
++  Check(2, TTimeSpan.Create(0, H, M, S), 5405);
++  Check(3, TTimeSpan.Create(0, H, M, S, 0), 5405);
++  Check(4, TTimeSpan.Create(D, H, M, S), 34565405);
++  Check(5, TTimeSpan.Create(-H, -M, -S), -5405);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tconstint64.pp b/tests/test/tconstint64.pp
+new file mode 100644
+index 00000000..a075e379
+--- /dev/null
++++ b/tests/test/tconstint64.pp
+@@ -0,0 +1,95 @@
++{ a calculation with an Int64 or QWord constant has a 64-bit type, as with a variable }
++{$mode objfpc}
++{$Q-,R-}
++const
++  K = Int64(10000);
++  Q = QWord(10);
++
++type
++  TPositive = 1..High(Int64);
++
++var
++  P: TPositive;
++  L: LongInt;
++  N: Int64;
++  U: QWord;
++
++function F(V: LongInt): Integer; overload;
++begin
++  F := 32;
++end;
++
++function F(V: Int64): Integer; overload;
++begin
++  F := 64;
++end;
++
++function F(V: QWord): Integer; overload;
++begin
++  F := 65;
++end;
++
++function Kind(const V: array of const): Integer;
++begin
++  Kind := V[0].VType;
++end;
++
++procedure Check(Number: Integer; Right: Boolean);
++begin
++  if not Right then
++    begin
++      WriteLn('error ', Number);
++      Halt(Number);
++    end;
++end;
++
++begin
++  L := High(LongInt);
++  N := 10000;
++  U := 1;
++  Check(1, (K + 1) * L = (N + 1) * L);
++  Check(2, (K - 1) * L = (N - 1) * L);
++  Check(3, (K * 2) * L = (N * 2) * L);
++  Check(4, (K div 2) * L = (N div 2) * L);
++  Check(5, (K mod 7) * L = (N mod 7) * L);
++  Check(6, (K shl 1) * L = (N shl 1) * L);
++  Check(7, (K shr 1) * L = (N shr 1) * L);
++  Check(8, (K and 255) * L = (N and 255) * L);
++  Check(9, (K or 255) * L = (N or 255) * L);
++  Check(10, (K xor 255) * L = (N xor 255) * L);
++  Check(11, (-K) * L = (-N) * L);
++  Check(12, Abs(-K) * L = N * L);
++  Check(13, Succ(K) * L = Succ(N) * L);
++  Check(14, L - (-K) = L + N);
++  Check(15, not (Q + 1) = QWord($FFFFFFFFFFFFFFF4));
++  Check(20, F(K + 1) = 64);
++  Check(21, F(-K) = 64);
++  Check(22, F(Q + 1) = 65);
++  Check(23, F(-Q) = 64);
++  Check(24, F(1 + 2) = 32);
++  Check(25, F(-5) = 32);
++  Check(26, SizeOf(K + 1) = 8);
++  Check(27, Kind([K + 1]) = vtInt64);
++  Check(28, Kind([Q + 1]) = vtQWord);
++  Check(29, Kind([1 + 2]) = vtInteger);
++  Check(30, Kind([-1.0]) = vtExtended);
++  { a QWord stays one with a calculated QWord, and is an Int64 with a calculated Int64 as with a written one }
++  Check(31, F(U or (QWord(1) shl 52)) = 65);
++  Check(32, F(U - (QWord(1) shl 52)) = 65);
++  Check(33, F(U + K) = 64);
++  Check(34, F(U + (K - 1)) = 64);
++  Check(35, F(U + QWord(K - 1)) = 65);
++  { "and" with a QWord is a QWord, whatever the sign of the other number }
++  Check(36, (F(QWord(3) and Int64(1)) = 65) and (F(U and N) = 65));
++  Check(37, (F(Int64(3) and QWord(1)) = 65) and (F(N and U) = 65));
++  Check(38, (F(LongInt(-3) and QWord(1)) = 65) and (F(L and U) = 65));
++  Check(39, (F(K and 255) = 64) and (F(N and 255) = 64));
++  { a range of Int64 numbers is an Int64, also without negative ones }
++  P := 3;
++  Check(40, (F(TPositive(3) + 1) = 64) and (F(P + 1) = 64));
++  Check(41, (F(QWord(6) + TPositive(3)) = 64) and (F(U + P) = 64));
++  Check(42, (F(QWord(6) div TPositive(3)) = 65) and (F(U div P) = 65));
++  Check(43, Kind([TPositive(3) * 2]) = vtInt64);
++  Check(44, F(Succ(TPositive(3))) = F(Succ(P)));
++  WriteLn('ok');
++end.
