@@ -2444,6 +2444,18 @@ Whole numbers were not affected, since the compiler removes these operations bef
 Of 4,752 calculations with a written 0 or 1 on 64-bit Windows, 150 raised this exception, and on SPARC64 60. 3.2.4 has
 the fault on 64-bit Windows, and the same fix (0066). The row `<target>:arith` covers it.
 
+## A handle whose state cannot be read
+
+0437 (issue #323): `Do_IsDevice` asks the system what a handle is and did not look at whether the system answered. For a
+handle that is not valid, the type of the file was what an earlier call had left on the stack. If that looked like a
+terminal, a pipe or a socket, `dump_stack` stopped after its first lines, as it does for a device. Now such a handle is
+not a device. The same code was there for Linux, the BSDs and macOS, Solaris, AIX, Haiku, BeOS, the Game Boy Advance and
+the Nintendo DS.
+
+The smoke rows `<target>:stackwalk` and `<host>:library` count the lines for such a handle. They failed at random,
+depending on the address of the stack. Now they put the type of a device there first and repeat the call at 16 pages of
+the stack, so without the fix they fail on every run. 3.2.4 asks in another way and checks the answer.
+
 ## Exceptions without memory
 
 0435 (issue #309): a raise allocates a record of its exception and the backtrace. Without memory for the record, the

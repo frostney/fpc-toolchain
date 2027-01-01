@@ -411,7 +411,8 @@ Notes:
   cannot be made (patch 0408 and 3.2.4's patch 0056, issue #268). `cexit` prints from a function that C's `atexit`
   calls when the program ends (patch 0409 and 3.2.4's patch 0057, issue #283). `stackwalk` raises an exception and
   takes backtraces on a stack of its own, whose first frame points to that stack's end or last word
-  (patch 0410 and 3.2.4's patch 0058, issue #287). `raisenomem` raises exceptions while it refuses memory (patch 0435
+  (patch 0410 and 3.2.4's patch 0058, issue #287), and writes one for a handle that is not valid (patch 0437, issue
+  #323). `raisenomem` raises exceptions while it refuses memory (patch 0435
   and 3.2.4's patch 0065, issue #309).
   `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,
