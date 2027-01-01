@@ -2176,6 +2176,19 @@ begin
   CheckInt('5 + 100 * 2 with checks', FiveMoreThanTwice(100), 205);
 end;
 
+type
+  TUpTo100 = 0..100;
+  TUpTo1000 = 0..1000;
+  TUpTo100000 = 0..100000;
+
+{ not of a number without a sign is negative, in a small range too }
+procedure NotOfRanges(A: TUpTo100; B: TUpTo1000; C: TUpTo100000);
+begin
+  CheckInt('not 100 < 0', Ord(not A < 0), 1);
+  CheckInt('not 1000 < 0', Ord(not B < 0), 1);
+  CheckInt('not 100000 < 0', Ord(not C < 0), 1);
+end;
+
 {$push}{$Q+}{$R+}
 function ProductOfSizes(A, B: TSize): Int64; noinline;
 begin
@@ -2222,6 +2235,7 @@ begin
   KnownDifferences;
   Negated;
   SquaresOfKnown;
+  NotOfRanges(100, 1000, 100000);
   OutsideRange(100, 5000000000, -5);
   ProductsOfRanges;
 {$ifdef FPC_CURRENCY_IS_INT64}

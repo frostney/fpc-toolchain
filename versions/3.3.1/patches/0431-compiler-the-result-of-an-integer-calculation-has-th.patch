@@ -7,8 +7,9 @@ Subject: [PATCH] compiler: the result of an integer calculation has the whole
 For a number in -3000000000..100, "a*2 > 150" was always false: an operand that already had 64 bits was not
 converted, so the product had its range as its type, and the comparison was decided from the range. With
 $Q+ and $R+, a known result outside the range was an error in an inlined routine. This concerned + - *,
-and, or, xor, shl, shr, not, the negation, abs and sar, for 64-bit ranges, on all processors, and "not" of
-a known number in a range without negative numbers had the wrong sign.
+and, or, xor, shl, shr, not, the negation, abs and sar, for 64-bit ranges, on all processors. "not" was wrong
+for every range without negative numbers: with 0..100, "not a < 0" was always false, and so was the sign of a
+known result.
 
 diff --git a/compiler/defutil.pas b/compiler/defutil.pas
 index 947776d9..e267ebad 100644

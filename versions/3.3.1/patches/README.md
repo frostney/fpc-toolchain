@@ -2488,10 +2488,11 @@ The row `<target>:crossvalue` covers both. 3.2.4 has neither fault.
 although it can lie outside. The compiler then knew the answer to a comparison: for 100, `A * 2 > 150` was always
 false. This concerned `+`, `-`, `*`, `and`, `or`, `xor`, `shl`, `shr`, `not`, the negation, `Abs` and the arithmetic
 shifts, at every optimization level. With `{$Q+}{$R+}`, such a result in an `inline` function could be refused as out
-of range. Now the result has the whole type, `Int64` or `QWord`, as a quotient has since 0414. Ranges that fit into 32
-bits were right, since the compiler converts them to an integer type first.
+of range. Now the result has the whole type, `Int64` or `QWord`, as a quotient has since 0414.
 
-`not` of a known number in a range without negative numbers had the wrong sign.
+With smaller ranges, only `not` was wrong. The compiler converts the operands of the other operators to an integer type
+first. In a range without negative numbers, such as `0..100`, `not A < 0` was always false. `not` of a known number had
+the wrong sign. For such ranges, the warning "Comparison might be always false" can go, also where it was right.
 
 The row `<target>:arith` covers it, and `scripts/range-operators.py` calculates with many numbers before a tag. 3.2.4
 has the fault and is not changed.
