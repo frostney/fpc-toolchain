@@ -2845,6 +2845,14 @@ registers `D8` to `D15`.
 
 `tests/test/tfputype1.pp` and the row `arm-linux:fputype` cover it.
 
+## Calculations with 80 and 128 bits in software
+
+0450 (issue #348): the units `sfpux80` and `sfpu128`, which calculate with 80-bit and 128-bit numbers in software, lost
+bits of some results. `floatx80_to_int64` of 1001.5 was 234 and is 1002. Products below the smallest normal number,
+rounding up or down, and NaNs that are converted were wrong too. In `softfpu.pp`, a mask that clears the last bit had
+only 8 bits. Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned.
+`tests/test/tsoftfpu1.pp` covers it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 00:08:30 -0400
+Subject: [PATCH] rtl: sfpux80 and sfpu128 keep the upper bits of a rounded
+ result
+
+"not (ord(...) and roundNearestEven)" was calculated in a byte, as roundNearestEven is one, and then became a mask for 64
+bits. So floatx80_to_int64 and float128_to_int64 gave only the lowest 8 bits when the fraction was a half or more. In
+roundAndPackFloatx80 the mask also replaced the number below the smallest normal one instead of being applied to it.
+
+For rounding up and down, the && of the C source had become the "and" of two numbers, so only the lowest bit of what is
+cut off counted.
+
+The bits of a NaN in the common form are two numbers of 32 bits. The conversions from and to an extended, and to a
+float128, took them for two of 64 bits, so the NaN lost its bits or got them at another place.
+
+diff --git a/rtl/inc/softfpu.pp b/rtl/inc/softfpu.pp
+index 7aad37bf..79b5b79e 100644
+--- a/rtl/inc/softfpu.pp
++++ b/rtl/inc/softfpu.pp
+@@ -693,7 +693,7 @@ begin
+         inc(absZ0);
+         if ( absZ0 = 0 ) then
+           goto overflow;
+-        absZ0 := absZ0 and not( ord( bits64( absZ1 shl 1 ) = 0 ) and roundNearestEven );
++        absZ0 := absZ0 and not( bits64( ord( bits64( absZ1 shl 1 ) = 0 ) and roundNearestEven ) );
+     end;
+     z := absZ0;
+     if ( zSign<>0 ) then
+@@ -2051,7 +2051,7 @@ function commonNaNToFloat128( a : commonNaNT): float128;
+ var
+     z: float128;
+ begin
+-    shift128Right( a.high, a.low, 16, z.high, z.low );
++    shift128Right( ( bits64( a.high ) shl 32 ) or a.low, 0, 16, z.high, z.low );
+     z.high := z.high or ( ( bits64(a.sign) ) shl 63 ) or int64( $7FFF800000000000 );
+     result:=z;
+ end;
+@@ -2343,7 +2343,7 @@ function commonNaNToFloat128( a : commonNaNT): float128;
+ var
+     z: float128;
+ begin
+-    shift128Right( a.high, a.low, 16, z.high, z.low );
++    shift128Right( ( bits64( a.high ) shl 32 ) or a.low, 0, 16, z.high, z.low );
+     z.high := z.high or ( ( bits64(a.sign) ) shl 63 ) or int64( $7FFF800000000000 );
+     result:=z;
+ end;
+@@ -3394,7 +3394,7 @@ function commonNaNToFloatx80( a : commonNaNT ) : floatx80;
+ var
+     z : floatx80;
+ begin
+-    z.low := bits64( $C000000000000000 ) or ( a.high shr 1 );
++    z.low := bits64( $C000000000000000 ) or ( ( ( bits64( a.high ) shl 32 ) or a.low ) shr 1 );
+     z.high := ( bits16( a.sign ) shl 15 ) or $7FFF;
+     result := z;
+ end;
+@@ -6421,10 +6421,10 @@ begin
+         end
+         else begin
+             if ( zSign <> 0 ) then begin
+-                increment := ord ( roundingMode = float_round_down ) and zSig1;
++                increment := ord( ( roundingMode = float_round_down ) and ( zSig1 <> 0 ) );
+             end
+             else begin
+-                increment := ord ( roundingMode = float_round_up ) and zSig1;
++                increment := ord( ( roundingMode = float_round_up ) and ( zSig1 <> 0 ) );
+             end;
+         end;
+     end;
+@@ -6463,16 +6463,16 @@ begin
+             end
+             else begin
+                 if ( zSign <> 0 ) then begin
+-                    increment := ord( roundingMode = float_round_down ) and zSig1;
++                    increment := ord( ( roundingMode = float_round_down ) and ( zSig1 <> 0 ) );
+                 end
+                 else begin
+-                    increment := ord( roundingMode = float_round_up ) and zSig1;
++                    increment := ord( ( roundingMode = float_round_up ) and ( zSig1 <> 0 ) );
+                 end;
+             end;
+             if ( increment <> 0 ) then begin
+                 inc(zSig0);
+                 zSig0 :=
+-                    not ( ord( bits64( zSig1 shl 1 ) = 0 ) and roundNearestEven );
++                    zSig0 and not bits64( ord( bits64( zSig1 shl 1 ) = 0 ) and roundNearestEven );
+                 if ( sbits64( zSig0 ) < 0 ) then zExp := 1;
+             end;
+             result:=packFloatx80( zSign, zExp, zSig0 );
+@@ -6726,8 +6726,8 @@ var
+ begin
+     if floatx80_is_signaling_nan( a ) <> 0 then float_raise( float_flag_invalid );
+     z.sign := a.high shr 15;
+-    z.low := 0;
+-    z.high := a.low shl 1;
++    z.low := bits32( a.low shl 1 );
++    z.high := bits32( ( a.low shl 1 ) shr 32 );
+     result := z;
+ end;
+ 
+@@ -7867,10 +7867,10 @@ begin
+         else begin
+             if ( zSign<>0 ) then
+             begin
+-                increment := ord( roundingMode = float_round_down ) and zSig2;
++                increment := ord( ( roundingMode = float_round_down ) and ( zSig2 <> 0 ) );
+             end
+             else begin
+-                increment := ord( roundingMode = float_round_up ) and zSig2;
++                increment := ord( ( roundingMode = float_round_up ) and ( zSig2 <> 0 ) );
+             end;
+         end;
+     end;
+@@ -7921,7 +7921,7 @@ begin
+             shift128ExtraRightJamming(
+                 zSig0, zSig1, zSig2, - zExp, zSig0, zSig1, zSig2 );
+             zExp := 0;
+-            if ( isTiny and zSig2 )<>0 then
++            if ( isTiny <> 0 ) and ( zSig2 <> 0 ) then
+               float_raise( float_flag_underflow );
+             if ( roundNearestEven<>0 ) then
+             begin
+@@ -7930,10 +7930,10 @@ begin
+             else begin
+                 if ( zSign<>0 ) then
+                 begin
+-                    increment := ord( roundingMode = float_round_down ) and zSig2;
++                    increment := ord( ( roundingMode = float_round_down ) and ( zSig2 <> 0 ) );
+                 end
+                 else begin
+-                    increment := ord( roundingMode = float_round_up ) and zSig2;
++                    increment := ord( ( roundingMode = float_round_up ) and ( zSig2 <> 0 ) );
+                 end;
+             end;
+         end;
+diff --git a/tests/test/tsoftfpu1.pp b/tests/test/tsoftfpu1.pp
+new file mode 100644
+index 00000000..87473a2a
+--- /dev/null
++++ b/tests/test/tsoftfpu1.pp
+@@ -0,0 +1,104 @@
++{ The units for floating point in software lost the upper bits of some results: a whole number from an
++  extended or a float128 when the fraction was a half or more, and products and quotients of extended below
++  the smallest normal number. Rounding up or down looked at a single bit of what is cut off. A NaN lost
++  its bits in a conversion, or got them at another place. }
++
++{$mode objfpc}
++
++uses
++  sfpux80,sfpu128;
++
++var
++  failed : boolean;
++
++procedure check(ok : boolean;const name : string);
++  begin
++    if not ok then
++      begin
++        writeln('wrong: ',name);
++        failed:=true;
++      end;
++  end;
++
++
++function x(high : word;low : qword) : sfpux80.floatx80;
++  begin
++    result.high:=high;
++    result.low:=low;
++  end;
++
++
++function q(high,low : qword) : sfpu128.float128;
++  begin
++    result.high:=high;
++    result.low:=low;
++  end;
++
++
++function d(bits : qword) : sfpu128.float64;
++  begin
++    result.high:=longword(bits shr 32);
++    result.low:=longword(bits);
++  end;
++
++
++function is128(const v : sfpu128.float128;high,low : qword) : boolean;
++  begin
++    result:=(v.high=high) and (v.low=low);
++  end;
++
++
++function is64(const v : sfpu128.float64;bits : qword) : boolean;
++  begin
++    result:=(longword(v.high)=longword(bits shr 32)) and (longword(v.low)=longword(bits));
++  end;
++
++
++function is80(const v : sfpux80.floatx80;high : word;low : qword) : boolean;
++  begin
++    result:=(v.high=high) and (v.low=low);
++  end;
++
++
++const
++  one = qword($8000000000000000);
++
++begin
++  { a number below the smallest normal one raises an exception otherwise }
++  softfloat_exception_mask:=[exInvalidOp,exDenormalized,exZeroDivide,exOverflow,exUnderflow,exPrecision];
++  { 1000.5, 1001.5, -1001.5, 300.75 }
++  check(sfpux80.floatx80_to_int64(x($4008,qword($fa20000000000000)))=1000,'1000.5');
++  check(sfpux80.floatx80_to_int64(x($4008,qword($fa60000000000000)))=1002,'1001.5');
++  check(sfpux80.floatx80_to_int64(x($c008,qword($fa60000000000000)))=-1002,'-1001.5');
++  check(sfpux80.floatx80_to_int64(x($4007,qword($9660000000000000)))=301,'300.75');
++  check(sfpu128.float128_to_int64(q(qword($4008f44000000000),0))=1000,'1000.5 as float128');
++  check(sfpu128.float128_to_int64(q(qword($4008f4c000000000),0))=1002,'1001.5 as float128');
++  { a half of 1.5*2^-16382, first without a bit that is cut off, and then with one }
++  check(is80(sfpux80.floatx80_mul(x(1,qword($c000000000000000)),x($3ffe,qword($8000000000000000))),0,qword($6000000000000000)),'exact');
++  check(is80(sfpux80.floatx80_mul(x(1,qword($c000000000000003)),x($3ffe,one)),0,qword($6000000000000002)),'product');
++  check(is80(sfpux80.floatx80_div(x(1,qword($c000000000000003)),x($4000,one)),0,qword($6000000000000002)),'quotient');
++
++  { a NaN of a double has its upper bits in an extended and a float128, and the other way round }
++  check(is80(sfpux80.float64_to_floatx80(sfpux80.float64(d(qword($7ff8000000000000)))),$7fff,qword($c000000000000000)),'NaN to extended');
++  check(is80(sfpux80.float64_to_floatx80(sfpux80.float64(d(qword($fff8123456789abc)))),$ffff,qword($c091a2b3c4d5e000)),'-NaN to extended');
++  check(is80(sfpux80.float32_to_floatx80($7fc12345),$7fff,qword($c123450000000000)),'single NaN to extended');
++  check(is64(sfpu128.float64(sfpux80.floatx80_to_float64(x($ffff,qword($c091a2b3c4d5e000)))),qword($fff8123456789abc)),'extended NaN to double');
++  check(sfpux80.floatx80_to_float32(x($7fff,qword($c123450000000000)))=$7fc12345,'extended NaN to single');
++  check(is128(sfpu128.float64_to_float128(d(qword($7ff8123456789abc))),qword($7fff8123456789ab),qword($c000000000000000)),
++    'NaN to float128');
++  check(is64(sfpu128.float128_to_float64(q(qword($ffff8123456789ab),qword($c000000000000000))),qword($fff8123456789abc)),
++    'float128 NaN to double');
++
++  softfloat_rounding_mode:=rmUp;
++  { what is cut off does not have its lowest bit set }
++  check(is80(sfpux80.floatx80_mul(x(1,qword($c000000000000001)),x($3ffe,one)),0,qword($6000000000000001)),'product, up');
++  check(is80(sfpux80.floatx80_add(x($3fff,one),x($3fbf,one)),$3fff,one+1),'sum, up');
++  softfloat_rounding_mode:=rmDown;
++  check(is80(sfpux80.floatx80_add(x($bfff,one),x($bfbf,one)),$bfff,one+1),'sum, down');
++  softfloat_rounding_mode:=rmUp;
++  with sfpu128.float128_add(q(qword($3fff000000000000),0),q(qword($3f8e000000000000),0)) do
++    check((high=qword($3fff000000000000)) and (low=1),'sum of float128, up');
++  if failed then
++    halt(1);
++  writeln('ok');
++end.
