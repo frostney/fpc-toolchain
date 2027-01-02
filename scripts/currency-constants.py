@@ -9,8 +9,9 @@ not fit wraps with them, and a constant calculation has to be refused then, with
   currency-constants.py [--runner CMD] [--suffix .exe] [--compile-only] -- FPC OPTION ...
       builds the calculations with $Q- and $Q+ and runs them. A calculation is wrong if it compiles although its result
       does not fit into a Currency, if it is refused although the result fits, or if the result is not the exact one to
-      four decimals. The last of these can be rounded or cut off. Some constants also go through a default parameter, a
-      typed constant, a field or an element of one, a parameter and a result. The script exits with 1 if any is wrong.
+      four decimals. The last of these can be rounded or cut off. Each calculation is also the value of a named constant
+      and of a default parameter. Some constants go through a typed constant, a field or an element of one, a parameter
+      and a result too. The script exits with 1 if any is wrong.
 
 Where a Currency is an Int64, every step of a calculation is one, so each has to fit. A quotient is a Double there,
 and can be wrong by the precision of that type. So is a source number with a fraction: 922337203685477.5809 becomes
@@ -29,12 +30,14 @@ import tempfile
 Q = fractions.Fraction
 LOWEST, HIGHEST = Q(-2**63, 10000), Q(2**63 - 1, 10000)
 AMOUNTS = {"L": LOWEST, "H": HIGHEST, "T": Q(9 * 10**14), "S": Q(-3 * 10**7), "K": Q(3 * 10**7), "N": Q(5, 2),
-           "Z": Q(-1, 10000), "O": Q(1)}
+           "Z": Q(-1, 10000), "O": Q(1),
+           "D": Q(9007199254740993, 10000)}  # no Double holds the last one exactly
 NUMBERS = {"3": Q(3), "(-2)": Q(-2), "1000": Q(1000), "Low(Int64)": Q(-2**63), "High(Int64)": Q(2**63 - 1),
            "High(QWord)": Q(2**64 - 1)}
 FLOATS = {"0.1": Q(1, 10), "3.5": Q(7, 2), "1E10": Q(10**10)}
 # a constant as the value of something else than a variable: %s is its text
 PLACES = {
+    "a named constant": ("const P%d = %s; procedure Q%d; begin C := P%d; Show(%d, C); end;", "Q%d;"),
     "a default parameter": ("procedure P%d(C: Currency = %s); begin Show(%d, C); end;", "P%d;"),
     "a typed constant": ("const P%d: Currency = %s; procedure Q%d; begin Show(%d, P%d); end;", "Q%d;"),
     "a field": ("const P%d: TPair = (A: 1; B: %s); procedure Q%d; begin Show(%d, P%d.B); end;", "Q%d;"),
@@ -49,6 +52,7 @@ PLACED = (("1000000000000000", Q(10**15)), ("T + T", Q(18 * 10**14)), ("T * 3", 
           ("922337203685477", Q(922337203685477)), ("922337203685477.5807", HIGHEST),
           ("-922337203685477.5808", LOWEST), ("T + 22337203685477", Q(922337203685477)),
           ("T * O", Q(9 * 10**14)))
+EVERYWHERE = ("a named constant", "a default parameter")  # the places for every calculation
 LIMIT = 120  # seconds for a compiler or a program
 
 
@@ -108,6 +112,8 @@ def calculations(whole):
                             continue  # too close to the limit to say which
                         result.append(Calculation("(%s) %s %s" % (text, next_operator, c), next_value, [value],
                                                   quotient=quotient))
+    result += [Calculation(calculation.text, calculation.value, calculation.steps, place, calculation.quotient)
+               for place in EVERYWHERE for calculation in result]
     for place in PLACES:
         result += [Calculation(text, value, places=place) for text, value in PLACED]
     return result
@@ -118,7 +124,8 @@ def source(alive, switch):
              "{$ifdef FPC_CURRENCY_IS_INT64} L = Low(Currency); H = High(Currency);",
              "{$else} L = Currency(-922337203685477.5808); H = Currency(922337203685477.5807);{$endif}",
              "T = Currency(900000000000000); S = Currency(-30000000); K = Currency(30000000); N = Currency(2.5);",
-             "Z = Currency(-0.0001); O = Currency(1);", "type TPair = record A: LongInt; B: Currency; end;",
+             "Z = Currency(-0.0001); O = Currency(1); D = Currency(900719925474.0993);",
+             "type TPair = record A: LongInt; B: Currency; end;",
              "var C: Currency;",
              "procedure Show(Number: LongInt; const V: Currency); begin WriteLn(Number, ' ', PInt64(@V)^); end;"]
     line_of, calls, open_routine = {}, [], 0

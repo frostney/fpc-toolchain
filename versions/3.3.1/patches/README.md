@@ -2627,7 +2627,8 @@ What stays a calculation with floating-point numbers:
 - It is compared with an `Int64` or `QWord` variable, or with a whole number above 922,337,203,685,477. This is a known
   limit: for an `A` of -922337203685476.9999, `Abs(A) = N` is true with an `N` of 922337203685477. With the calculation
   as a `Currency`, the conversion of a larger `N` would overflow.
-- It is an untyped constant such as `const X = Abs(Currency(-1))`, which is a floating-point number.
+- It is an untyped constant such as `const X = Abs(Currency(-1))`. Its type is a floating-point one, but it keeps the
+  exact amount beside the number (0450).
 - The lowest amount is a number in the source, in a larger calculation: `Abs(Low(Currency)) / 2` is the positive number,
   and `Abs(Low(Currency)) + N` with an `N` of 0 is `High(Currency)`, or raises `EInvalidOp` on 64-bit Windows.
 
@@ -2694,7 +2695,7 @@ the type changes only where variables raise no exception, as in `High(QWord) - L
 - Comparisons of a `QWord` with a smaller type are calculated as `QWord` with variables. So `QWord(3) > LongInt(-1)` is
   true with constants and false with variables.
 
-3.2.4 and 3.3.1-b25 to b27 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
+3.2.4 and 3.3.1-b25 and b26 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
 3.2.4 also refuses `QWord(3) + LongInt(-1)`, and keeps doing so.
 
 The row `<target>:arith` and `tests/test/tconstqword1.pp` to `tconstqword4.pp` cover it.
@@ -2845,6 +2846,75 @@ registers `D8` to `D15`.
 `-CfSOFT`.
 
 `tests/test/tfputype1.pp` and the row `arm-linux:fputype` cover it.
+
+## Named `Currency` constants
+
+0450 (issue #352): on i386, i8086 and x86_64, except 64-bit Windows, a named `Currency` constant with a quotient was
+10,000 times too small. `const A = Currency(10) / 4` was 0.0002, while `C := Currency(10) / 4` stored 2.5.
+
+A `Currency` is a floating-point number there. The compiler has such a constant either as the amount or as the amount
+multiplied by 10000, and a flag of the node says which. The symbol of a named constant kept the number without the flag,
+and each use took the number for the multiplied one. A conversion and a sum are multiplied, and a quotient is not. A
+product with a number was multiplied too, until 0434 gave products more digits. So `Currency(7.5) * 3` was wrong in
+builds of `main` from 0434 to 0449, but in no release.
+
+Everything that the compiler makes from a symbol had the fault: a default parameter, also with the quotient itself, a
+constant of another unit, an `inline` function and the constant parameter of a generic. `{$if}` had the opposite one: it
+compared 75000 for `Currency(7.5)`, and refused the constant where `Currency` is an `Int64`.
+
+Now the symbol keeps the flags of the node, and the exact amount beside the number, in the `.ppu` too. So a named amount
+is the same node as its calculation in place, except for a division by 0: `C := 2 / 0` compiles, and a named `2 / 0` is
+refused where a `Currency` is needed, as before. That also changes `Abs` of a `Currency` constant where `Currency` is an
+`Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and the debug information use the amount, and
+`ppudump` shows what the symbol keeps. The version of the `.ppu` format goes up. A named constant that is no amount,
+such as `const D = Double(67540214030792.87)`, still becomes the `Currency` that a variable with its value becomes.
+
+A `Currency` constant as the value of a typed constant, of a field of one or of an initialized variable with a
+floating-point type was 10,000 times too large there, with a name and in place: `const D: Double = Currency(7.5)` was
+75000. Where `Currency` is an `Int64`, such a declaration was refused. Now the amount is converted as an assignment
+converts it. A quotient such as `Currency(10) / 4` was right there, and compiled everywhere.
+
+3.2.4 has the faults of `{$if}` and of these typed constants too, and keeps them. For x86 it refuses a quotient as a
+constant, and its products are right.
+
+The symbol of a whole number keeps the flag of 0433 too. With `{$Q+}` and `const A = High(Int64) + 1`, `I := A` is
+refused for an `Int64`, as `I := High(Int64) + 1` was before. It gave the lowest number. A `QWord` still takes it.
+
+The default parameters of a routine's header and its body are now compared by their amounts. They were compared by the
+stored numbers, so `Currency(2.5)` in the header and `Currency(50000) / 2` in the body, which is 25000, were equal, and
+`Currency(10) / 4` and `Currency(2.5)` were not. Where `Currency` is an `Int64`, `Currency(2.5)` and the whole number
+25000 were equal. An amount and a whole number still never are, as 1.0 and 1, except for 0 where both are an `Int64`. The
+amounts 0 and -0 are equal now. Two values of a `Double` parameter are equal if they are the same `Double`.
+
+`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, `tconstcurr16.pp` the typed constants,
+`tconstovf5.pp` the whole number, and `tconstcurr11.pp` the other places.
+`scripts/currency-constants.py` compares each of its calculations in place, as a named constant and as a default
+parameter.
+
+## A calculation outside of a routine, with checks
+
+0451 (issue #353): with `{$Q+}`, `{$R+}` or `{$S+}`, `(A / B) - C` of `Currency` constants stopped the compiler with an
+access violation on the same systems. It did so as a default parameter, and as a constant or an initial value in the
+interface of a unit. With these checks, the compiler marks the current routine as one that calls others, and there is no
+routine at these places. Now it tests for that.
+
+`tests/test/tconstcurr12.pp` and the script cover it.
+
+## Generics of a unit with a floating-point or set constant
+
+0452 (issue #354): a unit with `generic TReal<const N: Double>` stopped the compiler with an access violation, and so did
+a parameter of a set type or of another floating-point type, such as `Currency` on x86. The symbol of such a parameter
+had a kind, but no memory for a value, which the compiler reads when it writes the `.ppu`. Now the value is 0 or the
+empty set until a specialization gives one, as with whole numbers.
+
+In a program, such generics compiled, but one that specializes itself with another of these constants got itself: in a
+method of `TReal<0.5>`, `specialize TReal<0.25>` had 0.5. The compiler compared two such constants by a length that they
+do not have. It compares their values now, and for a `Single` also on which side of its `Double` the number in the source
+is, as the name of the specialization does.
+
+3.2.4 has no constant parameters.
+
+`tests/test/tgenconst34.pp` covers it.
 
 ## Updating the series
 
