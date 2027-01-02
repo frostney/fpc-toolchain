@@ -25,7 +25,6 @@ jobs:
           for o in - 2; do
             "$ppc" -n "-Fu$units" "-Fu$units/../rtl-objpas" "-Fu$units/../*" "-XR$(xcrun --show-sdk-path)" "-O$o" -gl ../scripts/probe.pas || continue
             ../scripts/probe || echo "exit code $?"
-            lldb -b -o run -o bt -o "register read --all" -- ../scripts/probe 2>&1 | tail -n 80 | cut -c1-160 || true
           done
   check:
     if: false

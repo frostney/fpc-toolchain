@@ -1,28 +1,28 @@
-{$mode objfpc}{$Q+}
+{$mode objfpc}
+{ each exception of the x87 leaves its number on the stack }
 uses SysUtils;
 var
-  Price: Currency = 900000000000000;
   Result: Currency;
-  Rate: Double = 1.055;
   Large: Double = 1E300;
   Zero: Double = 0;
-  Number: LongInt;
+  Number, Raised: LongInt;
 begin
-  for Number := 1 to 4 do
+  for Number := 1 to 12 do
   begin
-    WriteLn('start ', Number); Flush(Output);
+    Raised := 0;
     try
-      case Number of
-        1: Result := Large;
-        2: Result := Price * Rate * 1000;
-        3: Result := Price / 0.0001;
-        4: Result := -Large;
-      end;
-      WriteLn('stored ', Number); Flush(Output);
+      Result := Large;
       Zero := Result;
-      WriteLn('read ', Number); Flush(Output);
     except
-      on E: Exception do begin WriteLn('caught ', E.ClassName); Flush(Output); end;
+      on E: Exception do Raised := 1;
     end;
+    Result := 1.5;
+    Zero := 0;
+    try
+      Zero := Result * 2;
+    except
+      on E: Exception do Write(E.ClassName, ' ');
+    end;
+    WriteLn(Number, ' ', Raised, ' ', Zero:0:4); Flush(Output);
   end;
 end.
