@@ -127,7 +127,7 @@ end;
 
 begin
   Check('widen', Widen(1.1), $3FF19999A0000000);
-  Check('widen nan', Widen(0.0), $0000000000000000);
+  Check('widen zero', Widen(0.0), $0000000000000000);
   CheckS('narrow', Narrow(1.1), $3F8CCCCD);
   CheckS('narrow tiny', Narrow(1e-42), $000002CA);
   CheckS('narrow big', Narrow(1e30), $7149F2CA);

@@ -351,7 +351,7 @@ Notes:
   RISC-V Linux, and wasm32-wasip1, at `-O4`), `isomod` (fourteen targets of Linux, macOS, Windows and WASI, at `-O2`),
   `arith` and `quotuse` (nineteen targets of all of them, at `-O2`), `toarray` (nine targets of Linux, macOS and
   Windows, at `-O2`),
-  `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `fputype` (arm Linux, at `-O2`), `tlspic` (the same, with `-Cg`),
+  `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`), `fputype` (arm Linux, at `-O2`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
