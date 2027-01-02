@@ -2867,8 +2867,14 @@ is an `Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and
 and `ppudump` shows both. The version of the `.ppu` format goes up. 3.2.4 refuses these quotients as constants, and its
 products are right. In `{$if}` it has the fault, and keeps it.
 
-`tests/test/tconstcurr11.pp` covers the places, and `scripts/currency-constants.py` compares each of its calculations in
-place, as a named constant and as a default parameter.
+The default parameters of a routine's header and its body are now compared by their amounts. They were compared by the
+stored numbers, so `Currency(2.5)` in the header and `Currency(50000) / 2` in the body, which is 25000, were equal, and
+`Currency(10) / 4` and `Currency(2.5)` were not. Where `Currency` is an `Int64`, `Currency(2.5)` and the whole number
+25000 were equal. An amount and a whole number still never are, as 1.0 and 1.
+
+`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, and `tconstcurr11.pp` the other places.
+`scripts/currency-constants.py` compares each of its calculations in place, as a named constant and as a default
+parameter.
 
 ## A calculation outside of a routine, with checks
 
@@ -2878,6 +2884,15 @@ interface of a unit. With these checks, the compiler marks the current routine a
 routine at these places. Now it tests for that.
 
 `tests/test/tconstcurr12.pp` and the script cover it.
+
+## Generics of a unit with a floating-point or set constant
+
+0452 (issue #354): a unit with `generic TReal<const N: Double>` stopped the compiler with an access violation, and so did
+a parameter of the types `Single` and `Currency` and of a set type. The symbol of such a parameter had a kind, but no
+memory for a value, which the compiler reads when it writes the `.ppu`. Now the value is 0 or the empty set until a
+specialization gives one, as with whole numbers. In a program, such generics worked. 3.2.4 has no constant parameters.
+
+`tests/test/tgenconst34.pp` covers it.
 
 ## Updating the series
 
