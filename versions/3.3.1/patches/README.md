@@ -2870,6 +2870,15 @@ products are right. In `{$if}` it has the fault, and keeps it.
 `tests/test/tconstcurr11.pp` covers the places, and `scripts/currency-constants.py` compares each of its calculations in
 place, as a named constant and as a default parameter.
 
+## A calculation outside of a routine, with checks
+
+0451 (issue #353): with `{$Q+}`, `{$R+}` or `{$S+}`, `(A / B) - C` of `Currency` constants stopped the compiler with an
+access violation on the same systems. It did so as a default parameter, and as a constant or an initial value in the
+interface of a unit. With these checks, the compiler marks the current routine as one that calls others, and there is no
+routine at these places. Now it tests for that.
+
+`tests/test/tconstcurr12.pp` and the script cover it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
