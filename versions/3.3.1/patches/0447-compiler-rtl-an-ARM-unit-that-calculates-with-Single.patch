@@ -44,22 +44,6 @@ index 5a40afda..d1038246 100644
              end
            else
              { this case should be handled already by pass1 }
-diff --git a/compiler/arm/narmcnv.pas b/compiler/arm/narmcnv.pas
-index e7c413b0..c5690322 100644
---- a/compiler/arm/narmcnv.pas
-+++ b/compiler/arm/narmcnv.pas
-@@ -113,7 +113,10 @@ implementation
- 
-     function tarmtypeconvnode.first_real_to_real: tnode;
-       begin
--        if (current_settings.fputype=fpu_soft) and
-+        { an FPU that calculates with Single only has no instruction for these conversions either }
-+        if ((current_settings.fputype=fpu_soft) or
-+            ((FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
-+             not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]))) and
-            not (target_info.system in systems_wince) then
-           begin
-             case tfloatdef(left.resultdef).floattype of
 diff --git a/compiler/arm/narmcon.pas b/compiler/arm/narmcon.pas
 index dfdba724..57e0e55b 100644
 --- a/compiler/arm/narmcon.pas
@@ -115,6 +99,25 @@ index f099859b..90c7f22c 100644
                 (nodetype=muln) and
                 is_real(ld) and is_real(rd) and
                 left.isequal(right) and
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 742a9ad9..0f6c0a38 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -4565,7 +4565,13 @@ implementation
+     function ttypeconvnode.first_real_to_real : tnode;
+       begin
+ {$ifdef cpufpemu}
+-        if cs_fp_emulation in current_settings.moduleswitches then
++        if (cs_fp_emulation in current_settings.moduleswitches)
++{$ifdef arm}
++           { an FPU that calculates with Single only has no instruction for these conversions either }
++           or ((FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
++               not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]))
++{$endif arm}
++           then
+           begin
+             if target_info.system in systems_wince then
+               begin
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
 index ffc9576f..56ab7947 100644
 --- a/compiler/ninl.pas
@@ -173,7 +176,7 @@ index 5e215870..96a56114 100644
      {$ifndef FPC_SYSTEM_HAS_SQRT}
 diff --git a/tests/test/tfpusingle1.pp b/tests/test/tfpusingle1.pp
 new file mode 100644
-index 00000000..92e03d0a
+index 00000000..1651b064
 --- /dev/null
 +++ b/tests/test/tfpusingle1.pp
 @@ -0,0 +1,177 @@
@@ -296,7 +299,7 @@ index 00000000..92e03d0a
 +
 +begin
 +  Check('widen', Widen(1.1), $3FF19999A0000000);
-+  Check('widen nan', Widen(0.0), $0000000000000000);
++  Check('widen zero', Widen(0.0), $0000000000000000);
 +  CheckS('narrow', Narrow(1.1), $3F8CCCCD);
 +  CheckS('narrow tiny', Narrow(1e-42), $000002CA);
 +  CheckS('narrow big', Narrow(1e30), $7149F2CA);
