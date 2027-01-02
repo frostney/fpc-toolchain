@@ -2694,7 +2694,7 @@ the type changes only where variables raise no exception, as in `High(QWord) - L
 - Comparisons of a `QWord` with a smaller type are calculated as `QWord` with variables. So `QWord(3) > LongInt(-1)` is
   true with constants and false with variables.
 
-3.2.4 and 3.3.1-b25 to b27 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
+3.2.4 and 3.3.1-b25 and b26 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
 3.2.4 also refuses `QWord(3) + LongInt(-1)`, and keeps doing so.
 
 The row `<target>:arith` and `tests/test/tconstqword1.pp` to `tconstqword4.pp` cover it.
