@@ -30,7 +30,7 @@ jobs:
           file "$RUNNER_TEMP/src/compiler/ppcx64"
           failed=0
           for o in - 2 4; do
-            for p in "$RUNNER_TEMP"/src/tests/test/tconstcurr1[12].pp scripts/smoke-arith.pas; do
+            for p in "$RUNNER_TEMP"/src/tests/test/tconstcurr1[123].pp "$RUNNER_TEMP"/src/tests/test/tgenconst34.pp scripts/smoke-arith.pas; do
               n=$(basename "${p%.*}"); d=$RUNNER_TEMP/out/$n-$o; mkdir -p "$d"
               if "${fpc[@]}" "-O$o" "-Fu$RUNNER_TEMP/src/tests/test" "-FE$d" "$p" > "$d/log" 2>&1; then
                 rc=0; "$d/$n" > "$d/out" 2>&1 || rc=$?
