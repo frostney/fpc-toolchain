@@ -2862,16 +2862,17 @@ Everything that the compiler makes from a symbol had the fault: a default parame
 constant of another unit, an `inline` function and the constant parameter of a generic. `{$if}` had the opposite one: it
 compared 75000 for `Currency(7.5)`, and refused the constant where `Currency` is an `Int64`.
 
-Now the symbol keeps the flags of the node, and the exact amount beside the number, in the `.ppu` too. So a named
-constant is the same node as its calculation in place, except for a division by 0: `C := 2 / 0` compiles, and a named
-`2 / 0` is refused where a `Currency` is needed, as before. That also changes `Abs` of a `Currency` constant where
-`Currency` is an `Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and the debug information use the
-amount, and `ppudump` shows what the symbol keeps. The version of the `.ppu` format goes up.
+Now the symbol keeps the flags of the node, and the exact amount beside the number, in the `.ppu` too. So a named amount
+is the same node as its calculation in place, except for a division by 0: `C := 2 / 0` compiles, and a named `2 / 0` is
+refused where a `Currency` is needed, as before. That also changes `Abs` of a `Currency` constant where `Currency` is an
+`Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and the debug information use the amount, and
+`ppudump` shows what the symbol keeps. The version of the `.ppu` format goes up. A named constant that is no amount,
+such as `const D = Double(67540214030792.87)`, still becomes the `Currency` that a variable with its value becomes.
 
 A `Currency` constant as the value of a typed constant, of a field of one or of an initialized variable with a
 floating-point type was 10,000 times too large there, with a name and in place: `const D: Double = Currency(7.5)` was
 75000. Where `Currency` is an `Int64`, such a declaration was refused. Now the amount is converted as an assignment
-converts it.
+converts it. A quotient such as `Currency(10) / 4` was right there, and compiled everywhere.
 
 3.2.4 has the faults of `{$if}` and of these typed constants too, and keeps them. For x86 it refuses a quotient as a
 constant, and its products are right.
@@ -2908,7 +2909,8 @@ empty set until a specialization gives one, as with whole numbers.
 
 In a program, such generics compiled, but one that specializes itself with another of these constants got itself: in a
 method of `TReal<0.5>`, `specialize TReal<0.25>` had 0.5. The compiler compared two such constants by a length that they
-do not have. It compares their values now.
+do not have. It compares their values now, and for a `Single` also on which side of its `Double` the number in the source
+is, as the name of the specialization does.
 
 3.2.4 has no constant parameters.
 

@@ -12,7 +12,7 @@ patch 0434, "compiler: a Currency constant that does not fit is an error, and a 
 happened for a product with a number.
 
 The symbol now keeps what the node of the constant says about its number, and its exact amount, in the .ppu too. So a
-named constant is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
+named amount is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
 Double has. A whole number keeps what its node says too: with $Q+, High(Int64) + 1 as a named constant is refused where
 an Int64 is needed, as in place. $if, the debug information and ppudump use the amount.
 
@@ -145,7 +145,7 @@ index df114e5b..f0244a1f 100644
                  sc80real:
                    begin
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index 8a300be7..2faa166e 100644
+index 8a300be7..5883deb8 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
 @@ -245,6 +245,8 @@ interface
@@ -192,15 +192,17 @@ index 8a300be7..2faa166e 100644
          p1  : tnode;
          len : longint;
          pc  : pchar;
-@@ -565,6 +593,7 @@ implementation
+@@ -565,6 +593,9 @@ implementation
                  begin
                    p1:=crealconstnode.create(pbestreal(p.value.valueptr)^,p.constdef);
                    trealconstnode(p1).side_of_source:=p.value.side_of_source;
-+                  PInt64(@trealconstnode(p1).value_currency)^:=p.value_currency;
++                  { the amount of any other number comes from its value, as for a variable }
++                  if p.constoptions*[cso_is_currency,cso_abs_of_currency,cso_from_currency]<>[] then
++                    PInt64(@trealconstnode(p1).value_currency)^:=p.value_currency;
                  end;
              end;
            constset :
-@@ -605,8 +634,11 @@ implementation
+@@ -605,8 +636,11 @@ implementation
              internalerror(200205103);
          end;
  
@@ -686,10 +688,10 @@ index 00000000..51a5a8a5
 +end.
 diff --git a/tests/test/tconstcurr13.pp b/tests/test/tconstcurr13.pp
 new file mode 100644
-index 00000000..6dffb4b4
+index 00000000..604a8376
 --- /dev/null
 +++ b/tests/test/tconstcurr13.pp
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,96 @@
 +{ Default parameters with the same amount are equal, however the constant was calculated }
 +program tconstcurr13;
 +
@@ -711,6 +713,7 @@ index 00000000..6dffb4b4
 +{$ifdef FPC_CURRENCY_IS_INT64}
 +    { as a Double, they are the same number }
 +    class function LongDouble(D: Double = Abs(Currency(-900719925474.0993))): Double;
++    class function LongQuotient(D: Double = Currency(900719925474.0993) / Currency(1)): Double;
 +    class function Whole(C: Currency = 0): Currency;
 +{$endif}
 +  end;
@@ -747,6 +750,11 @@ index 00000000..6dffb4b4
 +
 +{$ifdef FPC_CURRENCY_IS_INT64}
 +class function TTest.LongDouble(D: Double = 9007199254740993 / 10000): Double;
++begin
++  Result := D;
++end;
++
++class function TTest.LongQuotient(D: Double = Currency(900719925474.0992) / Currency(1)): Double;
 +begin
 +  Result := D;
 +end;

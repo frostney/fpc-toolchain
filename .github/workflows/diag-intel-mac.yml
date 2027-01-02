@@ -10,7 +10,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15-intel, ppc: ppcx64, units: x86_64-darwin}
+          - {os: macos-15, ppc: ppca64, units: aarch64-darwin}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -25,12 +31,12 @@ jobs:
         run: |
           sysctl -n machdep.cpu.brand_string
           sw_vers -productVersion
-          fpc=("$RUNNER_TEMP/src/compiler/ppcx64" -n "-Fu$RUNNER_TEMP/src/rtl/units/x86_64-darwin" "-XR$(xcrun --show-sdk-path)")
+          fpc=("$RUNNER_TEMP/src/compiler/${{ matrix.ppc }}" -n "-Fu$RUNNER_TEMP/src/rtl/units/${{ matrix.units }}" "-XR$(xcrun --show-sdk-path)")
           "${fpc[@]}" -iTP -iTO
-          file "$RUNNER_TEMP/src/compiler/ppcx64"
+          file "$RUNNER_TEMP/src/compiler/${{ matrix.ppc }}"
           failed=0
           for o in - 2 4; do
-            for p in "$RUNNER_TEMP"/src/tests/test/tconstcurr1[1236].pp "$RUNNER_TEMP"/src/tests/test/tgenconst34.pp scripts/smoke-arith.pas; do
+            for p in "$RUNNER_TEMP"/src/tests/test/tconstreal[123].pp "$RUNNER_TEMP"/src/tests/test/tconstcurr1[1236].pp "$RUNNER_TEMP"/src/tests/test/tgenconst34.pp scripts/smoke-arith.pas; do
               n=$(basename "${p%.*}"); d=$RUNNER_TEMP/out/$n-$o; mkdir -p "$d"
               if "${fpc[@]}" "-O$o" "-Fu$RUNNER_TEMP/src/tests/test" "-FE$d" "$p" > "$d/log" 2>&1; then
                 rc=0; "$d/$n" > "$d/out" 2>&1 || rc=$?
