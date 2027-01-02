@@ -1,17 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Johannes Stein <johannesstein@freeze-dev.com>
 Date: Sat, 2 Jan 2027 06:24:51 -0400
-Subject: [PATCH] compiler, packages: unaligned, Val, variants and a database
- field give the right Currency
+Subject: [PATCH] compiler, rtl, packages: unaligned, Val, variants and a
+ database field give the right Currency
 
 unaligned, aligned and volatile of a Currency lost the mark that it is multiplied by 10000 (7659dba8e0). On x86, Val
 read a Currency as a floating-point number, accepted one that is too large and lost digits if the x87 calculates with
-53 bits (64058d57cc). A variant that no Currency holds became another amount where a Currency is an int64
-(4fde9bf9cb). Such a variant raises EVariantOverflowError now. TFMTBCDField.AsCurrency did not store anything in a
-field with fewer than four decimals (2164e05b5e).
+53 bits (64058d57cc). Its replacement rounded once for each digit too many, so it gave 3.3569 for 3.356848. Now it
+rounds once, and the even one of two amounts that are equally near. A variant that no Currency holds became another
+amount where a Currency is an int64 (4fde9bf9cb). Such a variant raises EVariantOverflowError now.
+TFMTBCDField.AsCurrency did not store anything in a field with fewer than four decimals (2164e05b5e).
 
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index ce32fe86..44e680a2 100644
+index d20dc1b8..12850e07 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
 @@ -1810,7 +1810,9 @@ implementation
@@ -25,7 +26,7 @@ index ce32fe86..44e680a2 100644
                begin
                  suffix:='float_';
                  sizepara := ccallparanode.create(cordconstnode.create
-@@ -4328,15 +4330,15 @@ implementation
+@@ -4349,15 +4351,15 @@ implementation
                  end;
  {$endif SUPPORT_MMX}
                in_aligned_x,
@@ -314,6 +315,83 @@ index 2077a32c..15204305 100644
          varDate:     SysVarFromTDateTime(Variant(aDest), VariantToDate(aSource));
  {$endif}
          varOleStr:   DoVarCastWStr(aDest, aSource);
+diff --git a/rtl/inc/sstrings.inc b/rtl/inc/sstrings.inc
+index ebeeae84..c4ff336f 100644
+--- a/rtl/inc/sstrings.inc
++++ b/rtl/inc/sstrings.inc
+@@ -1728,6 +1728,9 @@ var
+   { to enable taking the address on the JVM target }
+   res : array[0..0] of Int64;
+   i,j,power,sign,len : longint;
++  { the first digit that does not fit, and whether any other one after it is not 0 }
++  dropped : longint;
++  more : boolean;
+   FracOverflow : boolean;
+ begin
+   fpc_Val_Currency_ShortStr:=0;
+@@ -1756,6 +1759,8 @@ begin
+   end;
+   { Read digits }
+   FracOverflow:=False;
++  dropped:=0;
++  more:=False;
+   i:=0;
+   while Code <= len do
+     begin
+@@ -1764,7 +1769,8 @@ begin
+           begin
+             j:=Ord(s[code])-Ord('0');
+             { check overflow }
+-            if (res[0] >= MinInt64Edge) or (res[0] >= (MinInt64 + j) div 10) then
++            if not FracOverflow and
++               ((res[0] >= MinInt64Edge) or (res[0] >= (MinInt64 + j) div 10)) then
+               begin
+                 res[0]:=res[0]*10 - j;
+                 Inc(i);
+@@ -1775,9 +1781,10 @@ begin
+                 exit
+               else
+                 begin
+-                  if not FracOverflow and (j >= 5) and (res[0] > MinInt64) then
+-                    { round if first digit of fractional part overflow }
+-                    Dec(res[0]);
++                  if not FracOverflow then
++                    dropped:=j
++                  else if j <> 0 then
++                    more:=True;
+                   FracOverflow:=True;
+                 end;
+           end;
+@@ -1837,6 +1844,9 @@ begin
+ 
+   if power > 0 then
+     begin
++      { the digit that did not fit is part of the amount }
++      if FracOverflow then
++        exit;
+       for i:=1 to power do
+         if res[0] >= MinInt64 div 10 then
+           res[0]:=res[0]*10
+@@ -1846,10 +1856,17 @@ begin
+   else
+     for i:=1 to -power do
+       begin
+-        if res[0] >= MinInt64 + 5 then
+-          Dec(res[0], 5);
++        if dropped <> 0 then
++          more:=True;
++        dropped:=-(res[0] mod 10);
+         res[0]:=res[0] div 10;
+       end;
++  { round once, to the nearest amount, or to the even one of two }
++  if (dropped > 5) or ((dropped = 5) and (more or Odd(res[0]))) then
++    if res[0] > MinInt64 then
++      Dec(res[0])
++    else
++      exit;
+ 
+   if sign <> 1 then
+     if res[0] > MinInt64 then
 diff --git a/tests/test/packages/fcl-db/tdbfmtbcdcurr1.pp b/tests/test/packages/fcl-db/tdbfmtbcdcurr1.pp
 new file mode 100644
 index 00000000..1f9bada6
@@ -820,10 +898,10 @@ index 00000000..e28ece0d
 +end.
 diff --git a/tests/webtbs/tw42108.pp b/tests/webtbs/tw42108.pp
 new file mode 100644
-index 00000000..9878db6b
+index 00000000..887c0231
 --- /dev/null
 +++ b/tests/webtbs/tw42108.pp
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,106 @@
 +{ Val and StrToCurr into Currency are exact, also with the x87 at 53-bit precision }
 +
 +program tw42108;
@@ -840,14 +918,28 @@ index 00000000..9878db6b
 +  end;
 +
 +const
-+  cCases: array[0..4] of TCase = (
++  cCases: array[0..17] of TCase = (
 +    (Text: '900000000000000.1234'; Value: 9000000000000001234),
 +    (Text: '922337203685477.5807'; Value: 9223372036854775807),
 +    (Text: '-922337203685477.5808'; Value: -9223372036854775807-1),
 +    (Text: '900719925474.0993'; Value: 9007199254740993),
-+    (Text: '0.0001'; Value: 1)
++    (Text: '0.0001'; Value: 1),
++    { rounded once, to the nearest amount, or to the even one of two }
++    (Text: '3.356848'; Value: 33568),
++    (Text: '-3.356848'; Value: -33568),
++    (Text: '0.00005'; Value: 0),
++    (Text: '0.00015'; Value: 2),
++    (Text: '-0.00015'; Value: -2),
++    (Text: '0.000050001'; Value: 1),
++    (Text: '33568.48E-4'; Value: 33568),
++    (Text: '4.44445E-1'; Value: 4444),
++    (Text: '123456789012345.67885'; Value: 1234567890123456788),
++    (Text: '123456789012345.6788500001'; Value: 1234567890123456789),
++    (Text: '922337203685477.58074999'; Value: 9223372036854775807),
++    (Text: '-922337203685477.58085'; Value: -9223372036854775807-1),
++    (Text: '0.00000000000000000000000001'; Value: 0)
 +  );
-+  cOverflow: array[0..2] of string = ('922337203685477.5808', '-922337203685477.5809', '1e400');
++  cOverflow: array[0..3] of string = ('922337203685477.5808', '922337203685477.58075', '-922337203685477.5809', '1e400');
 +
 +var
 +  gFailures: Integer;

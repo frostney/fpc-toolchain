@@ -23,7 +23,8 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
 We carry our patches here only and keep them out of upstream submissions. A fix stays in
-`versions/<version>/patches/` until the pinned base includes it. We also backport fixes that are already merged upstream.
+`versions/<version>/patches/` until the pinned base includes it. We also backport fixes that are already merged
+upstream.
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
 3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
@@ -109,10 +110,17 @@ runs on ARM64 calculates in software, and one that runs on x86_64 with the proce
 `scripts/currency-rates.py` calculates with random `Currency` amounts and ten rates such as 1.19: products, sums,
 quotients and several steps, each rate as a number, a named constant and a `Double` variable. It compares the stored
 amounts and all six comparisons with whole-number arithmetic. Where `Currency` is an integer, it exits with 1 if a
-result below 100 billion is wrong. Above that, a `Double` loses digits, so compare the result with the last release:
+result below 100 billion is wrong, or a larger one of a single product or sum with a number in the source. In the other
+calculations, a `Double` loses digits above that, so compare the result with the last release:
 
     scripts/currency-rates.py --runner qemu-aarch64-static --save last -- <old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
     scripts/currency-rates.py --runner qemu-aarch64-static --compare last -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+
+These scripts try lists of forms. `scripts/currency-expressions.py` puts calculations and comparisons with `Currency`
+together at random, and compares them with exact arithmetic. It is for targets where `Currency` is an integer, and exits
+with 1 if one is wrong. Run it with a few seeds before each tag, and after each change to these calculations:
+
+    scripts/currency-expressions.py --seed 7 --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
 `scripts/constant-types.py` compares the types of about two thousand calculations with constants, one of them an `Int64`,
 a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and
