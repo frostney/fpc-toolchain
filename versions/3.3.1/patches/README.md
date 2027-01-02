@@ -3061,6 +3061,12 @@ has other kinds with 64 bits. `scripts/currency-constants.py` covers it.
 0460 (issue #361): on m68k, `Round` of a `Double` from 2^52 on could be another number, if bit 31 of its lower half is
 set. That half was a signed number. So amounts from about 450 billion on could be wrong. Test: `troundwhole1.pp`.
 
+0461 (issue #363): on x86, next to a number that no `Currency` holds, the operands of a calculation become `Extended`.
+If only inlining or a known value shows such a number, as in `(C + Lowest) - Two`, this happens after the first pass.
+Then `firstpass_new_statements` in `nutils.pas` has to run the first pass of these conversions, and did it for constants
+only. So the compiler stopped with an internal error at `-O4`. That came from 0434 and was in no release. Test:
+`tcurrlarge1.pp`.
+
 **Upstream's other `Currency` fixes since `fa51767875`.** Their tests pass with this series, without these commits:
 `5719db7cd6`, `e09d3638c5`, `7b140d35cd`, `c52699bcbc`, `8b40479473`, `94c7fd042c`, `7e7671146f`, `c761a08ecd`,
 `7c0cc3b759`, `baedf8728f`, `5d72ef5bad`, `8521554847`, `288fd6dfa4`, `0d76f2fb7f` and `dea162fe5b`. These come with a
