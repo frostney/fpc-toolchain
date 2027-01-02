@@ -2801,7 +2801,9 @@ and `FPV5_SP_D16`. The compiler used some of them all the same: to convert betwe
 and, with `{$FPUTYPE}`, for constants such as 1.0. GNU `as` refuses them, the compiler's own object writer does not, and
 QEMU has them all. Now conversions call the routines (on Windows CE `__stod` and `__dtos` of the system), and constants
 come from memory. The compiler refuses `FMADouble` as it does without a unit: "The function used, is not supported by
-the selected instruction set: FMA".
+the selected instruction set: FMA". Other units keep their code, with one exception: a
+constant follows `{$FPUTYPE}` in the other direction too. With `-CfFPV4_SP_D16` and `{$FPUTYPE VFPV3}`, 1.0 comes from an
+instruction of VFPv3, and came from memory.
 
 `Abs`, `Sqr` and `Sqrt` of a `Double`, and `X * X`, ended the program with run-time error 207, as the run-time library
 only had placeholders for them. They calculate now. `<` and `<=` of two `Single` numbers were true if one of them was
