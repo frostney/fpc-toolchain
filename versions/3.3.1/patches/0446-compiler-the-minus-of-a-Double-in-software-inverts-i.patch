@@ -10,9 +10,10 @@ still there.
 
 The call is gone. With a unit for Singles only, the Double goes through two integer registers, as the unit has no VNEG
 for it. pass_1 now only names the kind of register that holds the result of a VFP unit.
+second_float asks for the unit of the source ({$FPUTYPE}) as pass_1 does, and no longer for that of the command line.
 
 diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
-index 1207e8ec..46abfa05 100644
+index 1207e8ec..0bef7992 100644
 --- a/compiler/arm/narmmat.pas
 +++ b/compiler/arm/narmmat.pas
 @@ -434,52 +434,19 @@ implementation
@@ -75,7 +76,13 @@ index 1207e8ec..46abfa05 100644
        begin
          secondpass(left);
          case current_settings.fputype of
-@@ -511,7 +478,10 @@ implementation
+@@ -506,12 +473,15 @@ implementation
+                 internalerror(2014033103);
+               end;
+             end
+-          else if FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[init_settings.fputype] then
++          else if FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype] then
+             begin
                hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
                location:=left.location;
                if (left.location.loc=LOC_CMMREGISTER) then
@@ -87,7 +94,13 @@ index 1207e8ec..46abfa05 100644
  
                if (tfloatdef(left.resultdef).floattype=s32real) then
                  pf:=PF_F32
-@@ -527,10 +497,25 @@ implementation
+@@ -522,15 +492,30 @@ implementation
+                 location.register,left.location.register), pf));
+               cg.maybe_check_for_fpu_exception(current_asmdata.CurrAsmList);
+             end
+-          else if FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[init_settings.fputype] then
++          else if FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype] then
+             begin
                hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
                location:=left.location;
                if (left.location.loc=LOC_CMMREGISTER) then
