@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 03:16:38 -0400
+Subject: [PATCH] rtl: a masked floating-point exception of a software routine
+ keeps its flag and the earlier ones
+
+float_raise always called SysResetFPU, which also clears softfloat_exception_flags on all processors except for x86. So the
+flag of a masked exception was gone at once, together with those that were set before. It is called now only for an
+exception that is raised.
+
+float_raise also raised each exception whose flag was set and which is not masked. A flag from before, set while its
+exception was masked or by one that the program has handled, raised it again on x86. Now only what has occurred is raised.
+
+diff --git a/rtl/inc/genmath.inc b/rtl/inc/genmath.inc
+index de4798aa..b569080c 100644
+--- a/rtl/inc/genmath.inc
++++ b/rtl/inc/genmath.inc
+@@ -115,7 +115,11 @@ Begin
+   { taking address of threadvar produces somewhat more compact code }
+   pflags := @softfloat_exception_flags;
+   pflags^:=pflags^ + i;
+-  unmasked_flags := pflags^ - softfloat_exception_mask;
++  { only what has occurred now, and not a flag that was set earlier }
++  unmasked_flags := i - softfloat_exception_mask;
++  { SysResetFPU clears the flags }
++  if unmasked_flags=[] then
++    exit;
+   { before we raise the exception, we mark it as handled,
+     this behaviour is similar to the hardware handler in SignalToRunerror }
+   SysResetFPU;
+diff --git a/tests/test/tsoftfpu2.pp b/tests/test/tsoftfpu2.pp
+new file mode 100644
+index 00000000..3ad0de6e
+--- /dev/null
++++ b/tests/test/tsoftfpu2.pp
+@@ -0,0 +1,115 @@
++{ The routines for floating point in software set flags for the exceptions that occurred. A flag whose
++  exception is masked got lost on most processors. On the others an earlier flag raised its exception
++  again at the next one that is masked. }
++
++{$mode objfpc}
++
++uses
++  sysutils,sfpux80,sfpu128;
++
++const
++  all = [exInvalidOp,exDenormalized,exZeroDivide,exOverflow,exUnderflow,exPrecision];
++
++var
++  failed : boolean;
++
++procedure check(ok : boolean;const name : string);
++  begin
++    if not ok then
++      begin
++        writeln('wrong: ',name);
++        failed:=true;
++      end;
++  end;
++
++
++function x(high : word;low : qword) : sfpux80.floatx80;
++  begin
++    result.high:=high;
++    result.low:=low;
++  end;
++
++
++function d(bits : qword) : sfpu128.float64;
++  begin
++    result.high:=longword(bits shr 32);
++    result.low:=longword(bits);
++  end;
++
++
++function divide(const a,b : sfpux80.floatx80) : string;
++  begin
++    result:='';
++    try
++      sfpux80.floatx80_div(a,b);
++    except
++      on e : exception do
++        result:=e.classname;
++    end;
++  end;
++
++
++var
++  zero,one,three : sfpux80.floatx80;
++  q : sfpu128.float128;
++
++begin
++  zero:=x(0,0);
++  one:=x($3fff,qword($8000000000000000));
++  three:=x($4000,qword($c000000000000000));
++
++  { each operation adds its flags to those that are set }
++  softfloat_exception_mask:=all;
++  softfloat_exception_flags:=[];
++  check(divide(one,three)='','1/3, masked');
++  check(softfloat_exception_flags=[exPrecision],'flag of 1/3');
++  check(divide(one,zero)='','1/0, masked');
++  check(softfloat_exception_flags=[exPrecision,exZeroDivide],'flags after 1/0');
++  check(divide(zero,zero)='','0/0, masked');
++  check(softfloat_exception_flags=[exPrecision,exZeroDivide,exInvalidOp],'flags after 0/0');
++  check(divide(one,one)='','1/1');
++  check(softfloat_exception_flags=[exPrecision,exZeroDivide,exInvalidOp],'flags after 1/1');
++
++  { two flags of one operation: a third of the smallest normal number }
++  softfloat_exception_flags:=[];
++  check(divide(x(1,qword($8000000000000000)),three)='','underflow, masked');
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'flags of a number below the smallest normal one');
++  softfloat_exception_flags:=[];
++  q.high:=qword($0001000000000000);
++  q.low:=1;
++  sfpu128.float128_mul(q,sfpu128.float32_to_float128($3f000000));
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same as float128');
++
++  { 1.5 times the smallest double }
++  softfloat_exception_flags:=[];
++  sfpu128.float64_mul(d(3),d(qword($3fe0000000000000)));
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same as double');
++  softfloat_exception_flags:=[];
++  q.high:=qword($3bcd800000000000);
++  q.low:=0;
++  sfpu128.float128_to_float64(q);
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same, converted from a float128');
++  { only a signaling NaN can't be compared }
++  softfloat_exception_flags:=[];
++  sfpu128.float64_eq(d(qword($7ff8000020000000)),d(0));
++  check(softfloat_exception_flags=[],'flags of a NaN');
++{$ifdef ENDIAN_LITTLE}
++  sfpu128.float64_eq(d(qword($7ff0000020000000)),d(0));
++  check(softfloat_exception_flags=[exInvalidOp],'flag of a signaling NaN');
++{$endif ENDIAN_LITTLE}
++
++  { a flag that is set does not raise an exception later }
++  softfloat_exception_flags:=[exZeroDivide];
++  softfloat_exception_mask:=all-[exZeroDivide];
++  check(divide(zero,zero)='','0/0, masked, after a flag for a division by zero');
++  { an exception that is not masked is raised, and only once }
++  softfloat_exception_flags:=[];
++  check(divide(one,zero)='EZeroDivide','1/0');
++  check(divide(zero,zero)='','0/0, masked, after 1/0');
++  check(divide(one,zero)='EZeroDivide','1/0 again');
++  softfloat_exception_mask:=all-[exInvalidOp];
++  check(divide(zero,zero)='EInvalidOp','0/0');
++  if failed then
++    halt(1);
++  writeln('ok');
++end.

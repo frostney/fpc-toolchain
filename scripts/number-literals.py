@@ -7,14 +7,12 @@ between two floating-point numbers, where an error of the conversion decides. It
 constant of each type, and with both signs to Val and ReadStr, and compares the bits with the nearest number, which
 Python calculates with fractions. Every second number of an array constant is negative. A number that is too large for
 the largest type of the target, an Extended or a Double, has to become Infinity. One that is too large for a smaller
-type is left out there: Val rounds the larger type to it, which raises an exception on some targets. A line of the
+type only is left out there: Val rounds the larger type to it, which raises an exception on some targets. A line of the
 program that the script does not know counts as wrong.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind but the powers of ten, which are always all there, and
-      prints the numbers that are wrong. The script exits with 1 if there is any. An Extended has to come from a
-      compiler that runs on a system with 80-bit numbers: one that runs elsewhere has only the nearest Double for it.
-      Then these literals are left out, and the script says so.
+      prints the numbers that are wrong. The script exits with 1 if there is any.
 """
 import argparse
 import collections
@@ -48,11 +46,8 @@ KINDS = {
 LIMIT = 300  # seconds for a compiler or a program
 PART = 400  # numbers in one procedure
 FAR = (32767, 32768, 40000, 65535, 65536, 65540, 70000, 99999, 100000, 131072, 2147483648, 4294967300)
-NOT_CHECKED = "Extended literals not checked"
 POWERS = ["1E%d" % power for power in (*range(-5000, 5001), *FAR, *(-far for far in FAR))]
 
-LIMITED = ("{$ifdef FPC_HAS_TYPE_EXTENDED}{$if 1.0000000000000000002 = 1.0}  WriteLn('%s');{$endif}{$endif}" %
-           NOT_CHECKED)
 HEAD = """{$mode objfpc}{$R-}{$Q-}
 program numbers;
 
@@ -129,12 +124,10 @@ end;
 
 procedure E(Number: LongInt; Value, Stored: Extended; Fraction: QWord; Exponent: Word);
 begin
-  {$if 1.0000000000000000002 <> 1.0}
   if not Same(Value, Fraction, Exponent) then
     Report(Number, 'Extended literal');
   if not Same(Stored, Fraction, Exponent) then
     Report(Number, 'Extended constant');
-  {$endif}
 end;
 
 procedure TextE(Number: LongInt; const Text: ShortString; Fraction: QWord; Exponent: Word);
@@ -292,7 +285,7 @@ def source(numbers):
             lines.append(only_for(where, "const Stored%s: array[0..%d] of %s = (\n%s);" % (
                 where, len(texts) - 1, "Double" if where == "Infinite" else where, ",\n".join(texts))))
         lines += ["begin"] + [only_for(*statement) for statement in statements] + ["end;\n"]
-    return "\n".join(lines + ["begin", LIMITED] + calls + ["  WriteLn('end');\nend.\n"])
+    return "\n".join(lines + ["begin"] + calls + ["  WriteLn('end');\nend.\n"])
 
 
 def only_for(where, text):
@@ -314,7 +307,7 @@ def main():
     random.seed(arguments.seed)
     if hasattr(sys, "set_int_max_str_digits"):
         sys.set_int_max_str_digits(0)  # the largest Extended has 4933 digits
-    wrong, total, limited = collections.Counter(), 0, False
+    wrong, total = collections.Counter(), 0
     with tempfile.TemporaryDirectory(prefix="number-literals-") as directory:
         for kind, meaning in KINDS.items():
             numbers = [(kind, text) for text in POWERS] if kind == "powers of ten" else []
@@ -334,9 +327,8 @@ def main():
             run = subprocess.run(shlex.split(arguments.runner) + [program], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, timeout=LIMIT, text=True, check=False)
             lines = [line.strip() for line in run.stdout.split("\n") if line.strip()]
-            limited |= NOT_CHECKED in lines
             found = [re.fullmatch(r"(\d+) (Single|Double|Extended) (\w+( of the negative number)?)", line)
-                     for line in lines if line not in ("end", NOT_CHECKED)]
+                     for line in lines if line != "end"]
             counts = collections.Counter("%s %s" % match.group(2, 3) if match else "unknown line" for match in found)
             if run.returncode or "end" not in lines:
                 counts["exit code %d:" % run.returncode] = 1
@@ -346,7 +338,7 @@ def main():
                 print("  %s %s: %s" % (*match.group(2, 3), numbers[int(match[1])][1]))
             wrong += counts
             total += len(numbers)
-    print("%d numbers, %d wrong results%s" % (total, sum(wrong.values()), ", " + NOT_CHECKED if limited else ""))
+    print("%d numbers, %d wrong results" % (total, sum(wrong.values())))
     sys.exit(1 if wrong else 0)
 
 

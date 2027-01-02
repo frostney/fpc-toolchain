@@ -11,7 +11,8 @@ not fit wraps with them, and a constant calculation has to be refused then, with
       does not fit into a Currency, if it is refused although the result fits, or if the result is not the exact one to
       four decimals. The last of these can be rounded or cut off. Each calculation is also the value of a named constant
       and of a default parameter. Some constants go through a typed constant, a field or an element of one, a parameter
-      and a result too. The script exits with 1 if any is wrong.
+      and a result too. On a 64-bit processor, the script also looks up the amounts of some named constants in the debug
+      information. It exits with 1 if anything is wrong.
 
 Where a Currency is an Int64, every step of a calculation is one, so each has to fit. A quotient is a Double there,
 and can be wrong by the precision of that type. So is a source number with a fraction: 922337203685477.5809 becomes
@@ -53,6 +54,12 @@ PLACED = (("1000000000000000", Q(10**15)), ("T + T", Q(18 * 10**14)), ("T * 3", 
           ("-922337203685477.5808", LOWEST), ("T + 22337203685477", Q(922337203685477)),
           ("T * O", Q(9 * 10**14)))
 EVERYWHERE = ("a named constant", "a default parameter")  # the places for every calculation
+# named constants and their amounts times 10000. A quotient is no Currency where that is an Int64
+IN_DEBUG_INFORMATION = {
+    "DebugHighest": ("Currency(922337203685477.5807)", 2**63 - 1),
+    "DebugLowest": ("Currency(-922337203685477.5808)", -2**63),
+    "DebugExact": ("Currency(900719925474.0993)", 9007199254740993), "DebugProduct": ("Currency(7.5) * 3", 225000),
+    "DebugQuotient": ("Currency(922337203685477.5807) / Currency(1)", 2**63 - 1)}
 LIMIT = 120  # seconds for a compiler or a program
 
 
@@ -202,6 +209,41 @@ def check(switch, whole, arguments, directory):
     return len(wrong)
 
 
+def debug_numbers(text, name):
+    """The numbers of the assembler directives after a name of the debug information, LEB128 bytes put together."""
+    result = set()
+    lines = re.split(r'\.ascii\s+"%s\\0+"' % name, text, maxsplit=1)[-1].split("\n")[1:6]
+    for line in lines:
+        match = re.fullmatch(r"\s*\.\w+\s+(-?\d+(?:,-?\d+)*)\s*", line)
+        if match:
+            numbers = [int(number) for number in match[1].split(",")]
+            result |= {number % 2**64 for number in numbers}
+            result.add(sum((number & 127) << 7 * place for place, number in enumerate(numbers)) % 2**64)
+    return result
+
+
+def check_debug_information(whole, arguments, directory):
+    """Named constants in the debug information of a 64-bit processor."""
+    constants = {name: constant for name, constant in IN_DEBUG_INFORMATION.items()
+                 if not (whole and name == "DebugQuotient")}
+    code, output, _ = compile_source("\n".join(
+        ["{$ifndef CPU64}{$fatal 32 bits}{$endif}", "program Constants;", "const"] +
+        ["%s = %s;" % (name, text) for name, (text, _) in constants.items()] +
+        ["var C: Currency;", "begin"] + ["C := %s;" % name for name in constants] + ["end."]),
+                                     arguments, directory, ["-gw3", "-al", "-s"])
+    if "32 bits" in output:
+        return 0
+    if code:
+        sys.exit("the compiler stopped:\n" + output[-1500:])
+    with open(os.path.join(directory, "constants.s"), encoding="latin1") as file:
+        text = file.read()
+    wrong = [name for name, (_, amount) in constants.items() if amount % 2**64 not in debug_numbers(text, name)]
+    print("debug information: %d constants, %d wrong" % (len(constants), len(wrong)))
+    for name in wrong:
+        print("  " + constants[name][0])
+    return len(wrong)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runner", default="", help="starts each program, for example qemu-aarch64-static")
@@ -216,7 +258,8 @@ def main():
         if code and not whole:
             sys.exit("the compiler stopped:\n" + output[-1500:])
         print("a Currency is %s" % ("an Int64" if whole else "a floating-point number"))
-        sys.exit(1 if sum(check(switch, whole, arguments, directory) for switch in "-+") else 0)
+        wrong = sum(check(switch, whole, arguments, directory) for switch in "-+")
+        sys.exit(1 if wrong + check_debug_information(whole, arguments, directory) else 0)
 
 
 if __name__ == "__main__":

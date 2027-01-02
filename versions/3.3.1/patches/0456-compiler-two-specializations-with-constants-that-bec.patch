@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 03:38:01 -0400
+Subject: [PATCH] compiler: two specializations with constants that become
+ different Singles or Doubles are different types
+
+The constant of a specialization keeps on which side of the number in the
+source the compiler's own number lies. The name of the specialization has
+contained it since that is kept, but compare_defs_ext ignored it. So two
+classes with different code were one type: a variable of the one could be
+assigned to the other, and overloaded routines for both were refused.
+
+The comparison is now one function that the lookup of a generic that
+specializes itself uses, too.
+
+diff --git a/compiler/defcmp.pas b/compiler/defcmp.pas
+index de8b5a34..38079aa5 100644
+--- a/compiler/defcmp.pas
++++ b/compiler/defcmp.pas
+@@ -458,8 +458,7 @@ implementation
+                        internalerror(2012121401);
+                      if symto.typ<>symfrom.typ then
+                        diff:=true
+-                     else if (symfrom.typ=constsym) and (symto.typ=constsym) and not equal_constsym(tconstsym(symfrom),tconstsym(symto),true,
+-                         is_currency(tconstsym(symto).constdef)) then
++                     else if (symfrom.typ=constsym) and (symto.typ=constsym) and not same_generic_constant(tconstsym(symfrom),tconstsym(symto)) then
+                        diff:=true
+                      else if not equal_defs(ttypesym(symfrom).typedef,ttypesym(symto).typedef) then
+                        diff:=true;
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index 4d98da71..139d66f8 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -1726,12 +1726,7 @@ uses
+                                 break;
+                               end;
+                             if (tsym(generictypelist[i]).typ=constsym) and
+-                                (not equal_constsym(tconstsym(generictypelist[i]),tconstsym(tstoreddef(def).genericparas[i]),true,
+-                                  is_currency(paramdef1)) or
+-                                 { the name of the specialization tells these apart, too }
+-                                 ((tconstsym(generictypelist[i]).consttyp=constreal) and
+-                                  (tconstsym(generictypelist[i]).value.side_of_source<>
+-                                   tconstsym(tstoreddef(def).genericparas[i]).value.side_of_source))) then
++                                not same_generic_constant(tconstsym(generictypelist[i]),tconstsym(tstoreddef(def).genericparas[i])) then
+                                 begin
+                                   allequal:=false;
+                                   break;
+diff --git a/compiler/symutil.pas b/compiler/symutil.pas
+index 36bbd1e7..880b2613 100644
+--- a/compiler/symutil.pas
++++ b/compiler/symutil.pas
+@@ -33,6 +33,9 @@ interface
+     { currency_digits: sym1 and sym2 are values of a Currency, which can differ where a Double does not }
+     function equal_constsym(sym1,sym2:tconstsym; nanequal,currency_digits: boolean):boolean;
+ 
++    { two constants for the same parameter of a generic give the same specialization }
++    function same_generic_constant(sym1,sym2:tconstsym):boolean;
++
+     function get_first_proc_str(Options: TProcOptions): ShortString;
+ 
+     procedure maybe_guarantee_record_typesym(def: tdef; st: tsymtable);
+@@ -46,7 +49,7 @@ implementation
+        systems,
+        globtype,cpuinfo,constexp,verbose,
+        widestr,
+-       symdef;
++       symdef,defutil;
+ 
+ 
+     function is_funcret_sym(p:TSymEntry):boolean;
+@@ -161,6 +164,15 @@ implementation
+       end;
+ 
+ 
++    function same_generic_constant(sym1,sym2:tconstsym):boolean;
++      begin
++        result:=equal_constsym(sym1,sym2,true,is_currency(sym1.constdef)) and
++          { two numbers that only differ in this can become different Singles or Doubles }
++          ((sym1.consttyp<>constreal) or (sym2.consttyp<>constreal) or
++           (sym1.value.side_of_source=sym2.value.side_of_source));
++      end;
++
++
+     { get_first_proc_str - returns the token string of the first option that
+       appears in the list }
+     function get_first_proc_str(Options: TProcOptions): ShortString;
+diff --git a/tests/test/tgenconst35.pp b/tests/test/tgenconst35.pp
+new file mode 100644
+index 00000000..29bd7c1d
+--- /dev/null
++++ b/tests/test/tgenconst35.pp
+@@ -0,0 +1,56 @@
++{ Two specializations with different constants are different types, also when the constants only differ
++  in the last digits of the source }
++program tgenconst35;
++
++{$mode objfpc}
++
++type
++  generic TSingle<const N: Single> = class
++  end;
++  generic TDouble<const N: Double> = class
++  end;
++
++  { around the middle between 1 and the next Single }
++  TSingleA = specialize TSingle<1.000000059604644775390624>;
++  TSingleB = specialize TSingle<1.000000059604644775390626>;
++  { around the middle between 1 and the next Double }
++  TDoubleA = specialize TDouble<1.0000000000000001110223024625156540423631668090820312>;
++  TDoubleB = specialize TDouble<1.0000000000000001110223024625156540423631668090820313>;
++  { these two are the same type }
++  THalf = specialize TDouble<0.5>;
++  THalf2 = specialize TDouble<5E-1>;
++
++function Which(x: TSingleA): Integer; overload;
++begin
++  Result := 1;
++end;
++
++function Which(x: TSingleB): Integer; overload;
++begin
++  Result := 2;
++end;
++
++function Which(x: TDoubleA): Integer; overload;
++begin
++  Result := 3;
++end;
++
++function Which(x: TDoubleB): Integer; overload;
++begin
++  Result := 4;
++end;
++
++var
++  Half: THalf;
++  Half2: THalf2;
++begin
++  if (Which(TSingleA(nil)) <> 1) or (Which(TSingleB(nil)) <> 2) then
++    Halt(1);
++  if (Which(TDoubleA(nil)) <> 3) or (Which(TDoubleB(nil)) <> 4) then
++    Halt(2);
++  Half := THalf.Create;
++  Half2 := Half;
++  if Half2 <> Half then
++    Halt(3);
++  Half.Free;
++end.
+diff --git a/tests/test/tgenconst36.pp b/tests/test/tgenconst36.pp
+new file mode 100644
+index 00000000..8cafa627
+--- /dev/null
++++ b/tests/test/tgenconst36.pp
+@@ -0,0 +1,17 @@
++{ %FAIL }
++{ Objects of two specializations with different constants can't be assigned }
++program tgenconst36;
++
++{$mode objfpc}
++
++type
++  generic TSingle<const N: Single> = class
++  end;
++
++var
++  A: specialize TSingle<1.000000059604644775390624>;
++  B: specialize TSingle<1.000000059604644775390626>;
++begin
++  B := nil;
++  A := B;
++end.
