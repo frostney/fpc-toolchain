@@ -1,0 +1,43 @@
+# Temporary, never merged: build the patched 3.3.1 on an Intel Mac and run the checks for Currency constants there.
+name: diag-intel-mac
+
+on:
+  push:
+    branches: [diag/intel-mac-currency]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Source with every patch
+        run: scripts/fetch-source.sh 3.3.1 "$RUNNER_TEMP/src"
+      - name: Compiler and run-time library
+        run: |
+          boot=$(scripts/bootstrap.sh "$RUNNER_TEMP/boot")
+          make -C "$RUNNER_TEMP/src/compiler" cycle FPC="$boot" OPT="-XR$(xcrun --show-sdk-path)" > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { tail -n 40 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: tconstcurr11, tconstcurr12, smoke-arith and currency-constants.py
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          sw_vers -productVersion
+          fpc=("$RUNNER_TEMP/src/compiler/ppcx64" -n "-Fu$RUNNER_TEMP/src/rtl/units/x86_64-darwin" "-XR$(xcrun --show-sdk-path)")
+          "${fpc[@]}" -iTP -iTO
+          file "$RUNNER_TEMP/src/compiler/ppcx64"
+          failed=0
+          for o in - 2 4; do
+            for p in "$RUNNER_TEMP"/src/tests/test/tconstcurr1[12].pp scripts/smoke-arith.pas; do
+              n=$(basename "${p%.*}"); d=$RUNNER_TEMP/out/$n-$o; mkdir -p "$d"
+              if "${fpc[@]}" "-O$o" "-Fu$RUNNER_TEMP/src/tests/test" "-FE$d" "$p" > "$d/log" 2>&1; then
+                rc=0; "$d/$n" > "$d/out" 2>&1 || rc=$?
+                echo "$n -O$o: exit code $rc, $(tail -n 1 "$d/out")"
+              else rc=1; echo "$n -O$o does not compile"; tail -n 15 "$d/log"; fi
+              [ "$rc" = 0 ] || failed=1
+            done
+          done
+          python3 scripts/currency-constants.py -- "${fpc[@]}" || failed=1
+          exit "$failed"
