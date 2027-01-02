@@ -10,10 +10,23 @@ a specialization gives the value, as with whole numbers.
 
 Inside such a generic, a specialization of the same generic with another floating-point or set constant was the
 surrounding one, so TReal<0.25> in a method of TReal<0.5> had 0.5. The comparison used a length that these constants do
-not have. It now compares their values.
+not have. It now compares their values. The name of a specialization also tells apart two numbers that are the same
+Double but round to different Singles, and so does the comparison now.
 
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index 5883deb8..73b5da7a 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -609,6 +609,7 @@ implementation
+               else if sp_generic_para in p.symoptions then
+                 begin
+                   new(value_set);
++                  value_set^:=[];
+                   p1:=csetconstnode.create(value_set,p.constdef);
+                 end
+               else
 diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
-index 0584cd22..0b640ac4 100644
+index 0584cd22..4d98da71 100644
 --- a/compiler/pgenutil.pas
 +++ b/compiler/pgenutil.pas
 @@ -76,7 +76,7 @@ uses
@@ -25,7 +38,7 @@ index 0584cd22..0b640ac4 100644
    { modules }
    fmodule,
    { node }
-@@ -1726,10 +1726,8 @@ uses
+@@ -1726,10 +1726,12 @@ uses
                                  break;
                                end;
                              if (tsym(generictypelist[i]).typ=constsym) and
@@ -33,12 +46,16 @@ index 0584cd22..0b640ac4 100644
 -                                  (tconstsym(generictypelist[i]).consttyp<>tconstsym(tstoreddef(def).genericparas[i]).consttyp) or
 -                                  not same_constvalue(tconstsym(generictypelist[i]).consttyp,tconstsym(generictypelist[i]).value,tconstsym(tstoreddef(def).genericparas[i]).value)
 -                                ) then
-+                                not equal_constsym(tconstsym(generictypelist[i]),tconstsym(tstoreddef(def).genericparas[i]),true,
-+                                  is_currency(paramdef1)) then
++                                (not equal_constsym(tconstsym(generictypelist[i]),tconstsym(tstoreddef(def).genericparas[i]),true,
++                                  is_currency(paramdef1)) or
++                                 { the name of the specialization tells these apart, too }
++                                 ((tconstsym(generictypelist[i]).consttyp=constreal) and
++                                  (tconstsym(generictypelist[i]).value.side_of_source<>
++                                   tconstsym(tstoreddef(def).genericparas[i]).value.side_of_source))) then
                                  begin
                                    allequal:=false;
                                    break;
-@@ -2366,6 +2364,8 @@ uses
+@@ -2366,6 +2368,8 @@ uses
          constraintdata : tgenericconstraintdata;
          old_block_type : tblock_type;
          fileinfo : tfileposinfo;
@@ -47,7 +64,7 @@ index 0584cd22..0b640ac4 100644
        begin
          result:=tfphashobjectlist.create(false);
          firstidx:=0;
-@@ -2411,10 +2411,21 @@ uses
+@@ -2411,10 +2415,21 @@ uses
                            tconstsym(result[i]).consttyp:=constord;
                          stringdef:
                            tconstsym(result[i]).consttyp:=conststring;
@@ -119,10 +136,10 @@ index b1f56c89..51554025 100644
          check_hints(srsym,symoptions,deprecatedmsg,current_filepos);
 diff --git a/tests/test/tgenconst34.pp b/tests/test/tgenconst34.pp
 new file mode 100644
-index 00000000..df7dfefd
+index 00000000..cce5d38e
 --- /dev/null
 +++ b/tests/test/tgenconst34.pp
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,35 @@
 +{ %RECOMPILE }
 +{ The compiler stopped with an access violation when it wrote the unit }
 +program tgenconst34;
@@ -131,6 +148,9 @@ index 00000000..df7dfefd
 +
 +uses
 +  ugenconst34;
++
++var
++  Four: specialize TSets<TBytes([4])>;
 +
 +begin
 +  if (THalf.Get <> 0.5) or (specialize TReal<2.25>.Get <> 2.25) then
@@ -147,13 +167,20 @@ index 00000000..df7dfefd
 +    Halt(5);
 +  if (specialize TSets<TBytes([3])>.Get <> [3]) or (specialize TSets<TBytes([3])>.OneTwo <> [1, 2]) then
 +    Halt(6);
++  Four := specialize TSets<TBytes([4])>.Create;
++  if specialize TOuter<TBytes([4])>.Copy(Four) <> [4] then
++    Halt(7);
++  Four.Free;
++  if (specialize TSingle<1.000000059604644775390624>.Get <> 1) or
++    (specialize TSingle<1.000000059604644775390624>.Above = 1) then
++    Halt(8);
 +end.
 diff --git a/tests/test/ugenconst34.pp b/tests/test/ugenconst34.pp
 new file mode 100644
-index 00000000..a5025fc2
+index 00000000..749a6944
 --- /dev/null
 +++ b/tests/test/ugenconst34.pp
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,101 @@
 +{ Generics with constant parameters that need memory for their value, for tgenconst34 }
 +unit ugenconst34;
 +
@@ -182,6 +209,17 @@ index 00000000..a5025fc2
 +  generic TSets<const N: TBytes> = class
 +    class function Get: TBytes;
 +    class function OneTwo: TBytes;
++  end;
++
++  { it gives its parameter to another generic }
++  generic TOuter<const S: TBytes> = class
++    class function Copy(X: specialize TSets<S>): TBytes;
++  end;
++
++  { the two numbers of the test are the same Double, and round to different Singles }
++  generic TSingle<const N: Single> = class
++    class function Get: Single;
++    class function Above: Single;
 +  end;
 +
 +  THalf = specialize TReal<0.5>;
@@ -221,6 +259,21 @@ index 00000000..a5025fc2
 +class function TSets.OneTwo: TBytes;
 +begin
 +  Result := specialize TSets<TBytes([1, 2])>.Get;
++end;
++
++class function TOuter.Copy(X: specialize TSets<S>): TBytes;
++begin
++  Result := X.Get;
++end;
++
++class function TSingle.Get: Single;
++begin
++  Result := N;
++end;
++
++class function TSingle.Above: Single;
++begin
++  Result := specialize TSingle<1.000000059604644775390626>.Get;
 +end;
 +
 +generic function Twice<N>: Double;
