@@ -2344,8 +2344,10 @@ begin
   Quotient := -922337203685477.5808;
   CheckInt('-922337203685477.5808', Scaled(Quotient), Low(Int64));
   CheckInt('-922337203685477.5808 as a typed constant', Scaled(WrittenLowest), Low(Int64));
+{$ifndef CURRENCY_CONSTANTS_ARE_DOUBLE}
   Quotient := -922337203685477.5807;
   CheckInt('-922337203685477.5807', Scaled(Quotient), -High(Int64));
+{$endif}
   Quotient := 922337203685477.5807;
   CheckInt('922337203685477.5807', Scaled(Quotient), High(Int64));
   Quotient := Currency(10000) / Low(Int64);
@@ -2385,8 +2387,13 @@ begin
     if Found <> Expected then
       Fail('Abs of an amount with four decimals', Found, Expected);
   end;
+{$ifdef CURRENCY_CONSTANTS_ARE_DOUBLE}
+  C := Abs(Currency(-90071992547.0993)) * 3 + 1;
+  CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 2702159776422979);
+{$else}
   C := Abs(Currency(-900719925474.0993)) * 3 + 1;
   CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 27021597764232979);
+{$endif}
   C := N / Abs(Currency(-2));
   CheckInt('25 / Abs of a known amount', Scaled(C), 125000);
   A := -3;
