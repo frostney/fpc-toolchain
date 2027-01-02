@@ -71,6 +71,7 @@
   - QWord(3) + LongInt(-1) did not compile (0443 of 3.3.1, issue #329).
   - For 64-bit Windows, a compiler that runs on x86_64 Linux calculated constants with more digits than variables have
     (0444 of 3.3.1, issue #334).
+  - Val and a number in the source could give the Single or Double beside the nearest one (0445 of 3.3.1, issue #338).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2494,6 +2495,46 @@ begin
   CheckKind('2^63 + Low(Int64)', KindOf(Half + Low(Int64)), 'Int64');
 end;
 
+{ Each of these numbers lies in the middle of two Doubles or Singles, or so close to it that a rounded product or a
+  second rounding gives the wrong one }
+procedure NearestNumbers;
+const
+  AboveMiddle = 1.0000000000000001110223032897;
+  { as a Single it is above the middle, and the Double is that middle }
+  MiddleOfSingles: Double = 1.00000005960464477539062500001;
+
+  procedure Check(const Digits: ShortString; Number: Double; Expected: Int64);
+  var
+    Code: LongInt;
+  begin
+    CheckInt(Digits, PInt64(@Number)^, Expected);
+    Val(Digits, Number, Code);
+    CheckInt('Val of ' + Digits, PInt64(@Number)^, Expected);
+  end;
+
+  procedure CheckSingle(const Digits: ShortString; Number: Single; Expected: LongInt);
+  var
+    Code: LongInt;
+  begin
+    CheckInt(Digits + ' as a Single', PLongInt(@Number)^, Expected);
+    Val(Digits, Number, Code);
+    CheckInt('Val of ' + Digits + ' as a Single', PLongInt(@Number)^, Expected);
+  end;
+
+begin
+  Check('5.319372648326541e+255', 5.319372648326541e+255, $7506AC5B262CA1FF);
+  Check('1.0000000000000001110223032897', AboveMiddle, $3FF0000000000001);
+  Check('-1.0000000000000001110223032897', -AboveMiddle, Int64(QWord($BFF0000000000001)));
+  Check('1.0000000000000003330669065604', 1.0000000000000003330669065604, $3FF0000000000001);
+  Check('2.4703282292062327209e-324', 2.4703282292062327209e-324, 1);
+  Check('1.7976931348623158079e308', 1.7976931348623158079e308, $7FEFFFFFFFFFFFFF);
+  CheckSingle('1.00000005960464477539062500001', 1.00000005960464477539062500001, $3F800001);
+  CheckSingle('1.00000017881393432617187499999', 1.00000017881393432617187499999, $3F800001);
+  CheckSingle('1.00000017881393432617187500000', 1.00000017881393432617187500000, $3F800002);
+  CheckSingle('7.0064923216240853547e-46', 7.0064923216240853547e-46, 1);
+  CheckInt('typed constant 1.00000005960464477539062500001', PInt64(@MiddleOfSingles)^, $3FF0000010000000);
+end;
+
 { not for m68k, which keeps 80 bits in a register when it runs }
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
 function ProductOfDoubles(A, B: Double): Double;
@@ -2614,6 +2655,7 @@ begin
   KnownAmounts(25);
   TypesOfConstants(High(LongInt), 1);
   QWordWithNegative;
+  NearestNumbers;
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
   DoublesNearTheMiddle;
 {$endif}
