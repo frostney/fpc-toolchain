@@ -16,7 +16,8 @@ arctan, the processor and this unit can differ.
 The LLVM code generator writes such constants as 80-bit numbers too.
 
 For 64-bit Windows, whose largest type is a Double, a number is read as the nearest Double on every host, and a condition
-such as {$if 0.1+0.2=0.3} is calculated with Doubles. Numbers after .single and .double are the nearest of that type too.
+such as {$if 0.1+0.2=0.3} is calculated with Doubles. Numbers after .single and .double are the nearest of that type
+too, and one after .tfloat has 80 bits there as well.
 
 A division by a power of two became a product with its reciprocal even if that is infinite in the type of the result, as
 for the smallest Double. Such a division stays now.
@@ -211,27 +212,34 @@ index f114d091..4d5c17b7 100644
                         ccomp:=comp(tai_realconst(hp).value.s64compval);
  {$endif}
 diff --git a/compiler/browcol.pas b/compiler/browcol.pas
-index a7b64b98..a2f7318f 100644
+index a7b64b98..312d2174 100644
 --- a/compiler/browcol.pas
 +++ b/compiler/browcol.pas
-@@ -1560,7 +1560,7 @@ end;
-               Name:=''''+chr(sym.value.valueord.svalue)+''''
-           else
-             if cso_is_currency in sym.constoptions then
--              Name:=FloatToStr(sym.real_value)
-+              Name:=bestrealtostr(sym.real_value)
-           else
-             Name:=tostr(sym.value.valueord);
-         end;
-@@ -1568,7 +1568,7 @@ end;
-       conststring :
-         Name:=''''+StrPas(pchar(sym.value.valueptr))+'''';
-       constreal:
--        Name:=FloatToStr(sym.real_value);
-+        Name:=bestrealtostr(sym.real_value);
-       constset:
-         Name:=SetToStr(pnormalset(sym.value.valueptr));
-       constnil: ;
+@@ -271,7 +271,7 @@ procedure RegisterSymbols;
+ implementation
+ 
+ uses
+-  globtype,globals,comphook,constexp,
++  globtype,globals,comphook,constexp,real80,
+ {$ifdef DEBUG}
+   verbose,
+ {$endif DEBUG}
+@@ -388,10 +388,14 @@ begin
+   UpcaseStr:=S;
+ end;
+ 
+-function FloatToStr(E: extended): string;
++function FloatToStr(const E: bestreal): string;
+ var S: string;
+ begin
++{$ifdef SOFT_BESTREAL}
++  str80(E,24,S);
++{$else SOFT_BESTREAL}
+   Str(E:0:24,S);
++{$endif SOFT_BESTREAL}
+   if Pos('.',S)>0 then
+     begin
+       while (length(S)>0) and (S[length(S)]='0') do
 diff --git a/compiler/constexp.pas b/compiler/constexp.pas
 index 920ad154..ac4a0e72 100644
 --- a/compiler/constexp.pas
@@ -1104,9 +1112,18 @@ index 96cde0f3..45183d58 100644
                         begin
                            Message(parser_e_invalid_integer);
 diff --git a/compiler/raatt.pas b/compiler/raatt.pas
-index 3660a9e7..0757699e 100644
+index 3660a9e7..f0c8ee1c 100644
 --- a/compiler/raatt.pas
 +++ b/compiler/raatt.pas
+@@ -27,7 +27,7 @@ unit raatt;
+ 
+     uses
+       { common }
+-      cutils,cclasses,
++      cutils,real80,cclasses,
+       { global }
+       globtype,
+       { aasm }
 @@ -118,7 +118,7 @@ unit raatt;
  
      uses
@@ -1116,7 +1133,7 @@ index 3660a9e7..0757699e 100644
        { input }
        scanner, pbase,
        { symtable }
-@@ -1005,6 +1005,31 @@ unit raatt;
+@@ -1005,6 +1005,36 @@ unit raatt;
          code : integer;
          negativ : boolean;
          errorflag: boolean;
@@ -1128,7 +1145,12 @@ index 3660a9e7..0757699e 100644
 +            f : single;
 +            ignored : integer;
 +          begin
-+            strtobestreal(expr,r,code);
++            { an 80-bit number keeps all its bits for 64-bit Windows too }
++{$ifdef SOFT_BESTREAL}
++            val80(expr,r,code);
++{$else SOFT_BESTREAL}
++            val(expr,r,code);
++{$endif SOFT_BESTREAL}
 +            case typ of
 +              s32real:
 +                begin
@@ -1148,7 +1170,7 @@ index 3660a9e7..0757699e 100644
        Begin
          errorflag:=FALSE;
          Repeat
-@@ -1025,7 +1050,7 @@ unit raatt;
+@@ -1025,7 +1055,7 @@ unit raatt;
                  Consume(AS_INTNUM);
                  if negativ then
                   expr:='-'+expr;
@@ -1157,7 +1179,7 @@ index 3660a9e7..0757699e 100644
                  if code<>0 then
                   Begin
                     r:=0;
-@@ -1044,7 +1069,7 @@ unit raatt;
+@@ -1044,7 +1074,7 @@ unit raatt;
                   Delete(expr,1,2);
                  if negativ then
                   expr:='-'+expr;
@@ -1198,10 +1220,10 @@ index e596d746..f884028f 100644
            s64comp : p.concat(tai_realconst.create_s64compreal(trunc(value)));
 diff --git a/compiler/real80.pas b/compiler/real80.pas
 new file mode 100644
-index 00000000..c1a6d0bb
+index 00000000..feee9725
 --- /dev/null
 +++ b/compiler/real80.pas
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,688 @@
 +{
 +    Copyright (c) 2027 by Johannes Stein
 +
@@ -1296,6 +1318,8 @@ index 00000000..c1a6d0bb
 +    function arctan(const v : treal80) : treal80; overload;
 +
 +    procedure str80(const v : treal80; out s : shortstring);
++    { the same as str(v:0:decimals,s) }
++    procedure str80(const v : treal80; decimals : longint; out s : shortstring);
 +    procedure val80(const s : shortstring; out v : treal80; out code : integer);
 +
 +{$endif SOFT_BESTREAL}
@@ -1859,6 +1883,12 @@ index 00000000..c1a6d0bb
 +    procedure str80(const v : treal80; out s : shortstring);
 +      begin
 +        str_real(-32767,-1,soft(v),RT_S80REAL,s);
++      end;
++
++
++    procedure str80(const v : treal80; decimals : longint; out s : shortstring);
++      begin
++        str_real(0,decimals,soft(v),RT_S80REAL,s);
 +      end;
 +
 +
@@ -2432,10 +2462,10 @@ index 00000000..7c34fd57
 +{$endif}
 diff --git a/tests/test/tconstreal5.pp b/tests/test/tconstreal5.pp
 new file mode 100644
-index 00000000..03e8b2ee
+index 00000000..7f57ab70
 --- /dev/null
 +++ b/tests/test/tconstreal5.pp
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,88 @@
 +{ On 64-bit Windows, where the largest type is a Double, a compiler read numbers with 80 bits if it can calculate with
 +  them. So the same source could give something else than with other compilers. And a division by a very small number
 +  became a product with infinity. }
@@ -2476,6 +2506,7 @@ index 00000000..03e8b2ee
 +asm
 +  .double 0d1.0000000000000001110223032897
 +  .single 0d1.00000005960464477540
++  .tfloat 0d0.1
 +end;
 +{$endif}
 +
@@ -2499,6 +2530,8 @@ index 00000000..03e8b2ee
 +{$if defined(CPUI386) or defined(CPUX86_64)}
 +  Check('.double', PQWord(@Numbers)^ = QWord($3FF0000000000001));
 +  Check('.single', PLongWord(Pointer(@Numbers) + 8)^ = $3F800001);
++  Check('.tfloat', (PQWord(Pointer(@Numbers) + 12)^ = QWord($CCCCCCCCCCCCCCCD)) and
++    (PWord(Pointer(@Numbers) + 20)^ = $3FFB));
 +{$endif}
 +
 +  { 2^-1074, 2^-1040, and 2^-149 as a Single }

@@ -2975,7 +2975,7 @@ is a `Double`, these compilers still calculate with a `Double`, and their consta
 For 64-bit Windows, a compiler that runs on x86_64 Linux read numbers with 80 bits. So `{$if 0.1 + 0.2 = 0.3}` was true
 there and `const C = 0.1; {$if C = 0.1}` false, and 1.100000023841858 chose a `Double` parameter instead of a `Single`.
 It now gives what a compiler on Windows gives. Numbers after `.single` and `.double` in assembler code are the nearest
-ones on all x86 targets.
+ones on all x86 targets, and a number after `.tfloat` has 80 bits for 64-bit Windows too, whatever the compiler runs on.
 
 A division by a power of two becomes a product with its reciprocal. That is infinite in a `Single` or a `Double` if the
 divisor is small enough, so `D / Double(4.94E-324)` was infinity, or NaN with a `D` of 0. That hit a `Single` on all
