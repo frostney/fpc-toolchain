@@ -110,7 +110,7 @@ Limits:
 
 - FPC 3.2.4 builds no i386, i8086 or x86_64 cross compilers on Linux arm64: that host has no 80-bit `Extended`, and 3.2.4's soft-float fallback doesn't compile. FPC 3.2 has no Windows arm64.
 - FPC 3.2.4 on Windows x64 has no x86_64 targets but Windows: its compiler has no 80-bit `Extended` and can't read their units. 3.3.1 reads them with soft x80.
-- On hosts without 80-bit `Extended` (arm64, Windows), `Extended` constants for x86 targets are rounded to `Double` at compile time.
+- FPC 3.3.1's x86 compilers that run on arm64, and its x86_64 compiler that runs on 64-bit Windows, have no 80-bit `Extended`: they round `Extended` constants to `Double` at compile time. For i386 and x86_64 targets other than 64-bit Windows they do the same with `Currency` constants. Amounts above 225 billion can then lose their last digits: `900719925474.0993` becomes `900719925474.0992`, and near the largest amount up to 0.12 is missing or added.
 - Targets that link against a vendor SDK (Apple, Android NDK, Solaris, Haiku, AROS, devkitARM, OpenBSD libc) ship compiler and units. You bring the SDK.
 - aarch64-win64 and the Darwin targets assemble with clang. GitHub's runners have it; elsewhere install LLVM.
 
