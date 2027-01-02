@@ -2921,8 +2921,8 @@ compares them everywhere. `tests/test/tgenconst35.pp` and `tgenconst36.pp` cover
 ## Calculations with 80 and 128 bits in software
 
 0453 (issue #348): the units `sfpux80` and `sfpu128` calculate with 80-bit and 128-bit numbers in software. Their source
-`softfpu.pp` is a translation of Berkeley SoftFloat 2b from C, and 42 of its routines gave other results than the
-original. Examples are `floatx80_to_int64` of 1001.5, which was 234 and is 1002, and `floatx80_to_int32` of 2^31, which
+`softfpu.pp` is a translation of Berkeley SoftFloat 2b from C, and more than 40 of its routines gave other results than
+the original. Examples are `floatx80_to_int64` of 1001.5, which was 234 and is 1002, and `floatx80_to_int32` of 2^31, which
 was the lowest `LongInt` and is the highest. The faults in the source:
 
 - **A mask of 8 bits.** `not` was calculated in a byte, so clearing the last bit also cleared all bits above the eighth.
@@ -2932,16 +2932,20 @@ was the lowest `LongInt` and is the highest. The faults in the source:
   of two NaNs could be the result.
 - **A shift without the sign.** On 32-bit processors, `floatx80_sqrt` and `float128_sqrt` of a number below 1 were wrong.
 - **Signed and unsigned numbers in one comparison.** `floatx80_rounding_precision` of 32 or 64 gave wrong results.
-- **The bits of a NaN** got lost in a conversion, or became others.
+- **The bits of a NaN** got lost in a conversion, or became others. The NaN of an invalid `float128` calculation had all
+  bits set.
 - **One case each** in `float64_is_signaling_nan`, in `floatx80_to_int64_round_to_zero` of -2^63 and -infinity, and in
   the rounding of a `Double` that is calculated with 32-bit numbers on a 64-bit processor.
 
-Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned, and 0455. All 100 routines were
+This concerns programs that use these units, or `ufloatx80` and `ufloat128`, and 0455. Programs for a processor without a
+floating-point unit, such as ARM Linux with software floating point, calculate each `Single` and `Double` with the same
+source. There, only results with a NaN change: a signaling NaN such as 7FF0000020000000 in a calculation or a comparison
+now raises `EInvalidOp`, and the sum of two NaNs can be the other one of the two. All 100 routines were
 compared with the C original, and on x86_64 also with the processor and with exact fractions. The inputs were the limits
 of each type, zeros, infinities, both kinds of NaN and random numbers, in all four rounding modes. None of 66 million
 results and flags differs on x86_64, and none on i386, ARM64, ARM and 64-bit RISC-V. On big-endian processors, the
-routines choose between two NaNs as the C original does for x86, and not as it does for SPARC.
-`tests/test/tsoftfpu1.pp` covers each fault.
+routines for 80 and 128 bits treat a NaN as the C original does for x86, and not as it does for SPARC.
+`tests/test/tsoftfpu1.pp` and `tsoftfpu2.pp` cover each fault that changes a result.
 
 ## The flags of floating-point exceptions in software
 
@@ -2968,10 +2972,19 @@ others. Sums, products, quotients, square roots, conversions and the decimal dig
 `Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant can have another last digit. For 64-bit Windows, whose largest type
 is a `Double`, these compilers still calculate with a `Double`, and their constants do not change.
 
+For 64-bit Windows, a compiler that runs on x86_64 Linux read numbers with 80 bits. So `{$if 0.1 + 0.2 = 0.3}` was true
+there and `const C = 0.1; {$if C = 0.1}` false, and 1.100000023841858 chose a `Double` parameter instead of a `Single`.
+It now gives what a compiler on Windows gives. Numbers after `.single` and `.double` in assembler code are the nearest
+ones on all x86 targets.
+
+A division by a power of two becomes a product with its reciprocal. That is infinite in a `Single` or a `Double` if the
+divisor is small enough, so `D / Double(4.94E-324)` was infinity, or NaN with a `D` of 0. That hit a `Single` on all
+targets and a `Double` on x86. Such a division stays now.
+
 These compilers generate the same code as those that run on x86_64: 1,857 compilations of test programs with
 floating-point numbers, for x86_64 Linux and for i386 Linux at `-O2`, give the same code with both.
-`tests/test/tconstreal4.pp` covers it, and the row `<target>:arith`. If `sfpux80` is the one without 0453, such a
-compiler stops at its start instead of giving wrong constants.
+`tests/test/tconstreal4.pp` and `tconstreal5.pp` cover it, and the row `<target>:arith`. If `sfpux80` is the one without
+0453, such a compiler stops at its start instead of giving wrong constants.
 
 ## Updating the series
 

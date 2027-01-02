@@ -30,10 +30,10 @@ index de4798aa..b569080c 100644
    SysResetFPU;
 diff --git a/tests/test/tsoftfpu2.pp b/tests/test/tsoftfpu2.pp
 new file mode 100644
-index 00000000..80d2a57f
+index 00000000..3ad0de6e
 --- /dev/null
 +++ b/tests/test/tsoftfpu2.pp
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,115 @@
 +{ The routines for floating point in software set flags for the exceptions that occurred. A flag whose
 +  exception is masked got lost on most processors. On the others an earlier flag raised its exception
 +  again at the next one that is masked. }
@@ -63,6 +63,13 @@ index 00000000..80d2a57f
 +  begin
 +    result.high:=high;
 +    result.low:=low;
++  end;
++
++
++function d(bits : qword) : sfpu128.float64;
++  begin
++    result.high:=longword(bits shr 32);
++    result.low:=longword(bits);
 +  end;
 +
 +
@@ -108,6 +115,24 @@ index 00000000..80d2a57f
 +  q.low:=1;
 +  sfpu128.float128_mul(q,sfpu128.float32_to_float128($3f000000));
 +  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same as float128');
++
++  { 1.5 times the smallest double }
++  softfloat_exception_flags:=[];
++  sfpu128.float64_mul(d(3),d(qword($3fe0000000000000)));
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same as double');
++  softfloat_exception_flags:=[];
++  q.high:=qword($3bcd800000000000);
++  q.low:=0;
++  sfpu128.float128_to_float64(q);
++  check(softfloat_exception_flags=[exUnderflow,exPrecision],'the same, converted from a float128');
++  { only a signaling NaN can't be compared }
++  softfloat_exception_flags:=[];
++  sfpu128.float64_eq(d(qword($7ff8000020000000)),d(0));
++  check(softfloat_exception_flags=[],'flags of a NaN');
++{$ifdef ENDIAN_LITTLE}
++  sfpu128.float64_eq(d(qword($7ff0000020000000)),d(0));
++  check(softfloat_exception_flags=[exInvalidOp],'flag of a signaling NaN');
++{$endif ENDIAN_LITTLE}
 +
 +  { a flag that is set does not raise an exception later }
 +  softfloat_exception_flags:=[exZeroDivide];

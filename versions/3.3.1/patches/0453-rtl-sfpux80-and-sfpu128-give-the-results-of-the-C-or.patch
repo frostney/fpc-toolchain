@@ -28,8 +28,11 @@ roundAndPackFloatx80 compared signed with unsigned numbers when it rounds to the
 The double of 32-bit parts calculated "zSig2 + zSig2 = 0" with 64 bits on 64-bit processors, so a result exactly between
 two doubles was not rounded to the even one.
 
+The NaN that an invalid calculation with a float128 gives had all its bits set. It is now the one that the C original
+has for x86.
+
 diff --git a/rtl/inc/softfpu.pp b/rtl/inc/softfpu.pp
-index 7aad37bf..85267453 100644
+index 7aad37bf..720c3ffa 100644
 --- a/rtl/inc/softfpu.pp
 +++ b/rtl/inc/softfpu.pp
 @@ -635,7 +635,7 @@ begin
@@ -50,6 +53,17 @@ index 7aad37bf..85267453 100644
      end;
      z := absZ0;
      if ( zSign<>0 ) then
+@@ -1701,8 +1701,8 @@ Begin
+ End;
+ 
+ const
+-  float128_default_nan_high = qword($FFFFFFFFFFFFFFFF);
+-  float128_default_nan_low = qword($FFFFFFFFFFFFFFFF);
++  float128_default_nan_high = qword($FFFF800000000000);
++  float128_default_nan_low = qword($0000000000000000);
+ 
+ 
+ (*****************************************************************************)
 @@ -1838,7 +1838,7 @@ Begin
      End
      else if ( aIsNaN <> 0) then
@@ -301,10 +315,10 @@ index 7aad37bf..85267453 100644
      shortShift128Left( aSig0, aSig1, 13 - ( aExp and 1 ), aSig0, aSig1 );
 diff --git a/tests/test/tsoftfpu1.pp b/tests/test/tsoftfpu1.pp
 new file mode 100644
-index 00000000..deb57e81
+index 00000000..a19b97fb
 --- /dev/null
 +++ b/tests/test/tsoftfpu1.pp
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,208 @@
 +{ The units for floating point in software lost the upper bits of some results: a whole number from an
 +  extended or a float128 when the fraction was a half or more, and products and quotients of extended below
 +  the smallest normal number. Rounding up or down looked at a single bit of what is cut off. A NaN lost
@@ -350,6 +364,12 @@ index 00000000..deb57e81
 +  end;
 +
 +
++function f(bits : longword) : sfpu128.float32rec;
++  begin
++    result:=sfpu128.float32rec(bits);
++  end;
++
++
 +function is128(const v : sfpu128.float128;high,low : qword) : boolean;
 +  begin
 +    result:=(v.high=high) and (v.low=low);
@@ -370,6 +390,45 @@ index 00000000..deb57e81
 +
 +const
 +  one = qword($8000000000000000);
++
++{$ifdef ENDIAN_LITTLE}
++{ The sum of each two of these numbers as a single and as a double: the first two NaNs are signaling, the last number is
++  1. A processor of the x86 family gives the same. }
++procedure check_nans;
++  const
++    singles : array[0..4] of longword = ($7f800001,$7fa00002,$7fc00001,$7fc00002,$3f800000);
++    single_sums : array[0..4,0..4] of longword = (
++      ($7fc00001,$7fe00002,$7fc00001,$7fc00002,$7fc00001),
++      ($7fe00002,$7fe00002,$7fc00001,$7fc00002,$7fe00002),
++      ($7fc00001,$7fc00001,$7fc00001,$7fc00002,$7fc00001),
++      ($7fc00002,$7fc00002,$7fc00002,$7fc00002,$7fc00002),
++      ($7fc00001,$7fe00002,$7fc00001,$7fc00002,$40000000));
++    doubles : array[0..4] of qword = (qword($7ff0000020000000),qword($7ff4000000000002),qword($7ff8000000000001),
++      qword($7ff8000000000002),qword($3ff0000000000000));
++    double_sums : array[0..4,0..4] of qword = (
++      (qword($7ff8000020000000),qword($7ffc000000000002),qword($7ff8000000000001),qword($7ff8000000000002),
++       qword($7ff8000020000000)),
++      (qword($7ffc000000000002),qword($7ffc000000000002),qword($7ff8000000000001),qword($7ff8000000000002),
++       qword($7ffc000000000002)),
++      (qword($7ff8000000000001),qword($7ff8000000000001),qword($7ff8000000000001),qword($7ff8000000000002),
++       qword($7ff8000000000001)),
++      (qword($7ff8000000000002),qword($7ff8000000000002),qword($7ff8000000000002),qword($7ff8000000000002),
++       qword($7ff8000000000002)),
++      (qword($7ff8000020000000),qword($7ffc000000000002),qword($7ff8000000000001),qword($7ff8000000000002),
++       qword($4000000000000000)));
++  var
++    i,j : longint;
++  begin
++    for i:=0 to 4 do
++      for j:=0 to 4 do
++        begin
++          check(longword(sfpu128.float32_add(f(singles[i]),f(singles[j])))=single_sums[i,j],
++            'sum of the singles '+hexstr(singles[i],8)+' and '+hexstr(singles[j],8));
++          check(is64(sfpu128.float64_add(d(doubles[i]),d(doubles[j])),double_sums[i,j]),
++            'sum of the doubles '+hexstr(int64(doubles[i]),16)+' and '+hexstr(int64(doubles[j]),16));
++        end;
++  end;
++{$endif ENDIAN_LITTLE}
 +
 +begin
 +  { a number below the smallest normal one raises an exception otherwise }
@@ -412,6 +471,10 @@ index 00000000..deb57e81
 +  check(is80(sfpux80.floatx80_sqrt(x($3ffd,one)),$3ffe,one),'root of 1/4');
 +  check(is80(sfpux80.floatx80_sqrt(x($3ffe,one)),$3ffe,qword($b504f333f9de6484)),'root of 1/2');
 +  check(is80(sfpux80.floatx80_sqrt(x(0,1)),$1fe0,qword($b504f333f9de6484)),'root of the smallest extended');
++  check(longword(sfpu128.float32_sqrt(f($3e800000)))=$3f000000,'root of 1/4 as single');
++  check(longword(sfpu128.float32_sqrt(f($3f000000)))=$3f3504f3,'root of 1/2 as single');
++  check(is64(sfpu128.float64_sqrt(d(qword($3fd0000000000000))),qword($3fe0000000000000)),'root of 1/4 as double');
++  check(is64(sfpu128.float64_sqrt(d(qword($3fe0000000000000))),qword($3fe6a09e667f3bcd)),'root of 1/2 as double');
 +  check(is128(sfpu128.float128_sqrt(q(qword($3ffd000000000000),0)),qword($3ffe000000000000),0),'root of 1/4 as float128');
 +  check(is128(sfpu128.float128_sqrt(q(0,1)),qword($1fc8000000000000),0),'root of the smallest float128');
 +
@@ -432,6 +495,13 @@ index 00000000..deb57e81
 +    'NaN with more bits as the second float128');
 +  check(is128(sfpu128.float128_add(q(qword($7fff800000000000),1),q(qword($7fff800000000000),0)),qword($7fff800000000000),1),
 +    'NaN with more bits as the first float128');
++
++{$ifdef ENDIAN_LITTLE}
++  check_nans;
++{$endif ENDIAN_LITTLE}
++  { the NaN of a calculation without a result }
++  check(is128(sfpu128.float128_sub(q(qword($7fff000000000000),0),q(qword($7fff000000000000),0)),
++    qword($ffff800000000000),0),'infinity - infinity of float128');
 +
 +  softfloat_rounding_mode:=rmUp;
 +  { what is cut off does not have its lowest bit set }
