@@ -101,7 +101,8 @@ seconds:
 
 It exits with 1 if a calculation is wrong. Run it once with a compiler that itself runs on ARM64 too, such as on a Mac
 with Apple silicon, and without `--runner`. What a `Double` that is too large becomes as an integer depends on the
-processor of the compiler, so a cross compiler cannot show such a fault.
+processor of the compiler, so a cross compiler cannot show such a fault. And for i386 and x86_64 Linux, a compiler that
+runs on ARM64 calculates in software, and one that runs on x86_64 with the processor: run it with both.
 
 `scripts/constant-types.py` compares the types of about two thousand calculations with constants, one of them an `Int64`,
 a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and
@@ -111,8 +112,7 @@ the same options. It exits with 1 if a type differs. Run it before each tag too.
 nearest `Single`, `Double` and `Extended`. Most of its numbers lie close to the middle between two of these, where a
 small error gives the wrong one. It also takes every power of ten from 1E-5000 to 1E5000. It takes the same options, and
 about a minute for 400 numbers of each of its other twelve kinds. It exits with 1 if a number is wrong. Run it before
-each tag too, and once with a compiler for x86_64 Linux that runs there, as only that checks an `Extended` in the
-source:
+each tag too, and once for x86_64 Linux, whose largest type is an `Extended`:
 
     scripts/number-literals.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
@@ -200,7 +200,8 @@ Limits:
   them as Double and fails on the 80-bit units of the other x86_64 targets (internal error 200208151). For
   3.3.1 (`SOFT_FPUX80=1`) the build replaces it with a soft-x80 `ppcx64.exe`; win64 output is byte-identical.
   3.2.4 can't build soft x80, so its Windows x64 host ships no x86_64 target but win64.
-- Hosts without `Extended` round `Extended` constants for x86 targets to Double at compile time.
+- Hosts without `Extended` calculate constants for x86 targets in software with all 80 bits (patch 0451, issue #346).
+  The last digit of `Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant depends on the host.
 - FPC 3.2 has no Windows arm64 host.
 
 Build details in `targets.tsv`: one SUBARCH per embedded target; i8086 RTLs with `-CX -XXs` (the system unit

@@ -11,8 +11,7 @@ type only is left out there: Val rounds the larger type to it, which raises an e
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind and prints the numbers that are wrong. The script exits
-      with 1 if there is any. An Extended has to come from a compiler that runs on a system with 80-bit numbers: one
-      that runs elsewhere has only the nearest Double for it. Then these literals are left out.
+      with 1 if there is any.
 """
 import argparse
 import collections
@@ -124,12 +123,10 @@ end;
 
 procedure E(Number: LongInt; Value, Stored: Extended; Fraction: QWord; Exponent: Word);
 begin
-  {$if 1.0000000000000000002 <> 1.0}
   if not Same(Value, Fraction, Exponent) then
     Report(Number, 'Extended literal');
   if not Same(Stored, Fraction, Exponent) then
     Report(Number, 'Extended constant');
-  {$endif}
 end;
 
 procedure TextE(Number: LongInt; const Text: ShortString; Fraction: QWord; Exponent: Word);

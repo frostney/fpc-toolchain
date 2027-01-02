@@ -2718,14 +2718,9 @@ On i386, it was the other way round on every system. A known `Double` that becam
 as a `Double`, and a variable is in 80 bits. `C := D` with `const D = Double(67540214030792.87)` gave .8704, and with a
 variable .8672. Now both give .8672.
 
-What still differs from variables:
-
-- **i386 on a host without 80-bit numbers.** A compiler that runs on ARM64 or on 64-bit Windows still gives .8704 for
-  that constant. It has no place for the extra digits, as the [README](../../../README.md) says for `Extended`
-  constants.
-- **i386 and m68k, steps in a register.** Constants are rounded to the type of each step. Variables keep 80 bits in a
-  register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too large with
-  constants.
+On i386 and m68k, one difference to variables stays. Constants are rounded to the type of each step, and variables keep
+80 bits in a register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too
+large with constants.
 - **`Sqrt` on 32-bit PowerPC.** Without an instruction for it, the run-time library approximates it, and the last bit of
   the result can be wrong. The root of a constant is the nearest `Double`.
 - **Fast math, which `-O4` turns on.** `A / 3` can then be calculated as `A` times 1/3. Constants are divided.
@@ -2770,9 +2765,8 @@ What a number in the source does:
 
 The version of the `.ppu` format goes up, so the compiler refuses units of an earlier build.
 
-Two limits stay. A compiler that runs on ARM64 or on 64-bit Windows has only the nearest `Double` for an `Extended`. And
-`StrToFloat` gives an `Extended` on x86_64 Linux and i386, so `D := StrToFloat(S)` rounds twice. `Val(S, D, Code)` and
-`TryStrToFloat(S, D)` round once.
+One limit stays. `StrToFloat` gives an `Extended` on x86_64 Linux and i386, so `D := StrToFloat(S)` rounds twice.
+`Val(S, D, Code)` and `TryStrToFloat(S, D)` round once.
 
 An ordinary number takes `Val` 9 to 11 ns longer on x86_64 and 7 to 10 ns on i386, of 100 to 300 ns. 3.2.4 has the fault
 and keeps its results, since the fix changes what programs read and compute.
@@ -2850,8 +2844,25 @@ registers `D8` to `D15`.
 0450 (issue #348): the units `sfpux80` and `sfpu128`, which calculate with 80-bit and 128-bit numbers in software, lost
 bits of some results. `floatx80_to_int64` of 1001.5 was 234 and is 1002. Products below the smallest normal number,
 rounding up or down, and NaNs that are converted were wrong too. In `softfpu.pp`, a mask that clears the last bit had
-only 8 bits. Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned.
+only 8 bits. Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned, and 0451.
 `tests/test/tsoftfpu1.pp` covers it.
+
+## Constants for x86 from a compiler without 80-bit numbers
+
+0451 (issue #346): for x86 targets other than 64-bit Windows, the compiler holds `Currency` and `Extended` constants in
+an `Extended`. On a host without one, that was a `Double`. So amounts above 225 billion could lose their last digits:
+`C := 922337203685477.5807 - 0.0001` was 922337203685477.5807 and is .5806. Of the 1,219 calculations of
+`scripts/currency-constants.py`, 763 were wrong for x86_64 Linux and for i386 Linux with a compiler that runs on ARM64,
+and none is now.
+
+The new unit `compiler/real80.pas` has a type with 80 bits and its operators, which use `sfpux80`. `bestreal` is this
+type in an x86 compiler that is built with `-dFPC_SOFT_FPUX80` for a host without `Extended`, and `Extended` in the
+others. Sums, products, quotients, square roots, conversions and the decimal digits are the same as with the processor.
+`Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant can have another last digit.
+
+These compilers generate the same code as those that run on x86_64: of 1,102 programs of the test suite with
+floating-point numbers, all are the same for x86_64 Linux and for i386 Linux at `-O2`. `tests/test/tconstreal4.pp`
+covers it, and the row `<target>:arith`.
 
 ## Updating the series
 
