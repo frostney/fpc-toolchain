@@ -2885,6 +2885,15 @@ routine at these places. Now it tests for that.
 
 `tests/test/tconstcurr12.pp` and the script cover it.
 
+## Generics of a unit with a floating-point or set constant
+
+0452 (issue #354): a unit with `generic TReal<const N: Double>` stopped the compiler with an access violation, and so did
+a parameter of the types `Single` and `Currency` and of a set type. The symbol of such a parameter had a kind, but no
+memory for a value, which the compiler reads when it writes the `.ppu`. Now the value is 0 or the empty set until a
+specialization gives one, as with whole numbers. In a program, such generics worked. 3.2.4 has no constant parameters.
+
+`tests/test/tgenconst34.pp` covers it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
