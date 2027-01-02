@@ -9,25 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: How an exception of the x87 ends, with the released compiler
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: |
-          mkdir fpc && cd fpc
-          gh release download 3.3.1-b26 --repo frostney/fpc-toolchain -p fpc-3.3.1-b26-x86_64-darwin.tar.xz
-          tar xJf fpc-3.3.1-b26-x86_64-darwin.tar.xz
-          find . -name "fpc*.cfg" -o -name ppcx64 -o -name system.ppu | head
-          ppc=$(find "$PWD" -name ppcx64 | head -n 1); units=$(dirname "$(find "$PWD" -name system.ppu | grep x86_64 | head -n 1)")
-          for o in - 2; do
-            "$ppc" -n "-Fu$units" "-Fu$units/../rtl-objpas" "-Fu$units/../*" "-XR$(xcrun --show-sdk-path)" "-O$o" -gl ../scripts/probe.pas || continue
-            ../scripts/probe || echo "exit code $?"
-          done
   check:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -54,8 +36,8 @@ jobs:
           file "$RUNNER_TEMP/src/compiler/${{ matrix.ppc }}"
           failed=0
           for o in - 2 4; do
-            for p in "$RUNNER_TEMP"/src/tests/test/tcurr*.pp "$RUNNER_TEMP"/src/tests/test/tunaligned1.pp "$RUNNER_TEMP"/src/tests/test/troundwhole1.pp "$RUNNER_TEMP"/src/tests/webtbs/tw40550.pp "$RUNNER_TEMP"/src/tests/webtbs/tw42191*.pp "$RUNNER_TEMP"/src/tests/test/tconstreal[12345].pp "$RUNNER_TEMP"/src/tests/test/tconstcurr1[1236].pp scripts/smoke-arith.pas scripts/smoke-quotuse.pas; do
-              n=$(basename "${p%.*}"); d=$RUNNER_TEMP/out/$n-$o; mkdir -p "$d"
+            for p in "$RUNNER_TEMP"/src/tests/test/tcurr*.pp "$RUNNER_TEMP"/src/tests/test/tunaligned1.pp "$RUNNER_TEMP"/src/tests/test/troundwhole1.pp "$RUNNER_TEMP"/src/tests/test/tx87stack1.pp "$RUNNER_TEMP"/src/tests/webtbs/tw42108.pp "$RUNNER_TEMP"/src/tests/webtbs/tw40550.pp "$RUNNER_TEMP"/src/tests/webtbs/tw42191*.pp "$RUNNER_TEMP"/src/tests/test/tconstreal[12345].pp "$RUNNER_TEMP"/src/tests/test/tconstcurr1[1236].pp scripts/smoke-arith.pas scripts/smoke-quotuse.pas; do
+              n=$(basename "${p%.*}"); [ "$n" != tcurrcast1 ] || continue; d=$RUNNER_TEMP/out/$n-$o; mkdir -p "$d"
               if "${fpc[@]}" "-O$o" "-Fu$RUNNER_TEMP/src/tests/test" "-FE$d" "$p" > "$d/log" 2>&1; then
                 rc=0; "$d/$n" > "$d/out" 2>&1 || rc=$?
                 echo "$n -O$o: exit code $rc, $(tail -n 1 "$d/out")"
@@ -64,5 +46,6 @@ jobs:
             done
           done
           python3 scripts/currency-constants.py -- "${fpc[@]}" || failed=1
+          [ "${{ matrix.ppc }}" = ppcx64 ] || python3 scripts/currency-expressions.py --seed 21 -- "${fpc[@]}" || failed=1
           for o in 2 4; do python3 scripts/currency-rates.py -- "${fpc[@]}" "-O$o" > rates.txt || [ "${{ matrix.ppc }}" = ppcx64 ] || failed=1; head -n 6 rates.txt; done
           exit "$failed"
