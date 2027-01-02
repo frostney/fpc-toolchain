@@ -3067,6 +3067,10 @@ Then `firstpass_new_statements` in `nutils.pas` has to run the first pass of the
 only. So the compiler stopped with an internal error at `-O4`. That came from 0434 and was in no release. Test:
 `tcurrlarge1.pp`.
 
+0462 (issue #364): on macOS on x86_64, an exception of the x87 left the numbers of the interrupted calculation on its
+register stack. After seven exceptions it was full, and each calculation with `Currency` or `Extended` raised
+`EInvalidOp`. Now the signal handler empties it, as the one for Linux does. Test: `tx87stack1.pp`.
+
 **Upstream's other `Currency` fixes since `fa51767875`.** Their tests pass with this series, without these commits:
 `5719db7cd6`, `e09d3638c5`, `7b140d35cd`, `c52699bcbc`, `8b40479473`, `94c7fd042c`, `7e7671146f`, `c761a08ecd`,
 `7c0cc3b759`, `baedf8728f`, `5d72ef5bad`, `8521554847`, `288fd6dfa4`, `0d76f2fb7f` and `dea162fe5b`. These come with a
@@ -3088,7 +3092,7 @@ newer base:
 - **Steps** have the type `Currency` if all their numbers are amounts, and are rounded once.
 - **The overflow check** of a floating-point number that becomes a `Currency`, with `{$Q+}`.
 - **`Val`** rounds once, a tie to the even amount (0459). Upstream's routine rounds once for each digit too many.
-- **`Round` on m68k** (0460). Upstream's `main` still has the fault.
+- **`Round` on m68k** (0460) and **the x87 on macOS** (0462). Upstream's `main` still has these faults.
 
 ## Updating the series
 
