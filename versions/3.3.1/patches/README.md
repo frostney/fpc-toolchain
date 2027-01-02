@@ -3036,6 +3036,17 @@ exception, and still does without `{$Q+}`.
 that needs more than 32 bits. `aggas.pas` cut off each constant that is no `aitconst_64bit`, but the debug information
 has other kinds with 64 bits. `scripts/currency-constants.py` covers it.
 
+0459 (issue #362) takes four fixes from upstream:
+
+- `unaligned(C)`, `aligned(C)` and `volatile(C)` lost the mark that the number is scaled (`7659dba8e0`).
+  `D := unaligned(C)` was 10,000 times too large. Test: `tunaligned1.pp`.
+- On i386 and x86_64, except 64-bit Windows, `Val` read a `Currency` as a floating-point number. It accepted one that is
+  too large, and lost digits if the x87 calculates with 53 bits (`64058d57cc`). Test: `tw42108.pp`.
+- A variant that no `Currency` holds became another amount, and raises `EVariantOverflowError` now (`4fde9bf9cb`). Ours
+  also covers custom variants. Test: `tvarcurrrange.pp`.
+- `TFMTBCDField.AsCurrency` did not store an amount in a field with fewer than four decimals (`2164e05b5e`). Test:
+  `tdbfmtbcdcurr1.pp`.
+
 **Upstream's other `Currency` fixes since `fa51767875`.** Their tests pass with this series, without these commits:
 `5719db7cd6`, `e09d3638c5`, `7b140d35cd`, `c52699bcbc`, `8b40479473`, `94c7fd042c`, `7e7671146f`, `c761a08ecd`,
 `7c0cc3b759`, `baedf8728f`, `5d72ef5bad`, `8521554847`, `288fd6dfa4`, `0d76f2fb7f` and `dea162fe5b`. These come with a
