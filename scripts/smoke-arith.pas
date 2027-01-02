@@ -72,6 +72,7 @@
   - For 64-bit Windows, a compiler that runs on x86_64 Linux calculated constants with more digits than variables have
     (0444 of 3.3.1, issue #334).
   - Val and a number in the source could give the Single or Double beside the nearest one (0445 of 3.3.1, issue #338).
+  - On 32-bit ARM without a unit for Doubles, the minus of a Double 0 was +0 (0446 of 3.3.1, issue #340).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2535,6 +2536,27 @@ begin
   CheckInt('typed constant 1.00000005960464477539062500001', PInt64(@MiddleOfSingles)^, $3FF0000010000000);
 end;
 
+{ The minus of 0 is -0, and the minus of -0 is 0. Without a unit for Doubles, a 32-bit ARM calculated 0 - D. It also has
+  to change the sign of a NaN. Other processors may give another NaN there. Fast math, which -O4 turns on, ignores the
+  sign of 0 }
+{$push}{$optimization nofastmath}
+procedure MinusOfZero(Zero, QuietNaN: Int64);
+var
+  D: Double;
+begin
+  PInt64(@D)^ := Zero;
+  D := -D;
+  CheckInt('minus of 0', PInt64(@D)^, Low(Int64));
+  D := -D;
+  CheckInt('minus of -0', PInt64(@D)^, 0);
+{$ifdef CPUARM}
+  PInt64(@D)^ := QuietNaN;
+  D := -D;
+  CheckInt('minus of a NaN', PInt64(@D)^, Int64(QWord($FFF8000000000001)));
+{$endif}
+end;
+{$pop}
+
 { not for m68k, which keeps 80 bits in a register when it runs }
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
 function ProductOfDoubles(A, B: Double): Double;
@@ -2656,6 +2678,7 @@ begin
   TypesOfConstants(High(LongInt), 1);
   QWordWithNegative;
   NearestNumbers;
+  MinusOfZero(0, $7FF8000000000001);
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
   DoublesNearTheMiddle;
 {$endif}

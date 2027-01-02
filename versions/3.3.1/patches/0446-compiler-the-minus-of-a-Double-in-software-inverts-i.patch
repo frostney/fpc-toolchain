@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 19:51:48 -0400
+Subject: [PATCH] compiler: the minus of a Double in software inverts its sign
+ on ARM
+
+Without a floating-point unit that calculates with Doubles, tarmunaryminusnode called float64_sub(0, D). That gives +0
+for 0, and leaves the sign of a NaN. 3.2.4 inverts the sign bit in a program without any unit, and the code for it was
+still there.
+
+The call is gone. With a unit for Singles only, the Double goes through two integer registers, as the unit has no VNEG
+for it. pass_1 now only names the kind of register that holds the result of a VFP unit.
+second_float asks for the unit of the source ({$FPUTYPE}) as pass_1 does, and no longer for that of the command line.
+
+diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
+index 1207e8ec..0bef7992 100644
+--- a/compiler/arm/narmmat.pas
++++ b/compiler/arm/narmmat.pas
+@@ -434,52 +434,19 @@ implementation
+ *****************************************************************************}
+ 
+     function tarmunaryminusnode.pass_1: tnode;
+-      var
+-        procname: string[31];
+-        fdef : tdef;
+       begin
+-        if (FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]) or
+-           (target_info.system = system_arm_wince) or
+-           is_single(resultdef) then
+-          exit(inherited pass_1);
+-
+-        result:=nil;
+-        firstpass(left);
+-        if codegenerror then
+-          exit;
+-
+-        { if we get here and VFP support is on, there is no 64 bit VFP operation support available,
+-          so in this case the software version needs to be called }
+-        if (left.resultdef.typ=floatdef) and ((current_settings.fputype=fpu_soft) or
+-          (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype])) then
+-          begin
+-            case tfloatdef(resultdef).floattype of
+-              s64real:
+-                begin
+-                  procname:='float64_sub';
+-                  fdef:=search_system_type('FLOAT64').typedef;
+-                end;
+-              else
+-                internalerror(2005082801);
+-            end;
+-            result:=ctypeconvnode.create_internal(ccallnode.createintern(procname,ccallparanode.create(
+-              ctypeconvnode.create_internal(left,fDef),
+-              ccallparanode.create(ctypeconvnode.create_internal(crealconstnode.create(0,resultdef),fdef),nil))),resultdef);
+-
+-            left:=nil;
+-          end
+-        else
+-          begin
+-            if (left.resultdef.typ=floatdef) then
+-              expectloc:=LOC_FPUREGISTER
+-             else if (left.resultdef.typ=orddef) then
+-               expectloc:=LOC_REGISTER;
+-          end;
++        result:=inherited pass_1;
++        { second_float leaves the result of a VFP unit in a register of that unit }
++        if not assigned(result) and
++           (expectloc=LOC_FPUREGISTER) and
++           (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) then
++          expectloc:=LOC_MMREGISTER;
+       end;
+ 
+     procedure tarmunaryminusnode.second_float;
+       var
+         pf: TOpPostfix;
++        reg64: tregister64;
+       begin
+         secondpass(left);
+         case current_settings.fputype of
+@@ -506,12 +473,15 @@ implementation
+                 internalerror(2014033103);
+               end;
+             end
+-          else if FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[init_settings.fputype] then
++          else if FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype] then
+             begin
+               hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
+               location:=left.location;
+               if (left.location.loc=LOC_CMMREGISTER) then
+-                location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                begin
++                  location.loc:=LOC_MMREGISTER;
++                  location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                end;
+ 
+               if (tfloatdef(left.resultdef).floattype=s32real) then
+                 pf:=PF_F32
+@@ -522,15 +492,30 @@ implementation
+                 location.register,left.location.register), pf));
+               cg.maybe_check_for_fpu_exception(current_asmdata.CurrAsmList);
+             end
+-          else if FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[init_settings.fputype] then
++          else if FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype] then
+             begin
+               hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
+               location:=left.location;
+               if (left.location.loc=LOC_CMMREGISTER) then
+-                location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
+-              current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_VNEG,
+-                location.register,left.location.register), PF_F32));
+-              cg.maybe_check_for_fpu_exception(current_asmdata.CurrAsmList);
++                begin
++                  location.loc:=LOC_MMREGISTER;
++                  location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                end;
++              if is_single(left.resultdef) then
++                begin
++                  current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_VNEG,
++                    location.register,left.location.register), PF_F32));
++                  cg.maybe_check_for_fpu_exception(current_asmdata.CurrAsmList);
++                end
++              else
++                begin
++                  { the unit has no VNEG for a Double }
++                  reg64.reglo:=cg.getintregister(current_asmdata.CurrAsmList,OS_32);
++                  reg64.reghi:=cg.getintregister(current_asmdata.CurrAsmList,OS_32);
++                  cg64.a_loadmm_reg_intreg64(current_asmdata.CurrAsmList,OS_F64,left.location.register,reg64);
++                  cg.a_op_const_reg(current_asmdata.CurrAsmList,OP_XOR,OS_32,tcgint($80000000),reg64.reghi);
++                  cg64.a_loadmm_intreg64_reg(current_asmdata.CurrAsmList,OS_F64,reg64,location.register);
++                end;
+             end
+           else
+             internalerror(2009112602);
+diff --git a/tests/test/tminuszero1.pp b/tests/test/tminuszero1.pp
+new file mode 100644
+index 00000000..33a33648
+--- /dev/null
++++ b/tests/test/tminuszero1.pp
+@@ -0,0 +1,103 @@
++{ The minus of a number inverts its sign, also that of 0, in a variable and in a constant. }
++program tminuszero1;
++
++{$mode objfpc}
++{ with fast math, 0 - D can be calculated as -D }
++{$optimization nofastmath}
++
++uses
++  Math;
++
++type
++  TPair = record
++    D: Double;
++    S: Single;
++  end;
++
++const
++  Minus = QWord($8000000000000000);
++  SingleMinus = LongWord($80000000);
++  ConstantZero: Double = -0.0;
++  ConstantSmallZero: Single = -0.0;
++
++var
++  Failed: Boolean = False;
++  D, One: Double;
++  S, SmallOne: Single;
++  P: TPair;
++
++procedure Check(const Number: Double; Expected: QWord; const Name: ShortString);
++begin
++  if PQWord(@Number)^ <> Expected then
++  begin
++    WriteLn(Name, ': ', HexStr(Int64(PQWord(@Number)^), 16), ' instead of ', HexStr(Int64(Expected), 16));
++    Failed := True;
++  end;
++end;
++
++procedure CheckSingle(const Number: Single; Expected: LongWord; const Name: ShortString);
++begin
++  if PLongWord(@Number)^ <> Expected then
++  begin
++    WriteLn(Name, ': ', HexStr(LongInt(PLongWord(@Number)^), 8), ' instead of ', HexStr(LongInt(Expected), 8));
++    Failed := True;
++  end;
++end;
++
++function MinusOf(Number: Double): Double;
++begin
++  Result := -Number;
++end;
++
++function MinusOfSingle(Number: Single): Single;
++begin
++  Result := -Number;
++end;
++
++begin
++  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
++  One := 1;
++  SmallOne := 1;
++  Check(ConstantZero, Minus, 'constant -0.0');
++  CheckSingle(ConstantSmallZero, SingleMinus, 'constant -0.0, Single');
++
++  D := 0;
++  Check(-D, Minus, '-D');
++  Check(MinusOf(D), Minus, 'function');
++  Check(MinusOf(MinusOf(D)), 0, 'function of the function');
++  Check(-(D * One), Minus, 'minus of a product');
++  Check(One / -D, QWord($FFF0000000000000), '1 / -D');
++  Check(0 - D, 0, '0 - D');
++  D := -D;
++  Check(D, Minus, 'D := -D');
++  Check(-D, 0, 'minus of -0');
++  Check(One / -D, QWord($7FF0000000000000), '1 / minus of -0');
++  P.D := D;
++  P.D := -P.D;
++  Check(P.D, 0, 'field');
++  D := 1.5;
++  Check(MinusOf(D), QWord($BFF8000000000000), '-1.5');
++  D := -D;
++  Check(MinusOf(D), QWord($3FF8000000000000), '1.5');
++
++  S := 0;
++  CheckSingle(-S, SingleMinus, '-S');
++  CheckSingle(MinusOfSingle(S), SingleMinus, 'function, Single');
++  CheckSingle(SmallOne / -S, $FF800000, '1 / -S');
++  S := -S;
++  CheckSingle(-S, 0, 'minus of -0, Single');
++  P.S := S;
++  P.S := -P.S;
++  CheckSingle(P.S, 0, 'field, Single');
++
++{$ifdef CPUARM}
++  { other processors may give another NaN }
++  PQWord(@D)^ := QWord($7FF8000000000001);
++  Check(MinusOf(D), QWord($FFF8000000000001), 'minus of a NaN');
++  D := -D;
++  Check(MinusOf(D), QWord($7FF8000000000001), 'minus of a negative NaN');
++{$endif}
++
++  if Failed then
++    Halt(1);
++end.

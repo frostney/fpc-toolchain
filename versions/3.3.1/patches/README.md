@@ -2783,6 +2783,17 @@ were wrong for x86_64 Linux and 14,845 for ARM64 Linux, and now none is. With 1,
 on eleven more targets, and with 200 or 300 none for compilers that themselves run on ARM64, 32-bit ARM and 64-bit
 Windows, where the largest type is a `Double`.
 
+## The minus of a `Double` on ARM without a unit for it
+
+0446 (issue #340): on 32-bit ARM, `-D` of a `Double` variable `D` was calculated as `0 - D` where no floating-point unit
+calculates with a `Double`. That is so without any unit, the default of `arm-linux`, and with a unit for `Single`
+numbers only, such as `-CfFPV4_SP_D16`. So `-D` of 0 was +0, `1 / -D` was +infinity, and a NaN kept its sign. Now the
+sign bit is inverted, in integer registers. A `Single` was right, and so is 3.2.4 without any unit.
+
+A compiler that itself runs on such an ARM also stored the constant `-0.0` as +0. Build it again for the change.
+
+`tests/test/tminuszero1.pp` covers it, and the row `arm-linux:arith` the default.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
