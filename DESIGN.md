@@ -440,6 +440,8 @@ Notes:
   and a `Double` after a division by 0 (patch 0439 and 3.2.4's patch 0069, issue #320). It compares `Abs` of `Currency`
   numbers with amounts (patch 0440, issue #318), divides an amount by a
   `Single` (patch 0441, issue #325), and looks at the types of calculated constants (patch 0442, issue #321).
+  It adds a negative constant to a `QWord` constant (patch 0443, issue #329), and calculates with
+  `Double` constants whose exact result is almost halfway between two of them (patch 0444, issue #334).
   It adds 0 to a negated `Currency` with overflow checks (patch 0436, issue #316).
   `quotuse` converts, adds, multiplies, compares and divides quotients and remainders
   ([above](#calculations-to-check-before-a-tag)). `toarray` copies collections into arrays when their enumerator

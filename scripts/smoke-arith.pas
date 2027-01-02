@@ -68,6 +68,9 @@
     3.3.1, issue #325).
   - A calculation with Int64 or QWord constants had the smallest type for its value, so a product with a LongInt was
     calculated in 32 bits on a 32-bit processor (0442 of 3.3.1, issue #321).
+  - QWord(3) + LongInt(-1) did not compile (0443 of 3.3.1, issue #329).
+  - For 64-bit Windows, a compiler that runs on x86_64 Linux calculated constants with more digits than variables have
+    (0444 of 3.3.1, issue #334).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2474,6 +2477,60 @@ begin
   CheckKind('3 of a range of Int64 + 1', KindOf(TPositive(3) + 1), 'Int64');
   CheckKind('1 + 2', KindOf(1 + 2), 'LongInt');
 end;
+
+{ Without overflow checks, a QWord constant and a negative one are calculated as two variables are }
+procedure QWordWithNegative;
+const
+  Three = QWord(3);
+  MinusOne = LongInt(-1);
+  Half = QWord($8000000000000000);
+begin
+  CheckInt('QWord(3) + LongInt(-1)', Three + MinusOne, 2);
+  CheckInt('LongInt(-1) + QWord(3)', MinusOne + Three, 2);
+  CheckInt('QWord(3) - LongInt(-1)', Three - MinusOne, 4);
+  CheckInt('2^63 + Low(Int64)', Half + Low(Int64), 0);
+  CheckInt('-Low(Int64) + Low(Int64)', (-Low(Int64)) + Low(Int64), 0);
+  CheckKind('QWord(3) + LongInt(-1)', KindOf(Three + MinusOne), 'QWord');
+  CheckKind('2^63 + Low(Int64)', KindOf(Half + Low(Int64)), 'Int64');
+end;
+
+{ not for m68k, which keeps 80 bits in a register when it runs }
+{$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
+function ProductOfDoubles(A, B: Double): Double;
+begin
+  Result := A * B;
+end;
+
+function QuotientOfDoubles(A, B: Double): Double;
+begin
+  Result := A / B;
+end;
+
+function Bits(D: Double): Int64;
+begin
+  Result := PInt64(@D)^;
+end;
+
+{ The exact product and quotient are so close to the middle of two Doubles that 80 bits round them to that middle.
+  Fast math, which -O4 turns on, multiplies by 1/3 instead of dividing by 3 }
+{$push}{$optimization nofastmath}
+procedure DoublesNearTheMiddle;
+const
+  Third = Currency(700000000000000.0007) / 3;
+var
+  A, Known: Currency;
+begin
+  CheckInt('product of Double constants', Bits(Double(1.4565047791710664) * Double(7.855428479417641)),
+    Bits(ProductOfDoubles(1.4565047791710664, 7.855428479417641)));
+  CheckInt('quotient of Double constants', Bits(Double(0.14526637418516403) / Double(11.714575261129209)),
+    Bits(QuotientOfDoubles(0.14526637418516403, 11.714575261129209)));
+  A := 700000000000000.0007;
+  A := A / 3;
+  Known := Third;
+  CheckInt('700000000000000.0007 / 3', PInt64(@Known)^, PInt64(@A)^);
+end;
+{$pop}
+{$endif}
 {$endif}
 
 { Constant propagation finds the quotient and the remainder, and then their minus has a number }
@@ -2556,6 +2613,10 @@ begin
   KnownOverflows;
   KnownAmounts(25);
   TypesOfConstants(High(LongInt), 1);
+  QWordWithNegative;
+{$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
+  DoublesNearTheMiddle;
+{$endif}
   AmountsAndSingles;
   AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
