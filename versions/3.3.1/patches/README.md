@@ -2846,6 +2846,30 @@ registers `D8` to `D15`.
 
 `tests/test/tfputype1.pp` and the row `arm-linux:fputype` cover it.
 
+## Named `Currency` constants
+
+0450 (issue #352): on i386, i8086 and x86_64, except 64-bit Windows, a named `Currency` constant with a quotient was
+10,000 times too small. `const A = Currency(10) / 4` was 0.0002, while `C := Currency(10) / 4` stored 2.5.
+
+A `Currency` is a floating-point number there. The compiler has such a constant either as the amount or as the amount
+multiplied by 10000, and a flag of the node says which. The symbol of a named constant kept the number without the flag,
+and each use took the number for the multiplied one. A conversion and a sum are multiplied, and a quotient is not. A
+product with a number was multiplied too, until 0434 gave products more digits. So `Currency(7.5) * 3` was wrong in
+builds of `main` from 0434 to 0449, but in no release.
+
+Everything that the compiler makes from a symbol had the fault: a default parameter, also with the quotient itself, a
+constant of another unit, an `inline` function and the constant parameter of a generic. `{$if}` had the opposite one: it
+compared 75000 for `Currency(7.5)`, and refused the constant where `Currency` is an `Int64`.
+
+Now the symbol keeps the flags of the node, and the exact amount beside the number, in the `.ppu` too. So a named
+constant is the same node as its calculation in place. That also changes `Abs` of a `Currency` constant where `Currency`
+is an `Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and the debug information use the amount,
+and `ppudump` shows both. The version of the `.ppu` format goes up. 3.2.4 refuses these quotients as constants, and its
+products are right. In `{$if}` it has the fault, and keeps it.
+
+`tests/test/tconstcurr11.pp` covers the places, and `scripts/currency-constants.py` compares each of its calculations in
+place, as a named constant and as a default parameter.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.

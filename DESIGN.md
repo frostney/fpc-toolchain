@@ -93,9 +93,9 @@ before each tag too, and give it the last release with `--old`:
 It exits with 1 if an expression is wrong that the older compiler has right.
 
 Variables cannot show whether a constant that does not fit is refused, since a calculation with them wraps.
-`scripts/currency-constants.py` compares about a thousand calculations with `Currency` constants to exact arithmetic,
-and checks that the compiler refuses those that do not fit, and no other. Run it before each tag too. It takes a few
-seconds:
+`scripts/currency-constants.py` compares calculations with `Currency` constants to exact arithmetic, each of them in
+place, as a named constant and as a default parameter. It checks that the compiler refuses those that do not fit, and no
+other. Run it before each tag too. It takes a few seconds:
 
     scripts/currency-constants.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 

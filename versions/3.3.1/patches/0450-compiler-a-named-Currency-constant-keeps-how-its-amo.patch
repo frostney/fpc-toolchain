@@ -1,0 +1,556 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 01:53:34 -0400
+Subject: [PATCH] compiler: a named Currency constant keeps how its amount is
+ stored
+
+A Currency constant of the compiler is either the amount or the amount multiplied by 10000. The symbol of a named
+constant kept the number but not which of both it is, and every use took it for the multiplied one. So a constant such
+as Currency(10) / 4 was 10000 times too small where Currency is a floating-point number, on x86 without 64-bit Windows.
+The same happened in a default parameter, in an inline function and in the constant parameter of a generic. Since
+patch 0434, "compiler: a Currency constant that does not fit is an error, and a calculation keeps its digits", it also
+happened for a product with a number.
+
+The symbol now keeps what the node of the constant says about its number, and its exact amount, in the .ppu too. So a
+named constant is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
+Double has. $if, the debug information and ppudump use the amount.
+
+diff --git a/compiler/browcol.pas b/compiler/browcol.pas
+index f03d0c5d..1514afef 100644
+--- a/compiler/browcol.pas
++++ b/compiler/browcol.pas
+@@ -1565,7 +1565,7 @@ end;
+       conststring :
+         Name:=''''+StrPas(pchar(sym.value.valueptr))+'''';
+       constreal:
+-        Name:=FloatToStr(PBestReal(sym.value.valueptr)^);
++        Name:=FloatToStr(sym.real_value);
+       constset:
+         Name:=SetToStr(pnormalset(sym.value.valueptr));
+       constnil: ;
+diff --git a/compiler/dbgdwarf.pas b/compiler/dbgdwarf.pas
+index be4448da..87aa1026 100644
+--- a/compiler/dbgdwarf.pas
++++ b/compiler/dbgdwarf.pas
+@@ -2764,6 +2764,7 @@ implementation
+       var
+         i,
+         size: aint;
++        amount: int64;
+         usedef: tdef;
+ 	b : byte;
+       begin
+@@ -2913,12 +2914,20 @@ implementation
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
+                   end;
+-                s64comp,
+-                s64currency:
++                s64comp:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_64bit_unaligned(trunc(pbestreal(sym.value.valueptr)^)));
+                   end;
++                s64currency:
++                  begin
++                    if cso_is_currency in sym.constoptions then
++                      amount:=round(pbestreal(sym.value.valueptr)^)
++                    else
++                      amount:=sym.value_currency;
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_64bit_unaligned(amount));
++                  end;
+                 s80real,
+                 sc80real:
+                   begin
+diff --git a/compiler/dbgstabs.pas b/compiler/dbgstabs.pas
+index 59de10e8..9a9b6588 100644
+--- a/compiler/dbgstabs.pas
++++ b/compiler/dbgstabs.pas
+@@ -1630,7 +1630,7 @@ implementation
+             st:='i'+tostr(sym.value.valueordptr);
+           constreal:
+             begin
+-              system.str(pbestreal(sym.value.valueptr)^,st);
++              system.str(sym.real_value,st);
+               st := 'r'+st;
+             end;
+           else
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index 8a300be7..2faa166e 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -245,6 +245,8 @@ interface
+     function is_constresourcestringnode(p : tnode) : boolean;
+     function is_emptyset(p : tnode):boolean;
+     function genconstsymtree(p : tconstsym) : tnode;
++    { the constant p has the number of the node n. Keep what n says about it, so that genconstsymtree gives the same node }
++    procedure set_constsym_options(p : tconstsym; n : tnode);
+ 
+     function getbooleanvalue(p : tnode) : boolean;
+ 
+@@ -524,8 +526,34 @@ implementation
+       end;
+ 
+ 
++    const
++      { the flags of a node that belong to its number }
++      constsym_flags : array[cso_above_int64..cso_keep_digits] of ttransientnodeflag =
++        (tnf_above_int64,tnf_abs_of_currency,tnf_from_currency,tnf_keep_digits);
++
++    procedure set_constsym_options(p : tconstsym; n : tnode);
++      var
++        option : tconstsymoption;
++      begin
++        p.constoptions:=[];
++        if not(n.nodetype in [ordconstn,realconstn]) then
++          exit;
++        if nf_is_currency in n.flags then
++          include(p.constoptions,cso_is_currency);
++        for option:=low(constsym_flags) to high(constsym_flags) do
++          if constsym_flags[option] in n.transientflags then
++            include(p.constoptions,option);
++        if n.nodetype=realconstn then
++          begin
++            p.value.side_of_source:=trealconstnode(n).side_of_source;
++            p.value_currency:=PInt64(@trealconstnode(n).value_currency)^;
++          end;
++      end;
++
++
+     function genconstsymtree(p : tconstsym) : tnode;
+       var
++        option : tconstsymoption;
+         p1  : tnode;
+         len : longint;
+         pc  : pchar;
+@@ -565,6 +593,7 @@ implementation
+                 begin
+                   p1:=crealconstnode.create(pbestreal(p.value.valueptr)^,p.constdef);
+                   trealconstnode(p1).side_of_source:=p.value.side_of_source;
++                  PInt64(@trealconstnode(p1).value_currency)^:=p.value_currency;
+                 end;
+             end;
+           constset :
+@@ -605,8 +634,11 @@ implementation
+             internalerror(200205103);
+         end;
+ 
+-        if is_currency(p.constdef) then
+-          Include(p1.flags, nf_is_currency);
++        if cso_is_currency in p.constoptions then
++          include(p1.flags,nf_is_currency);
++        for option:=low(constsym_flags) to high(constsym_flags) do
++          if option in p.constoptions then
++            include(p1.transientflags,constsym_flags[option]);
+ 
+         { transfer generic param flag from symbol to node }
+         if sp_generic_para in p.symoptions then
+diff --git a/compiler/pdecl.pas b/compiler/pdecl.pas
+index 3214ba92..b3ba9c4b 100644
+--- a/compiler/pdecl.pas
++++ b/compiler/pdecl.pas
+@@ -137,7 +137,6 @@ implementation
+                 new(pd);
+                 pd^:=trealconstnode(p).value_real;
+                 hp:=cconstsym.create_ptr(orgname,constreal,pd,p.resultdef);
+-                hp.value.side_of_source:=trealconstnode(p).side_of_source;
+              end;
+            setconstn :
+              begin
+@@ -205,6 +204,8 @@ implementation
+                  Message(parser_e_illegal_expression);
+              end;
+         end;
++        if assigned(hp) then
++          set_constsym_options(hp,p);
+         { transfer generic param flag from node to symbol }
+         if nf_generic_para in p.flags then
+           begin
+diff --git a/compiler/pgenutil.pas b/compiler/pgenutil.pas
+index 378f4cea..0584cd22 100644
+--- a/compiler/pgenutil.pas
++++ b/compiler/pgenutil.pas
+@@ -196,6 +196,7 @@ uses
+           ordconstn:
+             begin
+               sym:=cconstsym.create_ord(undefinedname,constord,tordconstnode(node).value,fromdef);
++              set_constsym_options(sym,node);
+               prettyname:=tostr(tordconstnode(node).value.svalue);
+             end;
+           stringconstn:
+@@ -222,8 +223,8 @@ uses
+               new(pd);
+               pd^:=trealconstnode(node).value_real;
+               sym:=cconstsym.create_ptr(undefinedname,constreal,pd,fromdef);
+-              tconstsym(sym).value.side_of_source:=trealconstnode(node).side_of_source;
+-              prettyname:=realtostr(trealconstnode(node).value_real);
++              set_constsym_options(sym,node);
++              prettyname:=realtostr(sym.real_value);
+               { two numbers that only differ in this can become different Singles or Doubles }
+               case trealconstnode(node).side_of_source of
+                 -1:
+diff --git a/compiler/ppu.pas b/compiler/ppu.pas
+index fb70d834..22f87ea3 100644
+--- a/compiler/ppu.pas
++++ b/compiler/ppu.pas
+@@ -48,7 +48,7 @@ const
+   CurrentPPUVersion = 208;
+   { for any other changes to the ppu format, increase this version number
+     (it's a cardinal) }
+-  CurrentPPULongVersion = 38;
++  CurrentPPULongVersion = 39;
+ 
+ { unit flags }
+   uf_big_endian          = $000004;
+diff --git a/compiler/scanner.pas b/compiler/scanner.pas
+index 871565fb..ad2f15fe 100644
+--- a/compiler/scanner.pas
++++ b/compiler/scanner.pas
+@@ -1140,8 +1140,19 @@ type
+         constreal:
+           begin
+             new(pbestreal(value.valueptr));
+-            pbestreal(value.valueptr)^:=pbestreal(c.value.valueptr)^;
++            pbestreal(value.valueptr)^:=c.real_value;
+           end;
++        constord:
++          if cso_is_currency in c.constoptions then
++            begin
++              { a Currency that is an integer }
++              consttyp:=constreal;
++              def:=realdef;
++              new(pbestreal(value.valueptr));
++              pbestreal(value.valueptr)^:=c.value.valueord.svalue/10000.0;
++            end
++          else
++            value:=c.value;
+         constset:
+           begin
+             new(pnormalset(value.valueptr));
+diff --git a/compiler/symconst.pas b/compiler/symconst.pas
+index 4b00b79b..02cb03f6 100644
+--- a/compiler/symconst.pas
++++ b/compiler/symconst.pas
+@@ -777,6 +777,10 @@ type
+     constguid,constwresourcestring
+   );
+ 
++  { what the node of a number in a constant says besides its value: the flags with these names in node.pas }
++  tconstsymoption = (cso_is_currency,cso_above_int64,cso_abs_of_currency,cso_from_currency,cso_keep_digits);
++  tconstsymoptions = set of tconstsymoption;
++
+   { RTTI information to store }
+   trttitype = (
+     fullrtti,initrtti,
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index 7709a600..4032bff7 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -6114,7 +6114,7 @@ implementation
+                           end;
+                       end;
+                     constreal :
+-                      str(pbestreal(hpc.value.valueptr)^,hs);
++                      str(hpc.real_value,hs);
+                     constpointer :
+                       hs:=tostr(hpc.value.valueordptr);
+                     constord :
+diff --git a/compiler/symsym.pas b/compiler/symsym.pas
+index 4a54d21a..241e365a 100644
+--- a/compiler/symsym.pas
++++ b/compiler/symsym.pas
+@@ -431,7 +431,10 @@ interface
+           constdef    : tdef;
+           constdefderef : tderef;
+           consttyp    : tconsttyp;
++          constoptions : tconstsymoptions;
+           value       : tconstvalue;
++          { constreal: trealconstnode.value_currency }
++          value_currency : int64;
+           constructor create_ord(const n : TSymStr;t : tconsttyp;v : tconstexprint;def:tdef);virtual;
+           constructor create_ordptr(const n : TSymStr;t : tconsttyp;v : tconstptruint;def:tdef);virtual;
+           constructor create_ptr(const n : TSymStr;t : tconsttyp;v : pointer;def:tdef);virtual;
+@@ -445,6 +448,8 @@ interface
+           { do not override this routine in platform-specific subclasses,
+             override ppuwrite_platform instead }
+           procedure ppuwrite(ppufile:tcompilerppufile);override;final;
++          { constreal: the number. The stored value of a Currency can be multiplied by 10000 }
++          function real_value : bestreal;
+ {$ifdef DEBUG_NODE_XML}
+         public
+           procedure XMLPrintConstData(var T: Text);
+@@ -2876,6 +2881,7 @@ implementation
+          inherited ppuload(constsym,ppufile);
+          constdef:=nil;
+          consttyp:=tconsttyp(ppufile.getbyte);
++         ppufile.getset(tppuset1(constoptions));
+          fillchar(value, sizeof(value), #0);
+          case consttyp of
+            constord :
+@@ -2911,6 +2917,7 @@ implementation
+              begin
+                ppufile.getderef(constdefderef);
+                value.side_of_source:=shortint(ppufile.getbyte);
++               value_currency:=ppufile.getint64;
+                new(pd);
+                pd^:=ppufile.getreal;
+                value.valueptr:=pd;
+@@ -3006,6 +3013,7 @@ implementation
+       begin
+          inherited ppuwrite(ppufile);
+          ppufile.putbyte(byte(consttyp));
++         ppufile.putset(tppuset1(constoptions));
+          case consttyp of
+            constnil :
+              ppufile.putderef(constdefderef);
+@@ -3039,6 +3047,7 @@ implementation
+              begin
+                ppufile.putderef(constdefderef);
+                ppufile.putbyte(byte(value.side_of_source));
++               ppufile.putint64(value_currency);
+                ppufile.putreal(pbestreal(value.valueptr)^);
+              end;
+            constset :
+@@ -3057,6 +3066,16 @@ implementation
+         writeentry(ppufile,ibconstsym);
+       end;
+ 
++
++    function tconstsym.real_value : bestreal;
++      begin
++        if consttyp<>constreal then
++          internalerror(2027010201);
++        result:=pbestreal(value.valueptr)^;
++        if cso_is_currency in constoptions then
++          result:=result/10000.0;
++      end;
++
+ {$ifdef DEBUG_NODE_XML}
+     procedure TConstSym.XMLPrintConstData(var T: Text);
+       begin
+diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
+index b0962e7e..a98f0f7a 100644
+--- a/compiler/utils/ppuutils/ppudump.pp
++++ b/compiler/utils/ppuutils/ppudump.pp
+@@ -3719,6 +3719,10 @@ procedure readsymbols(const s:string; ParentDef: TPpuContainerDef = nil);
+      end;
+   end;
+ 
++const
++  constoptionnames : array[tconstsymoption] of string[15] =
++    ('IsCurrency','AboveInt64','AbsOfCurrency','FromCurrency','KeepDigits');
++
+ type
+   pguid = ^tguid;
+   tguid = packed record
+@@ -3747,6 +3751,8 @@ var
+   pw : tcompilerwidestring;
+   varoptions : tvaroptions;
+   propoptions : tpropertyoptions;
++  constoption : tconstsymoption;
++  constoptions : tconstsymoptions;
+   iexp: Tconstexprint;
+   def: TPpuDef;
+   constdef: TPpuConstDef absolute def;
+@@ -3823,6 +3829,15 @@ begin
+              constdef:=TPpuConstDef.Create(ParentDef);
+              readcommonsym('Constant symbol ',constdef);
+              b:=getbyte;
++             getset(tppuset1(constoptions));
++             if constoptions<>[] then
++               begin
++                 write([space,'      Options :']);
++                 for constoption:=low(constoption) to high(constoption) do
++                   if constoption in constoptions then
++                     write([' ',constoptionnames[constoption]]);
++                 writeln;
++               end;
+              case tconsttyp(b) of
+                constord :
+                  begin
+@@ -3863,6 +3878,7 @@ begin
+                    write  ([space,'     RealType : ']);
+                    readderef('',constdef.TypeRef);
+                    writeln([space,'SideOfSource : ',shortint(getbyte)]);
++                   writeln([space,'     Currency : ',getint64]);
+                    write([space,'        Value : ']);
+                    if entryleft=sizeof(ppureal) then
+                      begin
+diff --git a/tests/test/tconstcurr11.pp b/tests/test/tconstcurr11.pp
+new file mode 100644
+index 00000000..42af0982
+--- /dev/null
++++ b/tests/test/tconstcurr11.pp
+@@ -0,0 +1,80 @@
++{ %RECOMPILE }
++
++{ A named constant is the same as its calculation in place. Where a Currency is a floating-point number, one from a
++  quotient, or from a product with a number, was 10000 times too small. Elsewhere Abs lost the digits that no Double has. }
++program tconstcurr11;
++
++{$mode objfpc}{$inline on}
++
++uses
++  uconstcurr11;
++
++const
++  Local = Currency(10) / 4;
++  Typed: Currency = Local;
++  Elements: array[0..1] of Currency = (Quotient, Long);
++
++{$ifndef FPC_CURRENCY_IS_INT64}
++type
++  generic TAmount<const N: Currency> = class
++    class function Get: Currency;
++  end;
++
++class function TAmount.Get: Currency;
++begin
++  Result := N;
++end;
++
++type
++  TName = specialize TAmount<Quotient>;
++  TLarger = specialize TAmount<Currency(25000)>;
++{$endif}
++
++var
++  Three: LongInt = 3;
++
++procedure Check(const C: Currency; Expected: Int64; Code: LongInt);
++begin
++  if PInt64(@C)^ <> Expected then
++  begin
++    WriteLn('wrong: ', Code, ' ', PInt64(@C)^, ' ', Expected);
++    Halt(Code);
++  end;
++end;
++
++begin
++  Check(Local, 25000, 1);
++  Check(Quotient, 25000, 2);
++  Check(MinusQuotient, -37500, 3);
++  Check(Product, 225000, 4);
++  Check(Half, 37500, 5);
++  Check(Amount, 75000, 6);
++  Check(Third, 33333, 7);
++  Check(Third * Three, 100000, 8);
++  Check(Third * 3, 100000, 9);
++  Check(Long, 9007199254740993, 10);
++  Check(LongAbs, 9007199254740993, 11);
++  Check(Highest, High(Int64), 12);
++  Check(Lowest, Low(Int64), 13);
++  Check(Typed, 25000, 14);
++  Check(Elements[0], 25000, 15);
++  Check(Elements[1], 9007199254740993, 16);
++  Check(DefaultName, 25000, 17);
++  Check(DefaultText, 25000, 18);
++  Check(DefaultLong, 9007199254740993, 19);
++  Check(InlineName, 25000, 20);
++  Check(InlineLong, 9007199254740993, 21);
++  if (DefaultDouble <> 2.5) or (DefaultAmount <> 7.5) then
++    Halt(22);
++  if not QuotientInCondition or not AmountInCondition then
++    Halt(23);
++{$if uconstcurr11.Quotient <> 2.5}
++  Halt(24);
++{$endif}
++  if Single(Side) <> Single(1.000000059604644775390626) then
++    Halt(25);
++{$ifndef FPC_CURRENCY_IS_INT64}
++  Check(TName.Get, 25000, 26);
++  Check(TLarger.Get, 250000000, 27);
++{$endif}
++end.
+diff --git a/tests/test/uconstcurr11.pp b/tests/test/uconstcurr11.pp
+new file mode 100644
+index 00000000..c9e757cc
+--- /dev/null
++++ b/tests/test/uconstcurr11.pp
+@@ -0,0 +1,85 @@
++{ Currency constants of a unit for tconstcurr11, in place and as the values of parameters }
++unit uconstcurr11;
++
++{$mode objfpc}
++
++interface
++
++const
++  One = Currency(1);
++  Amount = Currency(7.5);
++  Quotient = Currency(10) / 4;
++  MinusQuotient = -(Currency(7.5) / 2);
++  Third = Currency(10) / 3;
++  Product = Currency(7.5) * 3;
++  Half = Currency(7.5) * 0.5;
++  { no Double holds this one exactly. Where a Currency is an integer, a quotient is a Double }
++  Long = Currency(900719925474.0993){$ifndef FPC_CURRENCY_IS_INT64} / One{$endif};
++  LongAbs = Abs(Currency(-900719925474.0993));
++  Highest = Currency(922337203685477.5807) / One;
++{$ifdef FPC_CURRENCY_IS_INT64}
++  Lowest = Low(Currency) / One;
++{$else}
++  Lowest = Currency(-922337203685477.5808) / One;
++{$endif}
++  Number = 2.5;
++  { the nearest Single is another one than that of the nearest Double }
++  Side = 1.000000059604644775390626;
++
++{$if Quotient = 2.5}
++  QuotientInCondition = True;
++{$else}
++  QuotientInCondition = False;
++{$endif}
++{$if (Amount = 7.5) and (Amount > 7) and (-Amount < 0) and (Number = 2.5)}
++  AmountInCondition = True;
++{$else}
++  AmountInCondition = False;
++{$endif}
++
++function DefaultName(C: Currency = Quotient): Currency;
++function DefaultText(C: Currency = Currency(10) / 4): Currency;
++function DefaultLong(C: Currency = Long): Currency;
++function DefaultDouble(D: Double = Quotient): Double;
++function DefaultAmount(D: Double = Amount): Double;
++function InlineName: Currency; inline;
++function InlineLong: Currency; inline;
++
++implementation
++
++function DefaultName(C: Currency = Quotient): Currency;
++begin
++  Result := C;
++end;
++
++function DefaultText(C: Currency = Currency(10) / 4): Currency;
++begin
++  Result := C;
++end;
++
++function DefaultLong(C: Currency = Long): Currency;
++begin
++  Result := C;
++end;
++
++function DefaultDouble(D: Double = Quotient): Double;
++begin
++  Result := D;
++end;
++
++function DefaultAmount(D: Double = Amount): Double;
++begin
++  Result := D;
++end;
++
++function InlineName: Currency; inline;
++begin
++  Result := Quotient;
++end;
++
++function InlineLong: Currency; inline;
++begin
++  Result := Long;
++end;
++
++end.
