@@ -2786,11 +2786,12 @@ Linux, and with 0445 none was. With 1,000 to 2,000 of each kind, none was wrong 
 
 0449 (issue #350): with 0445, `Val`, `Read` and a number in the source gave 0 for an `Extended` from about 2.6E4913 on.
 `Val` kept the exponents in variables of the type `Integer`, which has 16 bits in the system unit, and the sum of two
-was more than 32767. The exponents that 0445 added to `val_real` and its helpers have 32 bits now. The older `e10`,
-`D.e` and the parameter of `pack_float` still have 16, and stay between -32767 and 32767. What else is an `Integer`
-there counts digits, bits or words of a large number, and is at most 390. Numbers from about 2.4E4932 to 1E4995 are too
-large for an `Extended`. They became 0 before 0445 too, and are infinity now, as those above were. The form of the code
-for a 128-bit type, which no target uses, had the fault from about 4.6E4898 on and is right too.
+was more than 32767. The exponents that 0445 added to `val_real` and its helpers have 32 bits now. Older ones still have
+16: `D.e`, `e10`, the parameter of `pack_float` and the variables of the two routines for a power of ten. They stay
+between -32767 and 32767. What else 0445 added as an `Integer` counts digits, bits or words of a large number, and is at
+most 390. Numbers from about 2.4E4932 on are too large for an `Extended` and give infinity. Before 0445, those up to
+1E4995 became 0, and with many digits up to about 1E5023. The form of the code for a 128-bit type, which no target uses,
+had the fault from about 4.6E4898 on and is right too.
 
 `tests/test/tconstreal3.pp` reads every power of ten from 1E-5000 to 1E4999 with both signs, and numbers at both ends of
 the range. The script has three more kinds for the range of an `Extended`.
