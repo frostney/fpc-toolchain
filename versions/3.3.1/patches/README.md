@@ -2794,6 +2794,28 @@ A compiler that itself runs on such an ARM also stored the constant `-0.0` as +0
 
 `tests/test/tminuszero1.pp` covers it, and the row `arm-linux:arith` the default.
 
+## ARM units that calculate with `Single` only
+
+0447 (issue #341): some 32-bit ARM units have no instructions for a `Double`: `FPV4_SP_D16` (Cortex-M4F), `FPV4_S16`
+and `FPV5_SP_D16`. The compiler used some of them all the same: to convert between `Single` and `Double`, for `FMADouble`,
+and, with `{$FPUTYPE}`, for constants such as 1.0. GNU `as` refuses them, the compiler's own object writer does not, and
+QEMU has them all. Now conversions call the routines (on Windows CE `__stod` and `__dtos` of the system), and constants
+come from memory. The compiler refuses `FMADouble` as it does without a unit: "The function used, is not supported by
+the selected instruction set: FMA". Other units keep their code, with one exception: a
+constant follows `{$FPUTYPE}` in the other direction too. With `-CfFPV4_SP_D16` and `{$FPUTYPE VFPV3}`, 1.0 comes from an
+instruction of VFPv3, and came from memory.
+
+`Abs`, `Sqr` and `Sqrt` of a `Double`, and `X * X`, ended the program with run-time error 207, as the run-time library
+only had placeholders for them. They calculate now. `<` and `<=` of two `Single` numbers were true if one of them was
+a NaN, and are false now.
+
+`FPV5_D16` has the instructions for a `Double`, but the compiler does not know that and calculates in software. Before,
+only conversions used the unit, and constants with `{$FPUTYPE}`. Now they do not either, with the same results.
+The names of `FPV5_D16` and `FPV5_SP_D16` for clang were exchanged.
+
+`tests/test/tfpusingle1.pp` covers it. No smoke row does, as the libraries of `arm-linux` are built without a unit, and
+the compiler refuses them in a program with one.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
