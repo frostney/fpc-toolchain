@@ -82,7 +82,7 @@ index 2df741df..fd43d43b 100644
          end;
        end;
 diff --git a/compiler/assemble.pas b/compiler/assemble.pas
-index f114d091..8c96471e 100644
+index f114d091..4d5c17b7 100644
 --- a/compiler/assemble.pas
 +++ b/compiler/assemble.pas
 @@ -33,7 +33,7 @@ interface
@@ -112,7 +112,7 @@ index f114d091..8c96471e 100644
  {$else}
  {$ifdef FPC_SOFT_FPUX80}
        sfpux80,
-@@ -739,11 +739,15 @@ Implementation
+@@ -739,11 +739,11 @@ Implementation
           double2str:='0d'+hs
        end;
  
@@ -121,15 +121,12 @@ index f114d091..8c96471e 100644
        var
           hs : string;
        begin
-+{$ifdef SOFT_BESTREAL}
-+         str80(e,hs);
-+{$else SOFT_BESTREAL}
-          str(e,hs);
-+{$endif SOFT_BESTREAL}
+-         str(e,hs);
++         hs:=realtostr(e);
        { replace space with + }
           if hs[1]=' ' then
            hs[1]:='+';
-@@ -1131,8 +1135,8 @@ Implementation
+@@ -1131,8 +1131,8 @@ Implementation
          ccomp: comp;
  {$endif}
          comp_data_size : byte;
@@ -140,22 +137,23 @@ index f114d091..8c96471e 100644
  {$else}
  {$ifdef FPC_SOFT_FPUX80}
  {$define USE_SOFT_FLOATX80}
-@@ -1157,7 +1161,7 @@ Implementation
+@@ -1157,8 +1157,7 @@ Implementation
                  writer.AsmWriteLn(asminfo^.comment+'s32bit real value: '+single2str(tai_realconst(hp).value.s32val));
                aitrealconst_s64bit:
                  writer.AsmWriteLn(asminfo^.comment+'s64bit real value: '+double2str(tai_realconst(hp).value.s64val));
 -{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-              { can't write full 80 bit floating point constants yet on non-x86 }
 +{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
-               { can't write full 80 bit floating point constants yet on non-x86 }
                aitrealconst_s80bit:
                  writer.AsmWriteLn(asminfo^.comment+'s80bit real value: '+extended2str(tai_realconst(hp).value.s80val));
-@@ -1202,11 +1206,11 @@ Implementation
+ {$else}
+@@ -1202,11 +1201,10 @@ Implementation
                ddouble:=double(tai_realconst(hp).value.s64val);
                pdata:=@ddouble;
              end;
 -{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-          { can't write full 80 bit floating point constants yet on non-x86 }
 +{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
-           { can't write full 80 bit floating point constants yet on non-x86 }
            aitrealconst_s80bit:
              begin
 -              eextended:=extended(tai_realconst(hp).value.s80val);
@@ -163,7 +161,7 @@ index f114d091..8c96471e 100644
                pdata:=@eextended;
              end;
  {$else}
-@@ -1263,7 +1267,7 @@ Implementation
+@@ -1263,7 +1261,7 @@ Implementation
            aitrealconst_s64comp:
              begin
  {$ifdef FPC_COMP_IS_INT64}
@@ -172,7 +170,7 @@ index f114d091..8c96471e 100644
  {$else}
                ccomp:=comp(tai_realconst(hp).value.s64compval);
  {$endif}
-@@ -2175,8 +2179,8 @@ Implementation
+@@ -2175,8 +2173,8 @@ Implementation
  	real_byte_count, index, step : longint;
          ssingle : single;
          ddouble : double;
@@ -183,13 +181,13 @@ index f114d091..8c96471e 100644
          {$else}
          {$ifdef USE_SOFT_FLOATX80}
          f32 : float32;
-@@ -2272,11 +2276,11 @@ Implementation
+@@ -2272,11 +2270,10 @@ Implementation
                         ddouble:=double(tai_realconst(hp).value.s64val);
                         pdata:=@ddouble;
                       end;
 -         {$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-                   { can't write full 80 bit floating point constants yet on non-x86 }
 +         {$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
-                    { can't write full 80 bit floating point constants yet on non-x86 }
                     aitrealconst_s80bit:
                       begin
 -                       eextended:=extended(tai_realconst(hp).value.s80val);
@@ -197,7 +195,7 @@ index f114d091..8c96471e 100644
                         pdata:=@eextended;
                       end;
           {$else}
-@@ -2333,7 +2337,7 @@ Implementation
+@@ -2333,7 +2330,7 @@ Implementation
                     aitrealconst_s64comp:
                       begin
  {$ifdef FPC_COMP_IS_INT64}
@@ -206,6 +204,28 @@ index f114d091..8c96471e 100644
  {$else}
                         ccomp:=comp(tai_realconst(hp).value.s64compval);
  {$endif}
+diff --git a/compiler/browcol.pas b/compiler/browcol.pas
+index a7b64b98..a2f7318f 100644
+--- a/compiler/browcol.pas
++++ b/compiler/browcol.pas
+@@ -1560,7 +1560,7 @@ end;
+               Name:=''''+chr(sym.value.valueord.svalue)+''''
+           else
+             if cso_is_currency in sym.constoptions then
+-              Name:=FloatToStr(sym.real_value)
++              Name:=bestrealtostr(sym.real_value)
+           else
+             Name:=tostr(sym.value.valueord);
+         end;
+@@ -1568,7 +1568,7 @@ end;
+       conststring :
+         Name:=''''+StrPas(pchar(sym.value.valueptr))+'''';
+       constreal:
+-        Name:=FloatToStr(sym.real_value);
++        Name:=bestrealtostr(sym.real_value);
+       constset:
+         Name:=SetToStr(pnormalset(sym.value.valueptr));
+       constnil: ;
 diff --git a/compiler/constexp.pas b/compiler/constexp.pas
 index 920ad154..ac4a0e72 100644
 --- a/compiler/constexp.pas
@@ -266,7 +286,7 @@ index 6502e622..a46919ca 100644
  
  
 diff --git a/compiler/dbgdwarf.pas b/compiler/dbgdwarf.pas
-index be4448da..8e371011 100644
+index 87aa1026..74547309 100644
 --- a/compiler/dbgdwarf.pas
 +++ b/compiler/dbgdwarf.pas
 @@ -280,7 +280,7 @@ interface
@@ -278,7 +298,7 @@ index be4448da..8e371011 100644
        version,globals,verbose,systems,
        cpubase,cpuinfo,paramgr,
        fmodule,
-@@ -2906,12 +2906,12 @@ implementation
+@@ -2907,12 +2907,12 @@ implementation
                  s32real:
                    begin
                      current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(4));
@@ -291,9 +311,9 @@ index be4448da..8e371011 100644
 -                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
 +                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(ts64real(pbestreal(sym.value.valueptr)^)));
                    end;
-                 s64comp,
-                 s64currency:
-@@ -2923,7 +2923,7 @@ implementation
+                 s64comp:
+                   begin
+@@ -2932,7 +2932,7 @@ implementation
                  sc80real:
                    begin
                      current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(sym.constdef.size));
@@ -303,16 +323,16 @@ index be4448da..8e371011 100644
                  else
                    internalerror(200601291);
 diff --git a/compiler/dbgstabs.pas b/compiler/dbgstabs.pas
-index 59de10e8..86403ef4 100644
+index 9a9b6588..1a221cda 100644
 --- a/compiler/dbgstabs.pas
 +++ b/compiler/dbgstabs.pas
 @@ -1630,8 +1630,7 @@ implementation
              st:='i'+tostr(sym.value.valueordptr);
            constreal:
              begin
--              system.str(pbestreal(sym.value.valueptr)^,st);
+-              system.str(sym.real_value,st);
 -              st := 'r'+st;
-+              st := 'r'+bestrealtostr(pbestreal(sym.value.valueptr)^);
++              st := 'r'+bestrealtostr(sym.real_value);
              end;
            else
              begin
@@ -539,7 +559,7 @@ index bb1f6ed8..1fb15d50 100644
          create_llvm(op);
          ops:=4;
 diff --git a/compiler/llvm/agllvm.pas b/compiler/llvm/agllvm.pas
-index ccfc209a..4a400742 100644
+index ccfc209a..653b7707 100644
 --- a/compiler/llvm/agllvm.pas
 +++ b/compiler/llvm/agllvm.pas
 @@ -117,7 +117,7 @@ implementation
@@ -551,7 +571,7 @@ index ccfc209a..4a400742 100644
        fmodule,verbose,
        objcasm,
        aasmcnst,symconst,symdef,symtable,
-@@ -160,11 +160,15 @@ implementation
+@@ -160,11 +160,11 @@ implementation
           double2str:=hs
        end;
  
@@ -560,15 +580,12 @@ index ccfc209a..4a400742 100644
        var
           hs : string;
        begin
-+{$ifdef SOFT_BESTREAL}
-+         str80(e,hs);
-+{$else SOFT_BESTREAL}
-          str(e,hs);
-+{$endif SOFT_BESTREAL}
+-         str(e,hs);
++         hs:=realtostr(e);
        { replace space with + }
           if hs[1]=' ' then
            hs[1]:='+';
-@@ -430,7 +434,14 @@ implementation
+@@ -430,7 +430,14 @@ implementation
       end;
  
  
@@ -584,7 +601,7 @@ index ccfc209a..4a400742 100644
      function llvmextendedtostr(const e: extended): TSymStr;
        var
          extendedval: record
-@@ -453,6 +464,7 @@ implementation
+@@ -453,6 +460,7 @@ implementation
          result:='0xK'+hexstr(extendedval.r.h,sizeof(extendedval.r.h)*2)+
                        hexstr(extendedval.r.l,sizeof(extendedval.r.l)*2);
        end;
@@ -592,7 +609,7 @@ index ccfc209a..4a400742 100644
  
  {$endif cpuextended}
  
-@@ -516,7 +528,7 @@ implementation
+@@ -516,7 +524,7 @@ implementation
                 end;
               result:='';
             end;
@@ -601,16 +618,17 @@ index ccfc209a..4a400742 100644
           top_extended80:
             begin
               result:=llvmextendedtostr(o.eval);
-@@ -894,7 +906,7 @@ implementation
+@@ -894,8 +902,7 @@ implementation
                  writer.AsmWriteLn(asminfo^.comment+'value: '+single2str(tai_realconst(hp).value.s32val));
                aitrealconst_s64bit:
                  writer.AsmWriteLn(asminfo^.comment+'value: '+double2str(tai_realconst(hp).value.s64val));
 -{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(FPC_SOFT_FPUX80))}
+-              { can't write full 80 bit floating point constants yet on non-x86 }
 +{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(SOFT_BESTREAL))}
-               { can't write full 80 bit floating point constants yet on non-x86 }
                aitrealconst_s80bit:
                  writer.AsmWriteLn(asminfo^.comment+'value: '+extended2str(tai_realconst(hp).value.s80val));
-@@ -911,7 +923,7 @@ implementation
+ {$endif cpuextended}
+@@ -911,7 +918,7 @@ implementation
              writer.AsmWrite(llvmdoubletostr(hp.value.s32val));
            aitrealconst_s64bit:
              writer.AsmWriteln(llvmdoubletostr(hp.value.s64val));
@@ -620,7 +638,7 @@ index ccfc209a..4a400742 100644
              writer.AsmWrite(llvmextendedtostr(hp.value.s80val));
  {$endif defined(cpuextended)}
 diff --git a/compiler/llvm/dbgllvm.pas b/compiler/llvm/dbgllvm.pas
-index df114e5b..ea1288d4 100644
+index f0244a1f..6d8fe3d1 100644
 --- a/compiler/llvm/dbgllvm.pas
 +++ b/compiler/llvm/dbgllvm.pas
 @@ -173,7 +173,7 @@ interface
@@ -645,9 +663,9 @@ index df114e5b..ea1288d4 100644
 -                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
 +                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(ts64real(pbestreal(sym.value.valueptr)^)));
                    end;
-                 s64comp,
-                 s64currency:
-@@ -2505,7 +2505,7 @@ implementation
+                 s64comp:
+                   begin
+@@ -2512,7 +2512,7 @@ implementation
                  sc80real:
                    begin
                      current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(sym.constdef.size));
@@ -736,10 +754,10 @@ index 0f6c0a38..c22cfbe6 100644
                exit;
            end;
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
-index 8a300be7..99dbe93e 100644
+index 73b5da7a..99615b35 100644
 --- a/compiler/ncon.pas
 +++ b/compiler/ncon.pas
-@@ -264,7 +264,7 @@ implementation
+@@ -266,7 +266,7 @@ implementation
  {$if defined(CPUI386) or defined(CPUM68K)}
        softfpu,
  {$endif}
@@ -748,7 +766,7 @@ index 8a300be7..99dbe93e 100644
        verbose,systems,sysutils,ppu,
        symcpu,defcmp,defutil,procinfo,
        aasmdata,aasmtai,
-@@ -272,11 +272,27 @@ implementation
+@@ -274,11 +274,27 @@ implementation
        nld,nbas,ncnv,nmat;
  
      const
@@ -779,7 +797,7 @@ index 8a300be7..99dbe93e 100644
  
      function fits_currency(v: bestreal): boolean;
        begin
-@@ -338,7 +354,7 @@ implementation
+@@ -340,7 +356,7 @@ implementation
      function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
        begin
          if tfloatdef(pbestrealtype^).floattype=s64real then
@@ -788,7 +806,7 @@ index 8a300be7..99dbe93e 100644
          else
            case operation of
              addn:
-@@ -358,7 +374,7 @@ implementation
+@@ -360,7 +376,7 @@ implementation
      function calculate_sqrt(v: bestreal): bestreal;
        begin
          if tfloatdef(pbestrealtype^).floattype=s64real then
@@ -797,7 +815,7 @@ index 8a300be7..99dbe93e 100644
          else
            result:=sqrt(v);
        end;
-@@ -647,7 +663,7 @@ implementation
+@@ -682,7 +698,7 @@ implementation
             sc80real,
             s64comp,
             s64currency:
@@ -806,7 +824,7 @@ index 8a300be7..99dbe93e 100644
             s128real:
               internalerror(2013102701);
           end;
-@@ -657,11 +673,9 @@ implementation
+@@ -692,11 +708,9 @@ implementation
             minus of -922337203685477.5808 }
           if (v>=highest_double_currency) or (v<=lowest_double_currency) then
             PInt64(@value_currency)^:=low(int64)
@@ -820,7 +838,7 @@ index 8a300be7..99dbe93e 100644
           lab_real:=nil;
        end;
  
-@@ -802,7 +816,7 @@ implementation
+@@ -837,7 +851,7 @@ implementation
                s64comp,
                s64currency:
                  begin
@@ -829,7 +847,7 @@ index 8a300be7..99dbe93e 100644
                       (value_real<-9223372036854775808.0) or
                       (is_currency(resultdef) and not is_number_float(value_real)) then
                      CGMessage(parser_e_range_check_error)
-@@ -880,7 +894,7 @@ implementation
+@@ -915,7 +929,7 @@ implementation
      procedure trealconstnode.printnodedata(var t: text);
        begin
          inherited printnodedata(t);
@@ -838,7 +856,7 @@ index 8a300be7..99dbe93e 100644
          if is_currency(resultdef) then
            writeln(t,', value_currency = ',value_currency)
          else
-@@ -891,9 +905,9 @@ implementation
+@@ -926,9 +940,9 @@ implementation
        begin
          case tfloatdef(typedef).floattype of
            s32real:
@@ -850,7 +868,7 @@ index 8a300be7..99dbe93e 100644
            s80real:
              tcb.emit_tai(tai_realconst.create_s80real(value_real,s80floattype.size),typedef);
            sc80real:
-@@ -914,7 +928,7 @@ implementation
+@@ -949,7 +963,7 @@ implementation
      procedure TRealConstNode.XMLPrintNodeData(var T: Text);
        begin
          inherited XMLPrintNodeData(T);
@@ -860,7 +878,7 @@ index 8a300be7..99dbe93e 100644
  {$endif DEBUG_NODE_XML}
  
 diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
-index 8b94d2ff..452d882f 100644
+index d94eb22f..398c3264 100644
 --- a/compiler/ngtcon.pas
 +++ b/compiler/ngtcon.pas
 @@ -143,7 +143,7 @@ interface
@@ -873,7 +891,7 @@ index 8b94d2ff..452d882f 100644
     cutils,globals,widestr,scanner,
     symtable,
 diff --git a/compiler/ninl.pas b/compiler/ninl.pas
-index 56ab7947..61864d22 100644
+index 56ab7947..101e8ecb 100644
 --- a/compiler/ninl.pas
 +++ b/compiler/ninl.pas
 @@ -143,7 +143,7 @@ interface
@@ -903,7 +921,73 @@ index 56ab7947..61864d22 100644
        end;
  
  
-@@ -2948,7 +2952,7 @@ implementation
+@@ -2218,6 +2222,47 @@ implementation
+         end;
+ 
+ 
++      { exp, ln, sin, cos or arctan of a constant }
++      function calculate_function(r : bestreal) : bestreal;
++        begin
++{$ifdef SOFT_BESTREAL}
++          { the run-time library of the target calculates with a Double }
++          if tfloatdef(pbestrealtype^).floattype=s64real then
++            begin
++              case inlinenumber of
++                in_exp_real:
++                  result:=exp(double(r));
++                in_ln_real:
++                  result:=ln(double(r));
++                in_sin_real:
++                  result:=sin(double(r));
++                in_cos_real:
++                  result:=cos(double(r));
++                in_arctan_real:
++                  result:=arctan(double(r));
++                else
++                  internalerror(2027010202);
++              end;
++              exit;
++            end;
++{$endif SOFT_BESTREAL}
++          case inlinenumber of
++            in_exp_real:
++              result:=exp(r);
++            in_ln_real:
++              result:=ln(r);
++            in_sin_real:
++              result:=sin(r);
++            in_cos_real:
++              result:=cos(r);
++            in_arctan_real:
++              result:=arctan(r);
++            else
++              internalerror(2027010203);
++          end;
++        end;
++
++
+       function handle_ln_const(r : bestreal) : tnode;
+         begin
+           if (r<=0.0) and valuepropagated then
+@@ -2236,7 +2281,7 @@ implementation
+                   result:=crealconstnode.create(MathQNaN.Value,pbestrealtype^)
+               end
+           else
+-            result:=crealconstnode.create(ln(r),pbestrealtype^)
++            result:=crealconstnode.create(calculate_function(r),pbestrealtype^)
+         end;
+ 
+ 
+@@ -2910,7 +2955,7 @@ implementation
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+                     begin
+-                      result:=crealconstnode.create(exp(getconstrealvalue),pbestrealtype^);
++                      result:=crealconstnode.create(calculate_function(getconstrealvalue),pbestrealtype^);
+                       if (trealconstnode(result).value_real=MathInf.Value) and
+                          valuepropagated then
+                         begin
+@@ -2948,7 +2993,7 @@ implementation
                       (left.nodetype in [ordconstn,realconstn]) then
                      begin
                        vr:=getconstrealvalue;
@@ -912,6 +996,27 @@ index 56ab7947..61864d22 100644
                          begin
                            message3(type_e_range_check_error_bounds,realtostr(vr),'-9223372036854775808.49..','9223372036854775807.49..');
                            result:=cordconstnode.create(1,s64inttype,false)
+@@ -2991,17 +3036,17 @@ implementation
+               in_cos_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(cos(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_sin_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(sin(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_arctan_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(arctan(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_abs_real :
+                 begin
 diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
 index 96cde0f3..45183d58 100644
 --- a/compiler/pexpr.pas
@@ -997,10 +1102,10 @@ index e596d746..f884028f 100644
            s64comp : p.concat(tai_realconst.create_s64compreal(trunc(value)));
 diff --git a/compiler/real80.pas b/compiler/real80.pas
 new file mode 100644
-index 00000000..fec12d50
+index 00000000..f7b0e849
 --- /dev/null
 +++ b/compiler/real80.pas
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,679 @@
 +{
 +    Copyright (c) 2027 by Johannes Stein
 +
@@ -1079,27 +1184,19 @@ index 00000000..fec12d50
 +      pi80 : treal80 = ({$ifdef FPC_BIG_ENDIAN}high : $4000; low : qword($c90fdaa22168c235)
 +                        {$else}low : qword($c90fdaa22168c235); high : $4000{$endif});
 +
-+    { The functions of the system unit for this type. They hide those, so the ones for other types are here too. }
-+    function abs(const v : treal80) : treal80;
-+    function sqr(const v : treal80) : treal80;
-+    function sqrt(const v : treal80) : treal80;
-+    function int(const v : treal80) : treal80;
-+    function frac(const v : treal80) : treal80;
-+    function trunc(const v : treal80) : int64;
-+    function round(const v : treal80) : int64;
-+    function exp(const v : treal80) : treal80;
-+    function ln(const v : treal80) : treal80;
-+    function sin(const v : treal80) : treal80;
-+    function cos(const v : treal80) : treal80;
-+    function arctan(const v : treal80) : treal80;
-+
-+    function abs(v : double) : double;
-+    function abs(v : int64) : int64;
-+    function sqr(v : int64) : int64;
-+    function sqr(v : qword) : qword;
-+    function sqrt(v : double) : double;
-+    function trunc(v : double) : int64;
-+    function round(v : double) : int64;
++    { the functions of the system unit for this type }
++    function abs(const v : treal80) : treal80; overload;
++    function sqr(const v : treal80) : treal80; overload;
++    function sqrt(const v : treal80) : treal80; overload;
++    function int(const v : treal80) : treal80; overload;
++    function frac(const v : treal80) : treal80; overload;
++    function trunc(const v : treal80) : int64; overload;
++    function round(const v : treal80) : int64; overload;
++    function exp(const v : treal80) : treal80; overload;
++    function ln(const v : treal80) : treal80; overload;
++    function sin(const v : treal80) : treal80; overload;
++    function cos(const v : treal80) : treal80; overload;
++    function arctan(const v : treal80) : treal80; overload;
 +
 +    procedure str80(const v : treal80; out s : shortstring);
 +    procedure val80(const s : shortstring; out v : treal80; out code : integer);
@@ -1268,48 +1365,6 @@ index 00000000..fec12d50
 +    function frac(const v : treal80) : treal80;
 +      begin
 +        result:=v-int(v);
-+      end;
-+
-+
-+    function abs(v : double) : double;
-+      begin
-+        result:=system.abs(v);
-+      end;
-+
-+
-+    function abs(v : int64) : int64;
-+      begin
-+        result:=system.abs(v);
-+      end;
-+
-+
-+    function sqr(v : int64) : int64;
-+      begin
-+        result:=system.sqr(v);
-+      end;
-+
-+
-+    function sqr(v : qword) : qword;
-+      begin
-+        result:=system.sqr(v);
-+      end;
-+
-+
-+    function sqrt(v : double) : double;
-+      begin
-+        result:=system.sqrt(v);
-+      end;
-+
-+
-+    function trunc(v : double) : int64;
-+      begin
-+        result:=system.trunc(v);
-+      end;
-+
-+
-+    function round(v : double) : int64;
-+      begin
-+        result:=system.round(v);
 +      end;
 +
 +
@@ -1720,15 +1775,21 @@ index 00000000..fec12d50
 +initialization
 +  { as compiler.pas does for the calculations of the host }
 +  softfloat_exception_mask:=[low(TFPUException)..high(TFPUException)];
++  { the sfpux80 of an older run-time library rounds this to 234, and constants would be wrong without a message }
++  if round(treal80(1001.5))<>1002 then
++    begin
++      writeln(stderr,'The compiler needs a newer run-time library: its unit sfpux80 rounds wrongly.');
++      halt(1);
++    end;
 +
 +{$endif SOFT_BESTREAL}
 +
 +end.
 diff --git a/compiler/scanner.pas b/compiler/scanner.pas
-index 871565fb..a8089a21 100644
+index d1ed50d8..bfaa8188 100644
 --- a/compiler/scanner.pas
 +++ b/compiler/scanner.pas
-@@ -1258,7 +1258,7 @@ type
+@@ -1269,7 +1269,7 @@ type
        d: bestreal;
        code: integer;
      begin
@@ -1737,7 +1798,7 @@ index 871565fb..a8089a21 100644
        if code=0 then
          result:=texprvalue.create_real(d)
        else
-@@ -1570,7 +1570,7 @@ type
+@@ -1581,7 +1581,7 @@ type
          constresourcestring:
            SetString(result,pchar(value.valueptr),value.len);
          constreal:
@@ -1747,23 +1808,32 @@ index 871565fb..a8089a21 100644
            begin
              result:=',';
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
-index 7709a600..3c3b5d10 100644
+index b7b61357..f0d0e134 100644
 --- a/compiler/symdef.pas
 +++ b/compiler/symdef.pas
 @@ -6114,7 +6114,7 @@ implementation
                            end;
                        end;
                      constreal :
--                      str(pbestreal(hpc.value.valueptr)^,hs);
-+                      hs:=bestrealtostr(pbestreal(hpc.value.valueptr)^);
+-                      str(hpc.real_value,hs);
++                      hs:=bestrealtostr(hpc.real_value);
                      constpointer :
                        hs:=tostr(hpc.value.valueordptr);
                      constord :
+@@ -6127,7 +6127,7 @@ implementation
+                              hs:='FALSE';
+                           end
+                         else if cso_is_currency in hpc.constoptions then
+-                          str(hpc.real_value,hs)
++                          hs:=bestrealtostr(hpc.real_value)
+                         else
+                           hs:=tostr(hpc.value.valueord);
+                       end;
 diff --git a/compiler/symsym.pas b/compiler/symsym.pas
-index 4a54d21a..22a0aa77 100644
+index 51554025..3b45c804 100644
 --- a/compiler/symsym.pas
 +++ b/compiler/symsym.pas
-@@ -1671,7 +1671,7 @@ implementation
+@@ -1648,7 +1648,7 @@ implementation
           if ppo_default_is_single in propoptions then
             begin
               d:=ppufile.getreal;
@@ -1772,12 +1842,12 @@ index 4a54d21a..22a0aa77 100644
               default:=plongint(@s)^;
             end
           else if ppo_default_is_set in propoptions then
-@@ -3082,7 +3082,7 @@ implementation
+@@ -3076,7 +3076,7 @@ implementation
            constpointer:
              WriteLn(T, PrintNodeIndention, '<value>', WriteConstPUInt(value.valueordptr), '</value>');
            constreal:
--            WriteLn(T, PrintNodeIndention, '<value>', PBestReal(value.valueptr)^, '</value>');
-+            WriteLn(T, PrintNodeIndention, '<value>', bestrealtostr(PBestReal(value.valueptr)^), '</value>');
+-            WriteLn(T, PrintNodeIndention, '<value>', real_value, '</value>');
++            WriteLn(T, PrintNodeIndention, '<value>', bestrealtostr(real_value), '</value>');
            constnil:
              WriteLn(T, PrintNodeIndention, '<value>nil</value>');
            constguid:

@@ -2627,7 +2627,8 @@ What stays a calculation with floating-point numbers:
 - It is compared with an `Int64` or `QWord` variable, or with a whole number above 922,337,203,685,477. This is a known
   limit: for an `A` of -922337203685476.9999, `Abs(A) = N` is true with an `N` of 922337203685477. With the calculation
   as a `Currency`, the conversion of a larger `N` would overflow.
-- It is an untyped constant such as `const X = Abs(Currency(-1))`, which is a floating-point number.
+- It is an untyped constant such as `const X = Abs(Currency(-1))`. Its type is a floating-point one, but it keeps the
+  exact amount beside the number (0450).
 - The lowest amount is a number in the source, in a larger calculation: `Abs(Low(Currency)) / 2` is the positive number,
   and `Abs(Low(Currency)) + N` with an `N` of 0 is `High(Currency)`, or raises `EInvalidOp` on 64-bit Windows.
 
@@ -2694,7 +2695,7 @@ the type changes only where variables raise no exception, as in `High(QWord) - L
 - Comparisons of a `QWord` with a smaller type are calculated as `QWord` with variables. So `QWord(3) > LongInt(-1)` is
   true with constants and false with variables.
 
-3.2.4 and 3.3.1-b25 to b27 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
+3.2.4 and 3.3.1-b25 and b26 do the same, but with 3.2.4 such a `QWord` constant `div -1` is a wrong number (issue #240).
 3.2.4 also refuses `QWord(3) + LongInt(-1)`, and keeps doing so.
 
 The row `<target>:arith` and `tests/test/tconstqword1.pp` to `tconstqword4.pp` cover it.
@@ -2718,9 +2719,11 @@ On i386, it was the other way round on every system. A known `Double` that becam
 as a `Double`, and a variable is in 80 bits. `C := D` with `const D = Double(67540214030792.87)` gave .8704, and with a
 variable .8672. Now both give .8672.
 
-On i386 and m68k, one difference to variables stays. Constants are rounded to the type of each step, and variables keep
-80 bits in a register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too
-large with constants.
+What still differs from variables:
+
+- **i386 and m68k, steps in a register.** Constants are rounded to the type of each step. Variables keep 80 bits in a
+  register until they are stored. So on i386, `1e308 * 10 / 10` is 1e308 with `Double` variables and too large with
+  constants.
 - **`Sqrt` on 32-bit PowerPC.** Without an instruction for it, the run-time library approximates it, and the last bit of
   the result can be wrong. The root of a constant is the nearest `Double`.
 - **Fast math, which `-O4` turns on.** `A / 3` can then be calculated as `A` times 1/3. Constants are divided.
@@ -2840,30 +2843,135 @@ registers `D8` to `D15`.
 
 `tests/test/tfputype1.pp` and the row `arm-linux:fputype` cover it.
 
+## Named `Currency` constants
+
+0450 (issue #352): on i386, i8086 and x86_64, except 64-bit Windows, a named `Currency` constant with a quotient was
+10,000 times too small. `const A = Currency(10) / 4` was 0.0002, while `C := Currency(10) / 4` stored 2.5.
+
+A `Currency` is a floating-point number there. The compiler has such a constant either as the amount or as the amount
+multiplied by 10000, and a flag of the node says which. The symbol of a named constant kept the number without the flag,
+and each use took the number for the multiplied one. A conversion and a sum are multiplied, and a quotient is not. A
+product with a number was multiplied too, until 0434 gave products more digits. So `Currency(7.5) * 3` was wrong in
+builds of `main` from 0434 to 0449, but in no release.
+
+Everything that the compiler makes from a symbol had the fault: a default parameter, also with the quotient itself, a
+constant of another unit, an `inline` function and the constant parameter of a generic. `{$if}` had the opposite one: it
+compared 75000 for `Currency(7.5)`, and refused the constant where `Currency` is an `Int64`.
+
+Now the symbol keeps the flags of the node, and the exact amount beside the number, in the `.ppu` too. So a named amount
+is the same node as its calculation in place, except for a division by 0: `C := 2 / 0` compiles, and a named `2 / 0` is
+refused where a `Currency` is needed, as before. That also changes `Abs` of a `Currency` constant where `Currency` is an
+`Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and the debug information use the amount, and
+`ppudump` shows what the symbol keeps. The version of the `.ppu` format goes up. A named constant that is no amount,
+such as `const D = Double(67540214030792.87)`, still becomes the `Currency` that a variable with its value becomes.
+
+A `Currency` constant as the value of a typed constant, of a field of one or of an initialized variable with a
+floating-point type was 10,000 times too large there, with a name and in place: `const D: Double = Currency(7.5)` was
+75000. Where `Currency` is an `Int64`, such a declaration was refused. Now the amount is converted as an assignment
+converts it. A quotient such as `Currency(10) / 4` was right there, and compiled everywhere.
+
+3.2.4 has the faults of `{$if}` and of these typed constants too, and keeps them. For x86 it refuses a quotient as a
+constant, and its products are right.
+
+The symbol of a whole number keeps the flag of 0433 too. With `{$Q+}` and `const A = High(Int64) + 1`, `I := A` is
+refused for an `Int64`, as `I := High(Int64) + 1` was before. It gave the lowest number. A `QWord` still takes it.
+
+The default parameters of a routine's header and its body are now compared by their amounts. They were compared by the
+stored numbers, so `Currency(2.5)` in the header and `Currency(50000) / 2` in the body, which is 25000, were equal, and
+`Currency(10) / 4` and `Currency(2.5)` were not. Where `Currency` is an `Int64`, `Currency(2.5)` and the whole number
+25000 were equal. An amount and a whole number still never are, as 1.0 and 1, except for 0 where both are an `Int64`. The
+amounts 0 and -0 are equal now. Two values of a `Double` parameter are equal if they are the same `Double`.
+
+`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, `tconstcurr16.pp` the typed constants,
+`tconstovf5.pp` the whole number, and `tconstcurr11.pp` the other places.
+`scripts/currency-constants.py` compares each of its calculations in place, as a named constant and as a default
+parameter.
+
+## A calculation outside of a routine, with checks
+
+0451 (issue #353): with `{$Q+}`, `{$R+}` or `{$S+}`, `(A / B) - C` of `Currency` constants stopped the compiler with an
+access violation on the same systems. It did so as a default parameter, and as a constant or an initial value in the
+interface of a unit. With these checks, the compiler marks the current routine as one that calls others, and there is no
+routine at these places. Now it tests for that.
+
+`tests/test/tconstcurr12.pp` and the script cover it.
+
+## Generics of a unit with a floating-point or set constant
+
+0452 (issue #354): a unit with `generic TReal<const N: Double>` stopped the compiler with an access violation, and so did
+a parameter of a set type or of another floating-point type, such as `Currency` on x86. The symbol of such a parameter
+had a kind, but no memory for a value, which the compiler reads when it writes the `.ppu`. Now the value is 0 or the
+empty set until a specialization gives one, as with whole numbers.
+
+In a program, such generics compiled, but one that specializes itself with another of these constants got itself: in a
+method of `TReal<0.5>`, `specialize TReal<0.25>` had 0.5. The compiler compared two such constants by a length that they
+do not have. It compares their values now, and for a `Single` also on which side of its `Double` the number in the source
+is, as the name of the specialization does.
+
+3.2.4 has no constant parameters.
+
+`tests/test/tgenconst34.pp` covers it.
+
+0456 (issue #356): two specializations were one type if their constants are the same number in the compiler's largest
+type, but different `Single` or `Double` numbers. `1.000000059604644775390624` is 1 as a `Single`, and the same number
+with 626 at its end is 1.00000012. The compiler gave the two classes their own code and names, and still accepted an
+assignment from one to the other and refused overloaded routines for both. `same_generic_constant` in `symutil.pas` now
+compares them everywhere. `tests/test/tgenconst35.pp` and `tgenconst36.pp` cover it.
+
 ## Calculations with 80 and 128 bits in software
 
-0450 (issue #348): the units `sfpux80` and `sfpu128`, which calculate with 80-bit and 128-bit numbers in software, lost
-bits of some results. `floatx80_to_int64` of 1001.5 was 234 and is 1002. Products below the smallest normal number,
-rounding up or down, and NaNs that are converted were wrong too. In `softfpu.pp`, a mask that clears the last bit had
-only 8 bits. Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned, and 0451.
-`tests/test/tsoftfpu1.pp` covers it.
+0453 (issue #348): the units `sfpux80` and `sfpu128` calculate with 80-bit and 128-bit numbers in software. Their source
+`softfpu.pp` is a translation of Berkeley SoftFloat 2b from C, and 42 of its routines gave other results than the
+original. Examples are `floatx80_to_int64` of 1001.5, which was 234 and is 1002, and `floatx80_to_int32` of 2^31, which
+was the lowest `LongInt` and is the highest. The faults in the source:
+
+- **A mask of 8 bits.** `not` was calculated in a byte, so clearing the last bit also cleared all bits above the eighth.
+  That hit whole numbers from a fraction of a half or more, and products and quotients below the smallest normal number.
+- **The `&&` and `!` of C became the `and` and `not` of numbers.** So rounding up and down looked at one bit of what is
+  cut off. Numbers too large for a `LongInt` became the lowest one. The underflow flag could be missing, and the wrong one
+  of two NaNs could be the result.
+- **A shift without the sign.** On 32-bit processors, `floatx80_sqrt` and `float128_sqrt` of a number below 1 were wrong.
+- **Signed and unsigned numbers in one comparison.** `floatx80_rounding_precision` of 32 or 64 gave wrong results.
+- **The bits of a NaN** got lost in a conversion, or became others.
+- **One case each** in `float64_is_signaling_nan`, in `floatx80_to_int64_round_to_zero` of -2^63 and -infinity, and in
+  the rounding of a `Double` that is calculated with 32-bit numbers on a 64-bit processor.
+
+Only programs that use these units, or `ufloatx80` and `ufloat128`, are concerned, and 0455. All 100 routines were
+compared with the C original, and on x86_64 also with the processor and with exact fractions. The inputs were the limits
+of each type, zeros, infinities, both kinds of NaN and random numbers, in all four rounding modes. None of 66 million
+results and flags differs on x86_64, and none on i386, ARM64, ARM and 64-bit RISC-V. On big-endian processors, the
+routines choose between two NaNs as the C original does for x86, and not as it does for SPARC.
+`tests/test/tsoftfpu1.pp` covers each fault.
+
+## The flags of floating-point exceptions in software
+
+0454 (issue #355): `float_raise`, which these routines call for an exception, always called `SysResetFPU`. That clears
+`softfloat_exception_flags` on all processors but x86, so the flag of a masked exception was gone at once, with those set
+before. It also raised every exception whose flag was set and which was not masked. So on x86, an exception that the
+program had handled, or whose flag was set while it was masked, was raised again by the next one, even if that was
+masked. Now a masked exception only sets its flag, and only an exception that occurs is raised.
+
+The results of the routines stay the same. What the processor reports is checked against the mask before `float_raise`.
+3.2.4 keeps the fault. `tests/test/tsoftfpu2.pp` covers it.
 
 ## Constants for x86 from a compiler without 80-bit numbers
 
-0451 (issue #346): for x86 targets other than 64-bit Windows, the compiler holds `Currency` and `Extended` constants in
+0455 (issue #346): for x86 targets other than 64-bit Windows, the compiler holds `Currency` and `Extended` constants in
 an `Extended`. On a host without one, that was a `Double`. So amounts above 225 billion could lose their last digits:
-`C := 922337203685477.5807 - 0.0001` was 922337203685477.5807 and is .5806. Of the 1,219 calculations of
-`scripts/currency-constants.py`, 763 were wrong for x86_64 Linux and for i386 Linux with a compiler that runs on ARM64,
-and none is now.
+`C := 922337203685477.5807 - 0.0001` was 922337203685477.5807 and is .5806. Of the 4,051 calculations of
+`scripts/currency-constants.py`, 865 were wrong for x86_64 Linux and for i386 Linux with a compiler that runs on ARM64,
+and none is now. The amounts of named constants in the debug information were wrong too, and the script checks them.
 
 The new unit `compiler/real80.pas` has a type with 80 bits and its operators, which use `sfpux80`. `bestreal` is this
 type in an x86 compiler that is built with `-dFPC_SOFT_FPUX80` for a host without `Extended`, and `Extended` in the
 others. Sums, products, quotients, square roots, conversions and the decimal digits are the same as with the processor.
-`Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant can have another last digit.
+`Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant can have another last digit. For 64-bit Windows, whose largest type
+is a `Double`, these compilers still calculate with a `Double`, and their constants do not change.
 
 These compilers generate the same code as those that run on x86_64: 1,857 compilations of test programs with
 floating-point numbers, for x86_64 Linux and for i386 Linux at `-O2`, give the same code with both.
-`tests/test/tconstreal4.pp` covers it, and the row `<target>:arith`.
+`tests/test/tconstreal4.pp` covers it, and the row `<target>:arith`. If `sfpux80` is the one without 0453, such a
+compiler stops at its start instead of giving wrong constants.
 
 ## Updating the series
 

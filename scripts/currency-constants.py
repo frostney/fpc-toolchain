@@ -9,8 +9,10 @@ not fit wraps with them, and a constant calculation has to be refused then, with
   currency-constants.py [--runner CMD] [--suffix .exe] [--compile-only] -- FPC OPTION ...
       builds the calculations with $Q- and $Q+ and runs them. A calculation is wrong if it compiles although its result
       does not fit into a Currency, if it is refused although the result fits, or if the result is not the exact one to
-      four decimals. The last of these can be rounded or cut off. Some constants also go through a default parameter, a
-      typed constant, a field or an element of one, a parameter and a result. The script exits with 1 if any is wrong.
+      four decimals. The last of these can be rounded or cut off. Each calculation is also the value of a named constant
+      and of a default parameter. Some constants go through a typed constant, a field or an element of one, a parameter
+      and a result too. On a 64-bit processor, the script also looks up the amounts of some named constants in the debug
+      information. It exits with 1 if anything is wrong.
 
 Where a Currency is an Int64, every step of a calculation is one, so each has to fit. A quotient is a Double there,
 and can be wrong by the precision of that type. So is a source number with a fraction: 922337203685477.5809 becomes
@@ -29,12 +31,14 @@ import tempfile
 Q = fractions.Fraction
 LOWEST, HIGHEST = Q(-2**63, 10000), Q(2**63 - 1, 10000)
 AMOUNTS = {"L": LOWEST, "H": HIGHEST, "T": Q(9 * 10**14), "S": Q(-3 * 10**7), "K": Q(3 * 10**7), "N": Q(5, 2),
-           "Z": Q(-1, 10000), "O": Q(1)}
+           "Z": Q(-1, 10000), "O": Q(1),
+           "D": Q(9007199254740993, 10000)}  # no Double holds the last one exactly
 NUMBERS = {"3": Q(3), "(-2)": Q(-2), "1000": Q(1000), "Low(Int64)": Q(-2**63), "High(Int64)": Q(2**63 - 1),
            "High(QWord)": Q(2**64 - 1)}
 FLOATS = {"0.1": Q(1, 10), "3.5": Q(7, 2), "1E10": Q(10**10)}
 # a constant as the value of something else than a variable: %s is its text
 PLACES = {
+    "a named constant": ("const P%d = %s; procedure Q%d; begin C := P%d; Show(%d, C); end;", "Q%d;"),
     "a default parameter": ("procedure P%d(C: Currency = %s); begin Show(%d, C); end;", "P%d;"),
     "a typed constant": ("const P%d: Currency = %s; procedure Q%d; begin Show(%d, P%d); end;", "Q%d;"),
     "a field": ("const P%d: TPair = (A: 1; B: %s); procedure Q%d; begin Show(%d, P%d.B); end;", "Q%d;"),
@@ -49,6 +53,13 @@ PLACED = (("1000000000000000", Q(10**15)), ("T + T", Q(18 * 10**14)), ("T * 3", 
           ("922337203685477", Q(922337203685477)), ("922337203685477.5807", HIGHEST),
           ("-922337203685477.5808", LOWEST), ("T + 22337203685477", Q(922337203685477)),
           ("T * O", Q(9 * 10**14)))
+EVERYWHERE = ("a named constant", "a default parameter")  # the places for every calculation
+# named constants and their amounts times 10000. A quotient is no Currency where that is an Int64
+IN_DEBUG_INFORMATION = {
+    "DebugHighest": ("Currency(922337203685477.5807)", 2**63 - 1),
+    "DebugLowest": ("Currency(-922337203685477.5808)", -2**63),
+    "DebugExact": ("Currency(900719925474.0993)", 9007199254740993), "DebugProduct": ("Currency(7.5) * 3", 225000),
+    "DebugQuotient": ("Currency(922337203685477.5807) / Currency(1)", 2**63 - 1)}
 LIMIT = 120  # seconds for a compiler or a program
 
 
@@ -108,6 +119,8 @@ def calculations(whole):
                             continue  # too close to the limit to say which
                         result.append(Calculation("(%s) %s %s" % (text, next_operator, c), next_value, [value],
                                                   quotient=quotient))
+    result += [Calculation(calculation.text, calculation.value, calculation.steps, place, calculation.quotient)
+               for place in EVERYWHERE for calculation in result]
     for place in PLACES:
         result += [Calculation(text, value, places=place) for text, value in PLACED]
     return result
@@ -118,7 +131,8 @@ def source(alive, switch):
              "{$ifdef FPC_CURRENCY_IS_INT64} L = Low(Currency); H = High(Currency);",
              "{$else} L = Currency(-922337203685477.5808); H = Currency(922337203685477.5807);{$endif}",
              "T = Currency(900000000000000); S = Currency(-30000000); K = Currency(30000000); N = Currency(2.5);",
-             "Z = Currency(-0.0001); O = Currency(1);", "type TPair = record A: LongInt; B: Currency; end;",
+             "Z = Currency(-0.0001); O = Currency(1); D = Currency(900719925474.0993);",
+             "type TPair = record A: LongInt; B: Currency; end;",
              "var C: Currency;",
              "procedure Show(Number: LongInt; const V: Currency); begin WriteLn(Number, ' ', PInt64(@V)^); end;"]
     line_of, calls, open_routine = {}, [], 0
@@ -195,6 +209,41 @@ def check(switch, whole, arguments, directory):
     return len(wrong)
 
 
+def debug_numbers(text, name):
+    """The numbers of the assembler directives after a name of the debug information, LEB128 bytes put together."""
+    result = set()
+    lines = re.split(r'\.ascii\s+"%s\\0+"' % name, text, maxsplit=1)[-1].split("\n")[1:6]
+    for line in lines:
+        match = re.fullmatch(r"\s*\.\w+\s+(-?\d+(?:,-?\d+)*)\s*", line)
+        if match:
+            numbers = [int(number) for number in match[1].split(",")]
+            result |= {number % 2**64 for number in numbers}
+            result.add(sum((number & 127) << 7 * place for place, number in enumerate(numbers)) % 2**64)
+    return result
+
+
+def check_debug_information(whole, arguments, directory):
+    """Named constants in the debug information of a 64-bit processor."""
+    constants = {name: constant for name, constant in IN_DEBUG_INFORMATION.items()
+                 if not (whole and name == "DebugQuotient")}
+    code, output, _ = compile_source("\n".join(
+        ["{$ifndef CPU64}{$fatal 32 bits}{$endif}", "program Constants;", "const"] +
+        ["%s = %s;" % (name, text) for name, (text, _) in constants.items()] +
+        ["var C: Currency;", "begin"] + ["C := %s;" % name for name in constants] + ["end."]),
+                                     arguments, directory, ["-gw3", "-al", "-s"])
+    if "32 bits" in output:
+        return 0
+    if code:
+        sys.exit("the compiler stopped:\n" + output[-1500:])
+    with open(os.path.join(directory, "constants.s"), encoding="latin1") as file:
+        text = file.read()
+    wrong = [name for name, (_, amount) in constants.items() if amount % 2**64 not in debug_numbers(text, name)]
+    print("debug information: %d constants, %d wrong" % (len(constants), len(wrong)))
+    for name in wrong:
+        print("  " + constants[name][0])
+    return len(wrong)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runner", default="", help="starts each program, for example qemu-aarch64-static")
@@ -209,7 +258,8 @@ def main():
         if code and not whole:
             sys.exit("the compiler stopped:\n" + output[-1500:])
         print("a Currency is %s" % ("an Int64" if whole else "a floating-point number"))
-        sys.exit(1 if sum(check(switch, whole, arguments, directory) for switch in "-+") else 0)
+        wrong = sum(check(switch, whole, arguments, directory) for switch in "-+")
+        sys.exit(1 if wrong + check_debug_information(whole, arguments, directory) else 0)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,8 @@ We carry our patches here only and keep them out of upstream submissions. A fix 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
 3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
 in 3.3.1+23, and in 3.2.4 after 3.2.4-rc2+4, with the patches 0310 and 0022
-([records with variants](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit)).
+([records with variants](versions/3.3.1/patches/README.md#records-with-variants-from-another-unit)),
+and in 3.3.1+28 with the patch 0450 ([named `Currency` constants](versions/3.3.1/patches/README.md#named-currency-constants)).
 For a release with upgrade instructions, add `versions/<version>/releases/<tag>.md`.
 `scripts/release-notes.sh` includes that text only for the matching tag. Before tagging, check the rendered
 notes. If the tag changes, rename the note and update its links to point to the new tag.
@@ -93,9 +94,9 @@ before each tag too, and give it the last release with `--old`:
 It exits with 1 if an expression is wrong that the older compiler has right.
 
 Variables cannot show whether a constant that does not fit is refused, since a calculation with them wraps.
-`scripts/currency-constants.py` compares about a thousand calculations with `Currency` constants to exact arithmetic,
-and checks that the compiler refuses those that do not fit, and no other. Run it before each tag too. It takes a few
-seconds:
+`scripts/currency-constants.py` compares calculations with `Currency` constants to exact arithmetic, each of them in
+place, as a named constant and as a default parameter. It checks that the compiler refuses those that do not fit, and no
+other. Run it before each tag too. It takes a few seconds:
 
     scripts/currency-constants.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
@@ -195,12 +196,13 @@ Limits:
   (`FPC_SUPPORT_X87_TYPES_ON_WIN64`). The build makes an x87 Linux-to-win64 compiler, a win64 RTL with it, and
   then the i386 and i8086 cross compilers for Windows.
 - 3.3.1 builds the x86 cross compilers on arm64 hosts with soft x80. Patch 0078 gives `i8086/cpuinfo.pas` the
-  branch for hosts without `Extended` that i386 and x86_64 already have.
+  branch for hosts without `Extended` that i386 and x86_64 already have. With patch 0455, all three calculate with the
+  80 bits of `compiler/real80.pas` there.
 - Units store real constants at the compiler's `Extended` size. Windows x64 has none, so its `ppcx64.exe` reads
   them as Double and fails on the 80-bit units of the other x86_64 targets (internal error 200208151). For
   3.3.1 (`SOFT_FPUX80=1`) the build replaces it with a soft-x80 `ppcx64.exe`; win64 output is byte-identical.
   3.2.4 can't build soft x80, so its Windows x64 host ships no x86_64 target but win64.
-- Hosts without `Extended` calculate constants for x86 targets in software with all 80 bits (patch 0451, issue #346).
+- Hosts without `Extended` calculate constants for x86 targets in software with all 80 bits (patch 0455, issue #346).
   The last digit of `Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant depends on the host.
 - FPC 3.2 has no Windows arm64 host.
 

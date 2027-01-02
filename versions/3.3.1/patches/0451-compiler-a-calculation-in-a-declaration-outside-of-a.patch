@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 01:53:35 -0400
+Subject: [PATCH] compiler: a calculation in a declaration outside of a routine
+ does not stop the compiler
+
+With overflow, range or stack checks the first pass marks the current routine as one that calls others. There is none
+when the compiler reads a default parameter, or a constant or an initial value in the interface of a unit. A sum or a
+difference of a Currency amount and a quotient runs this pass there, so the compiler stopped with an access violation.
+
+diff --git a/compiler/pass_1.pas b/compiler/pass_1.pas
+index 454dffc4..2e9e6243 100644
+--- a/compiler/pass_1.pas
++++ b/compiler/pass_1.pas
+@@ -174,7 +174,8 @@ implementation
+                  InternalError(2022112401);
+ 
+                { checks make always a call }
+-               if ([cs_check_range,cs_check_overflow,cs_check_stack] * current_settings.localswitches <> []) then
++               if assigned(current_procinfo) and
++                  ([cs_check_range,cs_check_overflow,cs_check_stack] * current_settings.localswitches <> []) then
+                  include(current_procinfo.flags,pi_do_call);
+                { determine the resultdef if not done }
+                if (p.resultdef=nil) then
+diff --git a/tests/test/tconstcurr12.pp b/tests/test/tconstcurr12.pp
+new file mode 100644
+index 00000000..bb0f0347
+--- /dev/null
++++ b/tests/test/tconstcurr12.pp
+@@ -0,0 +1,22 @@
++{ %RECOMPILE }
++
++{ A calculation in a declaration outside of a routine. With overflow checks, the compiler stopped with an access
++  violation. }
++program tconstcurr12;
++
++{$mode objfpc}{$Q+}
++
++uses
++  uconstcurr12;
++
++procedure Check(C: Currency = (Amount / One) - One; D: Currency = (Amount * 1) + One);
++begin
++  if (C <> 6.5) or (D <> 8.5) then
++    Halt(1);
++end;
++
++begin
++  Check;
++  if (Difference <> 6.5) or (Typed <> 6.5) or (Initial <> 6.5) then
++    Halt(2);
++end.
+diff --git a/tests/test/uconstcurr12.pp b/tests/test/uconstcurr12.pp
+new file mode 100644
+index 00000000..fa643a36
+--- /dev/null
++++ b/tests/test/uconstcurr12.pp
+@@ -0,0 +1,19 @@
++{ the same calculation in the interface of a unit for tconstcurr12 }
++unit uconstcurr12;
++
++{$mode objfpc}{$Q+}{$R+}{$S+}
++
++interface
++
++const
++  One = Currency(1);
++  Amount = Currency(7.5);
++  Difference = (Amount / One) - One;
++  Typed: Currency = (Amount / One) - One;
++
++var
++  Initial: Currency = (Amount / One) - One;
++
++implementation
++
++end.
