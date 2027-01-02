@@ -23,7 +23,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
 We carry our patches here only and keep them out of upstream submissions. A fix stays in
-`versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
+`versions/<version>/patches/` until the pinned base includes it. We also backport fixes that are already merged upstream.
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
 3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
@@ -95,14 +95,24 @@ It exits with 1 if an expression is wrong that the older compiler has right.
 
 Variables cannot show whether a constant that does not fit is refused, since a calculation with them wraps.
 `scripts/currency-constants.py` compares calculations with `Currency` constants to exact arithmetic, each of them in
-place, as a named constant and as a default parameter. It checks that the compiler refuses those that do not fit, and no
+place, as a named constant and as a default parameter. They have numbers with up to eight decimals and `Double`
+variables too. Only the nearest amount is right. It checks that the compiler refuses those that do not fit, and no
 other. Run it before each tag too. It takes a few seconds:
 
     scripts/currency-constants.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
 It exits with 1 if a calculation is wrong. Run it once with a compiler that itself runs on ARM64 too, such as on a Mac
 with Apple silicon, and without `--runner`. What a `Double` that is too large becomes as an integer depends on the
-processor of the compiler, so a cross compiler cannot show such a fault.
+processor of the compiler, so a cross compiler cannot show such a fault. And for i386 and x86_64 Linux, a compiler that
+runs on ARM64 calculates in software, and one that runs on x86_64 with the processor: run it with both.
+
+`scripts/currency-rates.py` calculates with random `Currency` amounts and ten rates such as 1.19: products, sums,
+quotients and several steps, each rate as a number, a named constant and a `Double` variable. It compares the stored
+amounts and all six comparisons with whole-number arithmetic. Where `Currency` is an integer, it exits with 1 if a
+result below 100 billion is wrong. Above that, a `Double` loses digits, so compare the result with the last release:
+
+    scripts/currency-rates.py --runner qemu-aarch64-static --save last -- <old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+    scripts/currency-rates.py --runner qemu-aarch64-static --compare last -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
 `scripts/constant-types.py` compares the types of about two thousand calculations with constants, one of them an `Int64`,
 a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and
@@ -112,8 +122,7 @@ the same options. It exits with 1 if a type differs. Run it before each tag too.
 nearest `Single`, `Double` and `Extended`. Many lie close to the middle between two of these, where a small error gives
 the wrong one. It also takes every power of ten from 1E-5000 to 1E5000. It takes the same options, and about a minute
 for 400 numbers of each of its other twelve kinds. It exits with 1 if a number is wrong. Run it before each tag too, and
-once with a compiler for x86_64 Linux that runs there, as a compiler on ARM64 or 64-bit Windows cannot check an
-`Extended` in the source:
+once for x86_64 Linux, whose largest type is an `Extended`:
 
     scripts/number-literals.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
@@ -196,12 +205,14 @@ Limits:
   (`FPC_SUPPORT_X87_TYPES_ON_WIN64`). The build makes an x87 Linux-to-win64 compiler, a win64 RTL with it, and
   then the i386 and i8086 cross compilers for Windows.
 - 3.3.1 builds the x86 cross compilers on arm64 hosts with soft x80. Patch 0078 gives `i8086/cpuinfo.pas` the
-  branch for hosts without `Extended` that i386 and x86_64 already have.
+  branch for hosts without `Extended` that i386 and x86_64 already have. With patch 0455, all three calculate with the
+  80 bits of `compiler/real80.pas` there.
 - Units store real constants at the compiler's `Extended` size. Windows x64 has none, so its `ppcx64.exe` reads
   them as Double and fails on the 80-bit units of the other x86_64 targets (internal error 200208151). For
   3.3.1 (`SOFT_FPUX80=1`) the build replaces it with a soft-x80 `ppcx64.exe`; win64 output is byte-identical.
   3.2.4 can't build soft x80, so its Windows x64 host ships no x86_64 target but win64.
-- Hosts without `Extended` round `Extended` constants for x86 targets to Double at compile time.
+- Hosts without `Extended` calculate constants for x86 targets in software with all 80 bits (patch 0455, issue #346).
+  The last digit of `Exp`, `Ln`, `Sin`, `Cos` and `ArcTan` of a constant depends on the host.
 - FPC 3.2 has no Windows arm64 host.
 
 Build details in `targets.tsv`: one SUBARCH per embedded target; i8086 RTLs with `-CX -XXs` (the system unit

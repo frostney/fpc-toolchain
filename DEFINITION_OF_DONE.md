@@ -6,6 +6,7 @@ Every applicable item below is a gate, not a suggestion.
 
 - The change matches the requested scope and keeps each supported version tree (`versions/3.2.4/`, `versions/3.3.1/`) reproducible from `scripts/fetch-source.sh`.
 - Compiler, RTL, or patch-series fixes include a smoke check (`scripts/smoke-<name>.pas` enabled in `versions/<version>/toolchain.conf`) or regression test that exercises the fixed behavior.
+- A fault that Free Pascal has already fixed is patched in, or comes with a newer base now. It is never left with only a note.
 - `.github/workflows/ci.yml` passes on the final head: `lint` (`actionlint`, `shellcheck -S error scripts/*.sh scripts/fpc-toolchain`, PowerShell syntax check on `scripts/*.ps1`), `source` (`scripts/fetch-source.sh` for `3.2.4` and `3.3.1`), `activation` (`scripts/check-install-activation.sh` on Linux and macOS), and `download-retry`.
 - Documentation (`README.md`, `DESIGN.md`) affected by the change is current, independent code review and specification checks are completed on the final head with all valid findings resolved, and the pull request description accurately reflects the final diff.
 

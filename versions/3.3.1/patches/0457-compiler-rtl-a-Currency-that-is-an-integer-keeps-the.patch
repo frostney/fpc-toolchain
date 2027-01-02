@@ -1,0 +1,2095 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 06:24:51 -0400
+Subject: [PATCH] compiler, rtl: a Currency that is an integer keeps the digits
+ of a Double, of numbers with more decimals and of steps
+
+Where a Currency is an int64, as on AArch64 and for 64-bit Windows, a calculation with a floating-point number first
+rounded that number to four decimals. So C*0.00001 was 0. Products were cut off to four decimals at each step:
+9.99*0.0825 was 0.8241 instead of 0.8242, and 9.99*1.055*1000 was 10539.4 instead of 10539.45.
+
+A sum, difference or product with a floating-point number is one now, as in Free Pascal's main since 853be46686. A
+number in the source with at most four decimals is an exact amount, so Net*1.19 stays a calculation with whole
+numbers. Its result is the nearest amount, and the even one of two, as since 85483dba7f. If such a product is an
+operand of one more product or quotient, or is added to another one or to a Double, taddnode.calculate_steps does all
+steps in floating point. If the result would be a Currency, it is rounded once, at the end.
+
+A calculated side is rounded to a Currency before it is compared with one. A Currency and a Double that are not
+calculated are compared as floating-point numbers. On x86, constants with more than four decimals keep them in
+calculations.
+
+An explicit type cast of a Currency to an int64 gives the amount times 10000, as on x86 (1e281948c3), and one to
+another integer type is refused. A Currency becomes a Single through a Double (d4b8d3a1d3).
+
+With overflow checks, a floating-point number that no Currency holds raises an exception on processors that do not do
+it.
+
+Abs(Double(C)*1.055) as a Currency was C itself with fastmath.
+
+diff --git a/compiler/defcmp.pas b/compiler/defcmp.pas
+index 38079aa5..e1ac24d0 100644
+--- a/compiler/defcmp.pas
++++ b/compiler/defcmp.pas
+@@ -546,10 +546,12 @@ implementation
+                             internalerror(200210061);
+                         end;
+                       end
+-                     { currency cannot be implicitly converted to an ordinal
+-                       type }
++                     { currency cannot be converted to an ordinal type, an
++                       explicit typecast is handled like on targets where
++                       currency is a float type: it keeps the scaled value if
++                       the sizes are equal, else it is an error }
+                      else if not is_currency(def_from) or
+-                             (cdo_explicit in cdoptions) then
++                             (cdo_internal in cdoptions) then
+                       begin
+                         if cdo_explicit in cdoptions then
+                           doconv:=basedefconvertsexplicit[basedeftbl[torddef(def_from).ordtype],basedeftbl[torddef(def_to).ordtype]]
+@@ -1020,7 +1022,9 @@ implementation
+                    end;
+                  orddef :
+                    begin
+-                     if cdo_explicit in cdoptions then
++                     { see above for currency }
++                     if (cdo_explicit in cdoptions) and
++                        (not is_currency(def_from) or (cdo_internal in cdoptions)) then
+                       begin
+                         eq:=te_convert_l1;
+                         doconv:=tc_int_2_int;
+@@ -1492,7 +1496,8 @@ implementation
+                          (
+                           (cdo_explicit in cdoptions) and
+                           (
+-                           (m_delphi in current_settings.modeswitches) or
++                           { see above for currency }
++                           ((m_delphi in current_settings.modeswitches) and not is_currency(def_from)) or
+                            { Don't allow pchar(char) in fpc modes }
+                            is_integer(def_from)
+                           )
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 13d8fe56..e1d43ecc 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -29,7 +29,7 @@ unit nadd;
+ interface
+ 
+     uses
+-      node,symtype;
++      constexp,node,symtype;
+ 
+     type
+        TAddNodeFlag = (
+@@ -45,6 +45,8 @@ interface
+           resultrealdefderef: tderef;
+           function pass_typecheck_internal:tnode;
+           function do_currency_corrections: tnode;
++          function calculate_steps: tnode;
++          function is_sum_of_rounded_currency(out unrounded: bestreal): boolean;
+        public
+           resultrealdef : tdef;
+           addnodeflags : TAddNodeFlags;
+@@ -144,7 +146,7 @@ implementation
+ {$ELSE}
+       fksysutl,
+ {$ENDIF}
+-      globtype,systems,constexp,compinnr,
++      globtype,systems,compinnr,
+       cutils,real80,verbose,globals,widestr,
+       tokens,
+       symconst,symdef,symsym,symcpu,symtable,defutil,defcmp,
+@@ -2425,6 +2427,82 @@ const
+       end;
+ 
+ 
++    { The operand n of a calculation or comparison with a Currency that is an int64 is one itself, or a floating-point
++      number that comes from one without an explicit type cast: a sum, difference or product (tnf_currency_result), or a
++      quotient (tnf_currency_quotient) }
++    type
++      tcurrencyorigin = (co_none,co_currency,co_result,co_quotient);
++
++    function origin_of(n: tnode): tcurrencyorigin;
++      begin
++        result:=co_none;
++        if s64currencytype.typ<>orddef then
++          exit;
++        if is_currency(n.resultdef) or is_bare_abs_of_currency(n) then
++          result:=co_currency
++        else if tnf_currency_result in n.transientflags then
++          result:=co_result
++        else if tnf_currency_quotient in n.transientflags then
++          result:=co_quotient
++        else if (n.nodetype=unaryminusn) or
++           ((n.nodetype=inlinen) and (tinlinenode(n).inlinenumber=in_abs_real)) or
++           ((n.nodetype=typeconvn) and not(nf_explicit in n.flags) and (ttypeconvnode(n).convtype=tc_real_2_real)) then
++          begin
++            result:=origin_of(tunarynode(n).left);
++            if result=co_currency then
++              result:=co_none;
++          end;
++      end;
++
++
++    { the result of a calculation with left and right has one of these marks if it is a floating-point number }
++    procedure add_currency_mark(n: tnode; nodetype: tnodetype; left,right: tcurrencyorigin);
++      begin
++        if (left=co_none) and (right=co_none) then
++          exit;
++        if (nodetype<>slashn) and
++           ((left in [co_currency,co_result]) or (right in [co_currency,co_result])) then
++          include(n.transientflags,tnf_currency_result)
++        else
++          include(n.transientflags,tnf_currency_quotient);
++      end;
++
++
++    { One of the operands of a comparison is calculated from a Currency that is an int64, and is a floating-point number:
++      11 is not the same as 10 * 1.1 with a Double. Round that one to a Currency if the other one is an amount. Not if
++      that is a constant with more than four decimals or one that no Currency holds }
++    procedure compare_results_of_currency(var left,right: tnode);
++
++      procedure round_to_currency(var n: tnode);
++        begin
++          if is_real(n.resultdef) then
++            begin
++              inserttypeconv(n,s64currencytype);
++            end;
++        end;
++
++      function is_other_constant(n: tnode): boolean;
++        begin
++          result:=((n.nodetype=realconstn) and (origin_of(n)=co_none) and
++              not is_amount_of_currency(trealconstnode(n)));
++        end;
++
++      var
++        l,r: tcurrencyorigin;
++      begin
++        l:=origin_of(left);
++        r:=origin_of(right);
++        if (l=co_result) and not is_other_constant(right) or
++           (r=co_result) and not is_other_constant(left) or
++           (l=co_currency) and (r=co_quotient) or
++           (l=co_quotient) and (r=co_currency) then
++          begin
++            round_to_currency(left);
++            round_to_currency(right);
++          end;
++      end;
++
++
+     { the whole number nearest to a*b/c, or the even one of two, or without rounding the one towards 0. Returns false
+       if it does not fit an int64 }
+     function calculate_a_mul_b_div_c(const a,b,c: int64; rounded: boolean; out value: int64): boolean;
+@@ -2507,11 +2585,11 @@ const
+       end;
+ 
+ 
+-    { n is the product of two constants in the source, as a Currency that is an integer. Calculate it at once, cut off as
++    { n is the product of two constants in the source, as a Currency that is an integer. Calculate it at once, rounded as
+       at run time, see do_currency_corrections. Its parts would be calculated later, as what inlining finds }
+     function calculate_currency_product(n: taddnode): tnode;
+       var
+-        value,divisor: int64;
++        l,r,value,divisor: int64;
+       begin
+         result:=nil;
+         if (n.nodetype<>muln) or
+@@ -2527,10 +2605,20 @@ const
+           divisor:=10000
+         else
+           divisor:=1;
+-        if not calculate_a_mul_b_div_c(tordconstnode(n.left).value.svalue,tordconstnode(n.right).value.svalue,divisor,false,value) then
++        l:=tordconstnode(n.left).value.svalue;
++        r:=tordconstnode(n.right).value.svalue;
++        if not calculate_a_mul_b_div_c(l,r,divisor,true,value) then
+           Message(parser_e_range_check_error);
+         result:=cordconstnode.create(value,n.resultdef,false);
+         include(result.flags,nf_is_currency);
++{$push}{$q-}{$r-}
++        if (divisor=10000) and (l*r<>value*10000) then
++          begin
++            include(result.transientflags,tnf_keep_digits);
++            tordconstnode(result).unrounded:=calculate_real(muln,calculate_real(slashn,l,10000.0),
++              calculate_real(slashn,r,10000.0));
++          end;
++{$pop}
+       end;
+ 
+ 
+@@ -2572,7 +2660,7 @@ const
+           muln:
+             if lscaled and rscaled then
+               { as at run time, see do_currency_corrections }
+-              result:=calculate_a_mul_b_div_c(l,r,10000,false,amount)
++              result:=calculate_a_mul_b_div_c(l,r,10000,true,amount)
+             else
+               result:=calculate_a_mul_b_div_c(l,r,1,false,amount);
+           slashn:
+@@ -2603,12 +2691,203 @@ const
+       end;
+ 
+ 
++    { n is a Currency that is an int64, and has a product or several steps in it that were rounded to four decimals }
++    function is_rounded_currency(n: tnode): boolean;
++      begin
++        case n.nodetype of
++          calln:
++            result:=tnf_currency_product in n.transientflags;
++          ordconstn:
++            result:=tnf_keep_digits in n.transientflags;
++          realconstn:
++            result:=[tnf_keep_digits,tnf_abs_of_currency]*n.transientflags=[tnf_keep_digits,tnf_abs_of_currency];
++          typeconvn:
++            result:=tnf_currency_steps in n.transientflags;
++          addn,subn:
++            result:=is_currency(n.resultdef) and
++              (is_rounded_currency(taddnode(n).left) or is_rounded_currency(taddnode(n).right));
++          unaryminusn:
++            result:=is_rounded_currency(tunaryminusnode(n).left);
++          inlinen:
++            begin
++              result:=tinlinenode(n).inlinenumber=in_abs_real;
++              if result then
++                begin
++                  n:=amount_as_real(tinlinenode(n).left);
++                  result:=assigned(n) and is_rounded_currency(n);
++                end;
++            end;
++          else
++            result:=false;
++        end;
++      end;
++
++
++    { a copy of the calculation n, a Currency that is an int64, as a floating-point number that keeps all digits }
++    function unrounded_currency(n: tnode): tnode;
++      var
++        para: tcallparanode;
++      begin
++        result:=nil;
++        if is_rounded_currency(n) then
++          case n.nodetype of
++            calln:
++              begin
++                para:=tcallparanode(tcallnode(n).left);
++                result:=caddnode.create(muln,unrounded_currency(tcallparanode(para.right).left),
++                  unrounded_currency(para.left));
++              end;
++            ordconstn:
++              result:=crealconstnode.create(tordconstnode(n).unrounded,pbestrealtype^);
++            realconstn:
++              result:=crealconstnode.create(trealconstnode(n).unrounded,pbestrealtype^);
++            typeconvn:
++              begin
++                { see ttypeconvnode.typecheck_real_to_currency: round(calculation*10000) }
++                n:=ttypeconvnode(n).left;
++                case n.nodetype of
++                  inlinen:
++                    n:=tinlinenode(n).left;
++                  calln:
++                    n:=tcallparanode(tcallnode(n).left).left;
++                  else
++                    ;
++                end;
++                if (n.nodetype<>muln) or (taddnode(n).right.nodetype<>realconstn) then
++                  internalerror(2027010201);
++                result:=taddnode(n).left.getcopy;
++              end;
++            addn,subn:
++              result:=caddnode.create(n.nodetype,unrounded_currency(taddnode(n).left),
++                unrounded_currency(taddnode(n).right));
++            unaryminusn:
++              result:=cunaryminusnode.create(unrounded_currency(tunaryminusnode(n).left));
++            inlinen:
++              result:=cinlinenode.create(in_abs_real,false,
++                unrounded_currency(amount_as_real(tinlinenode(n).left)));
++            else
++              internalerror(2027010202);
++          end
++        else
++          begin
++            result:=n.getcopy;
++            if n.resultdef.typ<>floatdef then
++              result:=ctypeconvnode.create(result,pbestrealtype^);
++          end;
++      end;
++
++
++    { A Currency that is an int64 has four decimals, so 9.99*1.055*1000 would lose one digit in the first step. Where a
++      rounded product is an operand of one more product or quotient, or is added to another one or a floating-point
++      number, do all steps in floating point. If the result is a Currency, it is rounded once, at the end }
++    function taddnode.calculate_steps: tnode;
++
++      function is_number(def: tdef): boolean;
++        begin
++          result:=is_integer(def) or is_currency(def) or is_real(def);
++        end;
++
++      function is_amount(n: tnode): boolean;
++        begin
++          result:=(n.resultdef.typ<>floatdef) or
++            is_bare_abs_of_currency(n) or
++            ((n.nodetype=realconstn) and is_amount_of_currency(trealconstnode(n)));
++        end;
++
++      procedure keep_digits(var n: tnode);
++        var
++          hp: tnode;
++        begin
++          if is_currency(n.resultdef) or is_bare_abs_of_currency(n) then
++            begin
++              hp:=unrounded_currency(n);
++              n.free;
++              n:=hp;
++              typecheckpass(n);
++            end;
++        end;
++
++      var
++        rounded: boolean;
++        v: bestreal;
++      begin
++        result:=nil;
++        if (s64currencytype.typ<>orddef) or
++           (nf_internal in flags) or
++           not is_number(left.resultdef) or
++           not is_number(right.resultdef) then
++          exit;
++        if nodetype in [muln,slashn] then
++          rounded:=is_rounded_currency(left) or is_rounded_currency(right)
++        else
++          rounded:=is_rounded_currency(left) and (is_rounded_currency(right) or not is_amount(right)) or
++            is_rounded_currency(right) and not is_amount(left);
++        if not rounded then
++          exit;
++        rounded:=(nodetype<>slashn) and is_amount(left) and is_amount(right);
++        keep_digits(left);
++        keep_digits(right);
++        if not rounded then
++          exit;
++        result:=caddnode.create(nodetype,left,right);
++        left:=nil;
++        right:=nil;
++        typecheckpass(result);
++        rounded:=result.nodetype=realconstn;
++        if rounded then
++          v:=trealconstnode(result).value_real;
++        result:=ctypeconvnode.create(result,s64currencytype);
++        typecheckpass(result);
++        if result.nodetype=typeconvn then
++          include(result.transientflags,tnf_currency_steps)
++        else if rounded and (result.nodetype=ordconstn) then
++          begin
++            include(result.transientflags,tnf_keep_digits);
++            tordconstnode(result).unrounded:=v;
++          end;
++      end;
++
++
++    { this is the sum or the difference of two Currency constants that are int64s, and the digits of one were rounded }
++    function taddnode.is_sum_of_rounded_currency(out unrounded: bestreal): boolean;
++
++      function get_number(n: tnode): bestreal;
++        begin
++          if is_rounded_currency(n) then
++            begin
++              if n.nodetype=ordconstn then
++                result:=tordconstnode(n).unrounded
++              else
++                result:=trealconstnode(n).unrounded;
++            end
++          else if nf_is_currency in n.flags then
++            result:=calculate_real(slashn,tordconstnode(n).value.svalue,10000.0)
++          else if n.nodetype=ordconstn then
++            result:=tordconstnode(n).value.svalue
++          else
++            result:=trealconstnode(n).value_real;
++        end;
++
++      begin
++        unrounded:=0;
++        result:=(left.nodetype in [ordconstn,realconstn]) and
++          (right.nodetype in [ordconstn,realconstn]) and
++          (is_rounded_currency(left) or is_rounded_currency(right));
++        if result then
++          unrounded:=calculate_real(nodetype,get_number(left),get_number(right));
++      end;
++
++
+     function taddnode.pass_typecheck:tnode;
+       var
+         def64: tdef;
+         amount: int64;
+         has_amount,
+         is_quotient: boolean;
++        l,r: tcurrencyorigin;
++        n: tnode;
++        keeps_digits: boolean;
++        unrounded: bestreal;
+       begin
+         { This function is small to keep the stack small for recursive of
+           large + operations }
+@@ -2617,15 +2896,34 @@ const
+         def64:=type_of_64bit_const(left,right,nodetype);
+         has_amount:=false;
+         is_quotient:=nodetype=slashn;
++        l:=origin_of(left);
++        r:=origin_of(right);
++        keeps_digits:=false;
++        if nodetype in [addn,subn,muln,slashn] then
++          begin
++            result:=calculate_steps;
++            if assigned(result) then
++              exit;
++            keeps_digits:=(nodetype in [addn,subn]) and
++              is_sum_of_rounded_currency(unrounded);
++          end;
+         case nodetype of
+           equaln,unequaln,ltn,lten,gtn,gten:
+-            compare_abs_of_currency(left,right);
++            begin
++              compare_abs_of_currency(left,right);
++              compare_results_of_currency(left,right);
++            end;
+           addn,subn,muln,slashn:
+             has_amount:=calculate_abs_of_currency(nodetype,left,right,amount);
+           else
+             ;
+         end;
+         result:=pass_typecheck_internal;
++        if keeps_digits and assigned(result) and (result.nodetype=ordconstn) then
++          begin
++            include(result.transientflags,tnf_keep_digits);
++            tordconstnode(result).unrounded:=unrounded;
++          end;
+         if has_amount and assigned(result) and (result.nodetype=realconstn) then
+           begin
+             trealconstnode(result).value_currency:=PCurrency(@amount)^;
+@@ -2633,6 +2931,14 @@ const
+             if not is_quotient then
+               include(result.transientflags,tnf_abs_of_currency);
+           end;
++        if nodetype in [addn,subn,muln,slashn] then
++          begin
++            n:=result;
++            if not assigned(n) then
++              n:=self;
++            if assigned(n.resultdef) and is_real(n.resultdef) then
++              add_currency_mark(n,nodetype,l,r);
++          end;
+         keep_64bit_type(result,def64);
+       end;
+ 
+@@ -2666,6 +2972,49 @@ const
+               result:=false;
+           end;
+ 
++        { One of the operands is a Currency and the other one, n, a floating-point number. Calculate with Currency only if
++          it holds the same number: a constant with at most four decimals, or Abs of a Currency. Else the conversion
++          would change the number }
++        function is_currency_operand(n: tnode): boolean;
++          begin
++            result:=is_currency(n.resultdef) or
++              is_fpucomp(n.resultdef) or
++              is_bare_abs_of_currency(n) or
++              ((n.nodetype=realconstn) and is_amount_of_currency(trealconstnode(n)));
++          end;
++
++        { as is_currency_operand, for a Currency that is an int64 }
++        function calculates_with_currency: boolean;
++          begin
++            case nodetype of
++              slashn:
++                result:=false;
++              addn,subn,muln,
++              ltn,lten,gtn,gten,equaln,unequaln:
++                result:=(is_currency_operand(left) or (left.resultdef.typ<>floatdef)) and
++                  (is_currency_operand(right) or (right.resultdef.typ<>floatdef));
++              else
++                result:=true;
++            end;
++          end;
++
++        { converts n to a Currency that is a floating-point number. A constant keeps all its decimals, as a variable does }
++        procedure convert_to_currency(var n: tnode; internal: boolean);
++          var
++            keep_digits: boolean;
++          begin
++            keep_digits:=(n.nodetype=realconstn) and
++              (s64currencytype.typ=floatdef) and
++              not is_currency(n.resultdef) and
++              not is_amount_of_currency(trealconstnode(n));
++            if internal then
++              inserttypeconv_internal(n,s64currencytype)
++            else
++              inserttypeconv(n,s64currencytype);
++            if keep_digits and (n.nodetype=realconstn) then
++              include(n.transientflags,tnf_keep_digits);
++          end;
++
+         function maybe_cast_ordconst(var n: tnode; adef: tdef): boolean;
+           begin
+             result:=(tordconstnode(n).value>=torddef(adef).low) and
+@@ -2926,12 +3275,13 @@ const
+                  resultrealdef:=left.resultdef
+              end
+            { when there is a currency type then use currency, but
+-             only when currency is defined as float }
++             only when currency is defined as float or the other number
++             is an amount too }
+            else
+             if (is_currency(right.resultdef) or
+                 is_currency(left.resultdef)) and
+                ((s64currencytype.typ = floatdef) or
+-                (nodetype <> slashn)) then
++                calculates_with_currency) then
+              begin
+                resultrealdef:=s64currencytype;
+                if (nodetype = muln) then
+@@ -2942,38 +3292,38 @@ const
+                      begin
+                        if (nf_is_currency in left.flags) then
+                          begin
+-                           inserttypeconv(right,resultrealdef);
+-                           inserttypeconv(left,resultrealdef);
++                           convert_to_currency(right,false);
++                           convert_to_currency(left,false);
+                          end
+                        else
+                          begin
+-                           inserttypeconv(right,resultrealdef);
+-                           inserttypeconv_internal(left,resultrealdef)
++                           convert_to_currency(right,false);
++                           convert_to_currency(left,true)
+                          end;
+                      end
+                    else
+                      begin
+                        if (nf_is_currency in left.flags) then
+                          begin
+-                           inserttypeconv_internal(right,resultrealdef);
+-                           inserttypeconv(left,resultrealdef);
++                           convert_to_currency(right,true);
++                           convert_to_currency(left,false);
+                          end
+                        else
+                          begin
+-                           inserttypeconv(right,resultrealdef);
+-                           inserttypeconv(left,resultrealdef);
++                           convert_to_currency(right,false);
++                           convert_to_currency(left,false);
+                          end;
+                      end;
+                  end
+                else
+                  begin
+-                   inserttypeconv(right,resultrealdef);
+-                   inserttypeconv(left,resultrealdef);
++                   convert_to_currency(right,false);
++                   convert_to_currency(left,false);
+                  end;
+              end
+            else
+             begin
+-              { a Currency that is an integer, divided by or into a floating-point number }
++              { a Currency that is an integer, and a floating-point number: that one can have more decimals }
+               if is_currency(left.resultdef) or is_currency(right.resultdef) then
+                 resultrealdef:=pbestrealtype^
+               else
+@@ -4355,6 +4705,7 @@ const
+                               procname := procname + '_checkoverflow';
+                             hp:=ccallnode.createintern(procname,ccallparanode.create(right,ccallparanode.create(left,nil)));
+                             Include(hp.flags,nf_is_currency);
++                            Include(hp.transientflags,tnf_currency_product);
+                             left:=nil;
+                             right:=nil;
+                           end;
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index c22cfbe6..04224ad4 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -338,6 +338,10 @@ interface
+     function abs_to_currency(n: tnode): tnode;
+     { if n is such an Abs itself, or the minus of one, it becomes the Currency, and the result is true }
+     function bare_abs_to_currency(var n: tnode): boolean;
++    { if n is the conversion of a Currency that is an int64 to a floating-point number, this gives the Currency, else nil }
++    function amount_as_real(n: tnode): tnode;
++    { n is Abs of a Currency that is an int64, or the negation of it: a number with at most four decimals }
++    function is_bare_abs_of_currency(n: tnode): boolean;
+     { returns true if n has Abs of a Currency that is an int64 }
+     function is_calculation_with_abs_of_currency(n: tnode): boolean;
+ 
+@@ -1725,6 +1729,11 @@ implementation
+                value:=tordconstnode(left).value.svalue;
+                trealconstnode(result).value_currency:=PCurrency(@value)^;
+                include(result.transientflags,tnf_from_currency);
++               if tnf_keep_digits in left.transientflags then
++                 begin
++                   include(result.transientflags,tnf_keep_digits);
++                   trealconstnode(result).unrounded:=tordconstnode(left).unrounded;
++                 end;
+              end;
+          end
+         else if not(nf_internal in flags) then
+@@ -1745,24 +1754,45 @@ implementation
+             (nf_is_currency in left.flags) and
+             not (nf_is_currency in flags) then
+             begin
+-              n:=getcopy;
+-              Include(n.flags,nf_is_currency);
+-              result:=caddnode.create(slashn,n,crealconstnode.create_currency_scalar(resultdef));
++              if (tfloatdef(resultdef).floattype=s32real) and
++                 (tfloatdef(pbestrealtype^).floattype<>s32real) then
++                begin
++                  { a Single seldom holds the amount times 10000, so divide as a Double }
++                  result:=ctypeconvnode.create(ctypeconvnode.create(left,s64floattype),resultdef);
++                  left:=nil;
++                end
++              else
++                begin
++                  n:=getcopy;
++                  Include(n.flags,nf_is_currency);
++                  result:=caddnode.create(slashn,n,crealconstnode.create_currency_scalar(resultdef));
++                end;
+             end;
+          end;
+       end;
+ 
+ 
+     { a Single cannot hold its number times 10000. Nor can a Double, and the x87 processor does not round that product to
+-      one, so a known Double must keep more digits too }
++      one, so a known Double must keep more digits too. Where the processor does round it, only a constant that is an
++      amount itself does: 50000000000000.0625 stays one, and is not 50000000000000.0640 }
+     procedure widen_for_scale(var n:tnode);
++
++      function is_exact_amount(c: trealconstnode): boolean;
++        var
++          amount: int64;
++        begin
++          { the digits of a Double and of 10000 fit the 64 bits of an Extended }
++          result:=not has_calculated_const(c) and
++            is_whole_number(c.value_real*BestReal(10000.0),amount);
++        end;
++
+       begin
+         if ((tfloatdef(n.resultdef).floattype=s32real) and
+             (tfloatdef(pbestrealtype^).floattype<>s32real)) or
+            ((n.nodetype=realconstn) and
+             (tfloatdef(n.resultdef).floattype=s64real) and
+-            not use_vectorfpu(n.resultdef) and
+-            (tfloatdef(pbestrealtype^).floattype=s80real)) then
++            (tfloatdef(pbestrealtype^).floattype=s80real) and
++            (not use_vectorfpu(n.resultdef) or is_exact_amount(trealconstnode(n)))) then
+           inserttypeconv_internal(n,pbestrealtype^);
+       end;
+ 
+@@ -1793,6 +1823,8 @@ implementation
+     { n is a Currency that is an int64, as a floating-point number: its conversion divided by 10000, or multiplied by
+       1/10000 with fastmath. This gives the Currency, else nil }
+     function amount_as_real(n: tnode): tnode;
++      var
++        factor: double;
+       begin
+         result:=nil;
+         if not(n.nodetype in [slashn,muln]) or
+@@ -1800,6 +1832,12 @@ implementation
+            not(nf_is_currency in taddnode(n).left.flags) or
+            (taddnode(n).right.nodetype<>realconstn) then
+           exit;
++        { fastmath makes one product of the conversion and another factor }
++        factor:=double(trealconstnode(taddnode(n).right).value_real);
++        if n.nodetype=muln then
++          factor:=factor*1E8;
++        if abs(factor-10000)>1E-6 then
++          exit;
+         n:=ttypeconvnode(taddnode(n).left).left;
+         if (n.resultdef.typ=orddef) and
+            is_currency(n.resultdef) then
+@@ -1917,26 +1955,31 @@ implementation
+       end;
+ 
+ 
+-    function bare_abs_to_currency(var n: tnode): boolean;
++    function is_bare_abs_of_currency(n: tnode): boolean;
+       var
+-        hp: tnode;
+         amount,number: double;
+       begin
+-        result:=false;
+-        hp:=n;
+-        while hp.nodetype=unaryminusn do
+-          hp:=tunaryminusnode(hp).left;
+-        if (s64currencytype.typ<>orddef) or
+-           (is_abs_of_amount(hp,nil)<>fen_norecurse_true) then
+-          exit;
+-        if hp.nodetype=realconstn then
++        while n.nodetype=unaryminusn do
++          n:=tunaryminusnode(n).left;
++        result:=(s64currencytype.typ=orddef) and
++          (is_abs_of_amount(n,nil)=fen_norecurse_true);
++        if result and (n.nodetype=realconstn) then
+           begin
+             { the product of two known amounts has this mark too, and can have more decimals than a Currency }
+-            amount:=double(calculate_real(slashn,PInt64(@trealconstnode(hp).value_currency)^,10000.0));
+-            number:=double(trealconstnode(hp).value_real);
+-            if amount<>number then
+-              exit;
++            amount:=double(calculate_real(slashn,PInt64(@trealconstnode(n).value_currency)^,10000.0));
++            number:=double(trealconstnode(n).value_real);
++            result:=amount=number;
+           end;
++      end;
++
++
++    function bare_abs_to_currency(var n: tnode): boolean;
++      var
++        hp: tnode;
++      begin
++        result:=false;
++        if not is_bare_abs_of_currency(n) then
++          exit;
+         hp:=abs_to_currency(n);
+         if not assigned(hp) then
+           exit;
+@@ -1979,7 +2022,11 @@ implementation
+                 include(left.flags,nf_is_currency);
+               end;
+ 
+-            result:=cinlinenode.create(in_round_real,false,left);
++            if cs_check_overflow in current_settings.localswitches then
++              { not every processor tells that the number is too large }
++              result:=ccallnode.createintern('fpc_round_currency_checkoverflow',ccallparanode.create(left,nil))
++            else
++              result:=cinlinenode.create(in_round_real,false,left);
+             include(result.flags,nf_is_currency);
+             { Internal type cast to currency }
+             result:=ctypeconvnode.create_internal(result,s64currencytype);
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index fcf14419..22e1cc3b 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -47,6 +47,8 @@ interface
+             wrong number if it lies in the middle between two of that type. Then this says on which side of value_real
+             the written number lies: -1 is below and 1 above. 0 if it makes no difference, and for all other numbers }
+           side_of_source : shortint;
++          { as tordconstnode.unrounded, for Abs of a Currency that is an int64 }
++          unrounded : bestreal;
+           lab_real : tasmlabel;
+           constructor create(v : bestreal;def:tdef);virtual;
+           constructor create_currency_scalar(def:tdef);
+@@ -76,6 +78,8 @@ interface
+           typedefderef : tderef;
+           value : TConstExprInt;
+           rangecheck : boolean;
++          { a Currency that is an int64 with tnf_keep_digits: the number before it was rounded to four decimals }
++          unrounded : bestreal;
+           { create an ordinal constant node of the specified type and value.
+             _rangecheck determines if the value of the ordinal should be checked
+             against the ranges of the type definition.
+@@ -227,6 +231,8 @@ interface
+     function get_currency_value(n: trealconstnode; out value: int64): boolean;
+     { the Currency with the whole number n, as an integer. Returns false if it does not fit }
+     function get_currency_value(n: tordconstnode; out value: int64): boolean;
++    { n has at most four decimals, so a Currency holds the same number }
++    function is_amount_of_currency(n: trealconstnode): boolean;
+     { t is the result of a calculation with the type def, a Currency that is a floating-point number on this processor.
+       The processor calculates with more digits than a Currency has, so the whole expression can fit although the constant
+       t does not, and the next calculation uses all decimals of t. Let such a constant keep them. One in the source that
+@@ -452,6 +458,30 @@ implementation
+       end;
+ 
+ 
++    function is_amount_of_currency(n: trealconstnode): boolean;
++      var
++        value: int64;
++        v: bestreal;
++        code: integer;
++        s: shortstring;
++        first: longint;
++      begin
++        result:=get_currency_value(n,value);
++        if not result or (nf_is_currency in n.flags) then
++          exit;
++        if calculate_real(slashn,value,10000.0)=n.value_real then
++          exit;
++        { A large amount has more digits than a Double. Read it as the number in the source was }
++        str(value,s);
++        first:=1+ord(value<0);
++        while length(s)<first+4 do
++          insert('0',s,first);
++        insert('.',s,length(s)-3);
++        strtobestreal(s,v,code);
++        result:=(code=0) and (v=n.value_real);
++      end;
++
++
+     function get_currency_value(n: tordconstnode; out value: int64): boolean;
+       var
+         v: tconstexprint;
+@@ -575,6 +605,9 @@ implementation
+         for option:=low(constsym_flags) to high(constsym_flags) do
+           if constsym_flags[option] in n.transientflags then
+             include(p.constoptions,option);
++        { a named Currency constant that is an int64 is an amount, as a variable is }
++        if s64currencytype.typ=orddef then
++          exclude(p.constoptions,cso_keep_digits);
+         if n.nodetype=realconstn then
+           begin
+             p.value.side_of_source:=trealconstnode(n).side_of_source;
+@@ -828,6 +861,7 @@ implementation
+          n.value_real:=value_real;
+          n.value_currency:=value_currency;
+          n.side_of_source:=side_of_source;
++         n.unrounded:=unrounded;
+          n.lab_real:=lab_real;
+          dogetcopy:=n;
+       end;
+@@ -1048,6 +1082,7 @@ implementation
+          n:=tordconstnode(inherited dogetcopy);
+          n.value:=value;
+          n.typedef := typedef;
++         n.unrounded := unrounded;
+          dogetcopy:=n;
+       end;
+ 
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 101e8ecb..ce32fe86 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -3064,6 +3064,11 @@ implementation
+                               include(result.transientflags,tnf_abs_of_currency);
+                             end;
+                           trealconstnode(result).value_currency:=PCurrency(@amount)^;
++                          if tnf_keep_digits in left.transientflags then
++                            begin
++                              include(result.transientflags,tnf_keep_digits);
++                              trealconstnode(result).unrounded:=abs(trealconstnode(left).unrounded);
++                            end;
+                         end;
+                     end;
+                 end;
+diff --git a/compiler/nmat.pas b/compiler/nmat.pas
+index f8533b22..f7eac476 100644
+--- a/compiler/nmat.pas
++++ b/compiler/nmat.pas
+@@ -1265,7 +1265,10 @@ implementation
+           begin
+             v:=-tordconstnode(left).value;
+             if v<=torddef(left.resultdef).high then
+-              tordconstnode(left).value:=v
++              begin
++                tordconstnode(left).value:=v;
++                tordconstnode(left).unrounded:=-tordconstnode(left).unrounded;
++              end
+             else if not forinline then
+               Message(parser_e_range_check_error)
+             { found by inlining }
+@@ -1283,6 +1286,7 @@ implementation
+           begin
+              trealconstnode(left).value_real:=-trealconstnode(left).value_real;
+              trealconstnode(left).side_of_source:=-trealconstnode(left).side_of_source;
++             trealconstnode(left).unrounded:=-trealconstnode(left).unrounded;
+              { Avoid integer overflow on x86_64 CPU for currency value }
+              { i386 uses fildll/fchs/fistll instructions which never seem
+                to raise any coprocessor flags .. }
+diff --git a/compiler/node.pas b/compiler/node.pas
+index a5a8512f..59d18bd3 100644
+--- a/compiler/node.pas
++++ b/compiler/node.pas
+@@ -292,8 +292,20 @@ interface
+          { real constant nodes: a Currency constant. value_currency has all its digits }
+          tnf_from_currency,
+ 
+-         { Currency constant nodes of the x87: the result of a calculation, which is not rounded to four decimals }
+-         tnf_keep_digits
++         { Currency constant nodes: the result of a calculation. On the x87, value_real is not rounded to four decimals.
++           Where a Currency is an int64, tordconstnode.unrounded has the number before it was }
++         tnf_keep_digits,
++
++         { add_currency_mark: a floating-point number that is the sum, difference or product of a Currency that is an
++           int64 and another floating-point number, or the quotient of a Currency. Compared with a Currency, it is
++           rounded to one }
++         tnf_currency_result,
++         tnf_currency_quotient,
++
++         { do_currency_corrections: the call that multiplies two Currencies that are int64s, and rounds the product }
++         tnf_currency_product,
++         { taddnode.calculate_steps: several steps done in floating point, which became a Currency that is an int64 }
++         tnf_currency_steps
+        );
+ 
+        TTransientNodeFlags = set of TTransientNodeFlag;
+diff --git a/rtl/inc/compproc.inc b/rtl/inc/compproc.inc
+index 34cbb447..b4cf1a4e 100644
+--- a/rtl/inc/compproc.inc
++++ b/rtl/inc/compproc.inc
+@@ -705,6 +705,7 @@ function fpc_sin_real(d : ValReal) : ValReal;compilerproc;{$ifdef MATHINLINE}inl
+ function fpc_sqr_real(d : ValReal) : ValReal;compilerproc;{$ifdef MATHINLINE}inline;{$endif}
+ function fpc_sqrt_real(d : ValReal) : ValReal;compilerproc;
+ function fpc_round_real(d : ValReal) : int64;compilerproc;
++function fpc_round_currency_checkoverflow(d : ValReal) : int64;compilerproc;
+ function fpc_trunc_real(d : ValReal) : int64;compilerproc;
+ {$endif}
+ 
+diff --git a/rtl/inc/gencurr.inc b/rtl/inc/gencurr.inc
+index 6facfa52..dc31e2e4 100644
+--- a/rtl/inc/gencurr.inc
++++ b/rtl/inc/gencurr.inc
+@@ -16,8 +16,9 @@
+ 
+     function trunc(c : currency) : int64; {$ifdef systeminline} inline; {$endif}
+       begin
+-        { the type conversion includes dividing by 10000 }
+-        result := int64(c)
++        { an explicit Int64 typecast of currency keeps the scaled value, use a
++          pointer, older compilers divided by 10000 }
++        result := PInt64(@c)^ div 10000;
+       end;
+ 
+ {$ifndef cpujvm}
+@@ -34,7 +35,7 @@
+       var
+         rem, absrem: currency;
+       begin
+-        result := int64(c);
++        result := PInt64(@c)^ div 10000;
+         rem := c - currency(result);
+         case softfloat_rounding_mode of
+           rmNearest:
+diff --git a/rtl/inc/int64.inc b/rtl/inc/int64.inc
+index d0f628ad..b3727332 100644
+--- a/rtl/inc/int64.inc
++++ b/rtl/inc/int64.inc
+@@ -605,6 +605,11 @@ function fpc_mul_currency(x,y : currency) : currency; [public,alias: 'FPC_MUL_CU
+       arithmetic with overflow checking disabled -- silently keep only
+       the low 64 bits instead of raising an error }
+     result_q:=(q[1] shl 32) or q[0];
++    { round to the nearest, a tie to even, as the x87 store does in the
++      default rounding mode where Currency is a float type, and as Delphi
++      does }
++    if (rem>5000) or ((rem=5000) and odd(result_q)) then
++      inc(result_q);
+ 
+     if neg then
+       Result_i:=-int64(result_q)
+@@ -689,6 +694,15 @@ begin
+   { for operands whose mathematical product legitimately fits back into
+     a 64-bit Currency value, q[3] and q[2] are always 0 }
+   result_q:=(q[1] shl 32) or q[0];
++  { round to the nearest, a tie to even, as the x87 store does in the
++    default rounding mode where Currency is a float type, and as Delphi
++    does; a carry out of the 64 bits is an overflow }
++  if (rem>5000) or ((rem=5000) and odd(result_q)) then
++    begin
++      inc(result_q);
++      if result_q=0 then
++        HandleErrorAddrFrameInd(215,get_pc_addr,get_frame);
++    end;
+   if (q[2]<>0) or (q[3]<>0) or
+     (
+       { bit 63 can be only set if we have $80000000 00000000 }
+@@ -705,3 +719,16 @@ begin
+ end;
+ {$endif EXCLUDE_COMPLEX_PROCS}
+ {$endif FPC_SYSTEM_HAS_MUL_CURRENCY}
++
++
++{$ifndef FPUNONE}
++{ A floating-point number, already multiplied by 10000, as a Currency that is an int64. Some processors, such as AArch64,
++  give the nearest int64 without an exception if the number does not fit. NaN does not fit either }
++function fpc_round_currency_checkoverflow(d : ValReal) : int64;[public,alias: 'FPC_ROUND_CURRENCY_CHECKOVERFLOW']; compilerproc;
++begin
++  if (d>=-9223372036854775808.0) and (d<9223372036854775808.0) then
++    result:=round(d)
++  else
++    HandleErrorAddrFrameInd(215,get_pc_addr,get_frame);
++end;
++{$endif FPUNONE}
+diff --git a/tests/tbf/tb0348.pp b/tests/tbf/tb0348.pp
+new file mode 100644
+index 00000000..cacc8e33
+--- /dev/null
++++ b/tests/tbf/tb0348.pp
+@@ -0,0 +1,12 @@
++{ %FAIL }
++{ %EXPECTMSGS=4054 }
++{ an explicit typecast of currency to an ordinal type of another size is not
++  possible, also on targets where currency is an integer type }
++
++var
++  c: currency;
++  l: longint;
++begin
++  c:=1;
++  l:=Longint(c);
++end.
+diff --git a/tests/test/tcurrency2.pp b/tests/test/tcurrency2.pp
+index a43544f1..71f9817a 100644
+--- a/tests/test/tcurrency2.pp
++++ b/tests/test/tcurrency2.pp
+@@ -5,6 +5,7 @@ program tcurrency2;
+   when it is saved across a call that evaluates the other operand }
+ 
+ {$mode objfpc}
++{$inline on}
+ 
+ var
+   errors: longint = 0;
+@@ -23,7 +24,13 @@ begin
+     end;
+ end;
+ 
++function G(const c: currency): currency; inline;
++begin
++  result:=c;
++end;
++
+ var
++  d: double;
+   a, b, c: currency;
+   i: longint;
+   ca: array[0..1] of currency;
+@@ -111,6 +118,13 @@ begin
+ {$endif FPC_CURRENCY_IS_INT64}
+   i:=3;
+   check('call*integer',F(a)*i,7.5);
++  { an inlined call has to keep its type }
++  d:=G(a);
++  if d<>2.5 then
++    begin
++      writeln('inlined call into a double: ',d:0:4,', expected 2.5');
++      inc(errors);
++    end;
+   TestFastMathRuntime(43200.0,43200.0,1.5);
+   TestFastMathConstProp;
+   if errors<>0 then
+diff --git a/tests/test/tcurrency3.pp b/tests/test/tcurrency3.pp
+new file mode 100644
+index 00000000..38e93a21
+--- /dev/null
++++ b/tests/test/tcurrency3.pp
+@@ -0,0 +1,68 @@
++{ Currency combined with a real operand: the type of the real operand
++  (e.g. a single constant) must not lower the precision of the operation }
++program tcurrency3;
++
++{$mode delphi}
++
++var
++  c, r: Currency;
++  d: Double;
++  s: Single;
++  errors: longint;
++
++procedure check(const what: string; got, expected: Currency; code: longint);
++begin
++  if got <> expected then
++    begin
++      writeln('FAIL ', what, ': got ', got:0:4, ', expected ', expected:0:4);
++      if errors = 0 then
++        errors := code;
++    end;
++end;
++
++begin
++  errors := 0;
++
++  { literals exactly representable as single }
++  c := 1600;
++  r := c + 190.00;
++  check('c + 190.00', r, 1790, 1);
++  r := c + 190.00 + 19.00 + 95.00;
++  check('c + 190.00 + 19.00 + 95.00', r, 1904, 2);
++  r := 190.00 + c;
++  check('190.00 + c', r, 1790, 3);
++  r := c - 5.0;
++  check('c - 5.0', r, 1595, 4);
++  r := c * 19.0;
++  check('c * 19.0', r, 30400, 5);
++
++  { a literal that is not exactly representable as single }
++  r := c + 190.1;
++  check('c + 190.1', r, 1790.1, 6);
++
++  { variables }
++  d := 190.0;
++  r := c + d;
++  check('c + double', r, 1790, 7);
++  s := 190.0;
++  r := c + s;
++  check('c + single', r, 1790, 8);
++
++  { a value that needs more than the 24 bits of a single mantissa }
++  c := 123456.7891;
++  r := c + 1.0;
++  check('123456.7891 + 1.0', r, 123457.7891, 9);
++  s := 1.0;
++  r := c + s;
++  check('123456.7891 + single 1.0', r, 123457.7891, 10);
++  r := c * 2.0;
++  check('123456.7891 * 2.0', r, 246913.5782, 11);
++  r := c / 4.0;
++  check('123456.7891 / 4.0', r, 30864.1973, 12);
++  r := c / 0.5;
++  check('123456.7891 / 0.5', r, 246913.5782, 13);
++
++  if errors <> 0 then
++    halt(errors);
++  writeln('ok');
++end.
+diff --git a/tests/test/tcurrency4.pp b/tests/test/tcurrency4.pp
+new file mode 100644
+index 00000000..0dc56210
+--- /dev/null
++++ b/tests/test/tcurrency4.pp
+@@ -0,0 +1,68 @@
++{ Currency combined with a real operand: the type of the real operand
++  (e.g. a single constant) must not lower the precision of the operation }
++program tcurrency4;
++
++{$mode objfpc}
++
++var
++  c, r: Currency;
++  d: Double;
++  s: Single;
++  errors: longint;
++
++procedure check(const what: string; got, expected: Currency; code: longint);
++begin
++  if got <> expected then
++    begin
++      writeln('FAIL ', what, ': got ', got:0:4, ', expected ', expected:0:4);
++      if errors = 0 then
++        errors := code;
++    end;
++end;
++
++begin
++  errors := 0;
++
++  { literals exactly representable as single }
++  c := 1600;
++  r := c + 190.00;
++  check('c + 190.00', r, 1790, 1);
++  r := c + 190.00 + 19.00 + 95.00;
++  check('c + 190.00 + 19.00 + 95.00', r, 1904, 2);
++  r := 190.00 + c;
++  check('190.00 + c', r, 1790, 3);
++  r := c - 5.0;
++  check('c - 5.0', r, 1595, 4);
++  r := c * 19.0;
++  check('c * 19.0', r, 30400, 5);
++
++  { a literal that is not exactly representable as single }
++  r := c + 190.1;
++  check('c + 190.1', r, 1790.1, 6);
++
++  { variables }
++  d := 190.0;
++  r := c + d;
++  check('c + double', r, 1790, 7);
++  s := 190.0;
++  r := c + s;
++  check('c + single', r, 1790, 8);
++
++  { a value that needs more than the 24 bits of a single mantissa }
++  c := 123456.7891;
++  r := c + 1.0;
++  check('123456.7891 + 1.0', r, 123457.7891, 9);
++  s := 1.0;
++  r := c + s;
++  check('123456.7891 + single 1.0', r, 123457.7891, 10);
++  r := c * 2.0;
++  check('123456.7891 * 2.0', r, 246913.5782, 11);
++  r := c / 4.0;
++  check('123456.7891 / 4.0', r, 30864.1973, 12);
++  r := c / 0.5;
++  check('123456.7891 / 0.5', r, 246913.5782, 13);
++
++  if errors <> 0 then
++    halt(errors);
++  writeln('ok');
++end.
+diff --git a/tests/test/tcurrfromreal1.pp b/tests/test/tcurrfromreal1.pp
+new file mode 100644
+index 00000000..bf30264c
+--- /dev/null
++++ b/tests/test/tcurrfromreal1.pp
+@@ -0,0 +1,219 @@
++{ A real value is multiplied by 10000 when it becomes a Currency. The product
++  must not be rounded to a Single because the value is a Single, or a constant
++  that is exact as one; a constant that is exact as a Double is scaled with the
++  best precision of the compiler. A Currency is divided by 10000 when it becomes
++  a Single: the value times 10000 must not be rounded to a Single first }
++program tcurrfromreal1;
++
++{$mode objfpc}
++
++type
++  tcurrrec = record
++    b: byte;
++    c: currency;
++  end;
++
++var
++  errors: longint = 0;
++
++procedure check(const what: string; const got: currency; expected: int64);
++var
++  stored: int64;
++begin
++  move(got,stored,sizeof(stored));
++  if stored<>expected then
++    begin
++      writeln('FAIL ',what,': stored ',stored,', expected ',expected);
++      inc(errors);
++    end;
++end;
++
++procedure checksingle(const what: string; got, expected: single);
++begin
++  if got<>expected then
++    begin
++      writeln('FAIL ',what,': ',got,', expected ',expected);
++      inc(errors);
++    end;
++end;
++
++procedure checktrue(const what: string; ok: boolean);
++begin
++  if not ok then
++    begin
++      writeln('FAIL ',what);
++      inc(errors);
++    end;
++end;
++
++function getsingle(s: single): single;
++begin
++  result:=s;
++end;
++
++function constresult: currency;
++begin
++  result:=1234567.5;
++end;
++
++function singleresult(s: single): currency;
++begin
++  result:=s;
++end;
++
++procedure byvalue(const what: string; c: currency; expected: int64);
++begin
++  check(what,c,expected);
++end;
++
++{ constants that are exact as a Single }
++procedure singleconstants;
++var
++  c: currency;
++  r: tcurrrec;
++begin
++  c:=1234567.5;
++  check('1234567.5',c,12345675000);
++  c:=-1234567.5;
++  check('-1234567.5',c,-12345675000);
++  c:=16777215.0;
++  check('16777215.0',c,167772150000);
++  c:=1048576.25;
++  check('1048576.25',c,10485762500);
++  c:=1677.8125;
++  check('1677.8125',c,16778125);
++  c:=562949919866880.0;
++  check('562949919866880.0',c,5629499198668800000);
++  c:=922337180385280.0;
++  check('922337180385280.0',c,9223371803852800000);
++  c:=currency(1234567.5);
++  check('currency(1234567.5)',c,12345675000);
++  r.c:=1234567.5;
++  check('field:=1234567.5',r.c,12345675000);
++  byvalue('parameter 1234567.5',1234567.5,12345675000);
++  check('result 1234567.5',constresult,12345675000);
++  c:=1.25;
++  c:=c+1234567.5;
++  check('currency+1234567.5',c,12345687500);
++  c:=2;
++  c:=1234567.5/c;
++  check('1234567.5/currency',c,6172837500);
++  c:=1234567;
++  c:=c+0.5;
++  checktrue('currency=1234567.5',c=1234567.5);
++end;
++
++{ Single operands }
++procedure singlevariables;
++var
++  c: currency;
++  s: single;
++begin
++  s:=getsingle(1234567.5);
++  c:=s;
++  check('single',c,12345675000);
++  s:=-s;
++  c:=s;
++  check('-single',c,-12345675000);
++  c:=getsingle(16777215.0);
++  check('single function',c,167772150000);
++  c:=getsingle(1677.8125);
++  check('single 1677.8125',c,16778125);
++  c:=getsingle(1677.7501220703125);
++  check('single 1677.7501220703125',c,16777501);
++  c:=getsingle(-562949919866880.0);
++  check('single -562949919866880.0',c,-5629499198668800000);
++  { the largest single that is a currency }
++  c:=getsingle(922337180385280.0);
++  check('single 922337180385280.0',c,9223371803852800000);
++  c:=getsingle(0.03125);
++  check('single 0.03125',c,312);
++  c:=getsingle(-0.09375);
++  check('single -0.09375',c,-938);
++  s:=getsingle(1234567.5);
++  c:=currency(s);
++  check('currency(single)',c,12345675000);
++  byvalue('single parameter',s,12345675000);
++  check('single result',singleresult(s),12345675000);
++  c:=s*2;
++  check('single*2',c,24691350000);
++  c:=1.25;
++  c:=c+s;
++  check('currency+single',c,12345687500);
++  c:=1234567;
++  c:=c+0.5;
++  checktrue('currency=single',c=s);
++end;
++
++function getcurrency(stored: int64): currency;
++begin
++  move(stored,result,sizeof(result));
++end;
++
++function singlefromcurrency(c: currency): single;
++begin
++  result:=c;
++end;
++
++{ the opposite direction }
++procedure currencytosingle;
++var
++  c: currency;
++  s: single;
++begin
++  c:=getcurrency(167772150000);
++  s:=c;
++  checksingle('single:=16777215.0',s,16777215.0);
++  s:=-c;
++  checksingle('single:=-16777215.0',s,-16777215.0);
++  s:=single(c);
++  checksingle('single(16777215.0)',s,16777215.0);
++  c:=getcurrency(20479375);
++  s:=c;
++  checksingle('single:=2047.9375',s,2047.9375);
++  s:=getcurrency(20479375);
++  checksingle('single:=function 2047.9375',s,2047.9375);
++  checksingle('single parameter 2047.9375',c,2047.9375);
++  checksingle('single result 2047.9375',singlefromcurrency(c),2047.9375);
++  c:=getcurrency(-5629499198668800000);
++  s:=c;
++  checksingle('single:=-562949919866880.0',s,-562949919866880.0);
++  s:=getcurrency(high(int64));
++  checksingle('single:=highest currency',s,922337180385280.0);
++  s:=getcurrency(low(int64));
++  checksingle('single:=lowest currency',s,-922337180385280.0);
++end;
++
++{ a constant that is exact as a Double, its product is not }
++{$push}
++{$MINFPCONSTPREC 64}
++{$EXCESSPRECISION OFF}
++procedure doubleconstants;
++var
++  c: currency;
++  r: tcurrrec;
++begin
++  c:=50000000000000.0625;
++  check('50000000000000.0625',c,500000000000000625);
++  c:=-50000000000000.0625;
++  check('-50000000000000.0625',c,-500000000000000625);
++  c:=currency(50000000000000.0625);
++  check('currency(50000000000000.0625)',c,500000000000000625);
++  r.c:=50000000000000.0625;
++  check('field:=50000000000000.0625',r.c,500000000000000625);
++  byvalue('parameter 50000000000000.0625',50000000000000.0625,500000000000000625);
++end;
++{$pop}
++
++begin
++  singleconstants;
++  singlevariables;
++  currencytosingle;
++  doubleconstants;
++  if errors<>0 then
++    begin
++      writeln(errors,' failed');
++      halt(1);
++    end;
++  writeln('ok');
++end.
+diff --git a/tests/test/tcurrmulround.pp b/tests/test/tcurrmulround.pp
+new file mode 100644
+index 00000000..e3176284
+--- /dev/null
++++ b/tests/test/tcurrmulround.pp
+@@ -0,0 +1,72 @@
++{ %skipcpu=jvm }
++{ The product of two Currency values is rounded to the nearest ten-thousandth, a tie to even, on every
++  target: where Currency is an Int64 (Win64, for example) as where it is an x87 value, and as Delphi does }
++program tcurrmulround;
++
++{$mode objfpc}
++
++const
++  kA = Currency(1.2345);
++  kTie = Currency(0.0003);
++  kWhole = Currency(2);
++  kHalf = Currency(0.5);
++
++var
++  gExit: Integer = 0;
++  gA, gB: Currency;
++  gD: Double;
++
++procedure Check(aValue: Currency; aExpected: Int64; const aWhat: string);
++var
++  lRaw: Int64;
++begin
++  Inc(gExit);
++  lRaw := PInt64(@aValue)^;
++  if lRaw <> aExpected then
++    begin
++      Writeln(aWhat, ': ', lRaw, ', expected ', aExpected);
++      Halt(gExit);
++    end;
++end;
++
++procedure Pair(const aA, aB: Currency; aExpected: Int64; const aWhat: string);
++var
++  lA, lB: Currency;
++begin
++  lA := aA;
++  lB := aB;
++  Check(lA * lB, aExpected, aWhat);
++  Check(-lA * lB, -aExpected, '-(' + aWhat + ')');
++  Check(lA * -lB, -aExpected, aWhat + ' negated right');
++  Check(-lA * -lB, aExpected, aWhat + ' both negated');
++end;
++
++begin
++  Pair(1.2345, 1.2345, 15240, '1.2345 * 1.2345 = 1.52399025');
++  Pair(0.0049, 0.1, 5, '0.0049 * 0.1 = 0.00049');
++  Pair(0.0041, 0.1, 4, '0.0041 * 0.1 = 0.00041');
++  Pair(0.0001, 0.5, 0, '0.0001 * 0.5 = 0.00005, a tie, to even 0');
++  Pair(0.0003, 0.5, 2, '0.0003 * 0.5 = 0.00015, a tie, to even 2');
++  Pair(0.0005, 0.5, 2, '0.0005 * 0.5 = 0.00025, a tie, to even 2');
++  Pair(0.0007, 0.5, 4, '0.0007 * 0.5 = 0.00035, a tie, to even 4');
++  Pair(0.0001, 0.0001, 0, '0.0001 * 0.0001 = 0.00000001');
++  Pair(2.5, 1.5, 37500, '2.5 * 1.5 = 3.75');
++  Pair(123456.789, 1000, 1234567890000, '123456.789 * 1000');
++  { the product needs more than 64 bits before the rescaling }
++  Pair(922337203.6854, 1000.0001, 9223372959191204, '922337203.6854 * 1000.0001 = 922337295919.12036854');
++  { products of constants }
++  Check(kA * kWhole, 24690, 'the constant product 1.2345 * 2');
++  Check(kTie * kWhole, 6, 'the constant product 0.0003 * 2');
++  { both factors have a fractional component: such a product used to hang the compiler, as did
++    gA * gB below once -O3 propagated the constants assigned to gA and gB into it }
++  Check(kA * kA, 15240, 'the constant product 1.2345 * 1.2345');
++  Check(kTie * kHalf, 2, 'the constant product 0.0003 * 0.5, a tie, to even 2');
++  Check(-kA * kA, -15240, 'the constant product -1.2345 * 1.2345');
++  { a product stored in a Double (issue #39779): 0.4 where Currency is an Int64, 0.399966 from the x87;
++    both are 0.4 as a Currency again }
++  gA := 0.3738;
++  gB := 1.07;
++  gD := gA * gB;
++  Check(gD, 4000, '0.3738 * 1.07 stored in a Double');
++  Writeln('ok');
++end.
+diff --git a/tests/test/tcurrmulround2.pp b/tests/test/tcurrmulround2.pp
+new file mode 100644
+index 00000000..59a6ca98
+--- /dev/null
++++ b/tests/test/tcurrmulround2.pp
+@@ -0,0 +1,83 @@
++{ %skipcpu=jvm }
++{ As tcurrmulround, with overflow checking on, which selects fpc_mul_currency_checkoverflow where Currency
++  is an Int64: the product is rounded to the nearest ten-thousandth, a tie to even, and a product that the
++  rounding carries past High(Int64) is an overflow, while the same product negated is Low(Int64). }
++program tcurrmulround2;
++
++{$mode objfpc}
++{$Q+}
++
++uses
++  SysUtils;
++
++var
++  gExit: Integer = 0;
++
++procedure Check(aValue: Currency; aExpected: Int64; const aWhat: string);
++var
++  lRaw: Int64;
++begin
++  Inc(gExit);
++  lRaw := PInt64(@aValue)^;
++  if lRaw <> aExpected then
++    begin
++      Writeln(aWhat, ': ', lRaw, ', expected ', aExpected);
++      Halt(gExit);
++    end;
++end;
++
++procedure Pair(const aA, aB: Currency; aExpected: Int64; const aWhat: string);
++var
++  lA, lB: Currency;
++begin
++  lA := aA;
++  lB := aB;
++  Check(lA * lB, aExpected, aWhat);
++  Check(-lA * lB, -aExpected, '-(' + aWhat + ')');
++  Check(lA * -lB, -aExpected, aWhat + ' negated right');
++  Check(-lA * -lB, aExpected, aWhat + ' both negated');
++end;
++
++{$ifdef FPC_CURRENCY_IS_INT64}
++function FromRaw(aRaw: Int64): Currency;
++begin
++  PInt64(@Result)^ := aRaw;
++end;
++
++var
++  lA, lB, lC: Currency;
++  lOverflow: Boolean;
++{$endif}
++
++begin
++  Pair(1.2345, 1.2345, 15240, '1.2345 * 1.2345 = 1.52399025');
++  Pair(0.0049, 0.1, 5, '0.0049 * 0.1 = 0.00049');
++  Pair(0.0041, 0.1, 4, '0.0041 * 0.1 = 0.00041');
++  Pair(0.0001, 0.5, 0, '0.0001 * 0.5 = 0.00005, a tie, to even 0');
++  Pair(0.0003, 0.5, 2, '0.0003 * 0.5 = 0.00015, a tie, to even 2');
++  Pair(2.5, 1.5, 37500, '2.5 * 1.5 = 3.75');
++  { the product needs more than 64 bits before the rescaling }
++  Pair(922337203.6854, 1000.0001, 9223372959191204, '922337203.6854 * 1000.0001 = 922337295919.12036854');
++{$ifdef FPC_CURRENCY_IS_INT64}
++  { 614891469123651.7205 * 1.5 = 922337203685477.58075, raw 9223372036854775807.5: a tie, which rounds
++    to the even 2^63, one past High(Int64) }
++  lA := FromRaw(6148914691236517205);
++  lB := 1.5;
++  lOverflow := False;
++  try
++    lC := lA * lB;
++  except
++    on EIntOverflow do
++      lOverflow := True;
++  end;
++  Inc(gExit);
++  if not lOverflow then
++    begin
++      Writeln('rounding past High(Int64): no overflow, raw ', PInt64(@lC)^);
++      Halt(gExit);
++    end;
++  { negated, the same tie rounds to -2^63, which is Low(Int64) }
++  Check(-lA * lB, Low(Int64), 'rounding to Low(Int64)');
++{$endif}
++  Writeln('ok');
++end.
+diff --git a/tests/test/tcurrreal1.pp b/tests/test/tcurrreal1.pp
+new file mode 100644
+index 00000000..5c4a1377
+--- /dev/null
++++ b/tests/test/tcurrreal1.pp
+@@ -0,0 +1,71 @@
++{ A Currency that is an integer, calculated and compared with a Double or a number of more than four decimals. The other
++  number was rounded to four decimals first. }
++program tcurrreal1;
++
++{$mode objfpc}
++
++var
++  Amount: Currency = 1000000;
++  Small: Currency = 11;
++  Ten: Currency = 10;
++  Zero: Currency = 0;
++  Tenths: Currency = 0.3;
++  Tiny: Double = 0.00001;
++  Factor: Double = 1.50125;
++  Rate: Double = 1.1;
++  OneTenth: Double = 0.1;
++  Large: Double = 1E300;
++  Stored: Double;
++  Failures: LongInt = 0;
++
++procedure Check(const What: ShortString; Ok: Boolean);
++begin
++  if Ok then
++    Exit;
++  WriteLn('wrong: ', What);
++  Inc(Failures);
++end;
++
++procedure CheckAmount(const What: ShortString; Value, Expected: Currency);
++begin
++  if PInt64(@Value)^ = PInt64(@Expected)^ then
++    Exit;
++  WriteLn('wrong: ', What, ' is ', Value: 0: 4, ' instead of ', Expected: 0: 4);
++  Inc(Failures);
++end;
++
++begin
++  CheckAmount('Amount * Tiny', Amount * Tiny, 10);
++  CheckAmount('Tiny * Amount', Tiny * Amount, 10);
++  CheckAmount('Amount * 0.00001', Amount * 0.00001, 10);
++  CheckAmount('Amount * Factor', Amount * Factor, 1501250);
++  CheckAmount('1.50125 * Amount', 1.50125 * Amount, 1501250);
++  CheckAmount('constants', Currency(1000000) * 1.50125, 1501250);
++  CheckAmount('(Zero + Tiny) * 1000000', (Zero + Tiny) * 1000000, 10);
++  CheckAmount('(Zero - 0.00006) * 1000000', (Zero - 0.00006) * 1000000, -60);
++
++  { a bare amount against a bare number }
++  Check('Zero < Tiny', Zero < Tiny);
++  Check('not Zero = Tiny', not (Zero = Tiny));
++  Check('Zero < 0.00001', Zero < 0.00001);
++  Check('0.00001 > Zero', 0.00001 > Zero);
++  Check('Amount < Large', Amount < Large);
++  Check('Amount > -Large', Amount > -Large);
++  Check('Amount < 1E300', Amount < 1E300);
++  Check('Tenths = 0.3', Tenths = 0.3);
++
++  { a calculated side is rounded before it is compared with an amount }
++  Check('Small = Ten * 1.1', Small = Ten * 1.1);
++  Check('Small >= Ten * 1.1', Small >= Ten * 1.1);
++{$ifdef FPC_CURRENCY_IS_INT64}
++  Check('Small = Ten * Rate', Small = Ten * Rate);
++  Check('not Small < Ten * Rate', not (Small < Ten * Rate));
++  Check('Ten = Small / Rate', Ten = Small / Rate);
++{$endif}
++
++  Stored := Ten * 1.1;
++  Check('stored in a Double', Stored = Ten * 1.1);
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tcurrsteps1.pp b/tests/test/tcurrsteps1.pp
+new file mode 100644
+index 00000000..fdc9c9df
+--- /dev/null
++++ b/tests/test/tcurrsteps1.pp
+@@ -0,0 +1,100 @@
++{ A Currency that is an integer has four decimals. A product is the nearest amount, and a calculation with more steps
++  must not lose the digits of the first one: 9.99 * 1.055 * 1000 was 10539.4 instead of 10539.45. }
++program tcurrsteps1;
++
++{$mode objfpc}
++
++const
++  ConstPrice = Currency(9.99);
++  ConstRate = 1.055;
++  ConstProduct = ConstPrice * 1.055;
++  ConstSteps = ConstPrice * 1.055 * 1000;
++
++var
++  Price: Currency = 9.99;
++  Other: Currency = 9.97;
++  Shipping: Currency = 4.5;
++  Quantity: LongInt = 1000;
++  Amount: Currency = 1000;
++  Rate: Double = 1.055;
++  Steps: Double;
++  Failures: LongInt = 0;
++
++procedure Check(const What: ShortString; Value, Expected: Currency);
++begin
++  if PInt64(@Value)^ = PInt64(@Expected)^ then
++    Exit;
++  WriteLn('wrong: ', What, ' is ', Value: 0: 4, ' instead of ', Expected: 0: 4);
++  Inc(Failures);
++end;
++
++procedure Check(const What: ShortString; Ok: Boolean);
++begin
++  if Ok then
++    Exit;
++  WriteLn('wrong: ', What);
++  Inc(Failures);
++end;
++
++function TypeOf(Value: Currency): ShortString; overload;
++begin
++  Result := 'Currency';
++end;
++
++function TypeOf(Value: Double): ShortString; overload;
++begin
++  Result := 'Double';
++end;
++
++function Gross(Net: Currency): Currency; inline;
++begin
++  Result := Net * 1.055;
++end;
++
++begin
++  { one product }
++  Check('0.0825', Price * 0.0825, 0.8242);
++  Check('1.055', Other * 1.055, 10.5184);
++  Check('variable', Price * Rate, 10.5394);
++  Check('constant', ConstPrice * 0.0825, 0.8242);
++  Check('named constant', ConstProduct, 10.5394);
++  Check('sum', Price * 1.055 + Shipping, 15.0394);
++
++  { more steps }
++  Check('product', Price * 1.055 * Quantity, 10539.45);
++  Check('product, turned', Quantity * (Price * 1.055), 10539.45);
++  Check('product of amounts', Price * 1.055 * Amount, 10539.45);
++  Check('product, variable', Price * Rate * Quantity, 10539.45);
++  Check('product of a sum', (Price * 1.055 + Shipping) * Quantity, 15039.45);
++  Check('sum of products', Price * 1.055 + Other * 1.055, 21.0578);
++  Check('product of products', (Price * 1.055 + Other * 1.055) * Quantity, 21057.8);
++  Check('minus', -(Price * 1.055) * Quantity, -10539.45);
++  Check('Abs', Abs(Price * 1.055) * Quantity, 10539.45);
++  Check('Abs of a sum', Abs(Price * 1.055 - Shipping) * Quantity, 6039.45);
++  Check('quotient', Price * 1.055 / 0.001, 10539.45);
++  Check('two rates', Price * 1.055 * Rate, 11.1191);
++  Check('three steps', Price * 1.055 * Quantity * 1.055, 11119.1198);
++  Check('constants', ConstPrice * ConstRate * 1000, 10539.45);
++  Check('named constant of steps', ConstSteps, 10539.45);
++  Check('constant and variable', ConstPrice * 1.055 * Quantity, 10539.45);
++  Check('constant sum', (ConstPrice * 1.055 + Currency(4.5)) * Quantity, 15039.45);
++  Check('constant Abs', Abs(ConstPrice * 1.055) * Quantity, 10539.45);
++
++  { a stored amount has four decimals }
++  Check('inline function', Gross(Price) * Quantity, 10539.4);
++{$ifdef FPC_CURRENCY_IS_INT64}
++  Check('named amount', ConstProduct * Quantity, 10539.4);
++  Check('type with a Double', TypeOf(Price * Rate) = 'Double');
++{$endif}
++
++  { a whole-number calculation stays one: no Double holds this }
++  Amount := 900719925474.0993;
++  Check('whole numbers', Amount * 3 * 2, 5404319552844.5958);
++
++  Check('compared', Price * 1.055 * Quantity = 10539.45);
++  Check('type', TypeOf(Price * 1.055 * Quantity) = 'Currency');
++  Check('type of constants', TypeOf(ConstPrice * 1.055 * 1000) = 'Currency');
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tcurrsteps2.pp b/tests/test/tcurrsteps2.pp
+new file mode 100644
+index 00000000..80ce1494
+--- /dev/null
++++ b/tests/test/tcurrsteps2.pp
+@@ -0,0 +1,101 @@
++{ %OPT=-O4 }
++{ A Currency that is an integer has four decimals. A product is the nearest amount, and a calculation with more steps
++  must not lose the digits of the first one: 9.99 * 1.055 * 1000 was 10539.4 instead of 10539.45. }
++program tcurrsteps2;
++
++{$mode objfpc}
++
++const
++  ConstPrice = Currency(9.99);
++  ConstRate = 1.055;
++  ConstProduct = ConstPrice * 1.055;
++  ConstSteps = ConstPrice * 1.055 * 1000;
++
++var
++  Price: Currency = 9.99;
++  Other: Currency = 9.97;
++  Shipping: Currency = 4.5;
++  Quantity: LongInt = 1000;
++  Amount: Currency = 1000;
++  Rate: Double = 1.055;
++  Steps: Double;
++  Failures: LongInt = 0;
++
++procedure Check(const What: ShortString; Value, Expected: Currency);
++begin
++  if PInt64(@Value)^ = PInt64(@Expected)^ then
++    Exit;
++  WriteLn('wrong: ', What, ' is ', Value: 0: 4, ' instead of ', Expected: 0: 4);
++  Inc(Failures);
++end;
++
++procedure Check(const What: ShortString; Ok: Boolean);
++begin
++  if Ok then
++    Exit;
++  WriteLn('wrong: ', What);
++  Inc(Failures);
++end;
++
++function TypeOf(Value: Currency): ShortString; overload;
++begin
++  Result := 'Currency';
++end;
++
++function TypeOf(Value: Double): ShortString; overload;
++begin
++  Result := 'Double';
++end;
++
++function Gross(Net: Currency): Currency; inline;
++begin
++  Result := Net * 1.055;
++end;
++
++begin
++  { one product }
++  Check('0.0825', Price * 0.0825, 0.8242);
++  Check('1.055', Other * 1.055, 10.5184);
++  Check('variable', Price * Rate, 10.5394);
++  Check('constant', ConstPrice * 0.0825, 0.8242);
++  Check('named constant', ConstProduct, 10.5394);
++  Check('sum', Price * 1.055 + Shipping, 15.0394);
++
++  { more steps }
++  Check('product', Price * 1.055 * Quantity, 10539.45);
++  Check('product, turned', Quantity * (Price * 1.055), 10539.45);
++  Check('product of amounts', Price * 1.055 * Amount, 10539.45);
++  Check('product, variable', Price * Rate * Quantity, 10539.45);
++  Check('product of a sum', (Price * 1.055 + Shipping) * Quantity, 15039.45);
++  Check('sum of products', Price * 1.055 + Other * 1.055, 21.0578);
++  Check('product of products', (Price * 1.055 + Other * 1.055) * Quantity, 21057.8);
++  Check('minus', -(Price * 1.055) * Quantity, -10539.45);
++  Check('Abs', Abs(Price * 1.055) * Quantity, 10539.45);
++  Check('Abs of a sum', Abs(Price * 1.055 - Shipping) * Quantity, 6039.45);
++  Check('quotient', Price * 1.055 / 0.001, 10539.45);
++  Check('two rates', Price * 1.055 * Rate, 11.1191);
++  Check('three steps', Price * 1.055 * Quantity * 1.055, 11119.1198);
++  Check('constants', ConstPrice * ConstRate * 1000, 10539.45);
++  Check('named constant of steps', ConstSteps, 10539.45);
++  Check('constant and variable', ConstPrice * 1.055 * Quantity, 10539.45);
++  Check('constant sum', (ConstPrice * 1.055 + Currency(4.5)) * Quantity, 15039.45);
++  Check('constant Abs', Abs(ConstPrice * 1.055) * Quantity, 10539.45);
++
++  { a stored amount has four decimals }
++  Check('inline function', Gross(Price) * Quantity, 10539.4);
++{$ifdef FPC_CURRENCY_IS_INT64}
++  Check('named amount', ConstProduct * Quantity, 10539.4);
++  Check('type with a Double', TypeOf(Price * Rate) = 'Double');
++{$endif}
++
++  { a whole-number calculation stays one: no Double holds this }
++  Amount := 900719925474.0993;
++  Check('whole numbers', Amount * 3 * 2, 5404319552844.5958);
++
++  Check('compared', Price * 1.055 * Quantity = 10539.45);
++  Check('type', TypeOf(Price * 1.055 * Quantity) = 'Currency');
++  Check('type of constants', TypeOf(ConstPrice * 1.055 * 1000) = 'Currency');
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/test/tcurrsteps3.pp b/tests/test/tcurrsteps3.pp
+new file mode 100644
+index 00000000..62b82762
+--- /dev/null
++++ b/tests/test/tcurrsteps3.pp
+@@ -0,0 +1,54 @@
++{ With overflow checks, a number that is too large for a Currency raises an exception on each processor, too if the
++  Currency is an integer and the number is a Double. AArch64 converted it to the highest amount. }
++program tcurrsteps3;
++
++{$mode objfpc}
++{$Q+}
++
++uses
++  SysUtils;
++
++var
++  Price: Currency = 900000000000000;
++  Result: Currency;
++  Rate: Double = 1.055;
++  Zero: Double = 0;
++  Large: Double = 1E300;
++  Quantity: LongInt = 1000;
++  Number: LongInt;
++  Raised: Boolean;
++  Failures: LongInt = 0;
++
++begin
++  for Number := 1 to 7 do
++  begin
++    Raised := False;
++    try
++      case Number of
++        1: Result := Price * 1.055 * Quantity;
++        2: Result := Price * Rate * Quantity;
++        3: Result := Price * 1.055 * Quantity + Price * 1.055;
++        4: Result := Price / 0.0001;
++        5: Result := Large;
++        6: Result := -Large;
++        7: Result := 92233720368547760 * Rate;
++      end;
++      Zero := Result;
++    except
++      on EIntError do
++        Raised := True;
++      on EMathError do
++        Raised := True;
++    end;
++    if not Raised then
++    begin
++      WriteLn('wrong: ', Number, ' is ', Result: 0: 4);
++      Inc(Failures);
++    end;
++  end;
++  Price := 922337203685477;
++  Result := Price * Double(1);
++  if (Result <> Price) or (Failures <> 0) then
++    Halt(1);
++  WriteLn('ok');
++end.
+diff --git a/tests/webtbs/tw40550.pp b/tests/webtbs/tw40550.pp
+index 986dab0b..e147302b 100644
+--- a/tests/webtbs/tw40550.pp
++++ b/tests/webtbs/tw40550.pp
+@@ -42,4 +42,13 @@ begin
+     WriteLn('Dbl / Ccy1 =  ', Dbl:6:6, ' expected 1.50125 SameValue: ', SameValue(Dbl, Double(1.50125)));
+     if not SameValue(Dbl, Double(1.50125)) then
+       halt(5);
++
++    { the double operand must not be rounded to four decimal places }
++    Dbl := 1.00005;
++    Ccy1 := 1;
++    Dbl := Dbl + Ccy1;
++    WriteLn('Dbl + Ccy1 =  ', Dbl:6:6, ' expected 2.00005 SameValue: ', SameValue(Dbl, Double(2.00005)));
++    if not SameValue(Dbl, Double(2.00005)) then
++      halt(6);
++
+ end.
+diff --git a/tests/webtbs/tw42191.pp b/tests/webtbs/tw42191.pp
+new file mode 100644
+index 00000000..ea78d4bd
+--- /dev/null
++++ b/tests/webtbs/tw42191.pp
+@@ -0,0 +1,49 @@
++{ Round(Currency) rounds half-way values to even, issue #42191 }
++program tw42191;
++
++{$mode objfpc}{$h+}
++
++uses
++  Math;
++
++
++// Halts with aCode when Round(aValue) is not aExpected
++procedure Check(aCode: Integer; aValue: Currency; aExpected: Int64);
++
++var
++  lRes: Int64;
++
++begin
++  lRes:=Round(aValue);
++  if lRes<>aExpected then
++    begin
++    writeln('Failed: Round(',aValue:0:4,') = ',lRes,', expected ',aExpected);
++    halt(aCode);
++    end;
++end;
++
++
++var
++  lOldMode: TFPURoundingMode;
++
++begin
++  lOldMode:=SetRoundMode(rmNearest);
++  Check(1,0.5,0);
++  Check(2,1.5,2);
++  Check(3,2.5,2);
++  Check(4,3.5,4);
++  Check(5,-0.5,0);
++  Check(6,-1.5,-2);
++  Check(7,-2.5,-2);
++  Check(8,-3.5,-4);
++  Check(9,2.4999,2);
++  Check(10,2.5001,3);
++  Check(11,-2.4999,-2);
++  Check(12,-2.5001,-3);
++  Check(13,-0.4999,0);
++  Check(14,-0.5001,-1);
++  Check(15,1000000000.5,1000000000);
++  Check(16,-1000000001.5,-1000000002);
++  SetRoundMode(lOldMode);
++  writeln('ok');
++end.
+diff --git a/tests/webtbs/tw42191a.pp b/tests/webtbs/tw42191a.pp
+new file mode 100644
+index 00000000..6d77ce15
+--- /dev/null
++++ b/tests/webtbs/tw42191a.pp
+@@ -0,0 +1,60 @@
++{ unary minus and abs change the sign bit of Single and Double, also with emulated floating point, issue #42191 }
++program tw42191a;
++
++{$mode objfpc}{$h+}
++
++const
++  DoublePlus = QWord($4004000000000000);
++  DoubleMinus = QWord($C004000000000000);
++  SinglePlus = DWord($40200000);
++
++var
++  gDouble: Double = -2.5;
++  gSingle: Single = -2.5;
++
++
++// Halts with aCode when aCondition does not hold
++procedure Check(aCode: Integer; aCondition: Boolean; const aMsg: string);
++
++begin
++  if not aCondition then
++    begin
++    writeln('Failed: ',aMsg);
++    halt(aCode);
++    end;
++end;
++
++
++// Returns -aValue
++function NegDouble(aValue: Double): Double; noinline;
++
++begin
++  Result:=-aValue;
++end;
++
++
++// Returns -aValue
++function NegSingle(aValue: Single): Single; noinline;
++
++begin
++  Result:=-aValue;
++end;
++
++
++var
++  lDouble: Double;
++  lSingle: Single;
++
++begin
++  lDouble:=NegDouble(gDouble);
++  Check(1,PQWord(@lDouble)^=DoublePlus,'-(-2.5) as Double');
++  lDouble:=NegDouble(lDouble);
++  Check(2,PQWord(@lDouble)^=DoubleMinus,'-(2.5) as Double');
++  lDouble:=abs(gDouble);
++  Check(3,PQWord(@lDouble)^=DoublePlus,'abs(-2.5) as Double');
++  lSingle:=NegSingle(gSingle);
++  Check(4,PDWord(@lSingle)^=SinglePlus,'-(-2.5) as Single');
++  lSingle:=abs(gSingle);
++  Check(5,PDWord(@lSingle)^=SinglePlus,'abs(-2.5) as Single');
++  writeln('ok');
++end.

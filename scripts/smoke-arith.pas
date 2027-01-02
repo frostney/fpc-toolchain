@@ -1357,24 +1357,24 @@ end;
 
 function WholeQuotient(A, B: Currency): Int64;
 begin
-  Result := LongInt(A div B);
+  Result := LongInt(Trunc(A div B));
 end;
 
 function WholeRemainder(A, B: Currency): Word;
 begin
-  Result := Word(A mod B);
+  Result := Word(Trunc(A mod B));
 end;
 
 function WholeNumber(A: Currency): LongInt;
 begin
-  Result := LongInt(A);
+  Result := LongInt(Trunc(A));
 end;
 
 { a conversion that is written out cuts the number off, also with a range check }
 {$push}{$R+}
 function LowByte(A: Currency): Byte;
 begin
-  Result := Byte(A);
+  Result := Byte(Trunc(A));
 end;
 {$pop}
 
@@ -2017,7 +2017,7 @@ begin
   Result := C + 79997.5;
 end;
 
-{ not where Currency is an Int64: it rounds the quotient to an amount first }
+{ not where Currency is an Int64: 3.2.4 rounds the quotient to an amount first, and 3.3.1 calculates with a Double }
 {$if not defined(FPC_CURRENCY_IS_INT64) and (defined(CPUI386) or defined(CPUX86_64))}
 function QuotientTimes(A, B, C: Currency): Currency;
 begin
@@ -2350,10 +2350,8 @@ begin
   Quotient := -922337203685477.5808;
   CheckInt('-922337203685477.5808', Scaled(Quotient), Low(Int64));
   CheckInt('-922337203685477.5808 as a typed constant', Scaled(WrittenLowest), Low(Int64));
-{$ifndef CURRENCY_CONSTANTS_ARE_DOUBLE}
   Quotient := -922337203685477.5807;
   CheckInt('-922337203685477.5807', Scaled(Quotient), -High(Int64));
-{$endif}
   Quotient := 922337203685477.5807;
   CheckInt('922337203685477.5807', Scaled(Quotient), High(Int64));
   Quotient := Currency(10000) / Low(Int64);
@@ -2393,13 +2391,8 @@ begin
     if Found <> Expected then
       Fail('Abs of an amount with four decimals', Found, Expected);
   end;
-{$ifdef CURRENCY_CONSTANTS_ARE_DOUBLE}
-  C := Abs(Currency(-90071992547.0993)) * 3 + 1;
-  CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 2702159776422979);
-{$else}
   C := Abs(Currency(-900719925474.0993)) * 3 + 1;
   CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 27021597764232979);
-{$endif}
   C := N / Abs(Currency(-2));
   CheckInt('25 / Abs of a known amount', Scaled(C), 125000);
   A := -3;
@@ -2442,6 +2435,63 @@ begin
   Compare('1.5 / 0.0003', 1.5 / B, 5000);
   Compare('1048576.5 / 0.0003', 1048576.5 / B, 3495255000);
   Compare('the Single 1048576.5 / 0.0003', QuotientOfSingle(1048576.5, B), 3495255000);
+end;
+
+{ A Currency with a Double, with a number of more than four decimals and in several steps. Where it is an Int64, the
+  other number was rounded to four decimals first, and each product was cut off to four decimals. }
+procedure AmountsAndDoubles(Small, Factor, Large: Double);
+var
+  A, R: Currency;
+  Raised: Boolean;
+
+  procedure Compare(const What: string; Got, Wanted: Currency);
+  begin
+    if Got <> Wanted then
+      Fail(What, CurrToStr(Got), CurrToStr(Wanted));
+  end;
+
+begin
+  A := Same(1000000);
+  Compare('1000000 * the Double 0.00001', A * Small, 10);
+  Compare('the Double 1.50125 * 1000000', Factor * A, 1501250);
+  Compare('1000000 * 0.00001', A * 0.00001, 10);
+  Compare('1.50125 * 1000000', 1.50125 * A, 1501250);
+  Compare('1000000 * the Single 1.50125', A * Single(Factor), 1501250.0286);
+  A := Same(1);
+  Compare('(1 + the Double 0.00001) * 100000', (A + Small) * 100000, 100001);
+  Compare('(1 - 0.00006) * 10000', (A - 0.00006) * 10000, 9999.4);
+  Compare('1 / 0.00003', A / 0.00003, 33333.3333);
+  A := Same(9.99);
+  Compare('9.99 * 0.0825', A * 0.0825, 0.8242);
+  Compare('9.99 * 1.055 * 1000', A * 1.055 * 1000, 10539.45);
+  Compare('9.99 * 1.19 + 9.99 * 1.07', A * 1.19 + A * 1.07, 22.5774);
+  A := Same(900000000000000.01);
+  Compare('900000000000000.01 * 1.01 + 0.01', A * 1.01 + Same(0.01), 909000000000000.0201);
+  CheckInt('Int64(the Currency 900000000000000.01)', Int64(A), 9000000000000000100);
+  A := Same(0);
+  CheckInt('the Currency 0 < the Double 0.00001', Ord(A < Small), 1);
+  CheckInt('the Currency 0 < 0.00001', Ord(A < 0.00001), 1);
+  CheckInt('the Currency 0 < the Double 1E300', Ord(A < Large), 1);
+{$ifdef FPC_CURRENCY_IS_INT64}
+  A := Same(19.99);
+  R := A * Factor;
+  CheckInt('19.99 * the Double 1.50125 is the amount that was stored', Ord(A * Factor = R), 1);
+{$endif}
+  CheckInt('Round of the Double 4503601774854145', Round(Large / Large * 4503601774854145), 4503601774854145);
+{$push}{$Q+}
+  Raised := False;
+  try
+    A := Same(900000000000000);
+    R := A * 1.055 * 1000;
+    { the x87 reports an error at its next instruction }
+    A := R + 1;
+  except
+    on Exception do
+      Raised := True;
+  end;
+{$pop}
+  if not Raised then
+    Fail('900000000000000 * 1.055 * 1000 with a check', CurrToStr(R), 'reported as an overflow');
 end;
 
 const
@@ -2713,6 +2763,7 @@ begin
   DoublesNearTheMiddle;
 {$endif}
   AmountsAndSingles;
+  AmountsAndDoubles(0.00001, 1.50125, 1E300);
   AbsOfAmounts(25);
 {$ifdef FPC_CURRENCY_IS_INT64}
   Currencies;

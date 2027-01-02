@@ -55,64 +55,64 @@ begin
   CheckCurrency(What, Value, Value, Expected);
 end;
 
-function F1(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A div B)) end;
-function F2(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A div B))+1 end;
+function F1(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A div B))) end;
+function F2(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A div B)))+1 end;
 function F3(A: Currency; B: Currency): Currency; inline; begin Result := (A div B)+B end;
 function F4(A: Currency; B: Currency): Currency; inline; begin Result := (A div B)*(-3) end;
 function F5(A: Currency; B: Currency): Currency; inline; begin Result := (A div B) div 3 end;
 function F6(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div B)>0) end;
 function F7(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div B)*2>100.0000) end;
 function F8(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div B)*2<-100.0000) end;
-function F9(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A div 1)) end;
-function F10(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A div 1))+1 end;
+function F9(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A div 1))) end;
+function F10(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A div 1)))+1 end;
 function F11(A: Currency; B: Currency): Currency; inline; begin Result := (A div 1)+B end;
 function F12(A: Currency; B: Currency): Currency; inline; begin Result := (A div 1)*(-3) end;
 function F13(A: Currency; B: Currency): Currency; inline; begin Result := (A div 1) div 3 end;
 function F14(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 1)>0) end;
 function F15(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 1)*2>100.0000) end;
 function F16(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 1)*2<-100.0000) end;
-function F17(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A div -1)) end;
-function F18(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A div -1))+1 end;
+function F17(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A div -1))) end;
+function F18(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A div -1)))+1 end;
 function F19(A: Currency; B: Currency): Currency; inline; begin Result := (A div -1)+B end;
 function F20(A: Currency; B: Currency): Currency; inline; begin Result := (A div -1)*(-3) end;
 function F21(A: Currency; B: Currency): Currency; inline; begin Result := (A div -1) div 3 end;
 function F22(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div -1)>0) end;
 function F23(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div -1)*2>100.0000) end;
 function F24(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div -1)*2<-100.0000) end;
-function F25(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A div 3)) end;
-function F26(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A div 3))+1 end;
+function F25(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A div 3))) end;
+function F26(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A div 3)))+1 end;
 function F27(A: Currency; B: Currency): Currency; inline; begin Result := (A div 3)+B end;
 function F28(A: Currency; B: Currency): Currency; inline; begin Result := (A div 3)*(-3) end;
 function F29(A: Currency; B: Currency): Currency; inline; begin Result := (A div 3) div 3 end;
 function F30(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 3)>0) end;
 function F31(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 3)*2>100.0000) end;
 function F32(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A div 3)*2<-100.0000) end;
-function F33(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A mod B)) end;
-function F34(A: Currency; B: LongInt): Int64; inline; begin Result := Int64(LongWord(A mod B))+1 end;
+function F33(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A mod B))) end;
+function F34(A: Currency; B: LongInt): Int64; inline; begin Result := Int64(LongWord(Trunc(A mod B)))+1 end;
 function F35(A: Currency; B: LongInt): Currency; inline; begin Result := (A mod B)+B end;
 function F36(A: Currency; B: Currency): Currency; inline; begin Result := (A mod B)*(-3) end;
 function F37(A: Currency; B: Currency): Currency; inline; begin Result := (A mod B) div 3 end;
 function F38(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod B)>0) end;
 function F39(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod B)*2>100.0000) end;
 function F40(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod B)*2<-100.0000) end;
-function F41(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A mod 1)) end;
-function F42(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A mod 1))+1 end;
+function F41(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A mod 1))) end;
+function F42(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A mod 1)))+1 end;
 function F43(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 1)+B end;
 function F44(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 1)*(-3) end;
 function F45(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 1) div 3 end;
 function F46(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod 1)>0) end;
 function F47(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod 1)*2>100.0000) end;
 function F48(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod 1)*2<-100.0000) end;
-function F49(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A mod -1)) end;
-function F50(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A mod -1))+1 end;
+function F49(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A mod -1))) end;
+function F50(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A mod -1)))+1 end;
 function F51(A: Currency; B: Currency): Currency; inline; begin Result := (A mod -1)+B end;
 function F52(A: Currency; B: Currency): Currency; inline; begin Result := (A mod -1)*(-3) end;
 function F53(A: Currency; B: Currency): Currency; inline; begin Result := (A mod -1) div 3 end;
 function F54(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod -1)>0) end;
 function F55(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod -1)*2>100.0000) end;
 function F56(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mod -1)*2<-100.0000) end;
-function F57(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(A mod 3)) end;
-function F58(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(A mod 3))+1 end;
+function F57(A: Currency; B: Currency): Int64; inline; begin Result := Int64(SmallInt(Trunc(A mod 3))) end;
+function F58(A: Currency; B: Currency): Int64; inline; begin Result := Int64(LongWord(Trunc(A mod 3)))+1 end;
 function F59(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 3)+B end;
 function F60(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 3)*(-3) end;
 function F61(A: Currency; B: Currency): Currency; inline; begin Result := (A mod 3) div 3 end;
@@ -122,11 +122,11 @@ function F64(A: Currency; B: Currency): Int64; inline; begin Result := Ord((A mo
 
 procedure Amounts1;
 begin
-  Check('Int64(SmallInt(A div B)), 300000.0000, 0.7000',
+  Check('Int64(SmallInt(Trunc(A div B))), 300000.0000, 0.7000',
     F1(300000.0000, 0.7000), F1(Money(300000.0000), Money(0.7000)), -30181);
-  CheckConst('Int64(SmallInt(Currency(300000.0000) div Currency(0.7000)))',
-    Int64(SmallInt(Currency(300000.0000) div Currency(0.7000))), -30181);
-  Check('Int64(LongWord(A div B))+1, High(Currency), 100.0000',
+  CheckConst('Int64(SmallInt(Trunc(Currency(300000.0000) div Currency(0.7000))))',
+    Int64(SmallInt(Trunc(Currency(300000.0000) div Currency(0.7000)))), -30181);
+  Check('Int64(LongWord(Trunc(A div B)))+1, High(Currency), 100.0000',
     F2(High(Currency), 100.0000), F2(Money(High(Currency)), Money(100.0000)), 2077252343);
   CheckCurrency('(A div B)+B, -214748.3648, -2.0000',
     F3(-214748.3648, -2.0000), F3(Money(-214748.3648), Money(-2.0000)), 1073720000);
@@ -150,12 +150,12 @@ begin
     F8(128.0000, -1.0000), F8(Money(128.0000), Money(-1.0000)), 1);
   CheckConst('Ord((Currency(128.0000) div Currency(-1.0000))*2<-100.0000)',
     Ord((Currency(128.0000) div Currency(-1.0000))*2<-100.0000), 1);
-  Check('Int64(SmallInt(A div 1)), High(Currency), 0.7000',
+  Check('Int64(SmallInt(Trunc(A div 1))), High(Currency), 0.7000',
     F9(High(Currency), 0.7000), F9(Money(High(Currency)), Money(0.7000)), -30619);
-  Check('Int64(LongWord(A div 1))+1, 7.5000, -0.0003',
+  Check('Int64(LongWord(Trunc(A div 1)))+1, 7.5000, -0.0003',
     F10(7.5000, -0.0003), F10(Money(7.5000), Money(-0.0003)), 8);
-  CheckConst('Int64(LongWord(Currency(7.5000) div 1))+1',
-    Int64(LongWord(Currency(7.5000) div 1))+1, 8);
+  CheckConst('Int64(LongWord(Trunc(Currency(7.5000) div 1)))+1',
+    Int64(LongWord(Trunc(Currency(7.5000) div 1)))+1, 8);
   CheckCurrency('(A div 1)+B, -100000000.0007, -2.0000',
     F11(-100000000.0007, -2.0000), F11(Money(-100000000.0007), Money(-2.0000)), -1000000020000);
   CheckConstCurrency('(Currency(-100000000.0007) div 1)+Currency(-2.0000)',
@@ -180,14 +180,14 @@ begin
     F16(-12345.6789, 0.7000), F16(Money(-12345.6789), Money(0.7000)), 1);
   CheckConst('Ord((Currency(-12345.6789) div 1)*2<-100.0000)',
     Ord((Currency(-12345.6789) div 1)*2<-100.0000), 1);
-  Check('Int64(SmallInt(A div -1)), 65536.0000, 100.0000',
+  Check('Int64(SmallInt(Trunc(A div -1))), 65536.0000, 100.0000',
     F17(65536.0000, 100.0000), F17(Money(65536.0000), Money(100.0000)), 0);
-  CheckConst('Int64(SmallInt(Currency(65536.0000) div -1))',
-    Int64(SmallInt(Currency(65536.0000) div -1)), 0);
-  Check('Int64(LongWord(A div -1))+1, 100000000.0000, -0.0003',
+  CheckConst('Int64(SmallInt(Trunc(Currency(65536.0000) div -1)))',
+    Int64(SmallInt(Trunc(Currency(65536.0000) div -1))), 0);
+  Check('Int64(LongWord(Trunc(A div -1)))+1, 100000000.0000, -0.0003',
     F18(100000000.0000, -0.0003), F18(Money(100000000.0000), Money(-0.0003)), 4194967297);
-  CheckConst('Int64(LongWord(Currency(100000000.0000) div -1))+1',
-    Int64(LongWord(Currency(100000000.0000) div -1))+1, 4194967297);
+  CheckConst('Int64(LongWord(Trunc(Currency(100000000.0000) div -1)))+1',
+    Int64(LongWord(Trunc(Currency(100000000.0000) div -1)))+1, 4194967297);
   CheckCurrency('(A div -1)+B, 65536.0000, 2.0000',
     F19(65536.0000, 2.0000), F19(Money(65536.0000), Money(2.0000)), -655340000);
   CheckConstCurrency('(Currency(65536.0000) div -1)+Currency(2.0000)',
@@ -212,14 +212,14 @@ begin
     F24(12345.6789, 10000.0000), F24(Money(12345.6789), Money(10000.0000)), 1);
   CheckConst('Ord((Currency(12345.6789) div -1)*2<-100.0000)',
     Ord((Currency(12345.6789) div -1)*2<-100.0000), 1);
-  Check('Int64(SmallInt(A div 3)), 32768.0000, 2.0000',
+  Check('Int64(SmallInt(Trunc(A div 3))), 32768.0000, 2.0000',
     F25(32768.0000, 2.0000), F25(Money(32768.0000), Money(2.0000)), 10922);
-  CheckConst('Int64(SmallInt(Currency(32768.0000) div 3))',
-    Int64(SmallInt(Currency(32768.0000) div 3)), 10922);
-  Check('Int64(LongWord(A div 3))+1, 0.9999, 10000.0000',
+  CheckConst('Int64(SmallInt(Trunc(Currency(32768.0000) div 3)))',
+    Int64(SmallInt(Trunc(Currency(32768.0000) div 3))), 10922);
+  Check('Int64(LongWord(Trunc(A div 3)))+1, 0.9999, 10000.0000',
     F26(0.9999, 10000.0000), F26(Money(0.9999), Money(10000.0000)), 1);
-  CheckConst('Int64(LongWord(Currency(0.9999) div 3))+1',
-    Int64(LongWord(Currency(0.9999) div 3))+1, 1);
+  CheckConst('Int64(LongWord(Trunc(Currency(0.9999) div 3)))+1',
+    Int64(LongWord(Trunc(Currency(0.9999) div 3)))+1, 1);
   CheckCurrency('(A div 3)+B, 214748.3647, 10000.0000',
     F27(214748.3647, 10000.0000), F27(Money(214748.3647), Money(10000.0000)), 815820000);
 end;
@@ -248,14 +248,14 @@ begin
     F32(-214748.3649, 1.0000), F32(Money(-214748.3649), Money(1.0000)), 1);
   CheckConst('Ord((Currency(-214748.3649) div 3)*2<-100.0000)',
     Ord((Currency(-214748.3649) div 3)*2<-100.0000), 1);
-  Check('Int64(SmallInt(A mod B)), 214748.3648, -2.0000',
+  Check('Int64(SmallInt(Trunc(A mod B))), 214748.3648, -2.0000',
     F33(214748.3648, -2.0000), F33(Money(214748.3648), Money(-2.0000)), 0);
-  CheckConst('Int64(SmallInt(Currency(214748.3648) mod Currency(-2.0000)))',
-    Int64(SmallInt(Currency(214748.3648) mod Currency(-2.0000))), 0);
-  Check('Int64(LongWord(A mod B))+1, 12345.6789, 2',
+  CheckConst('Int64(SmallInt(Trunc(Currency(214748.3648) mod Currency(-2.0000))))',
+    Int64(SmallInt(Trunc(Currency(214748.3648) mod Currency(-2.0000)))), 0);
+  Check('Int64(LongWord(Trunc(A mod B)))+1, 12345.6789, 2',
     F34(12345.6789, 2), F34(Money(12345.6789), Number(2)), 2);
-  CheckConst('Int64(LongWord(Currency(12345.6789) mod LongInt(2)))+1',
-    Int64(LongWord(Currency(12345.6789) mod LongInt(2)))+1, 2);
+  CheckConst('Int64(LongWord(Trunc(Currency(12345.6789) mod LongInt(2))))+1',
+    Int64(LongWord(Trunc(Currency(12345.6789) mod LongInt(2))))+1, 2);
   CheckCurrency('(A mod B)+B, 128.0000, 2',
     F35(128.0000, 2), F35(Money(128.0000), Number(2)), 20000);
   CheckConstCurrency('(Currency(128.0000) mod LongInt(2))+LongInt(2)',
@@ -280,12 +280,12 @@ begin
     F40(-12345.6789, 10000.0000), F40(Money(-12345.6789), Money(10000.0000)), 1);
   CheckConst('Ord((Currency(-12345.6789) mod Currency(10000.0000))*2<-100.0000)',
     Ord((Currency(-12345.6789) mod Currency(10000.0000))*2<-100.0000), 1);
-  Check('Int64(SmallInt(A mod 1)), Low(Currency), 2.0000',
+  Check('Int64(SmallInt(Trunc(A mod 1))), Low(Currency), 2.0000',
     F41(Low(Currency), 2.0000), F41(Money(Low(Currency)), Money(2.0000)), 0);
-  Check('Int64(LongWord(A mod 1))+1, 0.0001, 0.5000',
+  Check('Int64(LongWord(Trunc(A mod 1)))+1, 0.0001, 0.5000',
     F42(0.0001, 0.5000), F42(Money(0.0001), Money(0.5000)), 1);
-  CheckConst('Int64(LongWord(Currency(0.0001) mod 1))+1',
-    Int64(LongWord(Currency(0.0001) mod 1))+1, 1);
+  CheckConst('Int64(LongWord(Trunc(Currency(0.0001) mod 1)))+1',
+    Int64(LongWord(Trunc(Currency(0.0001) mod 1)))+1, 1);
   CheckCurrency('(A mod 1)+B, 0.9999, 0.7000',
     F43(0.9999, 0.7000), F43(Money(0.9999), Money(0.7000)), 16999);
   CheckConstCurrency('(Currency(0.9999) mod 1)+Currency(0.7000)',
@@ -310,11 +310,11 @@ begin
     F48(255.0000, 2.0000), F48(Money(255.0000), Money(2.0000)), 0);
   CheckConst('Ord((Currency(255.0000) mod 1)*2<-100.0000)',
     Ord((Currency(255.0000) mod 1)*2<-100.0000), 0);
-  Check('Int64(SmallInt(A mod -1)), -12345.6789, 3.0000',
+  Check('Int64(SmallInt(Trunc(A mod -1))), -12345.6789, 3.0000',
     F49(-12345.6789, 3.0000), F49(Money(-12345.6789), Money(3.0000)), 0);
-  CheckConst('Int64(SmallInt(Currency(-12345.6789) mod -1))',
-    Int64(SmallInt(Currency(-12345.6789) mod -1)), 0);
-  Check('Int64(LongWord(A mod -1))+1, Low(Currency), 100.0000',
+  CheckConst('Int64(SmallInt(Trunc(Currency(-12345.6789) mod -1)))',
+    Int64(SmallInt(Trunc(Currency(-12345.6789) mod -1))), 0);
+  Check('Int64(LongWord(Trunc(A mod -1)))+1, Low(Currency), 100.0000',
     F50(Low(Currency), 100.0000), F50(Money(Low(Currency)), Money(100.0000)), 1);
   CheckCurrency('(A mod -1)+B, 214748.3647, -2.0000',
     F51(214748.3647, -2.0000), F51(Money(214748.3647), Money(-2.0000)), -16353);
@@ -344,14 +344,14 @@ begin
     F56(7.5000, 0.5000), F56(Money(7.5000), Money(0.5000)), 0);
   CheckConst('Ord((Currency(7.5000) mod -1)*2<-100.0000)',
     Ord((Currency(7.5000) mod -1)*2<-100.0000), 0);
-  Check('Int64(SmallInt(A mod 3)), -214748.3649, 0.7000',
+  Check('Int64(SmallInt(Trunc(A mod 3))), -214748.3649, 0.7000',
     F57(-214748.3649, 0.7000), F57(Money(-214748.3649), Money(0.7000)), -2);
-  CheckConst('Int64(SmallInt(Currency(-214748.3649) mod 3))',
-    Int64(SmallInt(Currency(-214748.3649) mod 3)), -2);
-  Check('Int64(LongWord(A mod 3))+1, -214748.3648, 1.0000',
+  CheckConst('Int64(SmallInt(Trunc(Currency(-214748.3649) mod 3)))',
+    Int64(SmallInt(Trunc(Currency(-214748.3649) mod 3))), -2);
+  Check('Int64(LongWord(Trunc(A mod 3)))+1, -214748.3648, 1.0000',
     F58(-214748.3648, 1.0000), F58(Money(-214748.3648), Money(1.0000)), 4294967295);
-  CheckConst('Int64(LongWord(Currency(-214748.3648) mod 3))+1',
-    Int64(LongWord(Currency(-214748.3648) mod 3))+1, 4294967295);
+  CheckConst('Int64(LongWord(Trunc(Currency(-214748.3648) mod 3)))+1',
+    Int64(LongWord(Trunc(Currency(-214748.3648) mod 3)))+1, 4294967295);
   CheckCurrency('(A mod 3)+B, -12345.6789, 1.0000',
     F59(-12345.6789, 1.0000), F59(Money(-12345.6789), Money(1.0000)), 3211);
   CheckConstCurrency('(Currency(-12345.6789) mod 3)+Currency(1.0000)',

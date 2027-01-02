@@ -1,0 +1,2556 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 01:00:42 -0400
+Subject: [PATCH] compiler: an x86 compiler that runs without 80-bit numbers
+ calculates constants with them
+
+For x86 targets other than 64-bit Windows, a Currency or Extended constant is an Extended in the compiler. On a host
+without that type, such as ARM64, it was a Double, so the same source gave other constants there. An amount above 225
+billion could lose its last digits.
+
+The new unit real80 has a type with 80 bits that calculates with the unit sfpux80. With -dFPC_SOFT_FPUX80 on such a host,
+bestreal is this type, and the define does not reach the other units. Elsewhere bestreal is an Extended as before.
+The steps of exp and ln are those of the x87 code of the run-time library. In their last digit, and that of sin, cos and
+arctan, the processor and this unit can differ.
+
+The LLVM code generator writes such constants as 80-bit numbers too.
+
+For 64-bit Windows, whose largest type is a Double, a number is read as the nearest Double on every host, and a condition
+such as {$if 0.1+0.2=0.3} is calculated with Doubles. Numbers after .single and .double are the nearest of that type
+too, and one after .tfloat has 80 bits there as well.
+
+A division by a power of two became a product with its reciprocal even if that is infinite in the type of the result, as
+for the smallest Double. Such a division stays now.
+
+diff --git a/compiler/aasmtai.pas b/compiler/aasmtai.pas
+index 2df741df..fd43d43b 100644
+--- a/compiler/aasmtai.pas
++++ b/compiler/aasmtai.pas
+@@ -32,7 +32,7 @@ unit aasmtai;
+ interface
+ 
+     uses
+-       cutils,cclasses,
++       cutils,real80,cclasses,
+        globtype,systems,
+        cpuinfo,cpubase,
+ {$ifdef llvm}
+@@ -560,7 +560,7 @@ interface
+             top_double : (dval:double);
+             top_undef :  ();
+           {$ifdef cpuextended}
+-            top_extended80 : (eval:extended);
++            top_extended80 : (eval:textended80);
+           {$endif cpuextended}
+             top_tai    : (ai: tai);
+             top_def    : (def: tdef);
+@@ -2358,22 +2358,28 @@ implementation
+ {$endif ARM}
+         case realtyp of
+           aitrealconst_s32bit:
+-            value.s32val:=ppufile.getreal;
++            value.s32val:=ts32real(ppufile.getreal);
+           aitrealconst_s64bit:
+-            value.s64val:=ppufile.getreal;
++            value.s64val:=ts64real(ppufile.getreal);
+           aitrealconst_s80bit:
+             value.s80val:=ppufile.getreal;
+           aitrealconst_s128bit:
+             value.s128val:=ppufile.getreal;
+           aitrealconst_s64comp:
++{$ifdef SOFT_BESTREAL}
++            value.s64compval:=ppufile.getint64;
++{$else SOFT_BESTREAL}
+             value.s64compval:=comp(ppufile.getint64);
++{$endif SOFT_BESTREAL}
+         end;
+       end;
+ 
+ 
+     procedure tai_realconst.ppuwrite(ppufile: tcompilerppufile);
++{$ifndef SOFT_BESTREAL}
+       var
+         c: comp;
++{$endif SOFT_BESTREAL}
+       begin
+         inherited ppuwrite(ppufile);
+         ppufile.putbyte(byte(realtyp));
+@@ -2391,8 +2397,12 @@ implementation
+             ppufile.putreal(value.s128val);
+           aitrealconst_s64comp:
+             begin
++{$ifdef SOFT_BESTREAL}
++              ppufile.putint64(round(value.s64compval));
++{$else SOFT_BESTREAL}
+               c:=comp(value.s64compval);
+               ppufile.putint64(int64(c));
++{$endif SOFT_BESTREAL}
+             end
+         end;
+       end;
+diff --git a/compiler/assemble.pas b/compiler/assemble.pas
+index f114d091..4d5c17b7 100644
+--- a/compiler/assemble.pas
++++ b/compiler/assemble.pas
+@@ -33,7 +33,7 @@ interface
+ 
+     uses
+       SysUtils,
+-      systems,globtype,globals,aasmbase,aasmtai,aasmdata,ogbase,owbase,finput;
++      systems,globtype,globals,real80,aasmbase,aasmtai,aasmdata,ogbase,owbase,finput;
+ 
+     const
+        { maximum of aasmoutput lists there will be }
+@@ -157,7 +157,7 @@ interface
+         function WriteComments(var hp: tai): boolean;
+         function single2str(d : single) : string; virtual;
+         function double2str(d : double) : string; virtual;
+-        function extended2str(e : extended) : string; virtual;
++        function extended2str(e : textended80) : string; virtual;
+         function sleb128tostr(a : int64) : string;
+         function uleb128tostr(a : qword) : string;
+         Function DoPipe:boolean; virtual;
+@@ -265,7 +265,7 @@ Implementation
+       omfbase,
+       ogomf,
+ {$endif OMFOBJSUPPORT}
+-{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
++{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
+ {$else}
+ {$ifdef FPC_SOFT_FPUX80}
+       sfpux80,
+@@ -739,11 +739,11 @@ Implementation
+          double2str:='0d'+hs
+       end;
+ 
+-    function TExternalAssembler.extended2str(e : extended) : string;
++    function TExternalAssembler.extended2str(e : textended80) : string;
+       var
+          hs : string;
+       begin
+-         str(e,hs);
++         hs:=realtostr(e);
+       { replace space with + }
+          if hs[1]=' ' then
+           hs[1]:='+';
+@@ -1131,8 +1131,8 @@ Implementation
+         ccomp: comp;
+ {$endif}
+         comp_data_size : byte;
+-{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-        eextended: extended;
++{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
++        eextended: textended80;
+ {$else}
+ {$ifdef FPC_SOFT_FPUX80}
+ {$define USE_SOFT_FLOATX80}
+@@ -1157,8 +1157,7 @@ Implementation
+                 writer.AsmWriteLn(asminfo^.comment+'s32bit real value: '+single2str(tai_realconst(hp).value.s32val));
+               aitrealconst_s64bit:
+                 writer.AsmWriteLn(asminfo^.comment+'s64bit real value: '+double2str(tai_realconst(hp).value.s64val));
+-{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-              { can't write full 80 bit floating point constants yet on non-x86 }
++{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
+               aitrealconst_s80bit:
+                 writer.AsmWriteLn(asminfo^.comment+'s80bit real value: '+extended2str(tai_realconst(hp).value.s80val));
+ {$else}
+@@ -1202,11 +1201,10 @@ Implementation
+               ddouble:=double(tai_realconst(hp).value.s64val);
+               pdata:=@ddouble;
+             end;
+-{$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-          { can't write full 80 bit floating point constants yet on non-x86 }
++{$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
+           aitrealconst_s80bit:
+             begin
+-              eextended:=extended(tai_realconst(hp).value.s80val);
++              eextended:=textended80(tai_realconst(hp).value.s80val);
+               pdata:=@eextended;
+             end;
+ {$else}
+@@ -1263,7 +1261,7 @@ Implementation
+           aitrealconst_s64comp:
+             begin
+ {$ifdef FPC_COMP_IS_INT64}
+-              ccomp:=system.trunc(tai_realconst(hp).value.s64compval);
++              ccomp:={$ifndef SOFT_BESTREAL}system.{$endif}trunc(tai_realconst(hp).value.s64compval);
+ {$else}
+               ccomp:=comp(tai_realconst(hp).value.s64compval);
+ {$endif}
+@@ -2175,8 +2173,8 @@ Implementation
+ 	real_byte_count, index, step : longint;
+         ssingle : single;
+         ddouble : double;
+-        {$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-        eextended : extended;
++        {$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
++        eextended : textended80;
+         {$else}
+         {$ifdef USE_SOFT_FLOATX80}
+         f32 : float32;
+@@ -2272,11 +2270,10 @@ Implementation
+                        ddouble:=double(tai_realconst(hp).value.s64val);
+                        pdata:=@ddouble;
+                      end;
+-         {$if defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)}
+-                   { can't write full 80 bit floating point constants yet on non-x86 }
++         {$if (defined(cpuextended) and defined(FPC_HAS_TYPE_EXTENDED)) or defined(SOFT_BESTREAL)}
+                    aitrealconst_s80bit:
+                      begin
+-                       eextended:=extended(tai_realconst(hp).value.s80val);
++                       eextended:=textended80(tai_realconst(hp).value.s80val);
+                        pdata:=@eextended;
+                      end;
+          {$else}
+@@ -2333,7 +2330,7 @@ Implementation
+                    aitrealconst_s64comp:
+                      begin
+ {$ifdef FPC_COMP_IS_INT64}
+-                       ccomp:=system.trunc(tai_realconst(hp).value.s64compval);
++                       ccomp:={$ifndef SOFT_BESTREAL}system.{$endif}trunc(tai_realconst(hp).value.s64compval);
+ {$else}
+                        ccomp:=comp(tai_realconst(hp).value.s64compval);
+ {$endif}
+diff --git a/compiler/browcol.pas b/compiler/browcol.pas
+index a7b64b98..312d2174 100644
+--- a/compiler/browcol.pas
++++ b/compiler/browcol.pas
+@@ -271,7 +271,7 @@ procedure RegisterSymbols;
+ implementation
+ 
+ uses
+-  globtype,globals,comphook,constexp,
++  globtype,globals,comphook,constexp,real80,
+ {$ifdef DEBUG}
+   verbose,
+ {$endif DEBUG}
+@@ -388,10 +388,14 @@ begin
+   UpcaseStr:=S;
+ end;
+ 
+-function FloatToStr(E: extended): string;
++function FloatToStr(const E: bestreal): string;
+ var S: string;
+ begin
++{$ifdef SOFT_BESTREAL}
++  str80(E,24,S);
++{$else SOFT_BESTREAL}
+   Str(E:0:24,S);
++{$endif SOFT_BESTREAL}
+   if Pos('.',S)>0 then
+     begin
+       while (length(S)>0) and (S[length(S)]='0') do
+diff --git a/compiler/constexp.pas b/compiler/constexp.pas
+index 920ad154..ac4a0e72 100644
+--- a/compiler/constexp.pas
++++ b/compiler/constexp.pas
+@@ -27,13 +27,16 @@ unit constexp;
+ 
+ interface
+ 
++uses
++  real80;
++
+ {Avoid dependency on cpuinfo because the cpu directory isn't
+  searched during utils building.}
+ {$ifdef GENERIC_CPU}
+ type  bestreal=extended;
+ {$else}
+ {$ifdef x86}
+-type  bestreal=extended;
++type  bestreal=textended80;
+ {$else}
+ type  bestreal=double;
+ {$endif}
+diff --git a/compiler/cutils.pas b/compiler/cutils.pas
+index 6502e622..a46919ca 100644
+--- a/compiler/cutils.pas
++++ b/compiler/cutils.pas
+@@ -30,7 +30,7 @@ unit cutils;
+ interface
+ 
+   uses
+-    constexp;
++    constexp,real80;
+ 
+   type
+     Tcharset=set of char;
+@@ -102,7 +102,7 @@ interface
+     function GetToken(var s:string;endchar:char):string;
+     function GetToken(var s:ansistring;endchar:char):ansistring;
+     procedure uppervar(var s : string);
+-    function realtostr(e:extended):string;{$ifdef USEINLINE}inline;{$endif}
++    function realtostr(e:textended80):string;{$ifdef USEINLINE}inline;{$endif}
+     function tostr(i : qword) : string;{$ifdef USEINLINE}inline;{$endif}overload;
+     function tostr(i : int64) : string;{$ifdef USEINLINE}inline;{$endif}overload;
+     function tostr(i : longint) : string;{$ifdef USEINLINE}inline;{$endif}overload;
+@@ -950,9 +950,13 @@ implementation
+       end;
+ 
+ 
+-   function realtostr(e:extended):string;{$ifdef USEINLINE}inline;{$endif}
++   function realtostr(e:textended80):string;{$ifdef USEINLINE}inline;{$endif}
+      begin
++{$ifdef SOFT_BESTREAL}
++        str80(e,result);
++{$else SOFT_BESTREAL}
+         str(e,result);
++{$endif SOFT_BESTREAL}
+      end;
+ 
+ 
+diff --git a/compiler/dbgdwarf.pas b/compiler/dbgdwarf.pas
+index 87aa1026..74547309 100644
+--- a/compiler/dbgdwarf.pas
++++ b/compiler/dbgdwarf.pas
+@@ -280,7 +280,7 @@ interface
+ implementation
+ 
+     uses
+-      sysutils,cutils,cfileutl,constexp,
++      sysutils,cutils,real80,cfileutl,constexp,
+       version,globals,verbose,systems,
+       cpubase,cpuinfo,paramgr,
+       fmodule,
+@@ -2907,12 +2907,12 @@ implementation
+                 s32real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(4));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s32real(pbestreal(sym.value.valueptr)^));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s32real(ts32real(pbestreal(sym.value.valueptr)^)));
+                   end;
+                 s64real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(ts64real(pbestreal(sym.value.valueptr)^)));
+                   end;
+                 s64comp:
+                   begin
+@@ -2932,7 +2932,7 @@ implementation
+                 sc80real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(sym.constdef.size));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s80real(pextended(sym.value.valueptr)^,sym.constdef.size));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s80real(pbestreal(sym.value.valueptr)^,sym.constdef.size));
+                   end;
+                 else
+                   internalerror(200601291);
+diff --git a/compiler/dbgstabs.pas b/compiler/dbgstabs.pas
+index 9a9b6588..1a221cda 100644
+--- a/compiler/dbgstabs.pas
++++ b/compiler/dbgstabs.pas
+@@ -1630,8 +1630,7 @@ implementation
+             st:='i'+tostr(sym.value.valueordptr);
+           constreal:
+             begin
+-              system.str(sym.real_value,st);
+-              st := 'r'+st;
++              st := 'r'+bestrealtostr(sym.real_value);
+             end;
+           else
+             begin
+diff --git a/compiler/entfile.pas b/compiler/entfile.pas
+index 6e9cd764..039487cf 100644
+--- a/compiler/entfile.pas
++++ b/compiler/entfile.pas
+@@ -1453,7 +1453,7 @@ var
+ begin
+   if target_info.system=system_x86_64_win64 then
+     begin
+-      hd:=getrealsize(sizeof(hd));
++      hd:=double(getrealsize(sizeof(hd)));
+       getreal:=hd;
+     end
+ {$ifndef FPC_HAS_TYPE_EXTENDED}
+@@ -1983,7 +1983,7 @@ begin
+       inc_log_level;
+       ppu_log_val(realtostr(d));
+ {$endif}
+-      hd:=d;
++      hd:=double(d);
+       putdata(hd,sizeof(hd));
+     end
+ {$ifndef FPC_HAS_TYPE_EXTENDED}
+diff --git a/compiler/fpcdefs.inc b/compiler/fpcdefs.inc
+index 05f68b0b..46dad03b 100644
+--- a/compiler/fpcdefs.inc
++++ b/compiler/fpcdefs.inc
+@@ -441,6 +441,13 @@
+ {$endif}
+ {$endif}
+ 
++{ an x86 compiler on such a host: bestreal is the type of the unit real80, which has all 80 bits. Nothing has to be
++  converted from a double then, as FPC_SOFT_FPUX80 does it in tools such as ppudump and in compilers for other processors }
++{$if defined(x86) and defined(FPC_SOFT_FPUX80) and not defined(FPC_HAS_TYPE_EXTENDED)}
++{$define SOFT_BESTREAL}
++{$undef FPC_SOFT_FPUX80}
++{$endif}
++
+ { when compiling with an LLVM-based compiler, default to LLVM unless -dNOLLVM is specified }
+ {$if defined(CPULLVM) and not defined(NOLLVM)}
+ {$define LLVM}
+diff --git a/compiler/globals.pas b/compiler/globals.pas
+index ada62d4f..e5bead32 100644
+--- a/compiler/globals.pas
++++ b/compiler/globals.pas
+@@ -42,7 +42,7 @@ interface
+       fksysutl,
+ {$ENDIF}
+       { comphook pulls in sysutils anyways }
+-      cutils,cclasses,cfileutl,
++      cutils,real80,cclasses,cfileutl,
+       cpuinfo,
+ {$if defined(LLVM) or defined(GENERIC_CPU)}
+       llvminfo,
+@@ -737,6 +737,14 @@ Const
+     procedure FreeEnvPChar(p:pchar);
+ 
+     function is_number_float(d : double) : boolean;
++{$ifdef SOFT_BESTREAL}
++    function is_number_float(const d : bestreal) : boolean;
++{$endif SOFT_BESTREAL}
++    { the target has no larger type than a Double, although bestreal can have more bits }
++    function best_real_is_double : boolean;
++    { as the procedures str and val }
++    function bestrealtostr(const r : bestreal) : string;
++    procedure strtobestreal(const s : string; out r : bestreal; out code : integer);
+     { discern +0.0 and -0.0 }
+     function get_real_sign(r: bestreal): longint;
+ 
+@@ -1244,6 +1252,51 @@ implementation
+ {$endif FPC_BIG_ENDIAN}
+         end;
+ 
++{$ifdef SOFT_BESTREAL}
++    function is_number_float(const d : bestreal) : boolean;
++      begin
++        result:=is_number_float(double(d));
++      end;
++{$endif SOFT_BESTREAL}
++
++
++    function best_real_is_double : boolean;
++      begin
++        result:=sizeof(bestreal)=sizeof(double);
++{$ifndef FPC_SUPPORT_X87_TYPES_ON_WIN64}
++        result:=result or (target_info.system=system_x86_64_win64);
++{$endif FPC_SUPPORT_X87_TYPES_ON_WIN64}
++      end;
++
++
++    function bestrealtostr(const r : bestreal) : string;
++      begin
++{$ifdef SOFT_BESTREAL}
++        str80(r,result);
++{$else SOFT_BESTREAL}
++        str(r,result);
++{$endif SOFT_BESTREAL}
++      end;
++
++
++    procedure strtobestreal(const s : string; out r : bestreal; out code : integer);
++      var
++        d : double;
++      begin
++        if best_real_is_double then
++          begin
++            val(s,d,code);
++            r:=d;
++            exit;
++          end;
++{$ifdef SOFT_BESTREAL}
++        val80(s,r,code);
++{$else SOFT_BESTREAL}
++        val(s,r,code);
++{$endif SOFT_BESTREAL}
++      end;
++
++
+     function get_real_sign(r: bestreal): longint;
+       var
+         p: pbyte;
+diff --git a/compiler/i386/cpuinfo.pas b/compiler/i386/cpuinfo.pas
+index 855a051a..3d51a9fa 100644
+--- a/compiler/i386/cpuinfo.pas
++++ b/compiler/i386/cpuinfo.pas
+@@ -26,20 +26,27 @@ Unit cpuinfo;
+ Interface
+ 
+   uses
+-    globtype;
++    globtype,real80;
+ 
+ Type
+-   bestreal = extended;
+-{$ifdef FPC_HAS_TYPE_EXTENDED}
++   bestreal = textended80;
++{$if defined(SOFT_BESTREAL)}
++   bestrealrec = treal80;
++{$elseif defined(FPC_HAS_TYPE_EXTENDED)}
+    bestrealrec = TExtended80Rec;
+ {$else}
+    bestrealrec = TDoubleRec;
+ {$endif}
+    ts32real = single;
+    ts64real = double;
+-   ts80real = extended;
++   ts80real = textended80;
++{$ifdef SOFT_BESTREAL}
++   ts128real = treal80;
++   ts64comp = treal80;
++{$else SOFT_BESTREAL}
+    ts128real = type extended;
+    ts64comp = type extended;
++{$endif SOFT_BESTREAL}
+ 
+    pbestreal=^bestreal;
+ 
+diff --git a/compiler/i8086/cpuinfo.pas b/compiler/i8086/cpuinfo.pas
+index 0d376cde..3d86033d 100644
+--- a/compiler/i8086/cpuinfo.pas
++++ b/compiler/i8086/cpuinfo.pas
+@@ -26,20 +26,27 @@ Unit cpuinfo;
+ Interface
+ 
+   uses
+-    globtype;
++    globtype,real80;
+ 
+ Type
+-   bestreal = extended;
+-{$ifdef FPC_HAS_TYPE_EXTENDED}
++   bestreal = textended80;
++{$if defined(SOFT_BESTREAL)}
++   bestrealrec = treal80;
++{$elseif defined(FPC_HAS_TYPE_EXTENDED)}
+    bestrealrec = TExtended80Rec;
+ {$else}
+    bestrealrec = TDoubleRec;
+ {$endif}
+    ts32real = single;
+    ts64real = double;
+-   ts80real = extended;
++   ts80real = textended80;
++{$ifdef SOFT_BESTREAL}
++   ts128real = treal80;
++   ts64comp = treal80;
++{$else SOFT_BESTREAL}
+    ts128real = type extended;
+    ts64comp = type extended;
++{$endif SOFT_BESTREAL}
+ 
+    pbestreal=^bestreal;
+ 
+diff --git a/compiler/llvm/aasmllvm.pas b/compiler/llvm/aasmllvm.pas
+index bb1f6ed8..1fb15d50 100644
+--- a/compiler/llvm/aasmllvm.pas
++++ b/compiler/llvm/aasmllvm.pas
+@@ -26,7 +26,7 @@ unit aasmllvm;
+ interface
+ 
+     uses
+-      globtype,verbose,cclasses,
++      globtype,verbose,cclasses,real80,
+       aasmbase,aasmtai,aasmdata,aasmdef,aasmsym,aasmcnst,
+       cpubase,cgbase,cgutils,
+       symtype,symdef,symsym,
+@@ -73,7 +73,7 @@ interface
+         constructor op_reg_size_fpconst_size(op:tllvmop;dst:tregister;fromsize:tdef;src:double;tosize:tdef);
+ {$ifdef cpuextended}
+         { e.g. dst = bitcast fromsize extended to tosize }
+-        constructor op_reg_size_fpconst80_size(op:tllvmop;dst:tregister;fromsize:tdef;src:extended;tosize:tdef);
++        constructor op_reg_size_fpconst80_size(op:tllvmop;dst:tregister;fromsize:tdef;src:textended80;tosize:tdef);
+ {$endif cpuextended}
+         { e.g. dst = bitcast fromsize @globalvar to tosize }
+         constructor op_reg_size_sym_size(op:tllvmop;dst:tregister;fromsize:tdef;src:TAsmSymbol;tosize:tdef);
+@@ -144,7 +144,7 @@ interface
+         procedure loadsingle(opidx: longint; _sval: single);
+         procedure loaddouble(opidx: longint; _dval: double);
+ {$ifdef cpuextended}
+-        procedure loadextended(opidx: longint; _eval: extended);
++        procedure loadextended(opidx: longint; _eval: textended80);
+ {$endif cpuextended}
+         procedure loadcond(opidx: longint; _cond: topcmp);
+         procedure loadfpcond(opidx: longint; _fpcond: tllvmfpcmp);
+@@ -485,7 +485,7 @@ implementation
+ 
+ 
+ {$ifdef cpuextended}
+-    procedure taillvm.loadextended(opidx: longint; _eval: extended);
++    procedure taillvm.loadextended(opidx: longint; _eval: textended80);
+       begin
+         allocate_oper(opidx+1);
+         with oper[opidx]^ do
+@@ -948,7 +948,7 @@ implementation
+       end;
+ 
+ {$ifdef cpuextended}
+-    constructor taillvm.op_reg_size_fpconst80_size(op: tllvmop; dst: tregister; fromsize: tdef; src: extended; tosize: tdef);
++    constructor taillvm.op_reg_size_fpconst80_size(op: tllvmop; dst: tregister; fromsize: tdef; src: textended80; tosize: tdef);
+       begin
+         create_llvm(op);
+         ops:=4;
+diff --git a/compiler/llvm/agllvm.pas b/compiler/llvm/agllvm.pas
+index ccfc209a..653b7707 100644
+--- a/compiler/llvm/agllvm.pas
++++ b/compiler/llvm/agllvm.pas
+@@ -117,7 +117,7 @@ implementation
+ 
+     uses
+       SysUtils,
+-      cutils,cfileutl,
++      cutils,real80,cfileutl,
+       fmodule,verbose,
+       objcasm,
+       aasmcnst,symconst,symdef,symtable,
+@@ -160,11 +160,11 @@ implementation
+          double2str:=hs
+       end;
+ 
+-    function extended2str(e : extended) : string;
++    function extended2str(e : textended80) : string;
+       var
+          hs : string;
+       begin
+-         str(e,hs);
++         hs:=realtostr(e);
+       { replace space with + }
+          if hs[1]=' ' then
+           hs[1]:='+';
+@@ -430,7 +430,14 @@ implementation
+      end;
+ 
+ 
+-{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(FPC_SOFT_FPUX80))}
++{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(SOFT_BESTREAL))}
++{$ifdef SOFT_BESTREAL}
++    function llvmextendedtostr(const e: textended80): TSymStr;
++      begin
++        { hex format is always big endian in llvm }
++        result:='0xK'+hexstr(e.high,4)+hexstr(int64(e.low),16);
++      end;
++{$else SOFT_BESTREAL}
+     function llvmextendedtostr(const e: extended): TSymStr;
+       var
+         extendedval: record
+@@ -453,6 +460,7 @@ implementation
+         result:='0xK'+hexstr(extendedval.r.h,sizeof(extendedval.r.h)*2)+
+                       hexstr(extendedval.r.l,sizeof(extendedval.r.l)*2);
+       end;
++{$endif SOFT_BESTREAL}
+ 
+ {$endif cpuextended}
+ 
+@@ -516,7 +524,7 @@ implementation
+                end;
+              result:='';
+            end;
+-{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(FPC_SOFT_FPUX80))}
++{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(SOFT_BESTREAL))}
+          top_extended80:
+            begin
+              result:=llvmextendedtostr(o.eval);
+@@ -894,8 +902,7 @@ implementation
+                 writer.AsmWriteLn(asminfo^.comment+'value: '+single2str(tai_realconst(hp).value.s32val));
+               aitrealconst_s64bit:
+                 writer.AsmWriteLn(asminfo^.comment+'value: '+double2str(tai_realconst(hp).value.s64val));
+-{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(FPC_SOFT_FPUX80))}
+-              { can't write full 80 bit floating point constants yet on non-x86 }
++{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(SOFT_BESTREAL))}
+               aitrealconst_s80bit:
+                 writer.AsmWriteLn(asminfo^.comment+'value: '+extended2str(tai_realconst(hp).value.s80val));
+ {$endif cpuextended}
+@@ -911,7 +918,7 @@ implementation
+             writer.AsmWrite(llvmdoubletostr(hp.value.s32val));
+           aitrealconst_s64bit:
+             writer.AsmWriteln(llvmdoubletostr(hp.value.s64val));
+-{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(FPC_SOFT_FPUX80))}
++{$if defined(cpuextended) and (defined(FPC_HAS_TYPE_EXTENDED) or defined(SOFT_BESTREAL))}
+           aitrealconst_s80bit:
+             writer.AsmWrite(llvmextendedtostr(hp.value.s80val));
+ {$endif defined(cpuextended)}
+diff --git a/compiler/llvm/dbgllvm.pas b/compiler/llvm/dbgllvm.pas
+index f0244a1f..6d8fe3d1 100644
+--- a/compiler/llvm/dbgllvm.pas
++++ b/compiler/llvm/dbgllvm.pas
+@@ -173,7 +173,7 @@ interface
+ implementation
+ 
+     uses
+-      sysutils,cutils,cfileutl,constexp,
++      sysutils,cutils,real80,cfileutl,constexp,
+       version,globals,verbose,systems,
+       cpubase,cpuinfo,paramgr,
+       fmodule,
+@@ -2488,12 +2488,12 @@ implementation
+                 s32real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(4));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s32real(pbestreal(sym.value.valueptr)^));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s32real(ts32real(pbestreal(sym.value.valueptr)^)));
+                   end;
+                 s64real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(ts64real(pbestreal(sym.value.valueptr)^)));
+                   end;
+                 s64comp:
+                   begin
+@@ -2512,7 +2512,7 @@ implementation
+                 sc80real:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(sym.constdef.size));
+-                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s80real(pextended(sym.value.valueptr)^,sym.constdef.size));
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s80real(pbestreal(sym.value.valueptr)^,sym.constdef.size));
+                   end;
+                 else
+                   internalerror(200601291);
+diff --git a/compiler/llvm/nllvmcon.pas b/compiler/llvm/nllvmcon.pas
+index 8af87548..2a41f6a2 100644
+--- a/compiler/llvm/nllvmcon.pas
++++ b/compiler/llvm/nllvmcon.pas
+@@ -48,13 +48,13 @@ interface
+ implementation
+ 
+     uses
+-      globtype,globals,verbose,cutils,
++      globtype,globals,verbose,cutils,real80,
+       symbase,symtable,symconst,symdef,symsym,defutil,
+       aasmbase,aasmdata,aasmcnst,
+       ncon,
+       llvmbase,aasmllvm,aasmllvmmetadata,hlcgobj,
+       cgbase,cgutils,
+-      cpubase;
++      cpubase,cpuinfo;
+ 
+ {*****************************************************************************
+                            tllvmstringconstnode
+@@ -197,7 +197,7 @@ implementation
+          location.register:=hlcg.getfpuregister(current_asmdata.CurrAsmList,resultdef);
+          case tfloatdef(resultdef).floattype of
+            s32real,s64real:
+-             current_asmdata.CurrAsmList.concat(taillvm.op_reg_size_fpconst_size(la_bitcast,location.register,resultdef,value_real,resultdef));
++             current_asmdata.CurrAsmList.concat(taillvm.op_reg_size_fpconst_size(la_bitcast,location.register,resultdef,ts64real(value_real),resultdef));
+            { comp and currency are handled as int64 at the llvm level }
+            s64comp,
+            s64currency:
+diff --git a/compiler/nadd.pas b/compiler/nadd.pas
+index 90c7f22c..13d8fe56 100644
+--- a/compiler/nadd.pas
++++ b/compiler/nadd.pas
+@@ -145,7 +145,7 @@ implementation
+       fksysutl,
+ {$ENDIF}
+       globtype,systems,constexp,compinnr,
+-      cutils,verbose,globals,widestr,
++      cutils,real80,verbose,globals,widestr,
+       tokens,
+       symconst,symdef,symsym,symcpu,symtable,defutil,defcmp,
+       cgbase,
+@@ -1531,7 +1531,8 @@ const
+              { mantissa returns the mantissa/fraction without the hidden 1, so power of two means only the hidden
+                bit is set => mantissa must be 0 }
+              (bestrealrec(trealconstnode(right).value_real).Mantissa=0)
+-            )
++            ) and
++            has_reciprocal(trealconstnode(right).value_real,right.resultdef)
+            )
+           ) then
+           case rt of
+diff --git a/compiler/ncgcon.pas b/compiler/ncgcon.pas
+index 507c7b65..ea5926d5 100644
+--- a/compiler/ncgcon.pas
++++ b/compiler/ncgcon.pas
+@@ -70,7 +70,7 @@ interface
+ implementation
+ 
+     uses
+-      globtype,widestr,systems,
++      globtype,real80,widestr,systems,
+       verbose,globals,cutils,
+       aasmcnst,
+       symconst,symdef,aasmtai,aasmdata,defutil,
+@@ -169,7 +169,7 @@ implementation
+ 
+                     { the round is necessary for native compilers where comp isn't a float }
+                     aitrealconst_s64comp :
+-                      if (value_real>9223372036854775807.0) or (value_real<-9223372036854775808.0) then
++                      if (value_real>high(int64)) or (value_real<-9223372036854775808.0) then
+                         message(parser_e_range_check_error)
+                       else
+                         current_asmdata.asmlists[al_typedconsts].concat(tai_realconst.create_s64compreal(round(value_real)));
+diff --git a/compiler/ncnv.pas b/compiler/ncnv.pas
+index 0f6c0a38..c22cfbe6 100644
+--- a/compiler/ncnv.pas
++++ b/compiler/ncnv.pas
+@@ -1932,8 +1932,8 @@ implementation
+         if hp.nodetype=realconstn then
+           begin
+             { the product of two known amounts has this mark too, and can have more decimals than a Currency }
+-            amount:=calculate_real(slashn,PInt64(@trealconstnode(hp).value_currency)^,10000.0);
+-            number:=trealconstnode(hp).value_real;
++            amount:=double(calculate_real(slashn,PInt64(@trealconstnode(hp).value_currency)^,10000.0));
++            number:=double(trealconstnode(hp).value_real);
+             if amount<>number then
+               exit;
+           end;
+diff --git a/compiler/ncon.pas b/compiler/ncon.pas
+index 73b5da7a..fcf14419 100644
+--- a/compiler/ncon.pas
++++ b/compiler/ncon.pas
+@@ -256,6 +256,8 @@ interface
+     function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
+     { the same for the square root of v }
+     function calculate_sqrt(v: bestreal): bestreal;
++    { 1/v is a number of the type def: that of a very small v is too large for a Double or a Single }
++    function has_reciprocal(v: bestreal; def: tdef): boolean;
+ 
+     { returns true if v is a whole number that fits an int64, and the number }
+     function is_whole_number(const v: bestreal; out i: int64): boolean;
+@@ -266,7 +268,7 @@ implementation
+ {$if defined(CPUI386) or defined(CPUM68K)}
+       softfpu,
+ {$endif}
+-      cutils,
++      cutils,real80,
+       verbose,systems,sysutils,ppu,
+       symcpu,defcmp,defutil,procinfo,
+       aasmdata,aasmtai,
+@@ -274,11 +276,27 @@ implementation
+       nld,nbas,ncnv,nmat;
+ 
+     const
++      { A Double has fewer digits than the limits below. A constant of that type can be one of these instead. }
++      highest_double_currency: double = 922337203685477.5807;
++      lowest_double_currency: double = -922337203685477.5808;
++{$ifndef SOFT_BESTREAL}
+       highest_currency = 922337203685477.5807;
+       lowest_currency = -922337203685477.5808;
+-      { A Double has fewer digits. A constant of that type can be one of these instead. }
+-      highest_double_currency: double = highest_currency;
+-      lowest_double_currency: double = lowest_currency;
++{$else SOFT_BESTREAL}
++
++    { a constant here would be a Double }
++    function highest_currency: bestreal;
++      begin
++        result:=bestreal(high(int64))/10000;
++      end;
++
++
++    function lowest_currency: bestreal;
++      begin
++        result:=bestreal(low(int64))/10000;
++      end;
++
++{$endif SOFT_BESTREAL}
+ 
+     function fits_currency(v: bestreal): boolean;
+       begin
+@@ -339,8 +357,8 @@ implementation
+ 
+     function calculate_real(operation: tnodetype; l,r: bestreal): bestreal;
+       begin
+-        if tfloatdef(pbestrealtype^).floattype=s64real then
+-          result:=calculate_double(operation,l,r)
++        if best_real_is_double then
++          result:=calculate_double(operation,double(l),double(r))
+         else
+           case operation of
+             addn:
+@@ -357,10 +375,24 @@ implementation
+       end;
+ 
+ 
++    function has_reciprocal(v: bestreal; def: tdef): boolean;
++      begin
++        v:=calculate_real(slashn,1.0,v);
++        case tfloatdef(def).floattype of
++          s32real:
++            result:=is_number_float(single(v));
++          s64real:
++            result:=is_number_float(double(v));
++          else
++            result:=true;
++        end;
++      end;
++
++
+     function calculate_sqrt(v: bestreal): bestreal;
+       begin
+-        if tfloatdef(pbestrealtype^).floattype=s64real then
+-          result:=calculate_double(inlinen,v,v)
++        if best_real_is_double then
++          result:=calculate_double(inlinen,double(v),double(v))
+         else
+           result:=sqrt(v);
+       end;
+@@ -682,7 +714,7 @@ implementation
+            sc80real,
+            s64comp,
+            s64currency:
+-             v:=extended(v);
++             v:=ts80real(v);
+            s128real:
+              internalerror(2013102701);
+          end;
+@@ -692,11 +724,9 @@ implementation
+            minus of -922337203685477.5808 }
+          if (v>=highest_double_currency) or (v<=lowest_double_currency) then
+            PInt64(@value_currency)^:=low(int64)
+-         else if s64currencytype.typ=orddef then
+-           { as typecheck_real_to_currency does it at run time }
+-           PInt64(@value_currency)^:=round(calculate_real(muln,v,10000.0))
+          else
+-           value_currency:=v;
++           { as an assignment does it at run time }
++           PInt64(@value_currency)^:=round(calculate_real(muln,v,10000.0));
+          lab_real:=nil;
+       end;
+ 
+@@ -837,7 +867,7 @@ implementation
+               s64comp,
+               s64currency:
+                 begin
+-                  if (value_real>9223372036854775807.0) or
++                  if (value_real>high(int64)) or
+                      (value_real<-9223372036854775808.0) or
+                      (is_currency(resultdef) and not is_number_float(value_real)) then
+                     CGMessage(parser_e_range_check_error)
+@@ -915,7 +945,7 @@ implementation
+     procedure trealconstnode.printnodedata(var t: text);
+       begin
+         inherited printnodedata(t);
+-        write(t,printnodeindention,'value = ',value_real);
++        write(t,printnodeindention,'value = ',bestrealtostr(value_real));
+         if is_currency(resultdef) then
+           writeln(t,', value_currency = ',value_currency)
+         else
+@@ -926,9 +956,9 @@ implementation
+       begin
+         case tfloatdef(typedef).floattype of
+           s32real:
+-            tcb.emit_tai(tai_realconst.create_s32real(value_real),typedef);
++            tcb.emit_tai(tai_realconst.create_s32real(ts32real(value_real)),typedef);
+           s64real:
+-            tcb.emit_tai(tai_realconst.create_s64real(value_real),typedef);
++            tcb.emit_tai(tai_realconst.create_s64real(ts64real(value_real)),typedef);
+           s80real:
+             tcb.emit_tai(tai_realconst.create_s80real(value_real,s80floattype.size),typedef);
+           sc80real:
+@@ -949,7 +979,7 @@ implementation
+     procedure TRealConstNode.XMLPrintNodeData(var T: Text);
+       begin
+         inherited XMLPrintNodeData(T);
+-        WriteLn(T, printnodeindention, '<value>', value_real, '</value>');
++        WriteLn(T, printnodeindention, '<value>', bestrealtostr(value_real), '</value>');
+       end;
+ {$endif DEBUG_NODE_XML}
+ 
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index d94eb22f..398c3264 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -143,7 +143,7 @@ interface
+ implementation
+ 
+ uses
+-   SysUtils,
++   SysUtils,real80,
+    systems,tokens,verbose,compinnr,
+    cutils,globals,widestr,scanner,
+    symtable,
+diff --git a/compiler/ninl.pas b/compiler/ninl.pas
+index 56ab7947..101e8ecb 100644
+--- a/compiler/ninl.pas
++++ b/compiler/ninl.pas
+@@ -143,7 +143,7 @@ interface
+ implementation
+ 
+     uses
+-      verbose,globals,systems,constexp,
++      verbose,globals,systems,constexp,real80,
+       globtype,cutils,cclasses,fmodule,
+       symconst,symdef,symsym,symcpu,symtable,paramgr,defcmp,defutil,symbase,
+       cpuinfo,cpubase,
+@@ -2107,6 +2107,9 @@ implementation
+ 
+     function getpi : bestreal;
+       begin
++      {$ifdef SOFT_BESTREAL}
++        result:=pi80;
++      {$else SOFT_BESTREAL}
+       {$ifdef x86}
+         { x86 has pi in hardware }
+         result:=pi;
+@@ -2117,6 +2120,7 @@ implementation
+           result:=MathPi.Value;
+         {$endif cpuextended}
+       {$endif x86}
++      {$endif SOFT_BESTREAL}
+       end;
+ 
+ 
+@@ -2218,6 +2222,47 @@ implementation
+         end;
+ 
+ 
++      { exp, ln, sin, cos or arctan of a constant }
++      function calculate_function(r : bestreal) : bestreal;
++        begin
++{$ifdef SOFT_BESTREAL}
++          { the run-time library of the target calculates with a Double }
++          if tfloatdef(pbestrealtype^).floattype=s64real then
++            begin
++              case inlinenumber of
++                in_exp_real:
++                  result:=exp(double(r));
++                in_ln_real:
++                  result:=ln(double(r));
++                in_sin_real:
++                  result:=sin(double(r));
++                in_cos_real:
++                  result:=cos(double(r));
++                in_arctan_real:
++                  result:=arctan(double(r));
++                else
++                  internalerror(2027010202);
++              end;
++              exit;
++            end;
++{$endif SOFT_BESTREAL}
++          case inlinenumber of
++            in_exp_real:
++              result:=exp(r);
++            in_ln_real:
++              result:=ln(r);
++            in_sin_real:
++              result:=sin(r);
++            in_cos_real:
++              result:=cos(r);
++            in_arctan_real:
++              result:=arctan(r);
++            else
++              internalerror(2027010203);
++          end;
++        end;
++
++
+       function handle_ln_const(r : bestreal) : tnode;
+         begin
+           if (r<=0.0) and valuepropagated then
+@@ -2236,7 +2281,7 @@ implementation
+                   result:=crealconstnode.create(MathQNaN.Value,pbestrealtype^)
+               end
+           else
+-            result:=crealconstnode.create(ln(r),pbestrealtype^)
++            result:=crealconstnode.create(calculate_function(r),pbestrealtype^)
+         end;
+ 
+ 
+@@ -2910,7 +2955,7 @@ implementation
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+                     begin
+-                      result:=crealconstnode.create(exp(getconstrealvalue),pbestrealtype^);
++                      result:=crealconstnode.create(calculate_function(getconstrealvalue),pbestrealtype^);
+                       if (trealconstnode(result).value_real=MathInf.Value) and
+                          valuepropagated then
+                         begin
+@@ -2948,7 +2993,7 @@ implementation
+                      (left.nodetype in [ordconstn,realconstn]) then
+                     begin
+                       vr:=getconstrealvalue;
+-                      if (vr>=9223372036854775807.5) or (vr<=-9223372036854775808.5) then
++                      if (vr>=bestreal(high(int64))+0.5) or (vr<=-9223372036854775808.5) then
+                         begin
+                           message3(type_e_range_check_error_bounds,realtostr(vr),'-9223372036854775808.49..','9223372036854775807.49..');
+                           result:=cordconstnode.create(1,s64inttype,false)
+@@ -2991,17 +3036,17 @@ implementation
+               in_cos_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(cos(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_sin_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(sin(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_arctan_real :
+                 begin
+                   if left.nodetype in [ordconstn,realconstn] then
+-                    setconstrealvalue(arctan(getconstrealvalue))
++                    setconstrealvalue(calculate_function(getconstrealvalue))
+                 end;
+               in_abs_real :
+                 begin
+diff --git a/compiler/pexpr.pas b/compiler/pexpr.pas
+index 96cde0f3..45183d58 100644
+--- a/compiler/pexpr.pas
++++ b/compiler/pexpr.pas
+@@ -2126,7 +2126,7 @@ implementation
+         code : integer;
+         cur : currency;
+       begin
+-        val(s,d,code);
++        strtobestreal(s,d,code);
+         if code<>0 then
+          begin
+            Message(parser_e_error_in_real);
+@@ -4826,7 +4826,7 @@ implementation
+                  if code<>0 then
+                    begin
+                      { finally float }
+-                     val(current_scanner.pattern,d,code);
++                     strtobestreal(current_scanner.pattern,d,code);
+                      if code<>0 then
+                        begin
+                           Message(parser_e_invalid_integer);
+diff --git a/compiler/raatt.pas b/compiler/raatt.pas
+index 3660a9e7..f0c8ee1c 100644
+--- a/compiler/raatt.pas
++++ b/compiler/raatt.pas
+@@ -27,7 +27,7 @@ unit raatt;
+ 
+     uses
+       { common }
+-      cutils,cclasses,
++      cutils,real80,cclasses,
+       { global }
+       globtype,
+       { aasm }
+@@ -118,7 +118,7 @@ unit raatt;
+ 
+     uses
+       { globals }
+-      verbose,systems,
++      globals,verbose,systems,
+       { input }
+       scanner, pbase,
+       { symtable }
+@@ -1005,6 +1005,36 @@ unit raatt;
+         code : integer;
+         negativ : boolean;
+         errorflag: boolean;
++
++        { the number of this type that is nearest to the one in the source }
++        procedure string_to_real;
++          var
++            d : double;
++            f : single;
++            ignored : integer;
++          begin
++            { an 80-bit number keeps all its bits for 64-bit Windows too }
++{$ifdef SOFT_BESTREAL}
++            val80(expr,r,code);
++{$else SOFT_BESTREAL}
++            val(expr,r,code);
++{$endif SOFT_BESTREAL}
++            case typ of
++              s32real:
++                begin
++                  val(expr,f,ignored);
++                  r:=f;
++                end;
++              s64real:
++                begin
++                  val(expr,d,ignored);
++                  r:=d;
++                end;
++              else
++                ;
++            end;
++          end;
++
+       Begin
+         errorflag:=FALSE;
+         Repeat
+@@ -1025,7 +1055,7 @@ unit raatt;
+                 Consume(AS_INTNUM);
+                 if negativ then
+                  expr:='-'+expr;
+-                val(expr,r,code);
++                string_to_real;
+                 if code<>0 then
+                  Begin
+                    r:=0;
+@@ -1044,7 +1074,7 @@ unit raatt;
+                  Delete(expr,1,2);
+                 if negativ then
+                  expr:='-'+expr;
+-                val(expr,r,code);
++                string_to_real;
+                 if code<>0 then
+                  Begin
+                    r:=0;
+diff --git a/compiler/rautils.pas b/compiler/rautils.pas
+index e596d746..f884028f 100644
+--- a/compiler/rautils.pas
++++ b/compiler/rautils.pas
+@@ -224,7 +224,7 @@ Function AsmRegisterPara(sym: tabstractnormalvarsym): boolean;
+ Implementation
+ 
+ uses
+-  SysUtils,
++  SysUtils,real80,
+   defutil,systems,verbose,globals,
+   symtable,paramgr,
+   aasmcpu,
+@@ -1914,14 +1914,14 @@ end;
+   {***********************************************************************}
+     Begin
+        case real_typ of
+-          s32real : p.concat(tai_realconst.create_s32real(value));
++          s32real : p.concat(tai_realconst.create_s32real(ts32real(value)));
+           s64real :
+ {$ifdef ARM}
+            if is_double_hilo_swapped then
+              p.concat(tai_realconst.create_s64real_hiloswapped(value))
+            else
+ {$endif ARM}
+-             p.concat(tai_realconst.create_s64real(value));
++             p.concat(tai_realconst.create_s64real(ts64real(value)));
+           s80real : p.concat(tai_realconst.create_s80real(value,s80floattype.size));
+           sc80real : p.concat(tai_realconst.create_s80real(value,sc80floattype.size));
+           s64comp : p.concat(tai_realconst.create_s64compreal(trunc(value)));
+diff --git a/compiler/real80.pas b/compiler/real80.pas
+new file mode 100644
+index 00000000..feee9725
+--- /dev/null
++++ b/compiler/real80.pas
+@@ -0,0 +1,688 @@
++{
++    Copyright (c) 2027 by Johannes Stein
++
++    80-bit floating-point numbers for a compiler that runs on a processor without them
++
++    This program is free software; you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published by
++    the Free Software Foundation; either version 2 of the License, or
++    (at your option) any later version.
++
++    This program is distributed in the hope that it will be useful,
++    but WITHOUT ANY WARRANTY; without even the implied warranty of
++    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++    GNU General Public License for more details.
++
++    You should have received a copy of the GNU General Public License
++    along with this program; if not, write to the Free Software
++    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++
++ ****************************************************************************
++}
++{ The x86 compilers calculate constants with the 80-bit numbers of an x87 (bestreal). Where the host has none, and the
++  compiler is built with -dFPC_SOFT_FPUX80, bestreal is this type, so the constants do not depend on the host,
++  but for the last digits of Exp, Ln, Sin, Cos and ArcTan.
++  A conversion to a smaller type needs a type cast, as it can lose digits. }
++unit real80;
++
++{$i fpcdefs.inc}
++{$modeswitch advancedrecords}
++
++interface
++
++{$ifndef SOFT_BESTREAL}
++
++    type
++      textended80 = extended;
++
++{$else SOFT_BESTREAL}
++
++    type
++      treal80 = packed record
++{$ifdef FPC_BIG_ENDIAN}
++        high : word;
++        low : qword;
++{$else}
++        low : qword;
++        high : word;
++{$endif}
++        { as those of TExtended80Rec }
++        function SpecialType : TFloatSpecial;
++        function Mantissa : qword;
++
++        class operator :=(const v : double) r : treal80;
++        class operator :=(const v : int64) r : treal80;
++        class operator :=(const v : qword) r : treal80;
++        class operator explicit(const v : treal80) r : double;
++        class operator explicit(const v : treal80) r : single;
++
++        class operator -(const a : treal80) r : treal80;
++        class operator +(const a,b : treal80) r : treal80;
++        class operator -(const a,b : treal80) r : treal80;
++        class operator *(const a,b : treal80) r : treal80;
++        class operator /(const a,b : treal80) r : treal80;
++
++        class operator =(const a,b : treal80) r : boolean;
++        class operator <>(const a,b : treal80) r : boolean;
++        class operator <(const a,b : treal80) r : boolean;
++        class operator <=(const a,b : treal80) r : boolean;
++        class operator >(const a,b : treal80) r : boolean;
++        class operator >=(const a,b : treal80) r : boolean;
++      end;
++
++      textended80 = treal80;
++
++    const
++      { as x87's fldpi }
++      pi80 : treal80 = ({$ifdef FPC_BIG_ENDIAN}high : $4000; low : qword($c90fdaa22168c235)
++                        {$else}low : qword($c90fdaa22168c235); high : $4000{$endif});
++
++    { the functions of the system unit for this type }
++    function abs(const v : treal80) : treal80; overload;
++    function sqr(const v : treal80) : treal80; overload;
++    function sqrt(const v : treal80) : treal80; overload;
++    function int(const v : treal80) : treal80; overload;
++    function frac(const v : treal80) : treal80; overload;
++    function trunc(const v : treal80) : int64; overload;
++    function round(const v : treal80) : int64; overload;
++    function exp(const v : treal80) : treal80; overload;
++    function ln(const v : treal80) : treal80; overload;
++    function sin(const v : treal80) : treal80; overload;
++    function cos(const v : treal80) : treal80; overload;
++    function arctan(const v : treal80) : treal80; overload;
++
++    procedure str80(const v : treal80; out s : shortstring);
++    { the same as str(v:0:decimals,s) }
++    procedure str80(const v : treal80; decimals : longint; out s : shortstring);
++    procedure val80(const s : shortstring; out v : treal80; out code : integer);
++
++{$endif SOFT_BESTREAL}
++
++implementation
++
++{$ifdef SOFT_BESTREAL}
++
++    uses
++      sfpu128,sfpux80;
++
++{$push}
++{$q-,r-}
++
++    function soft(const v : treal80) : floatx80; inline;
++      begin
++        result.low:=v.low;
++        result.high:=v.high;
++      end;
++
++
++    function real(const v : floatx80) : treal80; inline;
++      begin
++        result.low:=v.low;
++        result.high:=v.high;
++      end;
++
++
++    function treal80.SpecialType : TFloatSpecial;
++      const
++        types : array[boolean,0..3] of TFloatSpecial =
++          ((fsZero,fsDenormal,fsInf,fsPositive),(fsNZero,fsNDenormal,fsNInf,fsNegative));
++      begin
++        case high and $7fff of
++          0:
++            result:=types[high>=$8000,ord(Mantissa<>0)];
++          $7fff:
++            if low shl 1=0 then
++              result:=types[high>=$8000,2]
++            else
++              result:=fsNaN;
++          else
++            result:=types[high>=$8000,3];
++        end;
++      end;
++
++
++    function treal80.Mantissa : qword;
++      begin
++        result:=low and $7fffffffffffffff;
++      end;
++
++
++    class operator treal80.:=(const v : double) r : treal80;
++      begin
++        r:=real(float64_to_floatx80(float64(v)));
++      end;
++
++
++    class operator treal80.:=(const v : int64) r : treal80;
++      begin
++        r:=real(int64_to_floatx80(v));
++      end;
++
++
++    class operator treal80.:=(const v : qword) r : treal80;
++      begin
++        r:=real(qword_to_floatx80(v));
++      end;
++
++
++    class operator treal80.explicit(const v : treal80) r : double;
++      begin
++        r:=double(floatx80_to_float64(soft(v)));
++      end;
++
++
++    class operator treal80.explicit(const v : treal80) r : single;
++      begin
++        float32((@r)^):=floatx80_to_float32(soft(v));
++      end;
++
++
++    class operator treal80.-(const a : treal80) r : treal80;
++      begin
++        r.low:=a.low;
++        r.high:=a.high xor $8000;
++      end;
++
++
++    class operator treal80.+(const a,b : treal80) r : treal80;
++      begin
++        r:=real(floatx80_add(soft(a),soft(b)));
++      end;
++
++
++    class operator treal80.-(const a,b : treal80) r : treal80;
++      begin
++        r:=real(floatx80_sub(soft(a),soft(b)));
++      end;
++
++
++    class operator treal80.*(const a,b : treal80) r : treal80;
++      begin
++        r:=real(floatx80_mul(soft(a),soft(b)));
++      end;
++
++
++    class operator treal80./(const a,b : treal80) r : treal80;
++      begin
++        r:=real(floatx80_div(soft(a),soft(b)));
++      end;
++
++
++    class operator treal80.=(const a,b : treal80) r : boolean;
++      begin
++        r:=floatx80_eq(soft(a),soft(b))<>0;
++      end;
++
++
++    class operator treal80.<>(const a,b : treal80) r : boolean;
++      begin
++        r:=floatx80_eq(soft(a),soft(b))=0;
++      end;
++
++
++    class operator treal80.<(const a,b : treal80) r : boolean;
++      begin
++        r:=floatx80_lt_quiet(soft(a),soft(b))<>0;
++      end;
++
++
++    class operator treal80.<=(const a,b : treal80) r : boolean;
++      begin
++        r:=floatx80_le_quiet(soft(a),soft(b))<>0;
++      end;
++
++
++    class operator treal80.>(const a,b : treal80) r : boolean;
++      begin
++        r:=b<a;
++      end;
++
++
++    class operator treal80.>=(const a,b : treal80) r : boolean;
++      begin
++        r:=b<=a;
++      end;
++
++
++    function abs(const v : treal80) : treal80;
++      begin
++        result:=v;
++        result.high:=v.high and $7fff;
++      end;
++
++
++    function sqr(const v : treal80) : treal80;
++      begin
++        result:=v*v;
++      end;
++
++
++    function frac(const v : treal80) : treal80;
++      begin
++        result:=v-int(v);
++      end;
++
++
++    function int(const v : treal80) : treal80;
++      var
++        bits : longint;
++      begin
++        result:=v;
++        { the bits of the fraction }
++        bits:=$3fff+63-(v.high and $7fff);
++        if bits>=64 then
++          begin
++            result.low:=0;
++            result.high:=v.high and $8000;
++          end
++        else if bits>0 then
++          result.low:=v.low and not((qword(1) shl bits)-1);
++      end;
++
++
++    { as an x87, which gives the lowest number if v does not fit }
++    function trunc(const v : treal80) : int64;
++      var
++        bits : longint;
++      begin
++        bits:=$3fff+63-(v.high and $7fff);
++        if bits<=0 then
++          result:=system.low(int64)
++        else if bits>=64 then
++          result:=0
++        else
++          begin
++            result:=int64(v.low shr bits);
++            if v.high>=$8000 then
++              result:=-result;
++          end;
++      end;
++
++
++    function round(const v : treal80) : int64;
++      begin
++        if (v>system.high(int64)) or not(v>=system.low(int64)) then
++          result:=system.low(int64)
++        else
++          result:=floatx80_to_int64(soft(v));
++      end;
++
++
++    function sqrt(const v : treal80) : treal80;
++      begin
++        result:=real(floatx80_sqrt(soft(v)));
++      end;
++
++
++{****************************************************************************
++         Functions: calculated with 113 bits, and then rounded to 64
++****************************************************************************}
++
++    type
++      treal128 = record
++        v : sfpu128.float128;
++        class operator :=(const i : longint) r : treal128;
++        class operator +(const a,b : treal128) r : treal128;
++        class operator -(const a,b : treal128) r : treal128;
++        class operator *(const a,b : treal128) r : treal128;
++        class operator /(const a,b : treal128) r : treal128;
++      end;
++
++    const
++      { the parts of ln(2) and 1/ln(2) in the run-time library and in an x87 }
++      ln2_high : double = 6.9314718036912382E-001;
++      ln2_low : double = 1.9082149292705877E-010;
++      log2e : treal80 = ({$ifdef FPC_BIG_ENDIAN}high : $3fff; low : qword($b8aa3b295c17f0bc)
++                         {$else}low : qword($b8aa3b295c17f0bc); high : $3fff{$endif});
++      ln2_rounded : treal80 = ({$ifdef FPC_BIG_ENDIAN}high : $3ffe; low : qword($b17217f7d1cf79ac)
++                               {$else}low : qword($b17217f7d1cf79ac); high : $3ffe{$endif});
++      { in float128, sign and exponent are the upper 16 bits of high }
++      ln2 : treal128 = (v : ({$ifdef FPC_BIG_ENDIAN}high : qword($3ffe62e42fefa39e); low : qword($f35793c7673007e6)
++                             {$else}low : qword($f35793c7673007e6); high : qword($3ffe62e42fefa39e){$endif}));
++      half_pi : treal128 = (v : ({$ifdef FPC_BIG_ENDIAN}high : qword($3fff921fb54442d1); low : qword($8469898cc51701b8)
++                                 {$else}low : qword($8469898cc51701b8); high : qword($3fff921fb54442d1){$endif}));
++      half_pi66 : treal128 = (v : ({$ifdef FPC_BIG_ENDIAN}high : qword($3fff921fb54442d1); low : qword($8469800000000000)
++                                   {$else}low : qword($8469800000000000); high : qword($3fff921fb54442d1){$endif}));
++
++    class operator treal128.:=(const i : longint) r : treal128;
++      begin
++        r.v:=int32_to_float128(i);
++      end;
++
++
++    class operator treal128.+(const a,b : treal128) r : treal128;
++      begin
++        r.v:=float128_add(a.v,b.v);
++      end;
++
++
++    class operator treal128.-(const a,b : treal128) r : treal128;
++      begin
++        r.v:=float128_sub(a.v,b.v);
++      end;
++
++
++    class operator treal128.*(const a,b : treal128) r : treal128;
++      begin
++        r.v:=float128_mul(a.v,b.v);
++      end;
++
++
++    class operator treal128./(const a,b : treal128) r : treal128;
++      begin
++        r.v:=float128_div(a.v,b.v);
++      end;
++
++
++    function bits128(high,low : qword) : treal128;
++      begin
++        result.v.high:=high;
++        result.v.low:=low;
++      end;
++
++
++    { v is normal or 0 }
++    function wide(const v : treal80) : treal128;
++      begin
++        result.v.high:=(qword(v.high) shl 48) or ((v.low shl 1) shr 16);
++        result.v.low:=v.low shl 49;
++      end;
++
++
++    { the result is normal or 0 }
++    function narrow(const v : treal128) : treal80;
++      var
++        rest : qword;
++      begin
++        if (v.v.high shl 1) or v.v.low=0 then
++          begin
++            result.low:=0;
++            result.high:=v.v.high shr 48;
++            exit;
++          end;
++        result.high:=v.v.high shr 48;
++        result.low:=(qword(1) shl 63) or ((v.v.high shl 16) shr 1) or (v.v.low shr 49);
++        rest:=v.v.low shl 15;
++        if (rest>qword(1) shl 63) or ((rest=qword(1) shl 63) and odd(result.low)) then
++          begin
++            inc(result.low);
++            if result.low=0 then
++              begin
++                result.low:=qword(1) shl 63;
++                inc(result.high);
++              end;
++          end;
++      end;
++
++
++    { v*2^n }
++    function scale(const v : treal80; n : longint) : treal80;
++      const
++        step = 16000;
++      var
++        factor : treal80;
++      begin
++        result:=v;
++        factor.low:=qword(1) shl 63;
++        while n<>0 do
++          if n>step then
++            begin
++              factor.high:=$3fff+step;
++              result:=result*factor;
++              dec(n,step);
++            end
++          else if n<-step then
++            begin
++              factor.high:=$3fff-step;
++              result:=result*factor;
++              inc(n,step);
++            end
++          else
++            begin
++              factor.high:=$3fff+n;
++              result:=result*factor;
++              n:=0;
++            end;
++      end;
++
++
++    function is_finite(const v : treal80) : boolean;
++      begin
++        result:=v.high and $7fff<>$7fff;
++      end;
++
++
++    function exp(const v : treal80) : treal80;
++      var
++        n : int64;
++        i : longint;
++        factor : treal80;
++        x,sum : treal128;
++      begin
++        if not is_finite(v) or (v>=11357) or (v<=-11400) then
++          begin
++            if (v.SpecialType=fsNaN) or (v.SpecialType=fsInf) then
++              result:=v
++            else if v>0 then
++              result:=treal80(1)/treal80(0)
++            else
++              result:=0;
++            exit;
++          end;
++        if v.high and $7fff<$3fff-70 then
++          exit(1);
++        { as the run-time library calculates it with an x87: v = n*ln(2) + x, and the instruction f2xm1 }
++        n:=round(v*log2e);
++        factor:=n;
++        x:=wide((v-factor*treal80(ln2_high)-factor*treal80(ln2_low))*log2e)*ln2;
++        sum:=0;
++        for i:=30 downto 1 do
++          sum:=(sum+treal128(1))*x/treal128(i);
++        result:=scale(treal80(1)+narrow(sum),n);
++      end;
++
++
++    function ln(const v : treal80) : treal80;
++      var
++        n : treal80;
++        i : longint;
++        m : treal80;
++        s,square,sum : treal128;
++      begin
++        if (v.SpecialType=fsNaN) or (v.SpecialType=fsInf) then
++          exit(v);
++        if v<=0 then
++          exit(treal80(ord(v=0))/treal80(0)*(-1));
++        m:=v;
++        n:=0;
++        { a denormal }
++        if m.low<qword(1) shl 63 then
++          begin
++            m:=scale(m,64);
++            n:=-64;
++          end;
++        { v = m*2^n, and m is near 1 }
++        n:=n+(longint(m.high)-$3fff);
++        m.high:=$3fff;
++        if m.low>qword($b504f333f9de6484) then
++          begin
++            dec(m.high);
++            n:=n+1;
++          end;
++        { ln(m) = 2*artanh((m-1)/(m+1)) }
++        s:=(wide(m)-treal128(1))/(wide(m)+treal128(1));
++        square:=s*s;
++        sum:=0;
++        for i:=30 downto 0 do
++          sum:=sum*square+treal128(1)/treal128(2*i+1);
++        { as the instruction fyl2x, which gets ln(2) with 64 bits }
++        result:=narrow((sum*s*treal128(2)/ln2+wide(n))*wide(ln2_rounded));
++      end;
++
++
++    { the series of sin for first=1, of cos for first=0 }
++    function series(const x : treal128; first : longint) : treal128;
++      var
++        i : longint;
++        square : treal128;
++      begin
++        square:=x*x;
++        result:=1;
++        i:=first+32;
++        while i>first do
++          begin
++            result:=treal128(1)-result*square/treal128(i*(i-1));
++            dec(i,2);
++          end;
++        if first=1 then
++          result:=result*x;
++      end;
++
++
++    { sin(v+quarters*pi/2), as an x87: it takes pi with 66 bits, and returns v if that is too large }
++    function sine(const v : treal80; quarters : longint) : treal80;
++      var
++        rest : treal128;
++        i : longint;
++      begin
++        if not is_finite(v) then
++          begin
++            result:=v*0;
++            exit;
++          end;
++        if v.high and $7fff>=$3fff+63 then
++          exit(v);
++        if v.high and $7fff<$3fff-40 then
++          begin
++            if quarters=0 then
++              result:=v
++            else
++              result:=1;
++            exit;
++          end;
++        { v is in the range -pi..pi then, and in the range -pi/4..pi/4 after that }
++        rest.v:=float128_rem(wide(v).v,bits128(qword($4001921fb54442d1),qword($8469800000000000)).v);
++        i:=float128_to_int32((rest/half_pi66).v);
++        rest:=rest-half_pi66*treal128(i);
++        inc(quarters,i);
++        rest:=series(rest,ord(not odd(quarters)));
++        if quarters and 2<>0 then
++          rest:=treal128(0)-rest;
++        result:=narrow(rest);
++      end;
++
++
++    function sin(const v : treal80) : treal80;
++      begin
++        result:=sine(v,0);
++      end;
++
++
++    function cos(const v : treal80) : treal80;
++      begin
++        result:=sine(v,1);
++      end;
++
++
++    function arctan(const v : treal80) : treal80;
++      var
++        x,square,sum : treal128;
++        i : longint;
++        negative,inverse : boolean;
++      begin
++        if (v.SpecialType=fsNaN) or (v.high and $7fff<$3fff-40) then
++          exit(v);
++        negative:=v.high>=$8000;
++        inverse:=v.high and $7fff>=$3fff;
++        if not is_finite(v) or (v.high and $7fff>$3fff+120) then
++          x:=0
++        else
++          begin
++            x:=wide(v);
++            x.v.high:=(x.v.high shl 1) shr 1;
++            if inverse then
++              x:=treal128(1)/x;
++            { arctan(x) = 2*arctan(x/(1+sqrt(1+x*x))) }
++            for i:=1 to 2 do
++              begin
++                square.v:=float128_sqrt((treal128(1)+x*x).v);
++                x:=x/(treal128(1)+square);
++              end;
++          end;
++        square:=x*x;
++        sum:=0;
++        for i:=30 downto 0 do
++          sum:=treal128(1)/treal128(2*i+1)-sum*square;
++        sum:=sum*x*treal128(4);
++        if inverse then
++          sum:=half_pi-sum;
++        result:=narrow(sum);
++        if negative then
++          result:=-result;
++      end;
++
++
++{****************************************************************************
++                 Text: the routines of the run-time library
++****************************************************************************}
++
++    function extractFloatx80Frac(const a : floatx80) : qword; inline;
++      begin
++        result:=a.low;
++      end;
++
++
++    function extractFloatx80Exp(const a : floatx80) : longint; inline;
++      begin
++        result:=a.high and $7fff;
++      end;
++
++
++    function extractFloatx80Sign(const a : floatx80) : byte; inline;
++      begin
++        result:=a.high shr 15;
++      end;
++
++
++    function packFloatx80(sign : byte; exp : longint; sig : qword) : floatx80; inline;
++      begin
++        result.low:=sig;
++        result.high:=(word(sign) shl 15)+exp;
++      end;
++
++{$define fpc_softfpu_implementation}
++{$define SOFTFLOAT_ASCII_FLOATX80}
++{$i ../rtl/inc/flt_conv.inc}
++
++    procedure str80(const v : treal80; out s : shortstring);
++      begin
++        str_real(-32767,-1,soft(v),RT_S80REAL,s);
++      end;
++
++
++    procedure str80(const v : treal80; decimals : longint; out s : shortstring);
++      begin
++        str_real(0,decimals,soft(v),RT_S80REAL,s);
++      end;
++
++
++    procedure val80(const s : shortstring; out v : treal80; out code : integer);
++      begin
++        v:=real(ascii_to_floatx80(s,code));
++      end;
++
++{$pop}
++
++initialization
++  { as compiler.pas does for the calculations of the host }
++  softfloat_exception_mask:=[low(TFPUException)..high(TFPUException)];
++  { the sfpux80 of an older run-time library rounds this to 234, and constants would be wrong without a message }
++  if round(treal80(1001.5))<>1002 then
++    begin
++      writeln(stderr,'The compiler needs a newer run-time library: its unit sfpux80 rounds wrongly.');
++      halt(1);
++    end;
++
++{$endif SOFT_BESTREAL}
++
++end.
+diff --git a/compiler/scanner.pas b/compiler/scanner.pas
+index d1ed50d8..d9d47046 100644
+--- a/compiler/scanner.pas
++++ b/compiler/scanner.pas
+@@ -341,7 +341,7 @@ implementation
+       cutils,cfileutl,
+       systems,
+       switches,
+-      symbase,symtable,symconst,defutil,defcmp,node,
++      symbase,symtable,symconst,defutil,defcmp,node,ncon,
+       { This is needed for tcputype }
+       cpuinfo,
+       fmodule,fppu,
+@@ -1269,7 +1269,7 @@ type
+       d: bestreal;
+       code: integer;
+     begin
+-      val(s,d,code);
++      strtobestreal(s,d,code);
+       if code=0 then
+         result:=texprvalue.create_real(d)
+       else
+@@ -1437,7 +1437,7 @@ type
+                   _STAR:
+                     result:=texprvalue.create_ord(lv*rv);
+                   _SLASH:
+-                    result:=texprvalue.create_real(lv/rv);
++                    result:=texprvalue.create_real(calculate_real(slashn,lv,rv));
+                   _OP_DIV:
+                     result:=texprvalue.create_ord(lv div rv);
+                   _OP_MOD:
+@@ -1462,6 +1462,11 @@ type
+                   rvd:=pbestreal(v.value.valueptr)^
+                 else
+                   rvd:=v.value.valueord;
++                if best_real_is_double then
++                  begin
++                    lvd:=double(lvd);
++                    rvd:=double(rvd);
++                  end;
+                 case op of
+                   _EQ:
+                     result:=texprvalue.create_bool(lvd=rvd);
+@@ -1476,13 +1481,13 @@ type
+                   _LTE:
+                     result:=texprvalue.create_bool(lvd<=rvd);
+                   _PLUS:
+-                    result:=texprvalue.create_real(lvd+rvd);
++                    result:=texprvalue.create_real(calculate_real(addn,lvd,rvd));
+                   _MINUS:
+-                    result:=texprvalue.create_real(lvd-rvd);
++                    result:=texprvalue.create_real(calculate_real(subn,lvd,rvd));
+                   _STAR:
+-                    result:=texprvalue.create_real(lvd*rvd);
++                    result:=texprvalue.create_real(calculate_real(muln,lvd,rvd));
+                   _SLASH:
+-                    result:=texprvalue.create_real(lvd/rvd);
++                    result:=texprvalue.create_real(calculate_real(slashn,lvd,rvd));
+                   else
+                     begin
+                       Message(parser_e_illegal_expression);
+@@ -1581,7 +1586,7 @@ type
+         constresourcestring:
+           SetString(result,pchar(value.valueptr),value.len);
+         constreal:
+-          str(pbestreal(value.valueptr)^,result);
++          result:=bestrealtostr(pbestreal(value.valueptr)^);
+         constset:
+           begin
+             result:=',';
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index b7b61357..f0d0e134 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -6114,7 +6114,7 @@ implementation
+                           end;
+                       end;
+                     constreal :
+-                      str(hpc.real_value,hs);
++                      hs:=bestrealtostr(hpc.real_value);
+                     constpointer :
+                       hs:=tostr(hpc.value.valueordptr);
+                     constord :
+@@ -6127,7 +6127,7 @@ implementation
+                              hs:='FALSE';
+                           end
+                         else if cso_is_currency in hpc.constoptions then
+-                          str(hpc.real_value,hs)
++                          hs:=bestrealtostr(hpc.real_value)
+                         else
+                           hs:=tostr(hpc.value.valueord);
+                       end;
+diff --git a/compiler/symsym.pas b/compiler/symsym.pas
+index 51554025..3b45c804 100644
+--- a/compiler/symsym.pas
++++ b/compiler/symsym.pas
+@@ -1648,7 +1648,7 @@ implementation
+          if ppo_default_is_single in propoptions then
+            begin
+              d:=ppufile.getreal;
+-	     s:=d;
++             s:=single(d);
+              default:=plongint(@s)^;
+            end
+          else if ppo_default_is_set in propoptions then
+@@ -3076,7 +3076,7 @@ implementation
+           constpointer:
+             WriteLn(T, PrintNodeIndention, '<value>', WriteConstPUInt(value.valueordptr), '</value>');
+           constreal:
+-            WriteLn(T, PrintNodeIndention, '<value>', real_value, '</value>');
++            WriteLn(T, PrintNodeIndention, '<value>', bestrealtostr(real_value), '</value>');
+           constnil:
+             WriteLn(T, PrintNodeIndention, '<value>nil</value>');
+           constguid:
+diff --git a/compiler/x86/agx86int.pas b/compiler/x86/agx86int.pas
+index 1e65041b..52b184f0 100644
+--- a/compiler/x86/agx86int.pas
++++ b/compiler/x86/agx86int.pas
+@@ -29,7 +29,7 @@ unit agx86int;
+ interface
+ 
+     uses
+-      cpubase,constexp,
++      cpubase,constexp,real80,
+       aasmbase,aasmtai,aasmdata,aasmcpu,assemble,cgutils;
+ 
+     type
+@@ -41,7 +41,7 @@ interface
+       public
+         function single2str(d : single) : string; override;
+         function double2str(d : double) : string; override;
+-        function extended2str(e : extended) : string; override;
++        function extended2str(e : textended80) : string; override;
+         function comp2str(d : bestreal) : string;
+         procedure WriteTree(p:TAsmList);override;
+         procedure WriteAsmList;override;
+@@ -215,6 +215,32 @@ implementation
+         ''
+       );
+ 
++{$ifdef SOFT_BESTREAL}
++    { the unit math has these for the floating-point types of the host }
++    function IsInfinite(const v : treal80) : boolean;
++      begin
++        result:=v.SpecialType in [fsInf,fsNInf];
++      end;
++
++
++    function IsNan(const v : treal80) : boolean;
++      begin
++        result:=v.SpecialType=fsNaN;
++      end;
++
++
++    function Sign(const v : treal80) : TValueSign;
++      begin
++        if v>0 then
++          result:=PositiveValue
++        else if v<0 then
++          result:=NegativeValue
++        else
++          result:=ZeroValue;
++      end;
++{$endif SOFT_BESTREAL}
++
++
+     function TX86IntelAssembler.single2str(d : single) : string;
+       var
+          hs : string;
+@@ -247,12 +273,12 @@ implementation
+          double2str:=lower(hs);
+       end;
+ 
+-    function TX86IntelAssembler.extended2str(e : extended) : string;
++    function TX86IntelAssembler.extended2str(e : textended80) : string;
+       var
+          hs : string;
+          p : byte;
+       begin
+-         str(e,hs);
++         hs:=bestrealtostr(e);
+       { nasm expects a lowercase e }
+          p:=pos('E',hs);
+          if p>0 then
+@@ -271,7 +297,7 @@ implementation
+         c  : comp;
+         dd : pdouble;
+       begin
+-         c:=comp(d);
++         c:=comp({$ifdef SOFT_BESTREAL}round{$endif}(d));
+          dd:=pdouble(@c); { this makes a bitwise copy of c into a double }
+          comp2str:=double2str(dd^);
+       end;
+diff --git a/compiler/x86/agx86nsm.pas b/compiler/x86/agx86nsm.pas
+index 3f431473..9146f323 100644
+--- a/compiler/x86/agx86nsm.pas
++++ b/compiler/x86/agx86nsm.pas
+@@ -27,7 +27,7 @@ unit agx86nsm;
+ interface
+ 
+     uses
+-      cclasses,cpubase,globtype,
++      cclasses,cpubase,globtype,real80,
+       aasmbase,aasmtai,aasmdata,aasmcpu,assemble,cgutils;
+ 
+     type
+@@ -70,7 +70,7 @@ interface
+       protected
+         function single2str(d: single): string; override;
+         function double2str(d: double): string; override;
+-        function extended2str(e: extended): string; override;
++        function extended2str(e : textended80): string; override;
+       public
+         destructor Destroy;override;
+         procedure WriteTree(p:TAsmList);override;
+@@ -215,12 +215,12 @@ interface
+       end;
+ 
+ 
+-    function TX86NasmAssembler.extended2str(e: extended): string;
++    function TX86NasmAssembler.extended2str(e : textended80): string;
+       var
+          hs : string;
+          p : longint;
+       begin
+-         str(e,hs);
++         hs:=bestrealtostr(e);
+       { nasm expects a lowercase e }
+          p:=pos('E',hs);
+          if p>0 then
+diff --git a/compiler/x86/nx86con.pas b/compiler/x86/nx86con.pas
+index 9c3edf2a..994af639 100644
+--- a/compiler/x86/nx86con.pas
++++ b/compiler/x86/nx86con.pas
+@@ -39,7 +39,7 @@ interface
+ implementation
+ 
+     uses
+-      systems,globals,globtype,
++      systems,globals,globtype,real80,
+       symtype,symdef,symcpu,
+       defutil,
+       cpubase,
+@@ -54,7 +54,7 @@ implementation
+     function tx86realconstnode.needs_extended : boolean;
+       begin
+         result:=(tnf_keep_digits in transientflags) and is_currency(resultdef) and
+-          ((abs(value_real)>=9223372036854775807.0) or (frac(value_real)<>0));
++          ((abs(value_real)>=high(int64)) or (frac(value_real)<>0));
+       end;
+ 
+ 
+diff --git a/compiler/x86_64/cpuinfo.pas b/compiler/x86_64/cpuinfo.pas
+index 1f765c51..cd64e0ed 100644
+--- a/compiler/x86_64/cpuinfo.pas
++++ b/compiler/x86_64/cpuinfo.pas
+@@ -26,20 +26,27 @@ Unit cpuinfo;
+ Interface
+ 
+   uses
+-    globtype;
++    globtype,real80;
+ 
+ Type
+-   bestreal = extended;
+-{$ifdef FPC_HAS_TYPE_EXTENDED}
++   bestreal = textended80;
++{$if defined(SOFT_BESTREAL)}
++   bestrealrec = treal80;
++{$elseif defined(FPC_HAS_TYPE_EXTENDED)}
+    bestrealrec = TExtended80Rec;
+ {$else}
+    bestrealrec = TDoubleRec;
+ {$endif}
+    ts32real = single;
+    ts64real = double;
+-   ts80real = extended;
++   ts80real = textended80;
++{$ifdef SOFT_BESTREAL}
++   ts128real = treal80;
++   ts64comp = treal80;
++{$else SOFT_BESTREAL}
+    ts128real = type extended;
+    ts64comp = type extended;
++{$endif SOFT_BESTREAL}
+ 
+    pbestreal=^bestreal;
+ 
+diff --git a/tests/test/tconstreal1.pp b/tests/test/tconstreal1.pp
+index 907970c7..c54b7c78 100644
+--- a/tests/test/tconstreal1.pp
++++ b/tests/test/tconstreal1.pp
+@@ -2,9 +2,8 @@
+   variables. A compiler that runs on x86_64 Linux calculated in 80 bits, so a sum, a product, a quotient or a square root
+   could become the Double beside that one, and a Currency from it had other last digits. On i386 it is the other way
+   round: a known Double became a Currency with 53 bits, and a variable with 80.
+-  Not checked: the steps on m68k, whose variables keep 80 bits in the registers of the processor, the roots on 32-bit
+-  PowerPC, where Sqrt of a variable is an approximation in software, and the amount on a target with Extended if the
+-  compiler runs where its largest type is Double, as it calculates with 53 bits there }
++  Not checked: the steps on m68k, whose variables keep 80 bits in the registers of the processor, and the roots on 32-bit
++  PowerPC, where Sqrt of a variable is an approximation in software }
+ program tconstreal1;
+ 
+ {$mode objfpc}
+@@ -12,10 +11,6 @@ program tconstreal1;
+ const
+   { not as it is written, as a number keeps its digits until it is an amount }
+   Large = Double(67540214030792.87);
+-{$ifdef FPC_HAS_TYPE_EXTENDED}
+-  { with 53 bits both numbers are 1 }
+-  CompilerHas80Bits = 1.0000000000000000002 <> 1.0;
+-{$endif}
+ 
+ var
+   Failed: Boolean = False;
+@@ -96,10 +91,7 @@ begin
+   CheckAmount('922337203685477.5807 / 2', Currency(922337203685477.5807) / 2, Half(922337203685477.5807));
+   CheckAmount('-922337203685477.5807 / 2', Currency(-922337203685477.5807) / 2, Half(-922337203685477.5807));
+ {$endif}
+-{$ifdef FPC_HAS_TYPE_EXTENDED}
+-  if CompilerHas80Bits then
+-{$endif}
+-    CheckAmount('67540214030792.87', Large, Amount(67540214030792.87));
++  CheckAmount('67540214030792.87', Large, Amount(67540214030792.87));
+   if Failed then
+     Halt(1);
+ end.
+diff --git a/tests/test/tconstreal2.pp b/tests/test/tconstreal2.pp
+index 820516c5..c0366a1e 100644
+--- a/tests/test/tconstreal2.pp
++++ b/tests/test/tconstreal2.pp
+@@ -282,8 +282,7 @@ begin
+   Check(Overload(Above) = SizeOf(ValReal), 'ValReal for a number with many digits');
+ 
+ {$ifdef FPC_HAS_TYPE_EXTENDED}
+-  { in a comparison, the number keeps its digits. The compiler has them if it runs on a system with 80-bit numbers }
+-  {$if 1.0000000000000000002 <> 1.0}
++  { in a comparison, the number keeps its digits }
+   D := 1.0000000000000001110223032897;
+   Check(not (D = 1.0000000000000001110223032897), 'D <> number above the middle');
+   Check(D > 1.0000000000000001110223032897, 'D > number above the middle');
+@@ -293,7 +292,6 @@ begin
+   Check(D < 1.0000000000000003330669065604, 'D < number below the middle');
+   Check(D <= 1.0000000000000003330669065604, 'D <= number below the middle');
+   Check(not (D > 1.0000000000000003330669065604), 'not D > number below the middle');
+-  {$endif}
+ {$endif}
+ 
+   CheckVal('1.0000000000000001110223032897', OneUp, $3f800000);
+diff --git a/tests/test/tconstreal3.pp b/tests/test/tconstreal3.pp
+index b4f54946..2aded29a 100644
+--- a/tests/test/tconstreal3.pp
++++ b/tests/test/tconstreal3.pp
+@@ -38,8 +38,7 @@ const
+     (Text: '1E40000'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
+     (Text: '1E65537'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
+     (Text: '1E131072'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)));
+-  { the same in the source. A compiler that calculates with Doubles has only the nearest Double for them }
+-  {$if 1.0000000000000000002 <> 1.0}
++  { the same in the source }
+   Written: array[0..High(Numbers)] of Extended = (
+     1E4913,
+     1E4914,
+@@ -78,7 +77,6 @@ const
+     -1E40000,
+     -1E65537,
+     -1E131072);
+-  {$endif}
+   { one sum of the bits for a thousand powers of ten each, from 1E-5000 on }
+   Sums: array[0..9] of QWord = (
+     QWord($960D3478E743D105),
+@@ -132,13 +130,11 @@ begin
+     CheckVal('-' + Numbers[I].Text, Numbers[I].Parts, Negative);
+     WriteLn(T, Numbers[I].Text, ' -', Numbers[I].Text);
+   end;
+-  {$if 1.0000000000000000002 <> 1.0}
+   for I := 0 to High(Numbers) do
+   begin
+     Check(Written[I], Numbers[I].Parts, 0, 'constant ' + Numbers[I].Text);
+     Check(WrittenNegative[I], Numbers[I].Parts, Negative, 'constant -' + Numbers[I].Text);
+   end;
+-  {$endif}
+   Reset(T);
+   for I := Low(Numbers) to High(Numbers) do
+   begin
+diff --git a/tests/test/tconstreal4.pp b/tests/test/tconstreal4.pp
+new file mode 100644
+index 00000000..7c34fd57
+--- /dev/null
++++ b/tests/test/tconstreal4.pp
+@@ -0,0 +1,157 @@
++{ %CPU=i386,x86_64 }
++
++{ A constant of an Extended has the value that the same calculation gives at run time. A compiler that runs on a
++  processor without 80-bit numbers, such as ARM64, calculated it as a Double. The values of Exp, Ln, Sin, Cos and ArcTan
++  are only compared to 60 bits, as the last ones depend on the processor. }
++program tconstreal4;
++
++{$mode objfpc}
++{$optimization nofastmath}
++
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++type
++  TParts = packed record
++    Fraction: QWord;
++    Exponent: Word;
++  end;
++
++const
++  TypedThird: Extended = 1 / Extended(3);
++  List: array[0..1] of Extended = (Extended(0.1) * 3, -Extended(1e4000) / 7);
++
++var
++  Failed: Boolean = False;
++
++procedure Check(const What: ShortString; const Known, Unknown: Extended);
++begin
++  if (TParts(Known).Fraction = TParts(Unknown).Fraction) and (TParts(Known).Exponent = TParts(Unknown).Exponent) then
++    Exit;
++  WriteLn(What, ': ', HexStr(TParts(Known).Exponent, 4), ' ', HexStr(Int64(TParts(Known).Fraction), 16),
++    ' instead of ', HexStr(TParts(Unknown).Exponent, 4), ' ', HexStr(Int64(TParts(Unknown).Fraction), 16));
++  Failed := True;
++end;
++
++procedure CheckNear(const What: ShortString; const Known, Unknown: Extended);
++begin
++  if Abs(Known - Unknown) <= Abs(Unknown) / (Int64(1) shl 60) then
++    Exit;
++  WriteLn(What, ': ', Known, ' instead of ', Unknown);
++  Failed := True;
++end;
++
++procedure CheckInt(const What: ShortString; Known, Unknown: Int64);
++begin
++  if Known = Unknown then
++    Exit;
++  WriteLn(What, ': ', Known, ' instead of ', Unknown);
++  Failed := True;
++end;
++
++procedure CheckText(const What, Known, Unknown: ShortString);
++begin
++  if Known = Unknown then
++    Exit;
++  WriteLn(What, ': ', Known, ' instead of ', Unknown);
++  Failed := True;
++end;
++
++function Same(const A: Extended): Extended; noinline;
++begin
++  Result := A;
++end;
++
++function Sum(const A, B: Extended): Extended; noinline;
++begin
++  Result := A + B;
++end;
++
++function Difference(const A, B: Extended): Extended; noinline;
++begin
++  Result := A - B;
++end;
++
++function Product(const A, B: Extended): Extended; noinline;
++begin
++  Result := A * B;
++end;
++
++function Quotient(const A, B: Extended): Extended; noinline;
++begin
++  Result := A / B;
++end;
++
++const
++  Amount = Currency(922337203685477.5807);
++
++var
++  C, D: Currency;
++  S: Single;
++  E: Extended;
++  TextKnown, TextUnknown: ShortString;
++begin
++  Check('0.1 + (3.7)', Extended(0.1) + Extended(3.7), Sum(0.1, 3.7));
++  Check('0.1 - (3.7)', Extended(0.1) - Extended(3.7), Difference(0.1, 3.7));
++  Check('0.1 * (3.7)', Extended(0.1) * Extended(3.7), Product(0.1, 3.7));
++  Check('0.1 / (3.7)', Extended(0.1) / Extended(3.7), Quotient(0.1, 3.7));
++  Check('1.0000000000000000002 + (1e-19)', Extended(1.0000000000000000002) + Extended(1e-19), Sum(1.0000000000000000002, 1e-19));
++  Check('1.0000000000000000002 - (1e-19)', Extended(1.0000000000000000002) - Extended(1e-19), Difference(1.0000000000000000002, 1e-19));
++  Check('1.0000000000000000002 * (1e-19)', Extended(1.0000000000000000002) * Extended(1e-19), Product(1.0000000000000000002, 1e-19));
++  Check('1.0000000000000000002 / (1e-19)', Extended(1.0000000000000000002) / Extended(1e-19), Quotient(1.0000000000000000002, 1e-19));
++  Check('12345678901234567.89 + (0.0001)', Extended(12345678901234567.89) + Extended(0.0001), Sum(12345678901234567.89, 0.0001));
++  Check('12345678901234567.89 - (0.0001)', Extended(12345678901234567.89) - Extended(0.0001), Difference(12345678901234567.89, 0.0001));
++  Check('12345678901234567.89 * (0.0001)', Extended(12345678901234567.89) * Extended(0.0001), Product(12345678901234567.89, 0.0001));
++  Check('12345678901234567.89 / (0.0001)', Extended(12345678901234567.89) / Extended(0.0001), Quotient(12345678901234567.89, 0.0001));
++  Check('2.718281828459045235 + (-3.141592653589793238)', Extended(2.718281828459045235) + Extended(-3.141592653589793238), Sum(2.718281828459045235, -3.141592653589793238));
++  Check('2.718281828459045235 - (-3.141592653589793238)', Extended(2.718281828459045235) - Extended(-3.141592653589793238), Difference(2.718281828459045235, -3.141592653589793238));
++  Check('2.718281828459045235 * (-3.141592653589793238)', Extended(2.718281828459045235) * Extended(-3.141592653589793238), Product(2.718281828459045235, -3.141592653589793238));
++  Check('2.718281828459045235 / (-3.141592653589793238)', Extended(2.718281828459045235) / Extended(-3.141592653589793238), Quotient(2.718281828459045235, -3.141592653589793238));
++  Check('1e4000 + (7e-4000)', Extended(1e4000) + Extended(7e-4000), Sum(1e4000, 7e-4000));
++  Check('1e4000 - (7e-4000)', Extended(1e4000) - Extended(7e-4000), Difference(1e4000, 7e-4000));
++  Check('1e4000 * (7e-4000)', Extended(1e4000) * Extended(7e-4000), Product(1e4000, 7e-4000));
++  Check('-9.99e-4933 + (0.3)', Extended(-9.99e-4933) + Extended(0.3), Sum(-9.99e-4933, 0.3));
++  Check('-9.99e-4933 - (0.3)', Extended(-9.99e-4933) - Extended(0.3), Difference(-9.99e-4933, 0.3));
++  Check('-9.99e-4933 * (0.3)', Extended(-9.99e-4933) * Extended(0.3), Product(-9.99e-4933, 0.3));
++  Check('-9.99e-4933 / (0.3)', Extended(-9.99e-4933) / Extended(0.3), Quotient(-9.99e-4933, 0.3));
++  Check('922337203685477.5807 + (0.0001)', Extended(922337203685477.5807) + Extended(0.0001), Sum(922337203685477.5807, 0.0001));
++  Check('922337203685477.5807 - (0.0001)', Extended(922337203685477.5807) - Extended(0.0001), Difference(922337203685477.5807, 0.0001));
++  Check('922337203685477.5807 * (0.0001)', Extended(922337203685477.5807) * Extended(0.0001), Product(922337203685477.5807, 0.0001));
++  Check('922337203685477.5807 / (0.0001)', Extended(922337203685477.5807) / Extended(0.0001), Quotient(922337203685477.5807, 0.0001));
++  Check('Sqrt(2)', Sqrt(Extended(2)), Sqrt(Same(2)));
++  Check('Sqrt(1e4001)', Sqrt(Extended(1e4001)), Sqrt(Same(1e4001)));
++  Check('Sqr(0.1)', Sqr(Extended(0.1)), Sqr(Same(0.1)));
++  Check('Abs(-0.1)', Abs(Extended(-0.1)), Abs(Same(-0.1)));
++  Check('Int(-12345678901234567.89)', Int(-12345678901234567.89), Int(Same(-12345678901234567.89)));
++  Check('Frac(-12345678901234567.89)', Frac(-12345678901234567.89), Frac(Same(-12345678901234567.89)));
++  Check('Pi', Pi, Same(Pi));
++  Check('Pi / 3', Pi / 3, Quotient(Pi, 3));
++  CheckInt('Trunc', Trunc(9223372036854775806.5), Trunc(Same(9223372036854775806.5)));
++  CheckInt('Round to even', Round(-4503599627370498.5), Round(Same(-4503599627370498.5)));
++  CheckInt('Round', Round(1234567890123456788.75), 1234567890123456789);
++  CheckInt('a comparison', Ord(1.0000000000000000002 > 1.0), 1);
++  Check('a typed constant', TypedThird, Quotient(1, 3));
++  Check('an array constant', List[0], Product(0.1, 3));
++  Check('an array constant, 2', List[1], Quotient(-1e4000, 7));
++  { As a Double, the sum is halfway between two Singles and becomes 1. }
++  S := Extended(1) + 5.9604644776257986e-8;
++  E := S;
++  Check('as a Single', E, 1.00000011920928955078125);
++  C := Amount - 0.0001;
++  D := 922337203685477.5806;
++  CheckInt('an amount', PInt64(@C)^, PInt64(@D)^);
++  CheckInt('an amount / 3', Trunc(Amount / 3 * 10000), 3074457345618258602);
++  Str(0.1:0:18, TextKnown);
++  Str(Same(0.1):0:18, TextUnknown);
++  CheckText('Str', TextKnown, TextUnknown);
++  CheckNear('Exp', Exp(Extended(0.7)), Exp(Same(0.7)));
++  CheckNear('Ln', Ln(Extended(0.7)), Ln(Same(0.7)));
++  CheckNear('Sin', Sin(Extended(0.7)), Sin(Same(0.7)));
++  CheckNear('Cos', Cos(Extended(0.7)), Cos(Same(0.7)));
++  CheckNear('ArcTan', ArcTan(Extended(0.7)), ArcTan(Same(0.7)));
++  if Failed then
++    Halt(1);
++  WriteLn('ok');
++end.
++{$else}
++begin
++end.
++{$endif}
+diff --git a/tests/test/tconstreal5.pp b/tests/test/tconstreal5.pp
+new file mode 100644
+index 00000000..7f57ab70
+--- /dev/null
++++ b/tests/test/tconstreal5.pp
+@@ -0,0 +1,88 @@
++{ On 64-bit Windows, where the largest type is a Double, a compiler read numbers with 80 bits if it can calculate with
++  them. So the same source could give something else than with other compilers. And a division by a very small number
++  became a product with infinity. }
++program tconstreal5;
++
++{$mode objfpc}
++
++const
++  Tenth = 0.1;
++  Third = 1 / 3;
++
++var
++  Failed: Boolean = False;
++
++procedure Check(const What: ShortString; Ok: Boolean);
++begin
++  if Ok then
++    Exit;
++  WriteLn('wrong: ', What);
++  Failed := True;
++end;
++
++{$if sizeof(Extended) = sizeof(Double)}
++function TypeOfNumber(Number: Single): ShortString; overload;
++begin
++  Result := 'Single';
++end;
++
++function TypeOfNumber(Number: Double): ShortString; overload;
++begin
++  Result := 'Double';
++end;
++{$endif}
++
++{$if defined(CPUI386) or defined(CPUX86_64)}
++{$asmmode att}
++procedure Numbers; assembler; nostackframe;
++asm
++  .double 0d1.0000000000000001110223032897
++  .single 0d1.00000005960464477540
++  .tfloat 0d0.1
++end;
++{$endif}
++
++var
++  SmallD, LargeD, D: Double;
++  SmallS, S: Single;
++
++begin
++  {$if Tenth <> 0.1}
++  Check('0.1 in a condition', False);
++  {$endif}
++{$if sizeof(Extended) = sizeof(Double)}
++  {$if Third <> 1 / 3}
++  Check('1/3 in a condition', False);
++  {$endif}
++  {$if 0.1 + 0.2 = 0.3}
++  Check('0.1+0.2 in a condition', False);
++  {$endif}
++  Check('type of 1.100000023841858', TypeOfNumber(1.100000023841858) = 'Single');
++{$endif}
++{$if defined(CPUI386) or defined(CPUX86_64)}
++  Check('.double', PQWord(@Numbers)^ = QWord($3FF0000000000001));
++  Check('.single', PLongWord(Pointer(@Numbers) + 8)^ = $3F800001);
++  Check('.tfloat', (PQWord(Pointer(@Numbers) + 12)^ = QWord($CCCCCCCCCCCCCCCD)) and
++    (PWord(Pointer(@Numbers) + 20)^ = $3FFB));
++{$endif}
++
++  { 2^-1074, 2^-1040, and 2^-149 as a Single }
++  SmallD := 4.9406564584124654E-324;
++  D := 1E-320;
++  Check('quotient', D / Double(4.9406564584124654E-324) = 2024);
++  Check('quotient by a variable', D / SmallD = 2024);
++  D := 0;
++  Check('0', D / Double(4.9406564584124654E-324) = 0);
++  D := 8.4879831638610893E-314;
++  Check('quotient by a power of 2', D / Double(8.4879831638610893E-314) = 1);
++  LargeD := 8.9884656743115795E307;
++  Check('quotient by 2^1023', LargeD / Double(8.9884656743115795E307) = 1);
++  S := 1.40129846432481707E-45;
++  SmallS := S;
++  S := S * 3;
++  Check('Single', S / Single(1.40129846432481707E-45) = 3);
++  Check('Single by a variable', S / SmallS = 3);
++  if Failed then
++    Halt(1);
++  WriteLn('ok');
++end.

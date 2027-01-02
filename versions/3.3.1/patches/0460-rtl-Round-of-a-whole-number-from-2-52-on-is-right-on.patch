@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 06:24:52 -0400
+Subject: [PATCH] rtl: Round of a whole number from 2^52 on is right on m68k
+
+The lower half of the Double was a signed number. If its highest bit was set, the or with the upper half set all bits
+of that one.
+
+diff --git a/rtl/m68k/math.inc b/rtl/m68k/math.inc
+index c0783c04..434acd6e 100644
+--- a/rtl/m68k/math.inc
++++ b/rtl/m68k/math.inc
+@@ -26,7 +26,8 @@ end;
+     function fpc_round_real(d : ValReal) : int64;compilerproc;
+     type
+       float64 = record
+-        high,low: longint;
++        high: longint;
++        low: longword; { without a sign, for the int64 below }
+       end;
+     var
+       tmp: double;
+diff --git a/tests/test/troundwhole1.pp b/tests/test/troundwhole1.pp
+new file mode 100644
+index 00000000..78b52193
+--- /dev/null
++++ b/tests/test/troundwhole1.pp
+@@ -0,0 +1,36 @@
++{ Round of a whole number that a Double holds is that number. On m68k the upper half was wrong from 2^52 on. }
++program troundwhole1;
++
++{$mode objfpc}
++
++const
++  Numbers: array[0..7] of Int64 = (4503599627370496, 4503601774854144, 30000000000000000, -30000000000000000,
++    9007197107257344, 9007201402224640, 4611686020574871552, -9223372034707292160);
++
++var
++  D: Double;
++  C: Currency;
++  I: LongInt;
++  Failures: LongInt = 0;
++
++begin
++  for I := Low(Numbers) to High(Numbers) do
++  begin
++    D := Numbers[I];
++    if Round(D) <> Numbers[I] then
++    begin
++      WriteLn('wrong: ', Round(D), ' instead of ', Numbers[I]);
++      Inc(Failures);
++    end;
++  end;
++  D := 3E12;
++  C := D;
++  if C <> 3000000000000 then
++  begin
++    WriteLn('wrong: ', C: 0: 4);
++    Inc(Failures);
++  end;
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.
