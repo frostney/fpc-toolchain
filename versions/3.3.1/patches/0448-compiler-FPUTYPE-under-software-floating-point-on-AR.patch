@@ -1,0 +1,426 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Fri, 1 Jan 2027 23:28:37 -0400
+Subject: [PATCH] compiler: {$FPUTYPE} under software floating point on ARM
+ leaves the calculations in software
+
+{$FPUTYPE} changed the unit of the source, but not the switch cs_fp_emulation that the command line sets for software
+floating point. The code generator asked now for the one, now for the other: the minus of a Single became "eor s0,s0",
+three parameters of type Double stopped the compiler with internal error 2009112902, and constants went through the
+registers of the unit.
+
+Whether a program calculates in software is decided on the command line, since its units and its run-time library have
+to agree on that. So calculations now look at the switch first, and the directive only tells the assembler which
+instructions it may accept. A note says so. -Ce with -CfVFPV2 is the same case.
+
+The opposite, {$FPUTYPE SOFT} with a unit on the command line, stopped the compiler with an internal error. It is an
+error message now.
+
+diff --git a/compiler/arm/cgcpu.pas b/compiler/arm/cgcpu.pas
+index 84e2f94d..71037df3 100644
+--- a/compiler/arm/cgcpu.pas
++++ b/compiler/arm/cgcpu.pas
+@@ -234,6 +234,8 @@ unit cgcpu;
+       winstackpagesize = 4096;
+ 
+     function get_fpu_postfix(def : tdef) : toppostfix;
++    { the FPU that calculations use: none under software floating point, whatever $FPUTYPE names for the assembler }
++    function calculating_fputype : tfputype;
+     procedure create_codegen;
+ 
+   implementation
+@@ -5603,6 +5605,15 @@ unit cgcpu;
+       end;
+ 
+ 
++    function calculating_fputype : tfputype;
++      begin
++        if cs_fp_emulation in current_settings.moduleswitches then
++          result:=fpu_soft
++        else
++          result:=current_settings.fputype;
++      end;
++
++
+     procedure create_codegen;
+       begin
+         if GenerateThumb2Code then
+diff --git a/compiler/arm/narmadd.pas b/compiler/arm/narmadd.pas
+index d1038246..85e25328 100644
+--- a/compiler/arm/narmadd.pas
++++ b/compiler/arm/narmadd.pas
+@@ -162,7 +162,8 @@ interface
+ 
+     function tarmaddnode.use_fma : boolean;
+       begin
+-       Result:=FPUARM_HAS_FMA in fpu_capabilities[current_settings.fputype];
++       Result:=not(cs_fp_emulation in current_settings.moduleswitches) and
++         (FPUARM_HAS_FMA in fpu_capabilities[current_settings.fputype]);
+       end;
+ 
+ 
+@@ -587,7 +588,8 @@ interface
+       begin
+         result := nil;
+ 
+-        if (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
++        if not(cs_fp_emulation in current_settings.moduleswitches) and
++           (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
+            not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]) then
+           begin
+             case tfloatdef(left.resultdef).floattype of
+diff --git a/compiler/arm/narmcnv.pas b/compiler/arm/narmcnv.pas
+index c5690322..03de55ef 100644
+--- a/compiler/arm/narmcnv.pas
++++ b/compiler/arm/narmcnv.pas
+@@ -114,7 +114,8 @@ implementation
+     function tarmtypeconvnode.first_real_to_real: tnode;
+       begin
+         { an FPU that calculates with Single only has no instruction for these conversions either }
+-        if ((current_settings.fputype=fpu_soft) or
++        if ((cs_fp_emulation in current_settings.moduleswitches) or
++            (current_settings.fputype=fpu_soft) or
+             ((FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
+              not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]))) and
+            not (target_info.system in systems_wince) then
+diff --git a/compiler/arm/narmcon.pas b/compiler/arm/narmcon.pas
+index 57e0e55b..af7d6d88 100644
+--- a/compiler/arm/narmcon.pas
++++ b/compiler/arm/narmcon.pas
+@@ -54,7 +54,8 @@ interface
+     function tarmrealconstnode.pass_1 : tnode;
+       begin
+         result:=nil;
+-        if (FPUARM_HAS_VMOV_CONST in fpu_capabilities[current_settings.fputype]) and
++        if not(cs_fp_emulation in current_settings.moduleswitches) and
++           (FPUARM_HAS_VMOV_CONST in fpu_capabilities[current_settings.fputype]) and
+            IsVFPFloatImmediate(tfloatdef(resultdef).floattype,value_real) and
+            ((tfloatdef(resultdef).floattype=s32real) or
+             (FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype])) then
+@@ -77,7 +78,8 @@ interface
+          pf : TOpPostfix;
+ 
+       begin
+-        if (FPUARM_HAS_VMOV_CONST in fpu_capabilities[current_settings.fputype]) and
++        if not(cs_fp_emulation in current_settings.moduleswitches) and
++           (FPUARM_HAS_VMOV_CONST in fpu_capabilities[current_settings.fputype]) and
+           IsVFPFloatImmediate(tfloatdef(resultdef).floattype,value_real) and
+            ((tfloatdef(resultdef).floattype=s32real) or
+             (FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype])) then
+diff --git a/compiler/arm/narminl.pas b/compiler/arm/narminl.pas
+index 4ac3e3e9..1a93d3ce 100644
+--- a/compiler/arm/narminl.pas
++++ b/compiler/arm/narminl.pas
+@@ -122,7 +122,7 @@ implementation
+     procedure tarminlinenode.load_fpu_location(out singleprec: boolean);
+       begin
+         secondpass(left);
+-        case current_settings.fputype of
++        case calculating_fputype of
+           fpu_fpa,
+           fpu_fpa10,
+           fpu_fpa11:
+@@ -256,7 +256,8 @@ implementation
+ 
+      function tarminlinenode.first_fma : tnode;
+        begin
+-         if (FPUARM_HAS_FMA in fpu_capabilities[current_settings.fputype]) and
++         if not(cs_fp_emulation in current_settings.moduleswitches) and
++            (FPUARM_HAS_FMA in fpu_capabilities[current_settings.fputype]) and
+             (is_single(resultdef) or
+              (is_double(resultdef) and
+               (FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]))) then
+@@ -307,7 +308,7 @@ implementation
+         pf: TOpPostfix;
+       begin
+         load_fpu_location(singleprec);
+-        case current_settings.fputype of
++        case calculating_fputype of
+           fpu_fpa,
+           fpu_fpa10,
+           fpu_fpa11:
+diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
+index 0bef7992..f53d49a5 100644
+--- a/compiler/arm/narmmat.pas
++++ b/compiler/arm/narmmat.pas
+@@ -60,7 +60,7 @@ implementation
+       cgbase,cgobj,hlcgobj,cgutils,
+       pass_2,procinfo,
+       ncon,ncnv,ncal,ninl,
+-      cpubase,cpuinfo,
++      cpubase,cpuinfo,cgcpu,
+       ncgutil,
+       nadd,nbas,nld,nutils,pass_1,symdef;
+ 
+@@ -439,6 +439,7 @@ implementation
+         { second_float leaves the result of a VFP unit in a register of that unit }
+         if not assigned(result) and
+            (expectloc=LOC_FPUREGISTER) and
++           not(cs_fp_emulation in current_settings.moduleswitches) and
+            (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) then
+           expectloc:=LOC_MMREGISTER;
+       end;
+@@ -449,7 +450,7 @@ implementation
+         reg64: tregister64;
+       begin
+         secondpass(left);
+-        case current_settings.fputype of
++        case calculating_fputype of
+           fpu_fpa,
+           fpu_fpa10,
+           fpu_fpa11:
+diff --git a/compiler/cgutils.pas b/compiler/cgutils.pas
+index 60a2c712..b4a1c534 100644
+--- a/compiler/cgutils.pas
++++ b/compiler/cgutils.pas
+@@ -587,6 +587,7 @@ uses
+         result:=cs_check_fpu_exceptions in current_settings.localswitches;
+ {$elseif defined(ARM)}
+         result:=(cs_check_fpu_exceptions in current_settings.localswitches) and
++          not(cs_fp_emulation in current_settings.moduleswitches) and
+           not(FPUARM_HAS_EXCEPTION_TRAPPING in fpu_capabilities[current_settings.fputype]);
+ {$elseif defined(RISCV)}
+         result:=cs_check_fpu_exceptions in current_settings.localswitches;
+diff --git a/compiler/scandir.pas b/compiler/scandir.pas
+index 63d5cb7a..88e21415 100644
+--- a/compiler/scandir.pas
++++ b/compiler/scandir.pas
+@@ -565,11 +565,32 @@ unit scandir;
+       end;
+ 
+     procedure dir_fputype;
++{$ifdef arm}
++      var
++        prevfputype: tfputype;
++{$endif arm}
+       begin
+         current_scanner.skipspace;
+         undef_system_macro('FPU'+fputypestr[current_settings.fputype]);
++{$ifdef arm}
++        prevfputype:=current_settings.fputype;
++{$endif arm}
+         if not(SetFPUType(upper(current_scanner.readcomment),current_settings.fputype)) then
+-          comment(V_Error,'Illegal FPU type');
++          comment(V_Error,'Illegal FPU type')
++{$ifdef arm}
++        { The command line decides whether a program calculates in software, as its units and its run-time library have
++          to agree on that. Under software, the directive only tells the assembler which instructions it may accept. }
++        else if (current_settings.fputype=fpu_soft) and
++                not(cs_fp_emulation in current_settings.moduleswitches) then
++          begin
++            comment(V_Error,'{$FPUTYPE SOFT} can''t turn off the FPU that the command line selected, use -CfSOFT');
++            current_settings.fputype:=prevfputype;
++          end
++        else if (current_settings.fputype<>fpu_soft) and
++                (cs_fp_emulation in current_settings.moduleswitches) then
++          comment(V_Note,'The compiler calculates in software, {$FPUTYPE} only applies to assembler code. Use -Cf to calculate with an FPU')
++{$endif arm}
++        ;
+         def_system_macro('FPU'+fputypestr[current_settings.fputype]);
+      end;
+ 
+diff --git a/compiler/symdef.pas b/compiler/symdef.pas
+index aeafedbf..7709a600 100644
+--- a/compiler/symdef.pas
++++ b/compiler/symdef.pas
+@@ -9813,7 +9813,8 @@ implementation
+ {$endif x86}
+ {$ifdef arm}
+ {$define use_vectorfpuimplemented}
+-        use_vectorfpu:=FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype];
++        use_vectorfpu:=not(cs_fp_emulation in current_settings.moduleswitches) and
++          (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]);
+ {$endif arm}
+ {$ifdef aarch64}
+ {$define use_vectorfpuimplemented}
+diff --git a/tests/test/tfputype1.pp b/tests/test/tfputype1.pp
+new file mode 100644
+index 00000000..b0d845e6
+--- /dev/null
++++ b/tests/test/tfputype1.pp
+@@ -0,0 +1,185 @@
++{ %CPU=arm }
++{ %OPT=-CfSOFT -O2 }
++{ $FPUTYPE in a program that calculates in software: the calculations stay there, and only assembler code uses the unit }
++{$mode objfpc}
++{$FPUTYPE FPV4_SP_D16}
++program tfputype1;
++
++uses
++  Math;
++
++{ the unit that $FPUTYPE names is for assembler code such as this }
++function AddInUnit(A, B: Single): Single; assembler; nostackframe;
++asm
++  vmov s0, r0
++  vmov s1, r1
++  vadd.f32 s0, s0, s1
++  vmov r0, s0
++end;
++
++type
++  TPair = record S: Single; D: Double; end;
++
++var
++  Pair: TPair;
++  List: array[0..3] of Double;
++  Wrong: Boolean = False;
++
++procedure Check(const What: string; D: Double; Expected: QWord);
++var
++  Found: QWord absolute D;
++begin
++  if Found = Expected then Exit;
++  WriteLn('wrong: ', What, ' is ', HexStr(Int64(Found), 16), ', not ', HexStr(Int64(Expected), 16));
++  Wrong := True;
++end;
++
++procedure CheckS(const What: string; S: Single; Expected: LongWord);
++var
++  Found: LongWord absolute S;
++begin
++  if Found = Expected then Exit;
++  WriteLn('wrong: ', What, ' is ', HexStr(Found, 8), ', not ', HexStr(Expected, 8));
++  Wrong := True;
++end;
++
++procedure CheckThat(const What: string; Right: Boolean);
++begin
++  if Right then Exit;
++  WriteLn('wrong: ', What);
++  Wrong := True;
++end;
++
++{ NaN is neither less than a number nor equal to one }
++function OrderS(A, B: Single): LongInt;
++begin
++  Result := Ord(A < B) + 2 * Ord(A <= B) + 4 * Ord(A = B) + 8 * Ord(A >= B) + 16 * Ord(A > B) + 32 * Ord(A <> B);
++  if A < B then Inc(Result, 64);
++  if A <= B then Inc(Result, 128);
++end;
++function NaNS: Single;
++var
++  Bits: LongWord absolute Result;
++begin
++  Bits := $7FC00000;
++end;
++
++function Widen(S: Single): Double; begin Result := S; end;
++function Narrow(D: Double): Single; begin Result := D; end;
++function WidenField(const P: TPair): Double; begin Result := P.S; end;
++procedure NarrowField(var P: TPair); begin P.S := P.D; end;
++function ConstOne: Double; begin Result := 1.0; end;
++function ConstTenth: Double; begin Result := 0.1; end;
++function ConstSum(D: Double): Double; begin Result := D + 2.5; end;
++function ConstSingle: Single; begin Result := 1.0; end;
++function Sum(A, B: Double): Double; begin Result := A + B; end;
++function Diff(A, B: Double): Double; begin Result := A - B; end;
++function Prod(A, B: Double): Double; begin Result := A * B; end;
++function Quot(A, B: Double): Double; begin Result := A / B; end;
++function MixedSum(A: Double; B: Single): Double; begin Result := A + B; end;
++function MixedQuot(A: Single; B: Double): Single; begin Result := A / B; end;
++function ProdSum(A, B, C: Double): Double; begin Result := A * B + C; end;
++function ProdDiff(A, B, C: Double): Double; begin Result := C - A * B; end;
++function SqrSum(A, C: Double): Double; begin Result := Sqr(A) + C; end;
++function ProdSumS(A, B, C: Single): Single; begin Result := A * B + C; end;
++function Less(A, B: Double): Boolean; begin Result := A < B; end;
++function LessEq(A, B: Double): Boolean; begin Result := A <= B; end;
++function Equal(A, B: Double): Boolean; begin Result := A = B; end;
++function Differ(A, B: Double): Boolean; begin Result := A <> B; end;
++function Neg(D: Double): Double; begin Result := -D; end;
++function Posi(D: Double): Double; begin Result := Abs(D); end;
++function Square(D: Double): Double; begin Result := Sqr(D); end;
++function TimesSelf(D: Double): Double; begin Result := D * D; end;
++function SquareS(S: Single): Single; begin Result := Sqr(S); end;
++function TimesSelfS(S: Single): Single; begin Result := S * S; end;
++function PosiS(S: Single): Single; begin Result := Abs(S); end;
++function RootS(S: Single): Single; begin Result := Sqrt(S); end;
++function Root(D: Double): Double; begin Result := Sqrt(D); end;
++function FromInt(I: LongInt): Double; begin Result := I; end;
++function FromCard(C: LongWord): Double; begin Result := C; end;
++function FromInt64(I: Int64): Double; begin Result := I; end;
++function FromQWord(Q: QWord): Double; begin Result := Q; end;
++function FromByte(B: Byte): Double; begin Result := B; end;
++function SingleFromInt(I: LongInt): Single; begin Result := I; end;
++function SingleFromCard(C: LongWord): Single; begin Result := C; end;
++function SingleFromInt64(I: Int64): Single; begin Result := I; end;
++function ToInt(D: Double): Int64; begin Result := Trunc(D); end;
++function ToRound(D: Double): Int64; begin Result := Round(D); end;
++function Part(D: Double): Double; begin Result := Frac(D) + Int(D) * 2; end;
++function Many(A, B, C, D, E, F, G, H, I, J: Double): Double;
++begin
++  Result := ((A + B) * (C - D) + (E * F - G)) * (H + I) - J;
++end;
++function Loop(N: LongInt): Double;
++var I: LongInt; X: Double; S: Single;
++begin
++  X := 1; S := 0.5;
++  for I := 1 to N do
++  begin
++    X := X * S + I; S := X / (I + X);
++    List[I and 3] := List[I and 3] + S - X;
++  end;
++  Result := X + List[2];
++end;
++
++begin
++  Check('widen', Widen(1.1), $3FF19999A0000000);
++  Check('widen nan', Widen(0.0), $0000000000000000);
++  CheckS('narrow', Narrow(1.1), $3F8CCCCD);
++  CheckS('narrow tiny', Narrow(1e-42), $000002CA);
++  CheckS('narrow big', Narrow(1e30), $7149F2CA);
++  Pair.S := 3.3;
++  Pair.D := WidenField(Pair);
++  Check('field', Pair.D, $400A666660000000);
++  Pair.D := Pair.D * 3;
++  NarrowField(Pair);
++  CheckS('field s', Pair.S, $411E6666);
++  Check('one', ConstOne, $3FF0000000000000);
++  Check('tenth', ConstTenth, $3FB999999999999A);
++  Check('c sum', ConstSum(1.25), $400E000000000000);
++  CheckS('one s', ConstSingle, $3F800000);
++  Check('sum', Sum(0.1, 0.2), $3FD3333333333334);
++  Check('diff', Diff(0.1, 0.3), $BFC9999999999999);
++  Check('prod', Prod(0.1, 0.7), $3FB1EB851EB851EB);
++  Check('quot', Quot(0.1, 0.7), $3FC2492492492493);
++  Check('mixed', MixedSum(0.1, 0.7), $3FE9999993333333);
++  CheckS('mixed q', MixedQuot(0.7, 0.3), $40155555);
++  Check('fma', ProdSum(0.1, 0.7, 0.2), $3FD147AE147AE148);
++  Check('fms', ProdDiff(0.1, 0.7, 0.2), $3FC0A3D70A3D70A4);
++  Check('sqr+', SqrSum(0.1, 0.2), $3FCAE147AE147AE2);
++  CheckS('fma s', ProdSumS(1.5, 2.5, 0.25), $40800000);
++  CheckThat('comparisons', Less(0.1, 0.2) and not Less(0.2, 0.1) and LessEq(0.1, 0.1) and Equal(0.1, 0.1) and
++    not Differ(0.1, 0.1) and Less(-0.1, 0.1));
++  Check('neg', Neg(0.1), $BFB999999999999A);
++  Check('neg 0', Neg(0), $8000000000000000);
++  Check('abs', Posi(-0.1), $3FB999999999999A);
++  Check('sqr', Square(0.1), $3F847AE147AE147C);
++  Check('sqrt', Root(0.1), $3FD43D136248490F);
++  Check('sqrt 2', Root(2), $3FF6A09E667F3BCD);
++  Check('x*x', TimesSelf(0.1), $3F847AE147AE147C);
++  Check('abs 0', Posi(-0.0), $0000000000000000);
++  Check('abs -0', Posi(Neg(0)), $0000000000000000);
++  CheckS('sqr s', SquareS(1.1), $3F9AE148);
++  CheckS('x*x s', TimesSelfS(1.1), $3F9AE148);
++  CheckS('abs s', PosiS(-1.1), $3F8CCCCD);
++  CheckS('sqrt s', RootS(2), $3FB504F3);
++  Check('int', FromInt(-123456789), $C19D6F3454000000);
++  Check('card', FromCard(4123456789), $41EEB8DEA2A00000);
++  Check('int64', FromInt64(-1234567890123456789), $C3B12210F47DE981);
++  Check('qword', FromQWord(QWord(12345678901234567890)), $43E56A95319D63E1);
++  Check('byte', FromByte(200), $4069000000000000);
++  CheckS('int s', SingleFromInt(-123456789), $CCEB79A3);
++  CheckS('card s', SingleFromCard(4123456789), $4F75C6F5);
++  CheckS('int64 s', SingleFromInt64(-1234567890123456789), $DD891088);
++  CheckThat('whole numbers', (ToInt(-123456789.9) = -123456789) and (ToRound(2.5) = 2) and (ToRound(-3.5) = -4));
++  CheckThat('order', (OrderS(1, 2) = 227) and (OrderS(2, 2) = 142) and (OrderS(2, 1) = 56));
++  { a comparison with NaN is an invalid operation, which would raise an exception }
++  SetExceptionMask(GetExceptionMask + [exInvalidOp]);
++  CheckThat('NaN', (OrderS(NaNS, 1) = 32) and (OrderS(1, NaNS) = 32) and (OrderS(NaNS, NaNS) = 32));
++  Check('part', Part(3.75), $401B000000000000);
++  Check('many', Many(1.1, 2.2, 3.3, 4.4, 5.5, 6.6, 7.7, 8.8, 9.9, 10.1), $407C8D6C8B439580);
++  Check('loop', Loop(50), $C093B1461F29EF4C);
++  CheckS('in the unit', AddInUnit(1.25, 2.5), $40700000);
++  if Wrong then Halt(1);
++  WriteLn('ok');
++end.

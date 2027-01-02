@@ -2813,6 +2813,23 @@ The names of `FPV5_D16` and `FPV5_SP_D16` for clang were exchanged.
 `tests/test/tfpusingle1.pp` covers it. No smoke row does, as the libraries of `arm-linux` are built without a unit, and
 the compiler refuses them in a program with one.
 
+## `{$FPUTYPE}` in an ARM program that calculates in software
+
+0448 (issue #345): on 32-bit ARM, the command line decides whether a program calculates in software, as `arm-linux` does
+by default. `{$FPUTYPE VFPV2}` in the source then changed the unit, but not that switch, and the code generator asked now
+for the one, now for the other. The minus of a `Single` was `eor s0,s0,#-2147483648`, which does not exist, and a
+`WriteLn` of a number stopped the compiler with internal error 2009112902. `-Ce` with `-CfVFPV2` was the same.
+
+Now the calculations stay in software, and the program has the same code as without the directive. The directive tells the
+assembler which instructions the source may use in assembler code. A note says so, which `-vn` shows. The directive does
+not turn the unit on, because the run-time library has to fit: without a unit, its `LongJmp` does not restore the
+registers `D8` to `D15`.
+
+`{$FPUTYPE SOFT}` in a program with a unit stopped the compiler with an internal error. It is an error now that names
+`-CfSOFT`.
+
+`tests/test/tfputype1.pp` and the row `arm-linux:fputype` cover it.
+
 ## Updating the series
 
 `FPC_EXPECT_TREE` in `toolchain.conf` pins the tree produced by applying the patch series to the base.
