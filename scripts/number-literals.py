@@ -2,12 +2,12 @@
 """Decimal numbers in the source and in strings, compared with exact arithmetic.
 
 A number in the source, and one that Val reads, has to become the nearest Single, Double or Extended, and of two at the
-same distance the one with an even last bit. This script writes numbers of 13 kinds, most of them close to the middle
+same distance the one with an even last bit. This script writes numbers of 13 kinds, many of them close to the middle
 between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter and an array
 constant of each type, and with both signs to Val and ReadStr, and compares the bits with the nearest number, which
 Python calculates with fractions. Every second number of an array constant is negative. A number that is too large for
 the largest type of the target, an Extended or a Double, has to become Infinity. One that is too large for a smaller
-type only is left out there: Val rounds the larger type to it, which raises an exception on some targets. A line of the
+type is left out there: Val rounds the larger type to it, which raises an exception on some targets. A line of the
 program that the script does not know counts as wrong.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
