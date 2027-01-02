@@ -9,7 +9,26 @@ permissions:
   contents: read
 
 jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: How an exception of the x87 ends, with the released compiler
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir fpc && cd fpc
+          gh release download 3.3.1-b26 --repo frostney/fpc-toolchain -p fpc-3.3.1-b26-x86_64-darwin.tar.xz
+          tar xJf fpc-3.3.1-b26-x86_64-darwin.tar.xz
+          find . -name "fpc*.cfg" -o -name ppcx64 -o -name system.ppu | head
+          ppc=$(find "$PWD" -name ppcx64 | head -n 1); units=$(dirname "$(find "$PWD" -name system.ppu | grep x86_64 | head -n 1)")
+          for o in - 2; do
+            "$ppc" -n "-Fu$units" "-Fu$units/../rtl-objpas" "-Fu$units/../*" "-XR$(xcrun --show-sdk-path)" "-O$o" -gl ../scripts/probe.pas || continue
+            ../scripts/probe || echo "exit code $?"
+            lldb -b -o run -o bt -o "register read --all" -- ../scripts/probe 2>&1 | tail -n 80 | cut -c1-160 || true
+          done
   check:
+    if: false
     strategy:
       fail-fast: false
       matrix:
