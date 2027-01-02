@@ -351,7 +351,7 @@ Notes:
   RISC-V Linux, and wasm32-wasip1, at `-O4`), `isomod` (fourteen targets of Linux, macOS, Windows and WASI, at `-O2`),
   `arith` and `quotuse` (nineteen targets of all of them, at `-O2`), `toarray` (nine targets of Linux, macOS and
   Windows, at `-O2`),
-  `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`),
+  `cexit` (x86_64 and aarch64 Linux and macOS, and arm Linux under QEMU), `classvar` (x86_64, aarch64, arm and i386 Linux), `tlspic` (the same, with `-Cg`), `fputype` (arm Linux, at `-O2`),
   `edge64` (both MIPS), and `fficall`, `fficdecl` and `ffiprop` (x86_64 and aarch64 macOS, whose SDK has `libffi`).
   `errnostr` checks that `StrError` and `SysErrorMessage` return `Illegal byte sequence` for `EILSEQ` (patch 0166,
   issue #64). `attr` specializes a generic from `attrtypes.ppu` and reads `High(QWord)` from the attribute and its
@@ -463,7 +463,8 @@ Notes:
   `zeroext` stores numbers that are cut to 8 or 16 bits (patch 0317, issue #182). `copysize` copies records of many sizes with `-O2 -Os`, passes and returns packed
   records at odd addresses, and stores and reads numbers there (patch 0329 and 3.2.4's patches 0037, 0041 and 0042,
   issues #196, #210 and #212). `classvar` passes and returns records with a class variable, and counts the calls of such
-  a variable's management operators (3.2.4's patches 0031 and 0033, issues #185 and #192). `tlspic` counts in the thread
+  a variable's management operators (3.2.4's patches 0031 and 0033, issues #185 and #192). `fputype` calculates in
+  software after `{$FPUTYPE}`, and adds two numbers in assembler code (patch 0448, issue #345). `tlspic` counts in the thread
   variables of a program and a unit (patch 0339, issue #220). `edge64` lets the linker put `Int64` variables across
   places where the high part of an address changes on MIPS (patch 0340 and 3.2.4's patch 0045, issue #221).
   The host row `<host>:quotedpath`, on the hosts a build lists in `SMOKE_QUOTEDPATH` (3.3.1 and 3.2.4: x86_64 and
