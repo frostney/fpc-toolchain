@@ -2867,12 +2867,16 @@ is an `Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and
 and `ppudump` shows both. The version of the `.ppu` format goes up. 3.2.4 refuses these quotients as constants, and its
 products are right. In `{$if}` it has the fault, and keeps it.
 
+The symbol of a whole number keeps the flag of 0433 too. With `{$Q+}` and `const A = High(Int64) + 1`, `I := A` is
+refused for an `Int64`, as `I := High(Int64) + 1` was before. It gave the lowest number. A `QWord` still takes it.
+
 The default parameters of a routine's header and its body are now compared by their amounts. They were compared by the
 stored numbers, so `Currency(2.5)` in the header and `Currency(50000) / 2` in the body, which is 25000, were equal, and
 `Currency(10) / 4` and `Currency(2.5)` were not. Where `Currency` is an `Int64`, `Currency(2.5)` and the whole number
 25000 were equal. An amount and a whole number still never are, as 1.0 and 1.
 
-`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, and `tconstcurr11.pp` the other places.
+`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, `tconstovf5.pp` the whole number, and
+`tconstcurr11.pp` the other places.
 `scripts/currency-constants.py` compares each of its calculations in place, as a named constant and as a default
 parameter.
 

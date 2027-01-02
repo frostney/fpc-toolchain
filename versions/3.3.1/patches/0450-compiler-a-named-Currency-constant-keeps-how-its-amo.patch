@@ -13,7 +13,8 @@ happened for a product with a number.
 
 The symbol now keeps what the node of the constant says about its number, and its exact amount, in the .ppu too. So a
 named constant is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
-Double has. $if, the debug information and ppudump use the amount.
+Double has. A whole number keeps what its node says too: with $Q+, High(Int64) + 1 as a named constant is refused where
+an Int64 is needed, as in place. $if, the debug information and ppudump use the amount.
 
 The default parameters of a routine's header and its body are compared by their amounts. Before, 2.5 and 25000 could be
 equal, and Currency(10) / 4 and Currency(2.5) were not.
@@ -524,10 +525,10 @@ index b0962e7e..a98f0f7a 100644
                       begin
 diff --git a/tests/test/tconstcurr11.pp b/tests/test/tconstcurr11.pp
 new file mode 100644
-index 00000000..42af0982
+index 00000000..51a5a8a5
 --- /dev/null
 +++ b/tests/test/tconstcurr11.pp
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +{ %RECOMPILE }
 +
 +{ A named constant is the same as its calculation in place. Where a Currency is a floating-point number, one from a
@@ -543,8 +544,12 @@ index 00000000..42af0982
 +  Local = Currency(10) / 4;
 +  Typed: Currency = Local;
 +  Elements: array[0..1] of Currency = (Quotient, Long);
++  { no Single holds these }
++  Price = Currency(19.99);
++  Smallest = Currency(0.0001);
++  Million = Currency(1000000.01);
++  MillionAndMore = Currency(1000000.02);
 +
-+{$ifndef FPC_CURRENCY_IS_INT64}
 +type
 +  generic TAmount<const N: Currency> = class
 +    class function Get: Currency;
@@ -556,9 +561,9 @@ index 00000000..42af0982
 +end;
 +
 +type
-+  TName = specialize TAmount<Quotient>;
++  { where a Currency is an integer, a quotient is a Double, and no value for N }
++  TName = specialize TAmount<{$ifdef FPC_CURRENCY_IS_INT64}Currency(2.5){$else}Quotient{$endif}>;
 +  TLarger = specialize TAmount<Currency(25000)>;
-+{$endif}
 +
 +var
 +  Three: LongInt = 3;
@@ -603,9 +608,11 @@ index 00000000..42af0982
 +{$endif}
 +  if Single(Side) <> Single(1.000000059604644775390626) then
 +    Halt(25);
-+{$ifndef FPC_CURRENCY_IS_INT64}
 +  Check(TName.Get, 25000, 26);
 +  Check(TLarger.Get, 250000000, 27);
++  Check(Abs(LongAbs), 9007199254740993, 28);
++{$if (Price <> 19.99) or (Price < 19.99) or (Smallest <> 0.0001) or (Million = MillionAndMore)}
++  Halt(29);
 +{$endif}
 +end.
 diff --git a/tests/test/tconstcurr13.pp b/tests/test/tconstcurr13.pp
@@ -729,6 +736,28 @@ index 00000000..d581ecb4
 +end;
 +
 +begin
++end.
+diff --git a/tests/test/tconstovf5.pp b/tests/test/tconstovf5.pp
+new file mode 100644
+index 00000000..3f7aaa4e
+--- /dev/null
++++ b/tests/test/tconstovf5.pp
+@@ -0,0 +1,16 @@
++{ %FAIL }
++{ the same for a named constant that keeps the overflow }
++{$mode objfpc}{$Q+}
++program tconstovf5;
++
++const
++  Above = High(Int64) + 1;
++
++var
++  A: Int64;
++  { a QWord holds it }
++  Q: QWord = Above;
++
++begin
++  A := Above;
 +end.
 diff --git a/tests/test/uconstcurr11.pp b/tests/test/uconstcurr11.pp
 new file mode 100644
