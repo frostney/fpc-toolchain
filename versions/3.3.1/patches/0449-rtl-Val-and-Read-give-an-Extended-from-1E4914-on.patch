@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 00:31:43 -0400
+Subject: [PATCH] rtl: Val and Read give an Extended from 1E4914 on
+
+Val kept the exponents in variables of the type Integer, which has 16 bits in the system unit. The exponent of an
+Extended from 1E4914 on and the offset of the smallest exponent are more than 32767 together. So Val and Read gave 0, and
+so did the compiler for such a number in the source if it runs on a system with 80-bit numbers. Now the variables and the
+parameters with an exponent have 32 bits.
+
+The fault came with the rounding to the nearest number.
+
+diff --git a/rtl/inc/flt_core.inc b/rtl/inc/flt_core.inc
+index 7c3f5fdd..bf322be8 100644
+--- a/rtl/inc/flt_core.inc
++++ b/rtl/inc/flt_core.inc
+@@ -2323,7 +2323,7 @@ begin
+     end;
+ end;
+ 
+-procedure big_multiply_power_of_5( var x: TBig; exp5: integer );
++procedure big_multiply_power_of_5( var x: TBig; exp5: longint );
+ begin
+     while ( exp5 >= 13 ) do
+     begin
+@@ -2337,7 +2337,7 @@ begin
+     end;
+ end;
+ 
+-procedure big_shl( var x: TBig; count: integer );
++procedure big_shl( var x: TBig; count: longint );
+ var
+     i, words: integer;
+ begin
+@@ -2353,8 +2353,8 @@ begin
+     inc( x.n, words );
+ end;
+ 
+-function compare_with_middle( const src: shortstring; first, dig_num, exp10: integer;
+-    {$ifdef VALREAL_128} Fh, {$endif} F: qword; exp2: integer ): integer;
++function compare_with_middle( const src: shortstring; first, dig_num: integer; exp10: longint;
++    {$ifdef VALREAL_128} Fh, {$endif} F: qword; exp2: longint ): integer;
+ var
+     number, middle: TBig;
+     i: integer;
+@@ -2414,9 +2414,9 @@ var
+ {$ifdef VALREAL_128}
+     mantissa_h, Fh: qword;
+ {$endif}
+-    dig_first, dig_num, exp10, overflow, n, src_pos, src_len: integer;
+-    precision, exp2_min, exp2_bias, bits, exp2: integer;
+-    exp_read, exp_temp: longint;
++    dig_first, dig_num, overflow, n, src_pos, src_len: integer;
++    // An "integer" has 16 bits here. The sum of two exponents can need more.
++    precision, exp2_min, exp2_bias, bits, exp2, exp10, exp_read, exp_temp: longint;
+     b, dig_round: byte;
+     minus, exp_minus, special, round_up: boolean;
+     C: TDIY_FP_Power_of_10;
+diff --git a/tests/test/tconstreal3.pp b/tests/test/tconstreal3.pp
+new file mode 100644
+index 00000000..6ae1f9a3
+--- /dev/null
++++ b/tests/test/tconstreal3.pp
+@@ -0,0 +1,185 @@
++{ %RECOMPILE }
++
++{ Val, Read and a number in the source give the nearest Extended in its whole range. }
++program tconstreal3;
++
++{$mode objfpc}
++
++{$ifdef FPC_HAS_TYPE_EXTENDED}
++type
++  TParts = packed record
++    Fraction: QWord;
++    Exponent: Word;
++  end;
++  TNumber = record
++    Text: String[60];
++    Parts: TParts;
++  end;
++
++const
++  Negative = $8000;
++  { the smallest number, the first one that becomes 0, the largest one and the first one that becomes infinite }
++  Numbers: array[0..17] of TNumber = (
++    (Text: '1E4913'; Parts: (Fraction: QWord($C676AA8DA70D69F0); Exponent: $7FBF)),
++    (Text: '1E4914'; Parts: (Fraction: QWord($F814553110D0C46C); Exponent: $7FC2)),
++    (Text: '3.7E4920'; Parts: (Fraction: QWord($DAD7CBC0D701F1EE); Exponent: $7FD8)),
++    (Text: '1.0000000000000000000271E4915'; Parts: (Fraction: QWord($9B0CB53EAA827AC4); Exponent: $7FC6)),
++    (Text: '1.18973149535723176502E4932'; Parts: (Fraction: QWord($FFFFFFFFFFFFFFFF); Exponent: $7FFE)),
++    (Text: '1.18973149535723176505351158982948866E4932'; Parts: (Fraction: QWord($FFFFFFFFFFFFFFFF); Exponent: $7FFE)),
++    (Text: '1E-4913'; Parts: (Fraction: QWord($A51BC0EA649EF9D3); Exponent: $003E)),
++    (Text: '3.3621031431120935063E-4932'; Parts: (Fraction: QWord($8000000000000000); Exponent: $0001)),
++    (Text: '1E-4945'; Parts: (Fraction: QWord($0000000000042F9D); Exponent: $0000)),
++    (Text: '1.82259976594123730126420296680970991E-4951'; Parts: (Fraction: QWord($0000000000000001); Exponent: $0000)),
++    (Text: '1.82259976594123730126420296680970990E-4951'; Parts: (Fraction: QWord($0000000000000000); Exponent: $0000)),
++    (Text: '1E-40000'; Parts: (Fraction: QWord($0000000000000000); Exponent: $0000)),
++    (Text: '1E-65537'; Parts: (Fraction: QWord($0000000000000000); Exponent: $0000)),
++    (Text: '1.18973149535723176505351158982948867E4932'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
++    (Text: '1E4933'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
++    (Text: '1E40000'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
++    (Text: '1E65537'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
++    (Text: '1E131072'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)));
++  { those of them that a source can have }
++  LastFinite = 12;
++  { a compiler that calculates with Doubles can't read these }
++  {$if 1.0000000000000000002 <> 1.0}
++  Written: array[0..LastFinite] of Extended = (
++    1E4913,
++    1E4914,
++    3.7E4920,
++    1.0000000000000000000271E4915,
++    1.18973149535723176502E4932,
++    1.18973149535723176505351158982948866E4932,
++    1E-4913,
++    3.3621031431120935063E-4932,
++    1E-4945,
++    1.82259976594123730126420296680970991E-4951,
++    1.82259976594123730126420296680970990E-4951,
++    1E-40000,
++    1E-65537);
++  WrittenNegative: array[0..LastFinite] of Extended = (
++    -1E4913,
++    -1E4914,
++    -3.7E4920,
++    -1.0000000000000000000271E4915,
++    -1.18973149535723176502E4932,
++    -1.18973149535723176505351158982948866E4932,
++    -1E-4913,
++    -3.3621031431120935063E-4932,
++    -1E-4945,
++    -1.82259976594123730126420296680970991E-4951,
++    -1.82259976594123730126420296680970990E-4951,
++    -1E-40000,
++    -1E-65537);
++  {$endif}
++  { one sum of the bits for a thousand powers of ten each, from 1E-5000 on }
++  Sums: array[0..9] of QWord = (
++    QWord($960D3478E743D105),
++    QWord($B81DAAB93505F7A7),
++    QWord($F263A9F06167A77C),
++    QWord($0430B0D6BB3EDE54),
++    QWord($A47DCD2E7DBEBBF6),
++    QWord($565BEB88D34318BD),
++    QWord($1D78C08760F3A7ED),
++    QWord($374A5EE401ABE61D),
++    QWord($446B77F882BA9EFE),
++    QWord($94F58971C2EB95B5));
++
++var
++  Failed: Boolean;
++
++procedure Check(const Number: Extended; const Expected: TParts; Sign: Word; const Name: ShortString);
++begin
++  if (TParts(Number).Fraction <> Expected.Fraction) or (TParts(Number).Exponent <> Expected.Exponent or Sign) then
++  begin
++    WriteLn(Name, ': ', HexStr(TParts(Number).Exponent, 4), ' ', HexStr(Int64(TParts(Number).Fraction), 16));
++    Failed := True;
++  end;
++end;
++
++procedure CheckVal(const Digits: ShortString; const Expected: TParts; Sign: Word);
++var
++  Code: LongInt;
++  E: Extended;
++begin
++  Val(Digits, E, Code);
++  Check(E, Expected, Sign, 'Val ' + Digits);
++  if Code <> 0 then
++  begin
++    WriteLn('Val ', Digits, ': code ', Code);
++    Failed := True;
++  end;
++end;
++
++procedure CheckNumbers;
++var
++  I: LongInt;
++  E: Extended;
++  T: Text;
++begin
++  Assign(T, 'tconstreal3.tmp');
++  Rewrite(T);
++  for I := Low(Numbers) to High(Numbers) do
++  begin
++    CheckVal(Numbers[I].Text, Numbers[I].Parts, 0);
++    CheckVal('-' + Numbers[I].Text, Numbers[I].Parts, Negative);
++    WriteLn(T, Numbers[I].Text, ' -', Numbers[I].Text);
++  end;
++  {$if 1.0000000000000000002 <> 1.0}
++  for I := 0 to LastFinite do
++  begin
++    Check(Written[I], Numbers[I].Parts, 0, 'constant ' + Numbers[I].Text);
++    Check(WrittenNegative[I], Numbers[I].Parts, Negative, 'constant -' + Numbers[I].Text);
++  end;
++  {$endif}
++  Reset(T);
++  for I := Low(Numbers) to High(Numbers) do
++  begin
++    Read(T, E);
++    Check(E, Numbers[I].Parts, 0, 'Read ' + Numbers[I].Text);
++    ReadLn(T, E);
++    Check(E, Numbers[I].Parts, Negative, 'Read -' + Numbers[I].Text);
++  end;
++  Close(T);
++  Erase(T);
++end;
++
++procedure CheckPowers;
++var
++  Block, Power, Code: LongInt;
++  Sum: QWord;
++  E, Again: Extended;
++  Digits: ShortString;
++begin
++  for Block := Low(Sums) to High(Sums) do
++  begin
++    Sum := 0;
++    for Power := Block * 1000 - 5000 to Block * 1000 - 4001 do
++    begin
++      Str(Power, Digits);
++      Digits := '1E' + Digits;
++      Val(Digits, E, Code);
++      Sum := RolQWord(Sum, 7) + TParts(E).Fraction;
++      Sum := RolQWord(Sum, 7) xor TParts(E).Exponent;
++      CheckVal('-' + Digits, TParts(E), Negative);
++      ReadStr(Digits, Again);
++      Check(Again, TParts(E), 0, 'ReadStr ' + Digits);
++    end;
++    if Sum <> Sums[Block] then
++    begin
++      WriteLn('powers from 1E', Block * 1000 - 5000, ': ', HexStr(Int64(Sum), 16));
++      Failed := True;
++    end;
++  end;
++end;
++
++begin
++  CheckNumbers;
++  CheckPowers;
++  if Failed then
++    Halt(1);
++  WriteLn('ok');
++end.
++{$else}
++begin
++end.
++{$endif}

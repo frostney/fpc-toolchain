@@ -73,6 +73,7 @@
     (0444 of 3.3.1, issue #334).
   - Val and a number in the source could give the Single or Double beside the nearest one (0445 of 3.3.1, issue #338).
   - On 32-bit ARM without a unit for Doubles, the minus of a Double 0 was +0 (0446 of 3.3.1, issue #340).
+  - Val gave 0 for an Extended of 1E4914 or more (0449 of 3.3.1, issue #350).
   Prints "arith ok", or each wrong value and exits with 1. }
 {$mode objfpc}{$modeswitch typehelpers}{$Q-,R-}
 program arith;
@@ -2536,6 +2537,32 @@ begin
   CheckInt('typed constant 1.00000005960464477539062500001', PInt64(@MiddleOfSingles)^, $3FF0000010000000);
 end;
 
+{$ifdef FPC_HAS_TYPE_EXTENDED}
+{ The exponents of these numbers and the offset of the smallest exponent need more than 16 bits together }
+procedure LargeExtendeds;
+type
+  TParts = packed record
+    Fraction: Int64;
+    Exponent: Word;
+  end;
+
+  procedure Check(const Digits: ShortString; Fraction, Exponent: Int64);
+  var
+    Number: Extended;
+    Code: LongInt;
+  begin
+    Val(Digits, Number, Code);
+    CheckInt('fraction of ' + Digits, TParts(Number).Fraction, Fraction);
+    CheckInt('exponent of ' + Digits, TParts(Number).Exponent, Exponent);
+  end;
+
+begin
+  Check('1E4914', Int64(QWord($F814553110D0C46C)), $7FC2);
+  Check('1.18973149535723176502E4932', -1, $7FFE);
+  Check('-1E4931', Int64(QWord($AC23C22116CBF8A4)), $FFFB);
+end;
+{$endif}
+
 { The minus of 0 is -0, and the minus of -0 is 0. Without a unit for Doubles, a 32-bit ARM calculated 0 - D. It also has
   to change the sign of a NaN. Other processors may give another NaN there. Fast math, which -O4 turns on, ignores the
   sign of 0 }
@@ -2678,6 +2705,9 @@ begin
   TypesOfConstants(High(LongInt), 1);
   QWordWithNegative;
   NearestNumbers;
+{$ifdef FPC_HAS_TYPE_EXTENDED}
+  LargeExtendeds;
+{$endif}
   MinusOfZero(0, $7FF8000000000001);
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
   DoublesNearTheMiddle;

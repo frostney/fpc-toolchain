@@ -2,10 +2,12 @@
 """Decimal numbers in the source and in strings, compared with exact arithmetic.
 
 A number in the source, and one that Val reads, has to become the nearest Single, Double or Extended, and of two at the
-same distance the one with an even last bit. This script writes numbers of ten kinds, most of them close to the middle
+same distance the one with an even last bit. This script writes numbers of 13 kinds, most of them close to the middle
 between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter and an array
-constant of each type and to Val, and compares the bits with the nearest number, which Python calculates with
-fractions. Every second number of an array constant is negative.
+constant of each type, and with both signs to Val and ReadStr, and compares the bits with the nearest number, which
+Python calculates with fractions. Every second number of an array constant is negative. A number that is too large for
+an Extended has to become Infinity. One that is too large for a Single or a Double raises an exception, so it is left
+out there.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind and prints the numbers that are wrong. The script exits
@@ -35,11 +37,18 @@ KINDS = {
     "small": "near and below the smallest normal Double",
     "small middle of a Single": "halfway between two Singles below the normal ones, or a little beside it",
     "small middle of a Double": "the first digits of the middle between two Doubles below the normal ones",
-    "largest": "near the largest Single and Double, and near the first number that is too large",
+    "largest": "near the largest number of a type, and near the first number that is too large",
+    "large and small of an Extended": "17 to 25 digits, in the whole range of an Extended",
+    "middle of an Extended": "the first digits of the middle between two Extendeds in their whole range",
+    "powers of ten": "every one from 1E-5000 to 1E5000, and exponents far outside of the range",
     "digits after zeros": "a middle with leading and trailing zeros and no exponent",
 }
 LIMIT = 300  # seconds for a compiler or a program
 PART = 400  # numbers in one procedure
+FAR = (32767, 32768, 40000, 65535, 65536, 65540, 70000, 99999, 100000, 131072, 2147483648, 4294967300)
+POWERS = ["1E%d" % power for power in (*range(-5000, 5001), *FAR, *(-far for far in FAR))]
+# a compiler without 80-bit numbers refuses a number that is too large for a Double
+EXTENDED_LITERAL = "{$if 1.0000000000000000002 <> 1.0}%s{$else}0.0{$endif}"
 
 HEAD = """{$mode objfpc}{$R-}{$Q-}
 program numbers;
@@ -55,46 +64,93 @@ begin
   WriteLn(Number, ' ', Way);
 end;
 
-procedure S(Number: LongInt; const Text: ShortString; Value, Stored: Single; Bits: LongWord);
-var
-  Code: LongInt;
+procedure S(Number: LongInt; Value, Stored: Single; Bits: LongWord);
 begin
   if PLongWord(@Value)^ <> Bits then
     Report(Number, 'Single literal');
   if PLongWord(@Stored)^ <> Bits then
     Report(Number, 'Single constant');
+end;
+
+procedure TextS(Number: LongInt; const Text: ShortString; Bits: LongWord);
+var
+  Code: LongInt;
+  Value: Single;
+begin
   Val(Text, Value, Code);
   if (Code <> 0) or (PLongWord(@Value)^ <> Bits) then
     Report(Number, 'Single Val');
+  Val('-' + Text, Value, Code);
+  if (Code <> 0) or (PLongWord(@Value)^ <> Bits or $80000000) then
+    Report(Number, 'Single Val');
+  ReadStr(Text, Value);
+  if PLongWord(@Value)^ <> Bits then
+    Report(Number, 'Single ReadStr');
+  ReadStr('-' + Text, Value);
+  if PLongWord(@Value)^ <> Bits or $80000000 then
+    Report(Number, 'Single ReadStr');
 end;
 
-procedure D(Number: LongInt; const Text: ShortString; Value, Stored: Double; Bits: QWord);
-var
-  Code: LongInt;
+procedure D(Number: LongInt; Value, Stored: Double; Bits: QWord);
 begin
   if PQWord(@Value)^ <> Bits then
     Report(Number, 'Double literal');
   if PQWord(@Stored)^ <> Bits then
     Report(Number, 'Double constant');
+end;
+
+procedure TextD(Number: LongInt; const Text: ShortString; Bits: QWord);
+var
+  Code: LongInt;
+  Value: Double;
+begin
   Val(Text, Value, Code);
   if (Code <> 0) or (PQWord(@Value)^ <> Bits) then
     Report(Number, 'Double Val');
+  Val('-' + Text, Value, Code);
+  if (Code <> 0) or (PQWord(@Value)^ <> Bits or QWord($8000000000000000)) then
+    Report(Number, 'Double Val');
+  ReadStr(Text, Value);
+  if PQWord(@Value)^ <> Bits then
+    Report(Number, 'Double ReadStr');
+  ReadStr('-' + Text, Value);
+  if PQWord(@Value)^ <> Bits or QWord($8000000000000000) then
+    Report(Number, 'Double ReadStr');
 end;
 
 {$ifdef FPC_HAS_TYPE_EXTENDED}
-procedure E(Number: LongInt; const Text: ShortString; Value, Stored: Extended; Fraction: QWord; Exponent: Word);
-var
-  Code: LongInt;
+function Same(const Value: Extended; Fraction: QWord; Exponent: Word): Boolean;
+begin
+  Result := (TParts(Value).Fraction = Fraction) and (TParts(Value).Exponent = Exponent);
+end;
+
+procedure E(Number: LongInt; Value, Stored: Extended; Fraction: QWord; Exponent: Word);
 begin
   {$if 1.0000000000000000002 <> 1.0}
-  if (TParts(Value).Fraction <> Fraction) or (TParts(Value).Exponent <> Exponent) then
+  if not Same(Value, Fraction, Exponent) then
     Report(Number, 'Extended literal');
-  if (TParts(Stored).Fraction <> Fraction) or (TParts(Stored).Exponent <> Exponent) then
+  if not Same(Stored, Fraction, Exponent) then
     Report(Number, 'Extended constant');
   {$endif}
+end;
+
+procedure TextE(Number: LongInt; const Text: ShortString; Fraction: QWord; Exponent: Word);
+var
+  Code: LongInt;
+  Value: Extended;
+begin
   Val(Text, Value, Code);
-  if (Code <> 0) or (TParts(Value).Fraction <> Fraction) or (TParts(Value).Exponent <> Exponent) then
+  if (Code <> 0) or not Same(Value, Fraction, Exponent) then
     Report(Number, 'Extended Val');
+  Val('-' + Text, Value, Code);
+  if (Code <> 0) or not Same(Value, Fraction, Exponent or $8000) then
+    Report(Number, 'Extended Val');
+  ReadStr(Text, Value);
+  if not Same(Value, Fraction, Exponent) then
+    Report(Number, 'Extended ReadStr');
+  ReadStr('-' + Text, Value);
+  if not Same(Value, Fraction, Exponent or $8000) then
+    Report(Number, 'Extended ReadStr');
 end;
 {$endif}
 
@@ -119,10 +175,9 @@ def nearest(value, kind):
 
 def encoded(value, kind):
     """The parameters for the number in the program: its bits, for an Extended the fraction and the exponent."""
-    found = nearest(value, kind)
-    if found is None:
-        return None
-    (fraction, last), (bits, _, above) = found, TYPES[kind]
+    bits, _, above = TYPES[kind]
+    # a number that is too large becomes Infinity, which the next exponent after the largest one stands for
+    fraction, last = nearest(value, kind) or (1 << bits - 1, above - bits + 1)
     normal = fraction.bit_length() == bits
     exponent = last + bits - 1 + above - 1 if normal else 0
     if kind == "Extended":
@@ -185,16 +240,27 @@ def number(kind):
         digits = int(value) + random.choice((0, 1))
         return decimal(digits, -places) if 0 < digits < 10 ** 230 else None
     if kind == "largest":
-        bits, _, above = TYPES[random.choice(("Single", "Double"))]
+        bits, _, above = TYPES[random.choice(list(TYPES))]
         half = 1 << above - bits - 1
         between = half * random.randint(1, 1999) // 1000
         value = (1 << above) - 2 * half + random.choice((0, half, -half, -2 * half, between))
         cut = len(str(value)) - random.randint(17, min(230, len(str(value))))
         return decimal(value // 10 ** cut + random.choice((0, 1, -1)), cut)
+    if kind == "large and small of an Extended":
+        return with_digits(random.randint(17, 25), random.randint(-4951, 4933))
+    if kind == "middle of an Extended":
+        digits, exponent = exact_digits(middle("Extended", -16381, 16384))
+        cut = max(len(str(digits)) - random.randint(30, 230), 0)
+        return decimal(digits // 10 ** cut + random.choice((0, 1)), exponent + cut)
     digits, exponent = exact_digits(middle(random.choice(("Single", "Double")), -60, 0))
     text = str(digits).rjust(-exponent + 1, "0")
     text = "0" * random.randint(0, 3) + text[:exponent] + "." + text[exponent:] + random.choice(("", "000", "0001"))
     return text if len(text) <= 250 else None
+
+
+def value(text):
+    digits, _, exponent = text.upper().partition("E")
+    return Q(digits) * Q(10) ** max(min(int(exponent or 0), 6000), -6000)  # beyond that it is 0 or Infinity
 
 
 def source(numbers):
@@ -206,12 +272,17 @@ def source(numbers):
         for name in TYPES:
             stored = []
             for index, (_, text) in enumerate(numbers[start:start + PART], start):
-                parameters = encoded(Q(text), name)
-                if parameters:
-                    sign = "-" if len(stored) % 2 else ""
-                    statements.append((name, "%s(%d, '%s', %s, %sStored%s[%d], %s);" % (
-                        name[0], index, text, text, sign, name, len(stored), parameters)))
-                    stored.append(sign + text)
+                number, parameters = value(text), encoded(value(text), name)
+                finite = nearest(number, name) is not None
+                if finite or name == "Extended":
+                    statements.append((name, "Text%s(%d, '%s', %s);" % (name[0], index, text, parameters)))
+                if finite:
+                    sign, literal = "-" if len(stored) % 2 else "", text
+                    if not nearest(number, "Double"):
+                        literal = EXTENDED_LITERAL % text
+                    statements.append((name, "%s(%d, %s, %sStored%s[%d], %s);" % (
+                        name[0], index, literal, sign, name, len(stored), parameters)))
+                    stored.append(sign + literal)
             if stored:
                 lines.append(only_for(name, "const Stored%s: array[0..%d] of %s = (\n%s);" % (
                     name, len(stored) - 1, name, ",\n".join(stored))))
@@ -234,10 +305,12 @@ def main():
     if arguments.count < 1:
         parser.error("--count has to be at least 1")
     random.seed(arguments.seed)
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)  # the largest Extended has 4933 digits
     wrong, total = collections.Counter(), 0
     with tempfile.TemporaryDirectory(prefix="number-literals-") as directory:
         for kind, meaning in KINDS.items():
-            numbers = []
+            numbers = [(kind, text) for text in POWERS] if kind == "powers of ten" else []
             while len(numbers) < arguments.count:
                 text = number(kind)
                 if text:
