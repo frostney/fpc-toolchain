@@ -119,10 +119,11 @@ check_row() {
   # a check can include another one
   compile_opts+=("-Fi$here")
   # For x86 targets other than win64 the compiler holds a Currency constant as a floating-point number. A compiler
-  # that runs on ARM64, and the one for x86_64 on 64-bit Windows, has only Double for it: no more than 53 bits.
-  case $cpu-$os:$hostcpu-$hostos in
-    *-win64:*) ;;
-    i386-*:aarch64-*|x86_64-*:aarch64-*|x86_64-*:x86_64-win64) xo="$xo -dCURRENCY_CONSTANTS_ARE_DOUBLE" ;;
+  # that runs on ARM64, and the one for x86_64 on 64-bit Windows, has only Double for it: no more than 53 bits. Those of
+  # 3.2.4 have 80 bits: on a Mac with ARM64 they run through Rosetta.
+  case $ver:$cpu-$os:$hostcpu-$hostos in
+    3.2.4:*|*-win64:*) ;;
+    *:i386-*:aarch64-*|*:x86_64-*:aarch64-*|*:x86_64-*:x86_64-win64) xo="$xo -dCURRENCY_CONSTANTS_ARE_DOUBLE" ;;
   esac
   # $xo is a list of options: split it on purpose
   # shellcheck disable=SC2086
