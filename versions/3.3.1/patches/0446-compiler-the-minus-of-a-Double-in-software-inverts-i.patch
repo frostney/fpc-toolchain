@@ -9,29 +9,20 @@ for 0, and leaves the sign of a NaN. 3.2.4 inverts the sign bit in a program wit
 still there.
 
 The call is gone. With a unit for Singles only, the Double goes through two integer registers, as the unit has no VNEG
-for it.
+for it. pass_1 now only names the kind of register that holds the result of a VFP unit.
 
 diff --git a/compiler/arm/narmmat.pas b/compiler/arm/narmmat.pas
-index 1207e8ec..9e274e60 100644
+index 1207e8ec..46abfa05 100644
 --- a/compiler/arm/narmmat.pas
 +++ b/compiler/arm/narmmat.pas
-@@ -40,7 +40,6 @@ interface
-       end;
- 
-       tarmunaryminusnode = class(tcgunaryminusnode)
--        function pass_1: tnode; override;
-         procedure second_float;override;
-       end;
- 
-@@ -433,53 +432,10 @@ implementation
-                                TARMUNARYMINUSNODE
+@@ -434,52 +434,19 @@ implementation
  *****************************************************************************}
  
--    function tarmunaryminusnode.pass_1: tnode;
+     function tarmunaryminusnode.pass_1: tnode;
 -      var
 -        procname: string[31];
 -        fdef : tdef;
--      begin
+       begin
 -        if (FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]) or
 -           (target_info.system = system_arm_wince) or
 -           is_single(resultdef) then
@@ -69,8 +60,14 @@ index 1207e8ec..9e274e60 100644
 -             else if (left.resultdef.typ=orddef) then
 -               expectloc:=LOC_REGISTER;
 -          end;
--      end;
--
++        result:=inherited pass_1;
++        { second_float leaves the result of a VFP unit in a register of that unit }
++        if not assigned(result) and
++           (expectloc=LOC_FPUREGISTER) and
++           (FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) then
++          expectloc:=LOC_MMREGISTER;
+       end;
+ 
      procedure tarmunaryminusnode.second_float;
        var
          pf: TOpPostfix;
@@ -78,13 +75,30 @@ index 1207e8ec..9e274e60 100644
        begin
          secondpass(left);
          case current_settings.fputype of
-@@ -528,9 +484,21 @@ implementation
+@@ -511,7 +478,10 @@ implementation
+               hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
                location:=left.location;
                if (left.location.loc=LOC_CMMREGISTER) then
-                 location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
+-                location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                begin
++                  location.loc:=LOC_MMREGISTER;
++                  location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                end;
+ 
+               if (tfloatdef(left.resultdef).floattype=s32real) then
+                 pf:=PF_F32
+@@ -527,10 +497,25 @@ implementation
+               hlcg.location_force_mmregscalar(current_asmdata.CurrAsmList,left.location,left.resultdef,true);
+               location:=left.location;
+               if (left.location.loc=LOC_CMMREGISTER) then
+-                location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
 -              current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_VNEG,
 -                location.register,left.location.register), PF_F32));
 -              cg.maybe_check_for_fpu_exception(current_asmdata.CurrAsmList);
++                begin
++                  location.loc:=LOC_MMREGISTER;
++                  location.register:=cg.getmmregister(current_asmdata.CurrAsmList,location.size);
++                end;
 +              if is_single(left.resultdef) then
 +                begin
 +                  current_asmdata.CurrAsmList.concat(setoppostfix(taicpu.op_reg_reg(A_VNEG,
