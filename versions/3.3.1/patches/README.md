@@ -2799,8 +2799,9 @@ A compiler that itself runs on such an ARM also stored the constant `-0.0` as +0
 0447 (issue #341): some 32-bit ARM units have no instructions for a `Double`: `FPV4_SP_D16` (Cortex-M4F), `FPV4_S16`
 and `FPV5_SP_D16`. The compiler used some of them all the same: to convert between `Single` and `Double`, for `FMADouble`,
 and, with `{$FPUTYPE}`, for constants such as 1.0. GNU `as` refuses them, the compiler's own object writer does not, and
-QEMU has them all. Now conversions call the routines, and constants come from memory. The compiler refuses `FMADouble`
-as it does without a unit: "The function used, is not supported by the selected instruction set: FMA".
+QEMU has them all. Now conversions call the routines (on Windows CE `__stod` and `__dtos` of the system), and constants
+come from memory. The compiler refuses `FMADouble` as it does without a unit: "The function used, is not supported by
+the selected instruction set: FMA".
 
 `Abs`, `Sqr` and `Sqrt` of a `Double`, and `X * X`, ended the program with run-time error 207, as the run-time library
 only had placeholders for them. They calculate now. `<` and `<=` of two `Single` numbers were true if one of them was

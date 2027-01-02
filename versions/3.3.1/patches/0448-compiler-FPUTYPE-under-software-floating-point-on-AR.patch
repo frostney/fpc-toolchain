@@ -69,20 +69,6 @@ index d1038246..85e25328 100644
             not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]) then
            begin
              case tfloatdef(left.resultdef).floattype of
-diff --git a/compiler/arm/narmcnv.pas b/compiler/arm/narmcnv.pas
-index c5690322..03de55ef 100644
---- a/compiler/arm/narmcnv.pas
-+++ b/compiler/arm/narmcnv.pas
-@@ -114,7 +114,8 @@ implementation
-     function tarmtypeconvnode.first_real_to_real: tnode;
-       begin
-         { an FPU that calculates with Single only has no instruction for these conversions either }
--        if ((current_settings.fputype=fpu_soft) or
-+        if ((cs_fp_emulation in current_settings.moduleswitches) or
-+            (current_settings.fputype=fpu_soft) or
-             ((FPUARM_HAS_VFP_EXTENSION in fpu_capabilities[current_settings.fputype]) and
-              not(FPUARM_HAS_VFP_DOUBLE in fpu_capabilities[current_settings.fputype]))) and
-            not (target_info.system in systems_wince) then
 diff --git a/compiler/arm/narmcon.pas b/compiler/arm/narmcon.pas
 index 57e0e55b..af7d6d88 100644
 --- a/compiler/arm/narmcon.pas
@@ -235,7 +221,7 @@ index aeafedbf..7709a600 100644
  {$define use_vectorfpuimplemented}
 diff --git a/tests/test/tfputype1.pp b/tests/test/tfputype1.pp
 new file mode 100644
-index 00000000..b0d845e6
+index 00000000..07a544a8
 --- /dev/null
 +++ b/tests/test/tfputype1.pp
 @@ -0,0 +1,185 @@
@@ -365,7 +351,7 @@ index 00000000..b0d845e6
 +
 +begin
 +  Check('widen', Widen(1.1), $3FF19999A0000000);
-+  Check('widen nan', Widen(0.0), $0000000000000000);
++  Check('widen zero', Widen(0.0), $0000000000000000);
 +  CheckS('narrow', Narrow(1.1), $3F8CCCCD);
 +  CheckS('narrow tiny', Narrow(1e-42), $000002CA);
 +  CheckS('narrow big', Narrow(1e30), $7149F2CA);
