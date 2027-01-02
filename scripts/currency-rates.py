@@ -16,8 +16,11 @@ calculations.
       Int64, steps with larger amounts lose some. Below that, a result can still be so close to the middle of two
       amounts that a Double cannot tell which one is nearer. These are counted apart.
       --save writes down which results are wrong, and --compare prints those that were right in the run of that file,
-      for example one with an older compiler, and those that only that run had wrong. --examples shows N of each kind.
+      for example one with an older compiler, and those that only that run had wrong. It needs the same --count and
+      --seed. --examples shows N of each kind.
       The script exits with 1 if a result below 100 billion is wrong, or, with --compare, if it is only wrong now.
+      Where a Currency is an Int64, a product or sum with a number in the source is exact with larger amounts too, so a
+      wrong one of these counts as well.
 
 For Linux and macOS on x86, where a Currency is a floating-point number, a comparison uses all digits of a calculation.
 So there are wrong ones, and the script is for comparing two compilers.
@@ -109,7 +112,7 @@ def around(exact, error):
 
 def main():
     global COUNT
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runner", default="")
     parser.add_argument("--suffix", default="")
     parser.add_argument("--count", type=int, default=100)
@@ -141,11 +144,12 @@ def main():
                     b = rnd.randint(1, top * 10 ** decimals) * unit
                     q = rnd.choice([1, 2, 3, 7, 12, 100, 365, 1000])
                     e = Q(exact(a, b, q, rate if "*" in form or "/" in form else rate * 10000))
-                    largest = max(abs(e), abs(a) + b, abs(a / rate), abs(a * rate) + b * max(rate, 1))
+                    times = q if "Q" in form and "/ Q" not in form else 1
+                    largest = max(abs(e), abs(a) + b, abs(a / rate), abs(a * rate) + b * max(rate, 1), abs(a) * times)
                     if largest < LIMIT // 2:
                         break
                 # the largest part of the calculation, multiplied out
-                parts = max(largest, (abs(a) * max(rate, 1) + b) * (q if "Q" in form and "/ Q" not in form else 1))
+                parts = max(largest, (abs(a) * max(rate, 1) + b) * times)
                 g = rnd.choice(sorted(values(e, even))) + rnd.choice([0, 0, 0, -1, 1])
                 data += struct.pack("<4q", a, b, q, g)
                 cases.append((a, b, q, e, g, parts))
@@ -168,11 +172,18 @@ def main():
             out = f.read()
     if len(out) != 9 * len(cases):
         sys.exit("%d results are missing" % (len(cases) - len(out) // 9))
-    before = open(args.compare, "rb").read() if args.compare else None
-    marks = bytearray()
+    header = b"currency-rates seed %d count %d\n" % (args.seed, args.count)
+    before = None
+    if args.compare:
+        with open(args.compare, "rb") as f:
+            before = f.read()
+        if not before.startswith(header) or len(before) != len(header) + len(cases):
+            sys.exit("%s is from a run with another --seed or --count" % args.compare)
+        before = before[len(header):]
+    marks = bytearray(header)
+    failed = False
     bad = collections.Counter()
     worse = collections.Counter()
-    better = collections.Counter()
     sums = collections.Counter()
     examples = collections.defaultdict(list)
     close = 0
@@ -193,6 +204,8 @@ def main():
             mark |= (not m & 64) << 2 | (not m & 128) << 3
         marks.append(mark)
         old = before[k] if before else 0
+        # the comparison with a Double has only its digits
+        has_to_be_right = [not large or whole and even and bit != 2 for bit in range(4)]
         for bit, what in enumerate(("stored", "compared", "same as a Double", "same as it was stored")):
             key = (what, kind, form.format(r="r"), "from 100 billion" if large else "below")
             new, had = mark >> bit & 1, old >> bit & 1
@@ -201,20 +214,19 @@ def main():
             sums[large, kind == "Double variable", change] += 1
             if new:
                 bad[key] += 1
-                if before and not old >> bit & 1:
-                    worse[key] += 1
+                worse[key] += not had
+                if not had:
+                    failed |= has_to_be_right[bit]
                     if len(examples[key]) < args.examples:
                         examples[key].append("%s: A=%d B=%d Q=%d result %d, right %s, compared with %d: %s" % (
                             text, a, b, q, r, float(e), g, bin(m)))
-            elif old >> bit & 1:
-                better[key] += 1
     if args.save:
         with open(args.save, "wb") as f:
             f.write(marks)
     print("%d results of %d calculations, seed %d: %d wrong" % (len(cases), len(calculations), args.seed,
                                                                sum(bad.values())))
     print("%d results below 100 billion are next to the nearest amount, which a Double cannot tell" % close)
-    table = worse if before else bad
+    table = +worse if before else bad
     for large, variable in ((False, False), (False, True), (True, False), (True, True)):
         count = [sums[large, variable, what] for what in ("wrong", "better", "worse")]
         print("%s 100 billion, rates as %s: %d wrong%s" % (
@@ -224,7 +236,7 @@ def main():
         print("  %-22s %-15s %-22s %-16s %d" % (key + (table[key],)))
         for x in examples[key]:
             print("     ", x)
-    return any(key[3] == "below" for key in table)
+    return failed
 
 
 if __name__ == "__main__":

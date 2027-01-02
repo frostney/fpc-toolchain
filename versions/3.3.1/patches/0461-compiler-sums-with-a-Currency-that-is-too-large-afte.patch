@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 08:16:35 -0400
+Subject: [PATCH] compiler: sums with a Currency that is too large after
+ inlining compile on x86
+
+Next to a number that no Currency holds, a calculation is done with Extended, and its Currency operands are converted.
+If only inlining or a known value shows that, this happens after the first pass of the routine. Then the conversion
+of a calculation got no first pass, and the code generator stopped with an internal error. firstpass_new_statements
+did this for constants only.
+
+diff --git a/compiler/nutils.pas b/compiler/nutils.pas
+index 0d0226e8..6c9cffb4 100644
+--- a/compiler/nutils.pas
++++ b/compiler/nutils.pas
+@@ -1127,13 +1127,17 @@ implementation
+       end;
+ 
+ 
+-    { Simplifying can make a block, a call or the conversion of a number that is too large for a Currency. The code
+-      generator needs what their first pass finds out, and after inlining, no other first pass of the routine follows. }
++    { Simplifying can make a block, a call or a conversion from or to a Currency, next to a number that is too large for
++      one. The code generator needs what their first pass finds out, and after inlining, no other first pass of the
++      routine follows. }
+     function firstpass_new_statements(var n: tnode; arg: pointer): foreachnoderesult;
+       begin
+         result:=fen_false;
+         if ((n.nodetype in [blockn,calln]) or
+-            ((n.nodetype=typeconvn) and (ttypeconvnode(n).left.nodetype=realconstn) and is_currency(n.resultdef))) and
++            ((n.nodetype=typeconvn) and
++             (((ttypeconvnode(n).left.nodetype=realconstn) and is_currency(n.resultdef)) or
++              ((ttypeconvnode(n).convtype=tc_real_2_real) and
++               (is_currency(n.resultdef) or is_currency(ttypeconvnode(n).left.resultdef)))))) and
+            not(tnf_pass1_done in n.transientflags) then
+           begin
+             firstpass(n);
+diff --git a/tests/test/tcurrlarge1.pp b/tests/test/tcurrlarge1.pp
+new file mode 100644
+index 00000000..55b2a7c5
+--- /dev/null
++++ b/tests/test/tcurrlarge1.pp
+@@ -0,0 +1,57 @@
++{ %OPT=-O4 }
++{ Inlining and known values of variables give a sum of Currency numbers that no Currency holds. On x86, where a Currency
++  is a floating-point number, the compiler stopped with an internal error when one more sum
++  followed. }
++program tcurrlarge1;
++
++{$mode objfpc}
++{$inline on}
++{$Q-,R-}
++
++const
++  Lowest = Currency(-922337203685477.5808);
++
++var
++  C: Currency = -922337203685477.5808;
++  Amount: Currency;
++  Number: Extended;
++  Failures: LongInt = 0;
++
++function Two: LongInt; inline;
++begin
++  Result := 2;
++end;
++
++function Highest: Currency; inline;
++begin
++  Result := 922337203685477.5807;
++end;
++
++function One: Int64; inline;
++begin
++  Result := 1;
++end;
++
++procedure Check(const What: ShortString; Ok: Boolean);
++begin
++  if Ok then
++    Exit;
++  WriteLn('wrong: ', What);
++  Inc(Failures);
++end;
++
++begin
++  Amount := 10000 + (Highest + One) - 10001;
++  Check('10000 + (Highest + One) - 10001', Amount = 922337203685477.5807);
++  Amount := (C + Lowest) - Two - Lowest + 2;
++  Check('(C + Lowest) - Two - Lowest + 2', Amount = Lowest);
++{$ifndef FPC_CURRENCY_IS_INT64}
++  Number := (C + Lowest) - Two;
++  Check('(C + Lowest) - Two', Abs(Number + 1844674407370957.1616) < 0.001);
++  Number := 10000 + (Highest + One);
++  Check('10000 + (Highest + One)', Abs(Number - 922337203695478.5807) < 0.001);
++{$endif}
++  if Failures <> 0 then
++    Halt(1);
++  WriteLn('ok');
++end.

@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johannes Stein <johannesstein@freeze-dev.com>
+Date: Sat, 2 Jan 2027 08:16:35 -0400
+Subject: [PATCH] rtl: an exception of the x87 empties its register stack on
+ macOS
+
+The signal handler cleared the exception flags of the interrupted calculation, but not its registers. So after seven
+exceptions the stack was full, and each calculation raised EInvalidOp. The handler for Linux empties it too.
+
+diff --git a/rtl/darwin/x86/x86hnd.inc b/rtl/darwin/x86/x86hnd.inc
+index b3f94a50..65bc20fb 100644
+--- a/rtl/darwin/x86/x86hnd.inc
++++ b/rtl/darwin/x86/x86hnd.inc
+@@ -57,6 +57,11 @@ begin
+         { perform an fnclex: clear exception and busy flags }
+         sigcontext^.uc_mcontext^.fs.fpu_fsw.flag0:=
+           sigcontext^.uc_mcontext^.fs.fpu_fsw.flag0 and (not(%11111111) and not(1 shl 15));
++        { and empty the register stack. The numbers of the calculation would stay there, and fill it after seven
++          exceptions }
++        sigcontext^.uc_mcontext^.fs.fpu_fsw.flag0:=
++          sigcontext^.uc_mcontext^.fs.fpu_fsw.flag0 and not(bm_fp_status_tos);
++        sigcontext^.uc_mcontext^.fs.fpu_ftw:=0;
+         { also clear sse exception flags }
+         sigcontext^.uc_mcontext^.fs.fpu_mxcsr:=
+           sigcontext^.uc_mcontext^.fs.fpu_mxcsr and not(%111111)
+diff --git a/tests/test/tx87stack1.pp b/tests/test/tx87stack1.pp
+new file mode 100644
+index 00000000..e38597ee
+--- /dev/null
++++ b/tests/test/tx87stack1.pp
+@@ -0,0 +1,42 @@
++{ %CPU=i386,x86_64 }
++{ %SKIPTARGET=win64 }
++{ Each exception of the x87 has to empty its register stack. On macOS, the numbers of the calculation stayed there. So
++  after seven exceptions, each calculation raised EInvalidOp. }
++program tx87stack1;
++
++{$mode objfpc}
++
++uses
++  SysUtils;
++
++var
++  Amount: Currency;
++  Large: Double = 1E300;
++  Number: Double;
++  I, Raised: LongInt;
++
++begin
++  Raised := 0;
++  for I := 1 to 20 do
++  begin
++    try
++      Amount := Large;
++      Number := Amount;
++      WriteLn('no exception: ', Number: 0: 4);
++      Halt(1);
++    except
++      on EMathError do
++        Inc(Raised);
++    end;
++    Amount := 1.5 * I;
++    Number := (Amount + 1) * (Amount - 1);
++    if Number <> 2.25 * I * I - 1 then
++    begin
++      WriteLn('wrong: ', I, ' gives ', Number: 0: 4);
++      Halt(2);
++    end;
++  end;
++  if Raised <> 20 then
++    Halt(3);
++  WriteLn('ok');
++end.

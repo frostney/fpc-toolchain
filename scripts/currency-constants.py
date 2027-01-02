@@ -13,7 +13,7 @@ not fit wraps with them, and a constant calculation has to be refused then, with
       constants go through a typed constant, a field or an element of one, a parameter and a result too. The script also
       looks up the amounts of some named constants in the debug information. It exits with 1 if anything is wrong.
 
-Another set calculates and compares an amount with numbers such as 0.00001 and 0.5. The amount is a constant or a
+Another set calculates and compares an amount with numbers such as 0.00001 and 0.0825. The amount is a constant or a
 variable, and so is the number, as a Double. Such a number must not be rounded to four decimals, and neither must a
 product that a further step uses. So each calculation is done times 10000 too.
 
@@ -41,9 +41,11 @@ NUMBERS = {"3": Q(3), "(-2)": Q(-2), "1000": Q(1000), "Low(Int64)": Q(-2**63), "
            "High(QWord)": Q(2**64 - 1)}
 FLOATS = {"0.1": Q(1, 10), "3.5": Q(7, 2), "1E10": Q(10**10)}
 # Currency and Double numbers for the calculations with more than four decimals. VE and XA are variables
-EXACT = {"E": Q(0), "Z": AMOUNTS["Z"], "O": Q(1), "N": Q(5, 2), "K": Q(3 * 10**7), "T": AMOUNTS["T"]}
+EXACT = {"E": Q(0), "Z": AMOUNTS["Z"], "O": Q(1), "N": Q(5, 2), "K": Q(3 * 10**7), "T": AMOUNTS["T"],
+         "D": AMOUNTS["D"]}
 REALS = {"A": ("0.00001", Q(1, 100000)), "B": ("1.50125", Q(150125, 100000)), "F": ("(-0.00006)", Q(-6, 100000)),
-         "G": ("0.5", Q(1, 2)), "I": ("1E300", Q(10**300)), "J": ("(-1E300)", Q(-10**300))}
+         "G": ("0.5", Q(1, 2)), "P": ("0.0825", Q(825, 10000)), "I": ("1E300", Q(10**300)),
+         "J": ("(-1E300)", Q(-10**300))}
 # a constant as the value of something else than a variable: %s is its text
 PLACES = {
     "a named constant": ("const P%d = %s; procedure Q%d; begin C := P%d; Show(%d, C); end;", "Q%d;"),
@@ -148,6 +150,7 @@ def calculations_with_reals():
     compare = {"<": lambda a, b: a < b, "=": lambda a, b: a == b, ">=": lambda a, b: a >= b}
     result = []
     for (a, x), (b, (text, y)) in itertools.product(EXACT.items(), REALS.items()):
+        is_amount = (y * 10000).denominator == 1
         for left, right in itertools.product((a, "V" + a), (text, "X" + b)):
             places = (None,) + (EVERYWHERE if left == a and right == text else ())
             for operator, turned in itertools.product("+-*/<=>", (False, True)):
@@ -162,8 +165,11 @@ def calculations_with_reals():
                         if fits(value * factor * Q(11, 10)):
                             formula = "%s %s %s" % (one, operator, two)
                             formula = "(%s) * 10000" % formula if factor > 1 else formula
-                            result += [Calculation(formula, value * factor, [x, value], place,
-                                                   "variable" if right[0] == "X" else True)
+                            kind = "variable" if right[0] == "X" else True
+                            # a sum or one product with such a number is the nearest amount, without a Double's error
+                            if right == text and is_amount and (operator in "+-" or operator == "*" and factor == 1):
+                                kind = False
+                            result += [Calculation(formula, value * factor, [x, value], place, kind)
                                        for place in places]
     return result
 
