@@ -23,7 +23,7 @@ the action are shared; every script takes the version (`fetch-source.sh 3.3.1 DI
 updates `FPC_EXPECT_TREE`. Patches by `SERIES_AUTHOR` (in `toolchain.conf`) get that author's address.
 
 We carry our patches here only and keep them out of upstream submissions. A fix stays in
-`versions/<version>/patches/` until the pinned base includes it. We can also backport fixes already merged upstream.
+`versions/<version>/patches/` until the pinned base includes it. We also backport fixes that are already merged upstream.
 
 The PPU format changed in 3.3.1+18 ([custom attributes](versions/3.3.1/patches/README.md#custom-attributes)) and in
 3.3.1+21 ([calls on AArch64](versions/3.3.1/patches/README.md#calls-on-aarch64-and-processor-names)). It changes again
@@ -95,7 +95,8 @@ It exits with 1 if an expression is wrong that the older compiler has right.
 
 Variables cannot show whether a constant that does not fit is refused, since a calculation with them wraps.
 `scripts/currency-constants.py` compares calculations with `Currency` constants to exact arithmetic, each of them in
-place, as a named constant and as a default parameter. It checks that the compiler refuses those that do not fit, and no
+place, as a named constant and as a default parameter. They have numbers with up to eight decimals and `Double`
+variables too. Only the nearest amount is right. It checks that the compiler refuses those that do not fit, and no
 other. Run it before each tag too. It takes a few seconds:
 
     scripts/currency-constants.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
@@ -104,6 +105,14 @@ It exits with 1 if a calculation is wrong. Run it once with a compiler that itse
 with Apple silicon, and without `--runner`. What a `Double` that is too large becomes as an integer depends on the
 processor of the compiler, so a cross compiler cannot show such a fault. And for i386 and x86_64 Linux, a compiler that
 runs on ARM64 calculates in software, and one that runs on x86_64 with the processor: run it with both.
+
+`scripts/currency-rates.py` calculates with random `Currency` amounts and ten rates such as 1.19: products, sums,
+quotients and several steps, each rate as a number, a named constant and a `Double` variable. It compares the stored
+amounts and all six comparisons with whole-number arithmetic. Where `Currency` is an integer, it exits with 1 if a
+result below 100 billion is wrong. Above that, a `Double` loses digits, so compare the result with the last release:
+
+    scripts/currency-rates.py --runner qemu-aarch64-static --save last -- <old root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
+    scripts/currency-rates.py --runner qemu-aarch64-static --compare last -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 
 `scripts/constant-types.py` compares the types of about two thousand calculations with constants, one of them an `Int64`,
 a `QWord` or a range of `Int64` numbers, with those of the same calculations with variables. It takes a few seconds and

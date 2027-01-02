@@ -655,10 +655,11 @@ first covers what an exception handler reads behind a `repeat` loop, whose life 
 that is computed for loops. Checks 23 to 29 in the `optvalue` row cover 0239, 0247, 0248, 0250, 0252, 0254 and 0261 at
 `-O3`. The others are only in `tests/`, which a build does not run.
 
-Upstream has more fixes since `fa51767875`. Not in this series are those for `Currency` with real operands and where it
-is an integer, for value parameters that AArch64 copies in the caller, for strings and code pages, generics, type
-information and libraries. They come with a newer base. 0398 checks `Inc` and `Dec` under `{$Q+}`, which upstream does
-in its own way since `5417faa266`: with a newer base, compare the two.
+Upstream has more fixes since `fa51767875`. Not in this series are those for value parameters that AArch64 copies in the
+caller, for strings and code pages, generics, type information and libraries. They come with a newer base. For
+`Currency`, [the section on 0457](#currency-with-a-double-with-more-decimals-and-in-steps) lists what is taken and what is
+left. 0398 checks `Inc` and `Dec` under `{$Q+}`, which upstream does in its own way since `5417faa266`: with a newer
+base, compare the two.
 
 ## x86 rules that read an address as a register
 
@@ -2272,7 +2273,8 @@ Four other places handled the scale wrongly:
 
 - `LongInt(C)` of a `Currency`, and a conversion to other types with less than 64 bits, took the lower bits of the
   scaled number before the division by 10000. AArch64 also divided twice, so 7.5 gave 0. The division now has 64 bits.
-  3.2.4 has the fault too: `LongInt(C)` is wrong there from 214748.3648 on, and `Word(C)` is 0 for 7.5.
+  3.2.4 has the fault too: `LongInt(C)` is wrong there from 214748.3648 on, and `Word(C)` is 0 for 7.5. Since 0457,
+  the compiler refuses `LongInt(C)`.
 - The same conversion of a number that the compiler knows, such as `Currency(7.5) div 2`, kept the scale.
 - The product of two known numbers lost the scale of both, so `Currency(7) * 3` was 0. As the value of a typed constant,
   `const A: Currency = K * 2` with a constant `K` of `Currency(7.5)`, it did not compile. Neither did `Low(Currency)`.
@@ -2413,7 +2415,8 @@ by comes before the division, so `A * B * 25` is rounded once. A quotient of two
 before it is multiplied further, so `0.0005 / 2 * 3` is 0.0008, not 0.0007.
 
 Amounts that lie exactly in the middle are not rounded alike on all processors, with 3.2.4 or with 3.3.1: the x87 takes
-the even digit. Where `Currency` is an `Int64`, the quotient `A / B` is made an amount before the calculation goes on.
+the even digit. Where `Currency` is an `Int64`, the quotient `A / B` was made an amount before the calculation went on,
+until 0457.
 
 The row `<target>:arith` covers both patches.
 
@@ -2985,6 +2988,70 @@ These compilers generate the same code as those that run on x86_64: 1,857 compil
 floating-point numbers, for x86_64 Linux and for i386 Linux at `-O2`, give the same code with both.
 `tests/test/tconstreal4.pp` and `tconstreal5.pp` cover it, and the row `<target>:arith`. If `sfpux80` is the one without
 0453, such a compiler stops at its start instead of giving wrong constants.
+
+## `Currency` with a `Double`, with more decimals, and in steps
+
+0457 (issue #358) is for targets where `Currency` is a 64-bit integer, scaled by 10000: all processors but i386, i8086
+and x86_64, and x86_64 for 64-bit Windows. On the others, only numbers in the source with more than four decimals
+change.
+
+**A `Double` beside a `Currency` lost its digits.** The compiler converted it to a `Currency` first. So `C * D` with a
+`D` of 0.00001 was 0, and `1000000 * D` with 1.50125 was 1501200 instead of 1501250. A number in the source was rounded
+in the same way on all processors. Now such a sum, difference or product is a floating-point calculation, and its result
+has the largest floating-point type, a `Double`. Upstream does that since `853be46686` and `0945e249bd`.
+
+**A product was cut off to four decimals,** in each step. So `9.99 * 0.0825` was 0.8241, and `9.99 * 1.055 * 1000` was
+10539.4000. Now:
+
+- A number in the source with at most four decimals is an exact amount. `C * 1.19` is calculated with whole numbers, has
+  the type `Currency`, and is rounded to the nearest amount, a tie to the even one. Upstream rounds like that since
+  `85483dba7f`. Constants are rounded in the same way.
+- `taddnode.calculate_steps` in `nadd.pas` looks at a product that can lose digits. If it is multiplied or divided
+  again, or added to another such product or to a `Double`, all steps are calculated with a `Double`. The type does not
+  change: if it would be a `Currency`, the result is rounded to one once, at the end. `C * 1.19 + Shipping` and
+  `Price * Quantity * 1.055` need no `Double`, because only one of their products can lose digits.
+- A `Double` has about 16 digits. So several steps, and calculations with a `Double` variable, can be wrong in the last
+  digits where an amount is above about 100 billion. `scripts/currency-rates.py` counts these results.
+
+**Comparisons:** a calculated side with a `Double` or with a quotient is rounded to a `Currency` before it is compared
+with one. So `C * D = R` is true after `R := C * D`, and `C / 3 = R` after `R := C / 3`. A `Currency` and a `Double`
+that are not calculated are compared as floating-point numbers. So 0 is less than 0.00001, and 1E300 is larger than
+every amount.
+
+**Conversions:** `Int64(C)` is the scaled number, 25000 for 2.5, as on x86. It was 2. `LongInt(C)` and other integer
+types are refused, as on x86. Both are upstream's `1e281948c3`. A `Currency` becomes a `Single` through a `Double`,
+upstream's `d4b8d3a1d3`.
+
+**Overflow:** with `{$Q+}`, a floating-point number that no `Currency` holds raises `EIntOverflow`, in
+`fpc_round_currency_checkoverflow`. AArch64 converts such a number to the highest or the lowest amount without an
+exception, and still does without `{$Q+}`.
+
+`Abs(Double(C) * 1.055)`, stored in a `Currency`, was `C` itself at `-O4`. That came from 0440 and was in no release.
+
+`tests/test/tcurrreal1.pp`, `tcurrsteps1.pp` to `tcurrsteps3.pp`, `tcurrmulround.pp`, `tcurrmulround2.pp`,
+`tcurrfromreal1.pp`, `tcurrency3.pp`, `tcurrency4.pp` and `tests/webtbs/tw40550.pp` cover it.
+`scripts/currency-constants.py` has numbers with more than four decimals and `Double` variables now.
+
+**Upstream's other `Currency` fixes since `fa51767875`.** Their tests pass with this series, without these commits:
+`5719db7cd6`, `e09d3638c5`, `7b140d35cd`, `c52699bcbc`, `8b40479473`, `94c7fd042c`, `7e7671146f`, `c761a08ecd`,
+`7c0cc3b759`, `baedf8728f`, `5d72ef5bad`, `8521554847`, `288fd6dfa4`, `0d76f2fb7f` and `dea162fe5b`. These come with a
+newer base:
+
+| Commit | What is left until then |
+|---|---|
+| `f9d4efa681` | a `Currency` in a `bitpacked` record or array stops the compiler with internal error 200706091 |
+| `7b7ea12e5f` | `div` and `mod` of `Currency` compile where it is an integer, with right results, and not on x86 |
+| `dbe07c47d8` | `Val` of a text with a `#0` in it ends there, without an error code |
+| `aada19e3b1` | conversions of variants with an `FmtBCD` |
+
+**Where this series differs from upstream on purpose.** Keep these when the base moves:
+
+- **Numbers with at most four decimals:** they are exact amounts in a product, a sum and a difference. Upstream
+  calculates `C * 1.19` with a `Double`, which can be 0.0001 off from about 110 billion on.
+- **Comparisons:** a `Currency` and a `Double` that are not calculated are compared as floating-point numbers. Upstream
+  rounds the `Double` to a `Currency`, so 0 equals 0.00001.
+- **Steps** have the type `Currency` if all their numbers are amounts, and are rounded once.
+- **The overflow check** of a floating-point number that becomes a `Currency`, with `{$Q+}`.
 
 ## Updating the series
 

@@ -8,19 +8,23 @@ not fit wraps with them, and a constant calculation has to be refused then, with
 
   currency-constants.py [--runner CMD] [--suffix .exe] [--compile-only] -- FPC OPTION ...
       builds the calculations with $Q- and $Q+ and runs them. A calculation is wrong if it compiles although its result
-      does not fit into a Currency, if it is refused although the result fits, or if the result is not the exact one to
-      four decimals. The last of these can be rounded or cut off. Each calculation is also the value of a named constant
-      and of a default parameter. Some constants go through a typed constant, a field or an element of one, a parameter
-      and a result too. On a 64-bit processor, the script also looks up the amounts of some named constants in the debug
-      information. It exits with 1 if anything is wrong.
+      does not fit into a Currency, if it is refused although the result fits, or if the result is not the nearest one
+      with four decimals. Each calculation is also the value of a named constant and of a default parameter. Some
+      constants go through a typed constant, a field or an element of one, a parameter and a result too. The script also
+      looks up the amounts of some named constants in the debug information. It exits with 1 if anything is wrong.
 
-Where a Currency is an Int64, every step of a calculation is one, so each has to fit. A quotient is a Double there,
-and can be wrong by the precision of that type. So is a source number with a fraction: 922337203685477.5809 becomes
-the same Double as the highest Currency, and compiles there. This is a known limit, and not in the list of
-calculations.
+Another set calculates and compares an amount with numbers such as 0.00001 and 0.5. The amount is a constant or a
+variable, and so is the number, as a Double. Such a number must not be rounded to four decimals, and neither must a
+product that a further step uses. So each calculation is done times 10000 too.
+
+Where a Currency is an Int64, every step of a calculation has to fit. A quotient is a Double there, as is the result
+of a calculation with a Double. It can be wrong by the precision of that type. So is a source number with a fraction:
+922337203685477.5809 becomes the same Double as the highest Currency, and compiles there. This is a known limit, and
+not in the list of calculations.
 """
 import argparse
 import fractions
+import itertools
 import os
 import re
 import shlex
@@ -36,6 +40,10 @@ AMOUNTS = {"L": LOWEST, "H": HIGHEST, "T": Q(9 * 10**14), "S": Q(-3 * 10**7), "K
 NUMBERS = {"3": Q(3), "(-2)": Q(-2), "1000": Q(1000), "Low(Int64)": Q(-2**63), "High(Int64)": Q(2**63 - 1),
            "High(QWord)": Q(2**64 - 1)}
 FLOATS = {"0.1": Q(1, 10), "3.5": Q(7, 2), "1E10": Q(10**10)}
+# Currency and Double numbers for the calculations with more than four decimals. VE and XA are variables
+EXACT = {"E": Q(0), "Z": AMOUNTS["Z"], "O": Q(1), "N": Q(5, 2), "K": Q(3 * 10**7), "T": AMOUNTS["T"]}
+REALS = {"A": ("0.00001", Q(1, 100000)), "B": ("1.50125", Q(150125, 100000)), "F": ("(-0.00006)", Q(-6, 100000)),
+         "G": ("0.5", Q(1, 2)), "I": ("1E300", Q(10**300)), "J": ("(-1E300)", Q(-10**300))}
 # a constant as the value of something else than a variable: %s is its text
 PLACES = {
     "a named constant": ("const P%d = %s; procedure Q%d; begin C := P%d; Show(%d, C); end;", "Q%d;"),
@@ -71,15 +79,19 @@ class Calculation:
     def __init__(self, text, value, steps=(), places=None, quotient=False):
         self.text, self.value, self.place = text, value, places
         self.steps = list(steps)  # the values of the earlier steps
-        self.quotient = quotient  # there is a / in it
+        self.quotient = quotient  # a Double where a Currency is an Int64, as with a /. A "variable" is one everywhere
 
     def has_to_fit(self, whole):
         return fits(self.value) and (not whole or all(map(fits, self.steps)))
 
-    def tolerance(self, whole):
+    def accepts(self, result, whole):
+        """If a result, times 10000, is the nearest amount. Of two that are equally near, a whole number is even."""
+        exact = self.value * 10000
+        difference = abs(result - exact)
         if not self.quotient:
-            return Q(1)
-        return 1 + (max(map(abs, [self.value] + self.steps)) * 10000 / 2**51 if whole else 1)
+            return difference < Q(1, 2) or difference == Q(1, 2) and (not whole or result % 2 == 0)
+        bits = 51 if whole or self.quotient == "variable" else 61
+        return difference <= Q(1, 2) + max(map(abs, [self.value] + self.steps)) * 10000 / 2**bits
 
 
 def calculate(operator, a, b):
@@ -95,9 +107,11 @@ def calculate(operator, a, b):
     return quotient if operator == "div" else a - b * quotient
 
 
-def as_step(value, operator):
-    """What the next step begins with where a Currency is an Int64: a Double, or the product cut off to 4 decimals."""
-    return Q(float(value)) if operator == "/" else Q(int(value * 10000), 10000)
+def as_step(value, operator, next_operator):
+    """What the next step begins with where a Currency is an Int64: a Double, or the amount for a sum."""
+    if operator == "/":
+        return Q(float(value))
+    return value if next_operator == "*" else Q(round(value * 10000), 10000)
 
 
 def calculations(whole):
@@ -106,23 +120,51 @@ def calculations(whole):
         result += [Calculation("-" + a, -x), Calculation("Abs(%s)" % a, abs(x)), Calculation("-(-%s)" % a, x, [-x])]
         for b, y in {**AMOUNTS, **NUMBERS, **FLOATS}.items():
             for operator in ("+", "-", "*", "/") + (("div", "mod") if whole and b not in FLOATS and fits(y) else ()):
-                text, value, quotient = "%s %s %s" % (a, operator, b), calculate(operator, x, y), operator == "/"
+                text, value = "%s %s %s" % (a, operator, b), calculate(operator, x, y)
+                quotient = operator == "/"
                 result.append(Calculation(text, value, quotient=quotient))
                 if b not in AMOUNTS:
                     result.append(
                         Calculation("%s %s %s" % (b, operator, a), calculate(operator, y, x), quotient=quotient))
                 if b in "TNO":
-                    step = as_step(value, operator) if whole else value
                     for next_operator, c in (("+", "T"), ("-", "T"), ("*", "N")):
+                        step = as_step(value, operator, next_operator) if whole else value
                         next_value = calculate(next_operator, step, AMOUNTS[c])
                         if quotient and next_operator == "*" and abs(abs(next_value) - HIGHEST) < 1:
                             continue  # too close to the limit to say which
+                        # a product that loses digits goes into the next one as a Double
+                        loses = next_operator == "*" and (value * 10000).denominator > 1
                         result.append(Calculation("(%s) %s %s" % (text, next_operator, c), next_value, [value],
-                                                  quotient=quotient))
+                                                  quotient=quotient or loses))
     result += [Calculation(calculation.text, calculation.value, calculation.steps, place, calculation.quotient)
                for place in EVERYWHERE for calculation in result]
+    result += calculations_with_reals()
     for place in PLACES:
         result += [Calculation(text, value, places=place) for text, value in PLACED]
+    return result
+
+
+def calculations_with_reals():
+    compare = {"<": lambda a, b: a < b, "=": lambda a, b: a == b, ">=": lambda a, b: a >= b}
+    result = []
+    for (a, x), (b, (text, y)) in itertools.product(EXACT.items(), REALS.items()):
+        for left, right in itertools.product((a, "V" + a), (text, "X" + b)):
+            places = (None,) + (EVERYWHERE if left == a and right == text else ())
+            for operator, turned in itertools.product("+-*/<=>", (False, True)):
+                one, two, v, w = (right, left, y, x) if turned else (left, right, x, y)
+                if operator in compare or operator == ">":
+                    operator = ">=" if operator == ">" else operator
+                    formula = "Currency(Ord(%s %s %s))" % (one, operator, two)
+                    result += [Calculation(formula, Q(compare[operator](v, w)), places=place) for place in places]
+                elif w or operator != "/":
+                    value = calculate(operator, v, w)
+                    for factor in (1, 10000):
+                        if fits(value * factor * Q(11, 10)):
+                            formula = "%s %s %s" % (one, operator, two)
+                            formula = "(%s) * 10000" % formula if factor > 1 else formula
+                            result += [Calculation(formula, value * factor, [x, value], place,
+                                                   "variable" if right[0] == "X" else True)
+                                       for place in places]
     return result
 
 
@@ -131,9 +173,10 @@ def source(alive, switch):
              "{$ifdef FPC_CURRENCY_IS_INT64} L = Low(Currency); H = High(Currency);",
              "{$else} L = Currency(-922337203685477.5808); H = Currency(922337203685477.5807);{$endif}",
              "T = Currency(900000000000000); S = Currency(-30000000); K = Currency(30000000); N = Currency(2.5);",
-             "Z = Currency(-0.0001); O = Currency(1); D = Currency(900719925474.0993);",
+             "Z = Currency(-0.0001); O = Currency(1); D = Currency(900719925474.0993); E = Currency(0);",
              "type TPair = record A: LongInt; B: Currency; end;",
-             "var C: Currency;",
+             "var C: Currency; %s: Currency; %s: Double;" % (", ".join("V" + name for name in EXACT),
+                                                             ", ".join("X" + name for name in REALS)),
              "procedure Show(Number: LongInt; const V: Currency); begin WriteLn(Number, ' ', PInt64(@V)^); end;"]
     line_of, calls, open_routine = {}, [], 0
     for number, calculation in alive:
@@ -153,6 +196,7 @@ def source(alive, switch):
         lines.append("end;")
         calls.append(("R%d;" % open_routine, None))
     lines.append("begin")
+    lines += ["V%s := %s;" % (name, name) for name in EXACT] + ["X%s := %s;" % (n, t) for n, (t, _) in REALS.items()]
     for call, number in calls:
         lines.append(call)
         line_of[len(lines)] = number  # the compiler refuses a default parameter where it is used
@@ -199,10 +243,9 @@ def check(switch, whole, arguments, directory):
         elif not arguments.compile_only and number not in results:
             wrong.append((calculation, "has no result"))
         elif not arguments.compile_only:
-            exact = calculation.value * 10000
-            difference = abs(results[number] - exact)
-            if difference and difference >= calculation.tolerance(whole):
-                wrong.append((calculation, "is %d / 10000 instead of %s" % (results[number], float(exact))))
+            if not calculation.accepts(results[number], whole):
+                wrong.append((calculation, "is %d / 10000 instead of %s" % (
+                    results[number], float(calculation.value * 10000))))
     print("$Q%s: %d calculations, %d refused, %d wrong" % (switch, len(alive) + len(refused), len(refused), len(wrong)))
     for calculation, reason in wrong:
         print("  %s%s %s" % (calculation.text, " as " + calculation.place if calculation.place else "", reason))
@@ -223,16 +266,14 @@ def debug_numbers(text, name):
 
 
 def check_debug_information(whole, arguments, directory):
-    """Named constants in the debug information of a 64-bit processor."""
+    """Named constants in the debug information."""
     constants = {name: constant for name, constant in IN_DEBUG_INFORMATION.items()
                  if not (whole and name == "DebugQuotient")}
     code, output, _ = compile_source("\n".join(
-        ["{$ifndef CPU64}{$fatal 32 bits}{$endif}", "program Constants;", "const"] +
+        ["program Constants;", "const"] +
         ["%s = %s;" % (name, text) for name, (text, _) in constants.items()] +
         ["var C: Currency;", "begin"] + ["C := %s;" % name for name in constants] + ["end."]),
                                      arguments, directory, ["-gw3", "-al", "-s"])
-    if "32 bits" in output:
-        return 0
     if code:
         sys.exit("the compiler stopped:\n" + output[-1500:])
     with open(os.path.join(directory, "constants.s"), encoding="latin1") as file:

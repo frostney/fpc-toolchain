@@ -95,10 +95,13 @@ def uses(name):
     def add(text, value, gives_money=False):
         found.append((text, gives_money, value))
 
+    # a Currency is converted with Trunc, since a cast to a smaller type is refused
+    number = "Trunc(X)" if money else "X"
     for target, bits, signed in CONVERSIONS:
-        add("Int64(%s(X))" % target, lambda x, b, n=bits, s=signed: wrap(wrap(quotient(x, one), n, s)))
+        add("Int64(%s(%s))" % (target, number), lambda x, b, n=bits, s=signed: wrap(wrap(quotient(x, one), n, s)))
         if bits < 64:
-            add("Int64(%s(X))+1" % target, lambda x, b, n=bits, s=signed: wrap(quotient(x, one), n, s) + 1)
+            add("Int64(%s(%s))+1" % (target, number),
+                lambda x, b, n=bits, s=signed: wrap(quotient(x, one), n, s) + 1)
     for text, value in (("(X)+B", lambda x, b: x + b), ("(X)+1", lambda x, b: x + one), ("B-(X)", lambda x, b: b - x),
                         ("(X)*2", lambda x, b: x * 2), ("(X)*(-3)", lambda x, b: x * -3), ("-(X)", lambda x, b: -x),
                         ("(X) div 3", lambda x, b: quotient(x, 3 * one) * one),
@@ -325,7 +328,8 @@ def full_program(name, checks, seed):
 
 def smoke_program():
     program = Program(1)
-    chosen = ("Int64(SmallInt(X))", "Int64(LongWord(X))+1", "(X)+B", "(X)*(-3)", "(X) div 3", "Ord((X)>0)",
+    chosen = ("Int64(SmallInt(X))", "Int64(SmallInt(Trunc(X)))", "Int64(LongWord(X))+1", "Int64(LongWord(Trunc(X)))+1",
+              "(X)+B", "(X)*(-3)", "(X) div 3", "Ord((X)>0)",
               "Ord((X)*2>%s)", "Ord((X)*2<%s)")
     split = None
     for name in ("currency", "below", "positive"):
