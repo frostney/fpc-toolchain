@@ -3047,6 +3047,9 @@ has other kinds with 64 bits. `scripts/currency-constants.py` covers it.
 - `TFMTBCDField.AsCurrency` did not store an amount in a field with fewer than four decimals (`2164e05b5e`). Test:
   `tdbfmtbcdcurr1.pp`.
 
+0460 (issue #361): on m68k, `Round` of a `Double` from 2^52 on could be another number, if bit 31 of its lower half is
+set. That half was a signed number. So amounts from about 450 billion on could be wrong. Test: `troundwhole1.pp`.
+
 **Upstream's other `Currency` fixes since `fa51767875`.** Their tests pass with this series, without these commits:
 `5719db7cd6`, `e09d3638c5`, `7b140d35cd`, `c52699bcbc`, `8b40479473`, `94c7fd042c`, `7e7671146f`, `c761a08ecd`,
 `7c0cc3b759`, `baedf8728f`, `5d72ef5bad`, `8521554847`, `288fd6dfa4`, `0d76f2fb7f` and `dea162fe5b`. These come with a
@@ -3067,6 +3070,7 @@ newer base:
   rounds the `Double` to a `Currency`, so 0 equals 0.00001.
 - **Steps** have the type `Currency` if all their numbers are amounts, and are rounded once.
 - **The overflow check** of a floating-point number that becomes a `Currency`, with `{$Q+}`.
+- **`Round` on m68k** (0460). Upstream's `main` still has the fault.
 
 ## Updating the series
 
