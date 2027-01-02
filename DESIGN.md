@@ -109,10 +109,10 @@ a `QWord` or a range of `Int64` numbers, with those of the same calculations wit
 the same options. It exits with 1 if a type differs. Run it before each tag too.
 
 `scripts/number-literals.py` compares numbers in the source, and the same numbers read by `Val` and `ReadStr`, with the
-nearest `Single`, `Double` and `Extended`. Most of its numbers lie close to the middle between two of these, where a
-small error gives the wrong one. It also takes every power of ten from 1E-5000 to 1E5000. It takes the same options, and
-about a minute for 400 numbers of each of its other twelve kinds. It exits with 1 if a number is wrong. Run it before
-each tag too, and once for x86_64 Linux, whose largest type is an `Extended`:
+nearest `Single`, `Double` and `Extended`. Many lie close to the middle between two of these, where a small error gives
+the wrong one. It also takes every power of ten from 1E-5000 to 1E5000. It takes the same options, and about a minute
+for 400 numbers of each of its other twelve kinds. It exits with 1 if a number is wrong. Run it before each tag too, and
+once for x86_64 Linux, whose largest type is an `Extended`:
 
     scripts/number-literals.py --runner qemu-aarch64-static -- <root>/bin/fpc-3.3.1 -Paarch64 -Tlinux
 

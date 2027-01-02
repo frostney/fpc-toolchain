@@ -2017,32 +2017,33 @@ index 820516c5..c0366a1e 100644
  
    CheckVal('1.0000000000000001110223032897', OneUp, $3f800000);
 diff --git a/tests/test/tconstreal3.pp b/tests/test/tconstreal3.pp
-index 6ae1f9a3..ddaac25b 100644
+index b4f54946..2aded29a 100644
 --- a/tests/test/tconstreal3.pp
 +++ b/tests/test/tconstreal3.pp
-@@ -40,8 +40,6 @@ const
+@@ -38,8 +38,7 @@ const
+     (Text: '1E40000'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
+     (Text: '1E65537'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)),
      (Text: '1E131072'; Parts: (Fraction: QWord($8000000000000000); Exponent: $7FFF)));
-   { those of them that a source can have }
-   LastFinite = 12;
--  { a compiler that calculates with Doubles can't read these }
+-  { the same in the source. A compiler that calculates with Doubles has only the nearest Double for them }
 -  {$if 1.0000000000000000002 <> 1.0}
-   Written: array[0..LastFinite] of Extended = (
++  { the same in the source }
+   Written: array[0..High(Numbers)] of Extended = (
      1E4913,
      1E4914,
-@@ -70,7 +68,6 @@ const
-     -1.82259976594123730126420296680970990E-4951,
-     -1E-40000,
-     -1E-65537);
+@@ -78,7 +77,6 @@ const
+     -1E40000,
+     -1E65537,
+     -1E131072);
 -  {$endif}
    { one sum of the bits for a thousand powers of ten each, from 1E-5000 on }
    Sums: array[0..9] of QWord = (
      QWord($960D3478E743D105),
-@@ -124,13 +121,11 @@ begin
+@@ -132,13 +130,11 @@ begin
      CheckVal('-' + Numbers[I].Text, Numbers[I].Parts, Negative);
      WriteLn(T, Numbers[I].Text, ' -', Numbers[I].Text);
    end;
 -  {$if 1.0000000000000000002 <> 1.0}
-   for I := 0 to LastFinite do
+   for I := 0 to High(Numbers) do
    begin
      Check(Written[I], Numbers[I].Parts, 0, 'constant ' + Numbers[I].Text);
      Check(WrittenNegative[I], Numbers[I].Parts, Negative, 'constant -' + Numbers[I].Text);
