@@ -2867,8 +2867,14 @@ is an `Int64`: with a name, it lost the digits that no `Double` has. `{$if}` and
 and `ppudump` shows both. The version of the `.ppu` format goes up. 3.2.4 refuses these quotients as constants, and its
 products are right. In `{$if}` it has the fault, and keeps it.
 
-`tests/test/tconstcurr11.pp` covers the places, and `scripts/currency-constants.py` compares each of its calculations in
-place, as a named constant and as a default parameter.
+The default parameters of a routine's header and its body are now compared by their amounts. They were compared by the
+stored numbers, so `Currency(2.5)` in the header and `Currency(50000) / 2` in the body, which is 25000, were equal, and
+`Currency(10) / 4` and `Currency(2.5)` were not. Where `Currency` is an `Int64`, `Currency(2.5)` and the whole number
+25000 were equal. An amount and a whole number still never are, as 1.0 and 1.
+
+`tests/test/tconstcurr13.pp` to `tconstcurr15.pp` cover this comparison, and `tconstcurr11.pp` the other places.
+`scripts/currency-constants.py` compares each of its calculations in place, as a named constant and as a default
+parameter.
 
 ## A calculation outside of a routine, with checks
 

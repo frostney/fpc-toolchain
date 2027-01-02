@@ -15,11 +15,24 @@ The symbol now keeps what the node of the constant says about its number, and it
 named constant is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
 Double has. $if, the debug information and ppudump use the amount.
 
+The default parameters of a routine's header and its body are compared by their amounts. Before, 2.5 and 25000 could be
+equal, and Currency(10) / 4 and Currency(2.5) were not.
+
 diff --git a/compiler/browcol.pas b/compiler/browcol.pas
-index f03d0c5d..1514afef 100644
+index f03d0c5d..a7b64b98 100644
 --- a/compiler/browcol.pas
 +++ b/compiler/browcol.pas
-@@ -1565,7 +1565,7 @@ end;
+@@ -1558,6 +1558,9 @@ end;
+             if is_char(sym.constdef) or
+                is_widechar(sym.constdef) then
+               Name:=''''+chr(sym.value.valueord.svalue)+''''
++          else
++            if cso_is_currency in sym.constoptions then
++              Name:=FloatToStr(sym.real_value)
+           else
+             Name:=tostr(sym.value.valueord);
+         end;
+@@ -1565,7 +1568,7 @@ end;
        conststring :
          Name:=''''+StrPas(pchar(sym.value.valueptr))+'''';
        constreal:
@@ -76,6 +89,32 @@ index 59de10e8..9a9b6588 100644
                st := 'r'+st;
              end;
            else
+diff --git a/compiler/llvm/dbgllvm.pas b/compiler/llvm/dbgllvm.pas
+index df114e5b..f0244a1f 100644
+--- a/compiler/llvm/dbgllvm.pas
++++ b/compiler/llvm/dbgllvm.pas
+@@ -2495,12 +2495,19 @@ implementation
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_realconst.create_s64real(pbestreal(sym.value.valueptr)^));
+                   end;
+-                s64comp,
+-                s64currency:
++                s64comp:
+                   begin
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
+                     current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_64bit_unaligned(trunc(pbestreal(sym.value.valueptr)^)));
+                   end;
++                s64currency:
++                  begin
++                    current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_8bit(8));
++                    if cso_is_currency in sym.constoptions then
++                      current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_64bit_unaligned(round(pbestreal(sym.value.valueptr)^)))
++                    else
++                      current_asmdata.asmlists[al_dwarf_info].concat(tai_const.create_64bit_unaligned(sym.value_currency));
++                  end;
+                 s80real,
+                 sc80real:
+                   begin
 diff --git a/compiler/ncon.pas b/compiler/ncon.pas
 index 8a300be7..2faa166e 100644
 --- a/compiler/ncon.pas
@@ -204,7 +243,7 @@ index fb70d834..22f87ea3 100644
  { unit flags }
    uf_big_endian          = $000004;
 diff --git a/compiler/scanner.pas b/compiler/scanner.pas
-index 871565fb..ad2f15fe 100644
+index 871565fb..d1ed50d8 100644
 --- a/compiler/scanner.pas
 +++ b/compiler/scanner.pas
 @@ -1140,8 +1140,19 @@ type
@@ -221,7 +260,7 @@ index 871565fb..ad2f15fe 100644
 +              consttyp:=constreal;
 +              def:=realdef;
 +              new(pbestreal(value.valueptr));
-+              pbestreal(value.valueptr)^:=c.value.valueord.svalue/10000.0;
++              pbestreal(value.valueptr)^:=c.real_value;
 +            end
 +          else
 +            value:=c.value;
@@ -244,7 +283,7 @@ index 4b00b79b..02cb03f6 100644
    trttitype = (
      fullrtti,initrtti,
 diff --git a/compiler/symdef.pas b/compiler/symdef.pas
-index 7709a600..4032bff7 100644
+index 7709a600..b7b61357 100644
 --- a/compiler/symdef.pas
 +++ b/compiler/symdef.pas
 @@ -6114,7 +6114,7 @@ implementation
@@ -256,8 +295,17 @@ index 7709a600..4032bff7 100644
                      constpointer :
                        hs:=tostr(hpc.value.valueordptr);
                      constord :
+@@ -6126,6 +6126,8 @@ implementation
+                             else
+                              hs:='FALSE';
+                           end
++                        else if cso_is_currency in hpc.constoptions then
++                          str(hpc.real_value,hs)
+                         else
+                           hs:=tostr(hpc.value.valueord);
+                       end;
 diff --git a/compiler/symsym.pas b/compiler/symsym.pas
-index 4a54d21a..241e365a 100644
+index 4a54d21a..c9a79b7b 100644
 --- a/compiler/symsym.pas
 +++ b/compiler/symsym.pas
 @@ -431,7 +431,10 @@ interface
@@ -275,7 +323,7 @@ index 4a54d21a..241e365a 100644
            { do not override this routine in platform-specific subclasses,
              override ppuwrite_platform instead }
            procedure ppuwrite(ppufile:tcompilerppufile);override;final;
-+          { constreal: the number. The stored value of a Currency can be multiplied by 10000 }
++          { the number of a constreal, or of a Currency that is a constord. The stored value can be multiplied by 10000 }
 +          function real_value : bestreal;
  {$ifdef DEBUG_NODE_XML}
          public
@@ -312,16 +360,19 @@ index 4a54d21a..241e365a 100644
                 ppufile.putreal(pbestreal(value.valueptr)^);
               end;
             constset :
-@@ -3057,6 +3066,16 @@ implementation
+@@ -3057,6 +3066,19 @@ implementation
          writeentry(ppufile,ibconstsym);
        end;
  
 +
 +    function tconstsym.real_value : bestreal;
 +      begin
-+        if consttyp<>constreal then
++        if consttyp=constreal then
++          result:=pbestreal(value.valueptr)^
++        else if (consttyp=constord) and (cso_is_currency in constoptions) then
++          result:=value.valueord.svalue
++        else
 +          internalerror(2027010201);
-+        result:=pbestreal(value.valueptr)^;
 +        if cso_is_currency in constoptions then
 +          result:=result/10000.0;
 +      end;
@@ -329,6 +380,100 @@ index 4a54d21a..241e365a 100644
  {$ifdef DEBUG_NODE_XML}
      procedure TConstSym.XMLPrintConstData(var T: Text);
        begin
+@@ -3082,7 +3104,7 @@ implementation
+           constpointer:
+             WriteLn(T, PrintNodeIndention, '<value>', WriteConstPUInt(value.valueordptr), '</value>');
+           constreal:
+-            WriteLn(T, PrintNodeIndention, '<value>', PBestReal(value.valueptr)^, '</value>');
++            WriteLn(T, PrintNodeIndention, '<value>', real_value, '</value>');
+           constnil:
+             WriteLn(T, PrintNodeIndention, '<value>nil</value>');
+           constguid:
+diff --git a/compiler/symutil.pas b/compiler/symutil.pas
+index 9de19fde..1d1c5145 100644
+--- a/compiler/symutil.pas
++++ b/compiler/symutil.pas
+@@ -55,12 +55,67 @@ implementation
+       end;
+ 
+ 
++    { a number that is no whole one, or a Currency. Where a Currency is an integer, it is a constord }
++    function is_real_constsym(sym:tconstsym):boolean;
++      begin
++        result:=(sym.consttyp=constreal) or
++          ((sym.consttyp=constord) and (cso_is_currency in sym.constoptions));
++      end;
++
++
++    function equal_real_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
++
++      { the amount, if it has digits that real_value can lose }
++      function get_amount(sym:tconstsym;out amount:int64):boolean;
++        begin
++          result:=true;
++          if sym.consttyp=constord then
++            amount:=sym.value.valueord.svalue
++          else if [cso_abs_of_currency,cso_from_currency]*sym.constoptions<>[] then
++            amount:=sym.value_currency
++          else
++            result:=false;
++        end;
++
++      var
++        amount1,amount2 : int64;
++        has_amount1,has_amount2 : boolean;
++      begin
++        has_amount1:=get_amount(sym1,amount1);
++        has_amount2:=get_amount(sym2,amount2);
++        if has_amount1 and has_amount2 then
++          result:=amount1=amount2
++        else if has_amount1 or has_amount2 then
++          begin
++            { where a Currency is an integer, a Double is the largest type }
++            if has_amount1 then
++              amount2:=sym2.value_currency
++            else
++              amount1:=sym1.value_currency;
++            result:=(amount1=amount2) and (double(sym1.real_value)=double(sym2.real_value));
++          end
++        else if (cso_is_currency in sym1.constoptions)<>(cso_is_currency in sym2.constoptions) then
++          { one of them is multiplied by 10000 }
++          result:=sym1.real_value=sym2.real_value
++        else if nanequal then
++          result:=CompareByte(pbestreal(sym1.value.valueptr)^,pbestreal(sym2.value.valueptr)^,sizeof(pbestreal^))=0
++        else
++          result:=pbestreal(sym1.value.valueptr)^=pbestreal(sym2.value.valueptr)^;
++      end;
++
++
+     function equal_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
+       var
+         p1,p2,pend : pchar;
+       begin
+         equal_constsym:=false;
+-        if sym1.consttyp<>sym2.consttyp then
++        if is_real_constsym(sym1) and is_real_constsym(sym2) then
++          begin
++            equal_constsym:=equal_real_constsym(sym1,sym2,nanequal);
++            exit;
++          end;
++        { 25000 and a Currency of 2.5 can have the same value.valueord }
++        if (sym1.consttyp<>sym2.consttyp) or is_real_constsym(sym1) or is_real_constsym(sym2) then
+          exit;
+         case sym1.consttyp of
+            constord :
+@@ -90,11 +145,6 @@ implementation
+                if (comparewidestrings(sym1.value.valuews,sym2.value.valuews)=0) then
+                  equal_constsym:=true;
+              end;
+-           constreal :
+-             if nanequal then
+-               equal_constsym:=CompareByte(pbestreal(sym1.value.valueptr)^,pbestreal(sym2.value.valueptr)^,sizeof(pbestreal^))=0
+-             else
+-               equal_constsym:=pbestreal(sym1.value.valueptr)^=pbestreal(sym2.value.valueptr)^;
+            constset :
+              equal_constsym:=(pnormalset(sym1.value.valueptr)^=pnormalset(sym2.value.valueptr)^);
+            constnil :
 diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
 index b0962e7e..a98f0f7a 100644
 --- a/compiler/utils/ppuutils/ppudump.pp
@@ -462,6 +607,128 @@ index 00000000..42af0982
 +  Check(TName.Get, 25000, 26);
 +  Check(TLarger.Get, 250000000, 27);
 +{$endif}
++end.
+diff --git a/tests/test/tconstcurr13.pp b/tests/test/tconstcurr13.pp
+new file mode 100644
+index 00000000..db2ebfdd
+--- /dev/null
++++ b/tests/test/tconstcurr13.pp
+@@ -0,0 +1,66 @@
++{ Default parameters with the same amount are equal, however the constant was calculated }
++program tconstcurr13;
++
++{$mode objfpc}{$modeswitch advancedrecords}
++
++const
++  Quotient = Currency(10) / 4;
++  Amount = Currency(2.5);
++
++type
++  TTest = class
++    class function Name(C: Currency = Quotient): Currency;
++    class function Text(C: Currency = Currency(10) / 4): Currency;
++    class function Number(C: Currency = 2.5): Currency;
++    class function Long(C: Currency = Currency(900719925474.0993)): Currency;
++    class function Double_(D: Double = Quotient): Double;
++  end;
++
++class function TTest.Name(C: Currency = Amount): Currency;
++begin
++  Result := C;
++end;
++
++class function TTest.Text(C: Currency = Currency(2.5)): Currency;
++begin
++  Result := C;
++end;
++
++class function TTest.Number(C: Currency = Currency(5) / 2): Currency;
++begin
++  Result := C;
++end;
++
++class function TTest.Long(C: Currency = 900719925474.0993): Currency;
++begin
++  Result := C;
++end;
++
++class function TTest.Double_(D: Double = 2.5): Double;
++begin
++  Result := D;
++end;
++
++{$ifndef FPC_CURRENCY_IS_INT64}
++type
++  generic TBox<const N: Currency> = record
++    Value: LongInt;
++  end;
++
++var
++  Quotients: specialize TBox<Quotient>;
++  Amounts: specialize TBox<Amount>;
++{$endif}
++
++begin
++{$ifndef FPC_CURRENCY_IS_INT64}
++  Quotients.Value := 5;
++  Amounts := Quotients;
++  if Amounts.Value <> 5 then
++    Halt(1);
++{$endif}
++  if (TTest.Name <> 2.5) or (TTest.Text <> 2.5) or (TTest.Number <> 2.5) or (TTest.Double_ <> 2.5) then
++    Halt(2);
++  if TTest.Long <> Currency(900719925474.0993) then
++    Halt(3);
++end.
+diff --git a/tests/test/tconstcurr14.pp b/tests/test/tconstcurr14.pp
+new file mode 100644
+index 00000000..d508983f
+--- /dev/null
++++ b/tests/test/tconstcurr14.pp
+@@ -0,0 +1,18 @@
++{ %FAIL }
++{ The default parameters are 2.5 and 25000. Where a Currency is a floating-point number, the compiler has both as the
++  number 25000, one of them multiplied by 10000. }
++program tconstcurr14;
++
++{$mode objfpc}
++
++type
++  TTest = class
++    class procedure Run(C: Currency = Currency(2.5));
++  end;
++
++class procedure TTest.Run(C: Currency = Currency(50000) / 2);
++begin
++end;
++
++begin
++end.
+diff --git a/tests/test/tconstcurr15.pp b/tests/test/tconstcurr15.pp
+new file mode 100644
+index 00000000..d581ecb4
+--- /dev/null
++++ b/tests/test/tconstcurr15.pp
+@@ -0,0 +1,20 @@
++{ %FAIL }
++{ The default parameters differ by 0.0001, which no Double holds at this size }
++program tconstcurr15;
++
++{$mode objfpc}
++
++const
++  One = Currency(1);
++
++type
++  TTest = class
++    class procedure Run(C: Currency = Currency(900719925474.0993){$ifndef FPC_CURRENCY_IS_INT64} / One{$endif});
++  end;
++
++class procedure TTest.Run(C: Currency = Currency(900719925474.0992){$ifndef FPC_CURRENCY_IS_INT64} / One{$endif});
++begin
++end;
++
++begin
 +end.
 diff --git a/tests/test/uconstcurr11.pp b/tests/test/uconstcurr11.pp
 new file mode 100644
