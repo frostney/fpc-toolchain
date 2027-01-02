@@ -13,10 +13,15 @@ happened for a product with a number.
 
 The symbol now keeps what the node of the constant says about its number, and its exact amount, in the .ppu too. So a
 named constant is the same as its calculation in place, also elsewhere, where Abs of a constant lost the digits that no
-Double has. $if, the debug information and ppudump use the amount.
+Double has. A whole number keeps what its node says too: with $Q+, High(Int64) + 1 as a named constant is refused where
+an Int64 is needed, as in place. $if, the debug information and ppudump use the amount.
 
 The default parameters of a routine's header and its body are compared by their amounts. Before, 2.5 and 25000 could be
-equal, and Currency(10) / 4 and Currency(2.5) were not.
+equal, and Currency(10) / 4 and Currency(2.5) were not. The amounts 0 and -0 are equal, and two values of a parameter of
+the type Double are if they are the same Double.
+
+A typed constant or an initialized variable with a floating-point type and a Currency constant as its value converts the
+amount as an assignment does. On x86 it was 10000 times too large, and elsewhere the declaration was refused.
 
 diff --git a/compiler/browcol.pas b/compiler/browcol.pas
 index f03d0c5d..a7b64b98 100644
@@ -89,6 +94,30 @@ index 59de10e8..9a9b6588 100644
                st := 'r'+st;
              end;
            else
+diff --git a/compiler/defcmp.pas b/compiler/defcmp.pas
+index 9dc0d7de..de8b5a34 100644
+--- a/compiler/defcmp.pas
++++ b/compiler/defcmp.pas
+@@ -458,7 +458,8 @@ implementation
+                        internalerror(2012121401);
+                      if symto.typ<>symfrom.typ then
+                        diff:=true
+-                     else if (symfrom.typ=constsym) and (symto.typ=constsym) and not equal_constsym(tconstsym(symfrom),tconstsym(symto),true) then
++                     else if (symfrom.typ=constsym) and (symto.typ=constsym) and not equal_constsym(tconstsym(symfrom),tconstsym(symto),true,
++                         is_currency(tconstsym(symto).constdef)) then
+                        diff:=true
+                      else if not equal_defs(ttypesym(symfrom).typedef,ttypesym(symto).typedef) then
+                        diff:=true;
+@@ -2505,7 +2506,8 @@ implementation
+                   if assigned(currpara1.defaultconstsym) and
+                      assigned(currpara2.defaultconstsym) then
+                     begin
+-                      if not equal_constsym(tconstsym(currpara1.defaultconstsym),tconstsym(currpara2.defaultconstsym),true) then
++                      if not equal_constsym(tconstsym(currpara1.defaultconstsym),tconstsym(currpara2.defaultconstsym),true,
++                           is_currency(currpara1.vardef)) then
+                         exit;
+                     end
+                   { cannot have that the second (= implementation) has a default value declared and the
 diff --git a/compiler/llvm/dbgllvm.pas b/compiler/llvm/dbgllvm.pas
 index df114e5b..f0244a1f 100644
 --- a/compiler/llvm/dbgllvm.pas
@@ -185,6 +214,20 @@ index 8a300be7..2faa166e 100644
  
          { transfer generic param flag from symbol to node }
          if sp_generic_para in p.symoptions then
+diff --git a/compiler/ngtcon.pas b/compiler/ngtcon.pas
+index 8b94d2ff..d94eb22f 100644
+--- a/compiler/ngtcon.pas
++++ b/compiler/ngtcon.pas
+@@ -743,6 +743,9 @@ function get_next_varsym(def: tabstractrecorddef; const SymList:TFPHashObjectLis
+         fits : boolean;
+       begin
+         value:=0.0;
++        { as for a variable: the number in the node is the amount multiplied by 10000 }
++        if is_currency(node.resultdef) and not is_currency(def) then
++          inserttypeconv(node,def);
+         if is_constrealnode(node) then
+           value:=trealconstnode(node).value_for(def)
+         else if is_constintnode(node) then
 diff --git a/compiler/pdecl.pas b/compiler/pdecl.pas
 index 3214ba92..b3ba9c4b 100644
 --- a/compiler/pdecl.pas
@@ -305,7 +348,7 @@ index 7709a600..b7b61357 100644
                            hs:=tostr(hpc.value.valueord);
                        end;
 diff --git a/compiler/symsym.pas b/compiler/symsym.pas
-index 4a54d21a..c9a79b7b 100644
+index 4a54d21a..b1f56c89 100644
 --- a/compiler/symsym.pas
 +++ b/compiler/symsym.pas
 @@ -431,7 +431,10 @@ interface
@@ -314,7 +357,7 @@ index 4a54d21a..c9a79b7b 100644
            consttyp    : tconsttyp;
 +          constoptions : tconstsymoptions;
            value       : tconstvalue;
-+          { constreal: trealconstnode.value_currency }
++          { constreal: trealconstnode.value_currency. With cso_is_currency, value has the amount, and this is not one }
 +          value_currency : int64;
            constructor create_ord(const n : TSymStr;t : tconsttyp;v : tconstexprint;def:tdef);virtual;
            constructor create_ordptr(const n : TSymStr;t : tconsttyp;v : tconstptruint;def:tdef);virtual;
@@ -390,13 +433,24 @@ index 4a54d21a..c9a79b7b 100644
              WriteLn(T, PrintNodeIndention, '<value>nil</value>');
            constguid:
 diff --git a/compiler/symutil.pas b/compiler/symutil.pas
-index 9de19fde..1d1c5145 100644
+index 9de19fde..36bbd1e7 100644
 --- a/compiler/symutil.pas
 +++ b/compiler/symutil.pas
-@@ -55,12 +55,67 @@ implementation
+@@ -30,7 +30,8 @@ interface
+ 
+     function is_funcret_sym(p:TSymEntry):boolean;
+ 
+-    function equal_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
++    { currency_digits: sym1 and sym2 are values of a Currency, which can differ where a Double does not }
++    function equal_constsym(sym1,sym2:tconstsym; nanequal,currency_digits: boolean):boolean;
+ 
+     function get_first_proc_str(Options: TProcOptions): ShortString;
+ 
+@@ -55,13 +56,73 @@ implementation
        end;
  
  
+-    function equal_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
 +    { a number that is no whole one, or a Currency. Where a Currency is an integer, it is a constord }
 +    function is_real_constsym(sym:tconstsym):boolean;
 +      begin
@@ -405,7 +459,7 @@ index 9de19fde..1d1c5145 100644
 +      end;
 +
 +
-+    function equal_real_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
++    function equal_real_constsym(sym1,sym2:tconstsym; nanequal,currency_digits: boolean):boolean;
 +
 +      { the amount, if it has digits that real_value can lose }
 +      function get_amount(sym:tconstsym;out amount:int64):boolean;
@@ -413,7 +467,7 @@ index 9de19fde..1d1c5145 100644
 +          result:=true;
 +          if sym.consttyp=constord then
 +            amount:=sym.value.valueord.svalue
-+          else if [cso_abs_of_currency,cso_from_currency]*sym.constoptions<>[] then
++          else if currency_digits and ([cso_abs_of_currency,cso_from_currency]*sym.constoptions<>[]) then
 +            amount:=sym.value_currency
 +          else
 +            result:=false;
@@ -439,6 +493,9 @@ index 9de19fde..1d1c5145 100644
 +        else if (cso_is_currency in sym1.constoptions)<>(cso_is_currency in sym2.constoptions) then
 +          { one of them is multiplied by 10000 }
 +          result:=sym1.real_value=sym2.real_value
++        else if (cso_is_currency in sym1.constoptions) and (pbestreal(sym1.value.valueptr)^=pbestreal(sym2.value.valueptr)^) then
++          { 0 and -0 are the same amount }
++          result:=true
 +        else if nanequal then
 +          result:=CompareByte(pbestreal(sym1.value.valueptr)^,pbestreal(sym2.value.valueptr)^,sizeof(pbestreal^))=0
 +        else
@@ -446,23 +503,25 @@ index 9de19fde..1d1c5145 100644
 +      end;
 +
 +
-     function equal_constsym(sym1,sym2:tconstsym; nanequal: boolean):boolean;
++    function equal_constsym(sym1,sym2:tconstsym; nanequal,currency_digits: boolean):boolean;
        var
          p1,p2,pend : pchar;
        begin
          equal_constsym:=false;
--        if sym1.consttyp<>sym2.consttyp then
 +        if is_real_constsym(sym1) and is_real_constsym(sym2) then
 +          begin
-+            equal_constsym:=equal_real_constsym(sym1,sym2,nanequal);
++            equal_constsym:=equal_real_constsym(sym1,sym2,nanequal,currency_digits);
 +            exit;
 +          end;
-+        { 25000 and a Currency of 2.5 can have the same value.valueord }
-+        if (sym1.consttyp<>sym2.consttyp) or is_real_constsym(sym1) or is_real_constsym(sym2) then
+         if sym1.consttyp<>sym2.consttyp then
           exit;
++        { 25000 and a Currency of 2.5 can have the same value.valueord. Only 0 is the same number }
++        if (is_real_constsym(sym1) or is_real_constsym(sym2)) and (sym1.value.valueord<>0) then
++         exit;
          case sym1.consttyp of
             constord :
-@@ -90,11 +145,6 @@ implementation
+              equal_constsym:=(sym1.value.valueord=sym2.value.valueord);
+@@ -90,11 +151,6 @@ implementation
                 if (comparewidestrings(sym1.value.valuews,sym2.value.valuews)=0) then
                   equal_constsym:=true;
               end;
@@ -475,7 +534,7 @@ index 9de19fde..1d1c5145 100644
               equal_constsym:=(pnormalset(sym1.value.valueptr)^=pnormalset(sym2.value.valueptr)^);
             constnil :
 diff --git a/compiler/utils/ppuutils/ppudump.pp b/compiler/utils/ppuutils/ppudump.pp
-index b0962e7e..a98f0f7a 100644
+index b0962e7e..985f92a7 100644
 --- a/compiler/utils/ppuutils/ppudump.pp
 +++ b/compiler/utils/ppuutils/ppudump.pp
 @@ -3719,6 +3719,10 @@ procedure readsymbols(const s:string; ParentDef: TPpuContainerDef = nil);
@@ -489,7 +548,15 @@ index b0962e7e..a98f0f7a 100644
  type
    pguid = ^tguid;
    tguid = packed record
-@@ -3747,6 +3751,8 @@ var
+@@ -3739,6 +3743,7 @@ var
+   guid : tguid;
+   realvalue : ppureal;
+   doublevalue : double;
++  currencyvalue : int64;
+   singlevalue : single;
+   extvalue : extended;
+   aset : set of 0..31;
+@@ -3747,6 +3752,8 @@ var
    pw : tcompilerwidestring;
    varoptions : tvaroptions;
    propoptions : tpropertyoptions;
@@ -498,7 +565,7 @@ index b0962e7e..a98f0f7a 100644
    iexp: Tconstexprint;
    def: TPpuDef;
    constdef: TPpuConstDef absolute def;
-@@ -3823,6 +3829,15 @@ begin
+@@ -3823,6 +3830,15 @@ begin
               constdef:=TPpuConstDef.Create(ParentDef);
               readcommonsym('Constant symbol ',constdef);
               b:=getbyte;
@@ -514,20 +581,23 @@ index b0962e7e..a98f0f7a 100644
               case tconsttyp(b) of
                 constord :
                   begin
-@@ -3863,6 +3878,7 @@ begin
+@@ -3863,6 +3879,10 @@ begin
                     write  ([space,'     RealType : ']);
                     readderef('',constdef.TypeRef);
                     writeln([space,'SideOfSource : ',shortint(getbyte)]);
-+                   writeln([space,'     Currency : ',getint64]);
++                   currencyvalue:=getint64;
++                   { with this option, the value is the amount multiplied by 10000 }
++                   if not(cso_is_currency in constoptions) then
++                     writeln([space,'     Currency : ',currencyvalue]);
                     write([space,'        Value : ']);
                     if entryleft=sizeof(ppureal) then
                       begin
 diff --git a/tests/test/tconstcurr11.pp b/tests/test/tconstcurr11.pp
 new file mode 100644
-index 00000000..42af0982
+index 00000000..51a5a8a5
 --- /dev/null
 +++ b/tests/test/tconstcurr11.pp
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +{ %RECOMPILE }
 +
 +{ A named constant is the same as its calculation in place. Where a Currency is a floating-point number, one from a
@@ -543,8 +613,12 @@ index 00000000..42af0982
 +  Local = Currency(10) / 4;
 +  Typed: Currency = Local;
 +  Elements: array[0..1] of Currency = (Quotient, Long);
++  { no Single holds these }
++  Price = Currency(19.99);
++  Smallest = Currency(0.0001);
++  Million = Currency(1000000.01);
++  MillionAndMore = Currency(1000000.02);
 +
-+{$ifndef FPC_CURRENCY_IS_INT64}
 +type
 +  generic TAmount<const N: Currency> = class
 +    class function Get: Currency;
@@ -556,9 +630,9 @@ index 00000000..42af0982
 +end;
 +
 +type
-+  TName = specialize TAmount<Quotient>;
++  { where a Currency is an integer, a quotient is a Double, and no value for N }
++  TName = specialize TAmount<{$ifdef FPC_CURRENCY_IS_INT64}Currency(2.5){$else}Quotient{$endif}>;
 +  TLarger = specialize TAmount<Currency(25000)>;
-+{$endif}
 +
 +var
 +  Three: LongInt = 3;
@@ -603,17 +677,19 @@ index 00000000..42af0982
 +{$endif}
 +  if Single(Side) <> Single(1.000000059604644775390626) then
 +    Halt(25);
-+{$ifndef FPC_CURRENCY_IS_INT64}
 +  Check(TName.Get, 25000, 26);
 +  Check(TLarger.Get, 250000000, 27);
++  Check(Abs(LongAbs), 9007199254740993, 28);
++{$if (Price <> 19.99) or (Price < 19.99) or (Smallest <> 0.0001) or (Million = MillionAndMore)}
++  Halt(29);
 +{$endif}
 +end.
 diff --git a/tests/test/tconstcurr13.pp b/tests/test/tconstcurr13.pp
 new file mode 100644
-index 00000000..db2ebfdd
+index 00000000..6dffb4b4
 --- /dev/null
 +++ b/tests/test/tconstcurr13.pp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,90 @@
 +{ Default parameters with the same amount are equal, however the constant was calculated }
 +program tconstcurr13;
 +
@@ -622,6 +698,7 @@ index 00000000..db2ebfdd
 +const
 +  Quotient = Currency(10) / 4;
 +  Amount = Currency(2.5);
++  Zero = Currency(0);
 +
 +type
 +  TTest = class
@@ -630,6 +707,12 @@ index 00000000..db2ebfdd
 +    class function Number(C: Currency = 2.5): Currency;
 +    class function Long(C: Currency = Currency(900719925474.0993)): Currency;
 +    class function Double_(D: Double = Quotient): Double;
++    class function Negative(C: Currency = -Zero): Currency;
++{$ifdef FPC_CURRENCY_IS_INT64}
++    { as a Double, they are the same number }
++    class function LongDouble(D: Double = Abs(Currency(-900719925474.0993))): Double;
++    class function Whole(C: Currency = 0): Currency;
++{$endif}
 +  end;
 +
 +class function TTest.Name(C: Currency = Amount): Currency;
@@ -656,6 +739,23 @@ index 00000000..db2ebfdd
 +begin
 +  Result := D;
 +end;
++
++class function TTest.Negative(C: Currency = Zero): Currency;
++begin
++  Result := C;
++end;
++
++{$ifdef FPC_CURRENCY_IS_INT64}
++class function TTest.LongDouble(D: Double = 9007199254740993 / 10000): Double;
++begin
++  Result := D;
++end;
++
++class function TTest.Whole(C: Currency = Zero): Currency;
++begin
++  Result := C;
++end;
++{$endif}
 +
 +{$ifndef FPC_CURRENCY_IS_INT64}
 +type
@@ -729,6 +829,82 @@ index 00000000..d581ecb4
 +end;
 +
 +begin
++end.
+diff --git a/tests/test/tconstcurr16.pp b/tests/test/tconstcurr16.pp
+new file mode 100644
+index 00000000..56557a10
+--- /dev/null
++++ b/tests/test/tconstcurr16.pp
+@@ -0,0 +1,48 @@
++{ A Currency constant as the value of a typed constant or an initialized variable with a floating-point type. On x86 it
++  was 10000 times too large, and elsewhere such a declaration was refused }
++program tconstcurr16;
++
++{$mode objfpc}
++
++const
++  Amount = Currency(7.5);
++  Quotient = Currency(10) / 4;
++
++type
++  TRec = record
++    D: Double;
++    S: Single;
++  end;
++
++const
++  InPlace: Double = Currency(7.5);
++  Named: Double = Amount;
++  NamedSingle: Single = Amount;
++  NamedExtended: Extended = Amount;
++  NamedQuotient: Double = Quotient;
++  Negative: Double = -Amount;
++  Rec: TRec = (D: Amount; S: Quotient);
++  Values: array[0..1] of Double = (Amount, Quotient);
++  Cur: Currency = Amount;
++
++var
++  Variable: Double = Amount;
++
++begin
++  if (InPlace <> 7.5) or (Named <> 7.5) then
++    Halt(1);
++  if (NamedSingle <> 7.5) or (NamedExtended <> 7.5) then
++    Halt(2);
++  if NamedQuotient <> 2.5 then
++    Halt(3);
++  if Negative <> -7.5 then
++    Halt(4);
++  if (Rec.D <> 7.5) or (Rec.S <> 2.5) then
++    Halt(5);
++  if (Values[0] <> 7.5) or (Values[1] <> 2.5) then
++    Halt(6);
++  if Variable <> 7.5 then
++    Halt(7);
++  if Cur <> Amount then
++    Halt(8);
++end.
+diff --git a/tests/test/tconstovf5.pp b/tests/test/tconstovf5.pp
+new file mode 100644
+index 00000000..3f7aaa4e
+--- /dev/null
++++ b/tests/test/tconstovf5.pp
+@@ -0,0 +1,16 @@
++{ %FAIL }
++{ the same for a named constant that keeps the overflow }
++{$mode objfpc}{$Q+}
++program tconstovf5;
++
++const
++  Above = High(Int64) + 1;
++
++var
++  A: Int64;
++  { a QWord holds it }
++  Q: QWord = Above;
++
++begin
++  A := Above;
 +end.
 diff --git a/tests/test/uconstcurr11.pp b/tests/test/uconstcurr11.pp
 new file mode 100644
