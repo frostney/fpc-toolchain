@@ -2344,8 +2344,7 @@ begin
   Quotient := -922337203685477.5808;
   CheckInt('-922337203685477.5808', Scaled(Quotient), Low(Int64));
   CheckInt('-922337203685477.5808 as a typed constant', Scaled(WrittenLowest), Low(Int64));
-{$ifdef FPC_CURRENCY_IS_INT64}
-  { on x86 a compiler without 80-bit numbers holds this amount as a Double, which is too short for it }
+{$ifndef CURRENCY_CONSTANTS_ARE_DOUBLE}
   Quotient := -922337203685477.5807;
   CheckInt('-922337203685477.5807', Scaled(Quotient), -High(Int64));
 {$endif}
@@ -2388,13 +2387,12 @@ begin
     if Found <> Expected then
       Fail('Abs of an amount with four decimals', Found, Expected);
   end;
-{$ifdef FPC_CURRENCY_IS_INT64}
-  C := Abs(Currency(-900719925474.0993)) * 3 + 1;
-  CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 27021597764232979);
-{$else}
-  { short enough for a Double, in which a compiler without 80-bit numbers calculates it }
+{$ifdef CURRENCY_CONSTANTS_ARE_DOUBLE}
   C := Abs(Currency(-90071992547.0993)) * 3 + 1;
   CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 2702159776422979);
+{$else}
+  C := Abs(Currency(-900719925474.0993)) * 3 + 1;
+  CheckInt('Abs of a known amount * 3 + 1', Scaled(C), 27021597764232979);
 {$endif}
   C := N / Abs(Currency(-2));
   CheckInt('25 / Abs of a known amount', Scaled(C), 125000);
