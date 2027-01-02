@@ -2530,7 +2530,9 @@ begin
 end;
 
 { The minus of 0 is -0, and the minus of -0 is 0. Without a unit for Doubles, a 32-bit ARM calculated 0 - D. It also has
-  to change the sign of a NaN. Other processors may give another NaN there }
+  to change the sign of a NaN. Other processors may give another NaN there. Fast math, which -O4 turns on, ignores the
+  sign of 0 }
+{$push}{$optimization nofastmath}
 procedure MinusOfZero(Zero, QuietNaN: Int64);
 var
   D: Double;
@@ -2546,6 +2548,7 @@ begin
   CheckInt('minus of a NaN', PInt64(@D)^, Int64(QWord($FFF8000000000001)));
 {$endif}
 end;
+{$pop}
 
 { not for m68k, which keeps 80 bits in a register when it runs }
 {$if not defined(FPC_HAS_TYPE_EXTENDED) and not defined(CPUM68K)}
