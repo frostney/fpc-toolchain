@@ -6,8 +6,8 @@ same distance the one with an even last bit. This script writes numbers of 13 ki
 between two floating-point numbers, where an error of the conversion decides. It gives each to a parameter and an array
 constant of each type, and with both signs to Val and ReadStr, and compares the bits with the nearest number, which
 Python calculates with fractions. Every second number of an array constant is negative. A number that is too large for
-an Extended has to become Infinity. One that is too large for a Single or a Double raises an exception, so it is left
-out there.
+the largest type of the target, an Extended or a Double, has to become Infinity. One that is too large for a smaller
+type only is left out there: Val rounds the larger type to it, which raises an exception on some targets.
 
   number-literals.py [--runner CMD] [--suffix .exe] [--count N] [--seed N] -- FPC OPTION ...
       builds and runs a program with N numbers of each kind and prints the numbers that are wrong. The script exits
@@ -39,7 +39,7 @@ KINDS = {
     "small middle of a Double": "the first digits of the middle between two Doubles below the normal ones",
     "largest": "near the largest number of a type, and near the first number that is too large",
     "large and small of an Extended": "17 to 25 digits, in the whole range of an Extended",
-    "middle of an Extended": "the first digits of the middle between two Extendeds in their whole range",
+    "middle of an Extended": "the first digits of the middle between two Extendeds, a quarter of them below the normal ones",
     "powers of ten": "every one from 1E-5000 to 1E5000, and exponents far outside of the range",
     "digits after zeros": "a middle with leading and trailing zeros and no exponent",
 }
@@ -47,8 +47,6 @@ LIMIT = 300  # seconds for a compiler or a program
 PART = 400  # numbers in one procedure
 FAR = (32767, 32768, 40000, 65535, 65536, 65540, 70000, 99999, 100000, 131072, 2147483648, 4294967300)
 POWERS = ["1E%d" % power for power in (*range(-5000, 5001), *FAR, *(-far for far in FAR))]
-# a compiler without 80-bit numbers refuses a number that is too large for a Double
-EXTENDED_LITERAL = "{$if 1.0000000000000000002 <> 1.0}%s{$else}0.0{$endif}"
 
 HEAD = """{$mode objfpc}{$R-}{$Q-}
 program numbers;
@@ -82,13 +80,13 @@ begin
     Report(Number, 'Single Val');
   Val('-' + Text, Value, Code);
   if (Code <> 0) or (PLongWord(@Value)^ <> Bits or $80000000) then
-    Report(Number, 'Single Val');
+    Report(Number, 'Single Val of the negative number');
   ReadStr(Text, Value);
   if PLongWord(@Value)^ <> Bits then
     Report(Number, 'Single ReadStr');
   ReadStr('-' + Text, Value);
   if PLongWord(@Value)^ <> Bits or $80000000 then
-    Report(Number, 'Single ReadStr');
+    Report(Number, 'Single ReadStr of the negative number');
 end;
 
 procedure D(Number: LongInt; Value, Stored: Double; Bits: QWord);
@@ -109,13 +107,13 @@ begin
     Report(Number, 'Double Val');
   Val('-' + Text, Value, Code);
   if (Code <> 0) or (PQWord(@Value)^ <> Bits or QWord($8000000000000000)) then
-    Report(Number, 'Double Val');
+    Report(Number, 'Double Val of the negative number');
   ReadStr(Text, Value);
   if PQWord(@Value)^ <> Bits then
     Report(Number, 'Double ReadStr');
   ReadStr('-' + Text, Value);
   if PQWord(@Value)^ <> Bits or QWord($8000000000000000) then
-    Report(Number, 'Double ReadStr');
+    Report(Number, 'Double ReadStr of the negative number');
 end;
 
 {$ifdef FPC_HAS_TYPE_EXTENDED}
@@ -144,13 +142,13 @@ begin
     Report(Number, 'Extended Val');
   Val('-' + Text, Value, Code);
   if (Code <> 0) or not Same(Value, Fraction, Exponent or $8000) then
-    Report(Number, 'Extended Val');
+    Report(Number, 'Extended Val of the negative number');
   ReadStr(Text, Value);
   if not Same(Value, Fraction, Exponent) then
     Report(Number, 'Extended ReadStr');
   ReadStr('-' + Text, Value);
   if not Same(Value, Fraction, Exponent or $8000) then
-    Report(Number, 'Extended ReadStr');
+    Report(Number, 'Extended ReadStr of the negative number');
 end;
 {$endif}
 
@@ -249,7 +247,9 @@ def number(kind):
     if kind == "large and small of an Extended":
         return with_digits(random.randint(17, 25), random.randint(-4951, 4933))
     if kind == "middle of an Extended":
-        digits, exponent = exact_digits(middle("Extended", -16381, 16384))
+        value = middle("Extended", -16381, 16384) if random.randrange(4) else \
+            (Q(random.getrandbits(random.randint(1, 63))) + Q(1, 2)) * Q(2) ** -16445
+        digits, exponent = exact_digits(value)
         cut = max(len(str(digits)) - random.randint(30, 230), 0)
         return decimal(digits // 10 ** cut + random.choice((0, 1)), exponent + cut)
     digits, exponent = exact_digits(middle(random.choice(("Single", "Double")), -60, 0))
@@ -274,15 +274,16 @@ def source(numbers):
             for index, (_, text) in enumerate(numbers[start:start + PART], start):
                 number, parameters = value(text), encoded(value(text), name)
                 finite = nearest(number, name) is not None
-                if finite or name == "Extended":
-                    statements.append((name, "Text%s(%d, '%s', %s);" % (name[0], index, text, parameters)))
+                if finite or name != "Single":
+                    read = "Text%s(%d, '%s', %s);" % (name[0], index, text, parameters)
+                    if not finite and name == "Double":
+                        read = "{$ifndef FPC_HAS_TYPE_EXTENDED}%s{$endif}" % read
+                    statements.append((name, read))
                 if finite:
-                    sign, literal = "-" if len(stored) % 2 else "", text
-                    if not nearest(number, "Double"):
-                        literal = EXTENDED_LITERAL % text
+                    sign = "-" if len(stored) % 2 else ""
                     statements.append((name, "%s(%d, %s, %sStored%s[%d], %s);" % (
-                        name[0], index, literal, sign, name, len(stored), parameters)))
-                    stored.append(sign + literal)
+                        name[0], index, text, sign, name, len(stored), parameters)))
+                    stored.append(sign + text)
             if stored:
                 lines.append(only_for(name, "const Stored%s: array[0..%d] of %s = (\n%s);" % (
                     name, len(stored) - 1, name, ",\n".join(stored))))
@@ -298,7 +299,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--runner", default="", help="starts the program, for example qemu-aarch64-static")
     parser.add_argument("--suffix", default="", help="of the program's name, for example .exe or .wasm")
-    parser.add_argument("--count", type=int, default=400, help="numbers of each kind, at least 1")
+    parser.add_argument("--count", type=int, default=400, help="numbers of each kind but the powers of ten, at least 1")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("compiler", nargs="+")
     arguments = parser.parse_args()
@@ -311,7 +312,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="number-literals-") as directory:
         for kind, meaning in KINDS.items():
             numbers = [(kind, text) for text in POWERS] if kind == "powers of ten" else []
-            while len(numbers) < arguments.count:
+            while len(numbers) < arguments.count and kind != "powers of ten":
                 text = number(kind)
                 if text:
                     numbers.append((kind, text))
@@ -327,7 +328,7 @@ def main():
             run = subprocess.run(shlex.split(arguments.runner) + [program], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, timeout=LIMIT, text=True, check=False)
             lines = run.stdout.split("\n")
-            found = [match for match in (re.fullmatch(r"(\d+) (\w+ \w+)", line.strip()) for line in lines) if match]
+            found = [match for match in (re.fullmatch(r"(\d+) (\w+ \w+(?: of the negative number)?)", line.strip()) for line in lines) if match]
             counts = collections.Counter(match[2] for match in found)
             if run.returncode or "end" not in (line.strip() for line in lines):
                 counts["exit code %d:" % run.returncode] = 1

@@ -2778,17 +2778,19 @@ An ordinary number takes `Val` 9 to 11 ns longer on x86_64 and 7 to 10 ns on i38
 and keeps its results, since the fix changes what programs read and compute.
 
 `tests/test/tconstreal2.pp` covers the places of a number in the source. `scripts/number-literals.py` compares numbers
-of many kinds with exact arithmetic, see [DESIGN.md](../../../DESIGN.md). With 3,000 numbers of each kind, 13,696 results
-were wrong for x86_64 Linux and 14,845 for ARM64 Linux, and now none is. With 1,000 to 2,000 of each kind, none is wrong
-on eleven more targets, and with 200 or 300 none for compilers that themselves run on ARM64, 32-bit ARM and 64-bit
-Windows, where the largest type is a `Double`.
+of many kinds with exact arithmetic, see [DESIGN.md](../../../DESIGN.md). The figures here are from the ten kinds it had
+when 0445 was written. With 3,000 numbers of each kind, 13,696 results were wrong for x86_64 Linux and 14,845 for ARM64
+Linux, and with 0445 none was. With 1,000 to 2,000 of each kind, none was wrong on eleven more targets, and with 200 or
+300 none for compilers that themselves run on ARM64, 32-bit ARM and 64-bit Windows, where the largest type is a
+`Double`.
 
-0449 (issue #350): with 0445, `Val`, `Read` and a number in the source gave 0 for an `Extended` from 1E4914 on. `Val`
-kept the exponents in variables of the type `Integer`, which has 16 bits in the system unit, and the sum of two was more
-than 32767. All exponents have 32 bits now. What is still an `Integer` there counts digits, bits or words of a large
-number, and is at most 390. Numbers from 1E4933 to 1E4995 are too large for an `Extended`. They became 0 before 0445
-too, and are infinity now, as those above were. The form of the code for a 128-bit type, which no target uses, had the
-fault from 1E4899 on and is right too.
+0449 (issue #350): with 0445, `Val`, `Read` and a number in the source gave 0 for an `Extended` from about 2.6E4913 on.
+`Val` kept the exponents in variables of the type `Integer`, which has 16 bits in the system unit, and the sum of two
+was more than 32767. The exponents that 0445 added to `val_real` and its helpers have 32 bits now. The older `e10`,
+`D.e` and the parameter of `pack_float` still have 16, and stay between -32767 and 32767. What else is an `Integer`
+there counts digits, bits or words of a large number, and is at most 390. Numbers from about 2.4E4932 to 1E4995 are too
+large for an `Extended`. They became 0 before 0445 too, and are infinity now, as those above were. The form of the code
+for a 128-bit type, which no target uses, had the fault from about 4.6E4898 on and is right too.
 
 `tests/test/tconstreal3.pp` reads every power of ten from 1E-5000 to 1E4999 with both signs, and numbers at both ends of
 the range. The script has three more kinds for the range of an `Extended`.
